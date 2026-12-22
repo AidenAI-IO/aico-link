@@ -180,8 +180,8 @@ func (s *Store) OnChange(fn func()) {
 }
 
 // Publish adds an item, or updates the live item with the same dedupe key.
-// An update keeps a delivered notification unless it brings a notify time
-// later than that delivery. An item whose dedupe key the user deleted is
+// An update keeps a delivered notification unless it requests a notify time
+// later than that delivery; a requested time already past does not count. An item whose dedupe key the user deleted is
 // rejected with ErrDismissed.
 func (s *Store) Publish(in Item) (Item, error) {
 	s.mu.Lock()
@@ -203,7 +203,7 @@ func (s *Store) Publish(in Item) (Item, error) {
 		old := next[index]
 		item.ID, item.CreatedAt = old.ID, old.CreatedAt
 		delivered := old.Notification.Status == NotifySent || old.Notification.Status == NotifyInApp
-		if delivered && (in.NotifyAt.IsZero() || old.Notification.At == nil || !item.NotifyAt.After(*old.Notification.At)) {
+		if delivered && (in.NotifyAt.IsZero() || old.Notification.At == nil || !in.NotifyAt.After(*old.Notification.At)) {
 			item.NotifyAt, item.Notification = old.NotifyAt, old.Notification
 		}
 		next[index] = item

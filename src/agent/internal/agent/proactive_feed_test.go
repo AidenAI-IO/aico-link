@@ -230,6 +230,23 @@ func TestProactiveFeedCommitsStagedItemsAndRecheck(t *testing.T) {
 	}
 }
 
+func TestProactiveFeedTruncatedMaterialSchedulesFollowUp(t *testing.T) {
+	h := newFeedHarness(t)
+	now := h.clock.now()
+	h.saveState(feed.RunState{LastTickAt: now.Add(-5 * time.Hour), LastFullEvalAt: now.Add(-time.Hour)})
+	h.material = func() *feedMaterial {
+		return &feedMaterial{newReasons: []string{"memory"}, truncated: true}
+	}
+	h.evaluate = func(_ context.Context, work *feedAgentRun) error {
+		work.recheck = now.Add(3 * time.Hour)
+		return nil
+	}
+	h.service.evaluateOnce(context.Background())
+	if state := h.state(); !state.RecheckAt.Equal(now.Add(feed.MinRecheck)) {
+		t.Fatalf("recheck = %s, want a follow-up for the records not shown", state.RecheckAt)
+	}
+}
+
 func TestProactiveFeedUnconfirmedRunCommitsNothing(t *testing.T) {
 	h := newFeedHarness(t)
 	h.evaluate = func(_ context.Context, work *feedAgentRun) error {
@@ -263,6 +280,90 @@ func TestProactiveFeedDropsMaterialAfterRepeatedFailures(t *testing.T) {
 	}
 	if state := h.state(); state.Failures != 0 || state.Cursors["f"] != "c" {
 		t.Fatalf("state = %+v, want the material dropped", state)
+	}
+}
+
+func TestProactiveFeedDefinitiveFailureConsumesDueRecheck(t *testing.T) {
+	h := newFeedHarness(t)
+	now := h.clock.now()
+	h.saveState(feed.RunState{LastTickAt: now.Add(-time.Hour), LastFullEvalAt: now.Add(-time.Hour), RecheckAt: now.Add(-time.Minute)})
+	h.evaluate = func(context.Context, *feedAgentRun) error { return errMemoryTaskUnconfirmed }
+	h.service.evaluateOnce(context.Background())
+	state := h.state()
+	if state.Failures != 1 || !state.RecheckAt.IsZero() {
+		t.Fatalf("state = %+v, want the failure counted and the due recheck consumed", state)
+	}
+	if next := state.NextEvalAt(now); !next.Equal(now.Add(feed.TickInterval)) {
+		t.Fatalf("next evaluation = %s, want the regular tick", next)
+	}
+}
+
+func TestProactiveFeedDroppingMaterialConsumesDueRecheck(t *testing.T) {
+	h := newFeedHarness(t)
+	now := h.clock.now()
+	key := h.material().key()
+	h.saveState(feed.RunState{LastTickAt: now.Add(-time.Hour), LastFullEvalAt: now.Add(-time.Hour), RecheckAt: now.Add(-time.Minute), Failures: feedMaxFailures, FailedMaterial: key})
+	h.service.evaluateOnce(context.Background())
+	if h.evals != 0 {
+		t.Fatalf("evals = %d, want the material dropped", h.evals)
+	}
+	if state := h.state(); !state.RecheckAt.IsZero() || state.Failures != 0 {
+		t.Fatalf("state = %+v, want the due recheck consumed", state)
+	}
+}
+
+func TestProactiveFeedFailedPublishKeepsMaterialForRetry(t *testing.T) {
+	h := newFeedHarness(t)
+	now := h.clock.now()
+	h.saveState(feed.RunState{LastTickAt: now.Add(-5 * time.Hour), LastFullEvalAt: now.Add(-time.Hour)})
+	dismissed, err := h.store.Publish(feed.Item{Title: "Old", Body: "x", DedupeKey: "old", Sources: []feed.Source{{Type: feed.SourceMemory}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.store.Delete(dismissed.ID); err != nil {
+		t.Fatal(err)
+	}
+	h.evaluate = func(_ context.Context, work *feedAgentRun) error {
+		stale := stagedFeedItem("Stale")
+		expired := now.Add(-time.Minute)
+		stale.ExpiresAt = &expired
+		again := stagedFeedItem("Old again")
+		again.DedupeKey = "old"
+		work.staged = []feed.Item{stagedFeedItem("Trip"), stale, again}
+		work.recheck = now.Add(3 * time.Hour)
+		return nil
+	}
+	h.service.evaluateOnce(context.Background())
+	items, _ := h.store.List(10, "")
+	if len(items) != 1 || items[0].Title != "Trip" {
+		t.Fatalf("items = %+v, want the successful item stored", items)
+	}
+	state := h.state()
+	if state.Cursors != nil || !state.RecheckAt.Equal(now.Add(feed.MinRecheck)) {
+		t.Fatalf("state = %+v, want progress kept back and a retry soon", state)
+	}
+}
+
+func TestProactiveFeedDismissedPublishStillCommitsProgress(t *testing.T) {
+	h := newFeedHarness(t)
+	now := h.clock.now()
+	h.saveState(feed.RunState{LastTickAt: now.Add(-5 * time.Hour), LastFullEvalAt: now.Add(-time.Hour)})
+	old, err := h.store.Publish(feed.Item{Title: "Old", Body: "x", DedupeKey: "old", Sources: []feed.Source{{Type: feed.SourceMemory}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.store.Delete(old.ID); err != nil {
+		t.Fatal(err)
+	}
+	h.evaluate = func(_ context.Context, work *feedAgentRun) error {
+		again := stagedFeedItem("Old again")
+		again.DedupeKey = "old"
+		work.staged = []feed.Item{again}
+		return nil
+	}
+	h.service.evaluateOnce(context.Background())
+	if state := h.state(); state.Cursors["f"] != "c" {
+		t.Fatalf("state = %+v, want progress committed after a dismissed item", state)
 	}
 }
 
@@ -483,6 +584,57 @@ func TestProactiveFeedRefreshRevisesBeforeSending(t *testing.T) {
 	items, _ := h.store.List(10, "")
 	if items[0].Body != "rain from 15:00" {
 		t.Fatalf("stored body = %q", items[0].Body)
+	}
+}
+
+func TestProactiveFeedDoesNotSendItemsDeletedBeforeDispatch(t *testing.T) {
+	h := newFeedHarness(t)
+	var ids []string
+	for _, title := range []string{"Weather", "Parcel"} {
+		item := stagedFeedItem(title)
+		item.RefreshBeforeNotify = true
+		stored, err := h.store.Publish(item)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, stored.ID)
+	}
+	h.service.refresh = func(_ context.Context, item feed.Item, _ map[string]feedPhoneSnapshot, _ time.Time, _ *time.Location) (feed.Item, bool, error) {
+		if item.ID == ids[0] {
+			if _, err := h.service.Delete(item.ID); err != nil {
+				t.Error(err)
+			}
+		}
+		return item, false, nil
+	}
+	h.service.deliver(context.Background(), h.cfg)
+	if len(h.notifier.sent) != 1 || len(h.notifier.sent[0].IDs) != 1 || h.notifier.sent[0].IDs[0] != ids[1] {
+		t.Fatalf("sent = %+v, want only the item still in the feed", h.notifier.sent)
+	}
+	if got := h.service.state().Delivery.Count; got != 1 {
+		t.Fatalf("delivery count = %d", got)
+	}
+}
+
+func TestProactiveFeedSkipsSendWhenEveryDueItemWasCleared(t *testing.T) {
+	h := newFeedHarness(t)
+	item := stagedFeedItem("Weather")
+	item.RefreshBeforeNotify = true
+	if _, err := h.store.Publish(item); err != nil {
+		t.Fatal(err)
+	}
+	h.service.refresh = func(_ context.Context, item feed.Item, _ map[string]feedPhoneSnapshot, _ time.Time, _ *time.Location) (feed.Item, bool, error) {
+		if err := h.service.ClearItems(); err != nil {
+			t.Error(err)
+		}
+		return item, false, nil
+	}
+	h.service.deliver(context.Background(), h.cfg)
+	if len(h.notifier.sent) != 0 {
+		t.Fatalf("sent = %+v after the feed was cleared", h.notifier.sent)
+	}
+	if got := h.service.state().Delivery.Count; got != 0 {
+		t.Fatalf("delivery count = %d, want nothing counted", got)
 	}
 }
 

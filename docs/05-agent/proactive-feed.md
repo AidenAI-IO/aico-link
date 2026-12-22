@@ -13,13 +13,13 @@ The implementation is in `internal/feed` (the store, the notification frequency 
 Evaluation runs on a schedule. It does not depend on the idle memory worker.
 
 - A regular check runs every 4 hours.
-- During an evaluation the model may ask for an earlier recheck with `feed_recheck`. The recheck is kept between 30 minutes and 4 hours from now.
+- During an evaluation the model may ask for an earlier recheck with `feed_recheck`. The recheck is kept between 30 minutes and 4 hours from now. A follow-up the evaluation scheduled itself, for items over the cap or records over the limit, is not postponed by a later `feed_recheck`.
 - At least once every 24 hours a **full evaluation** runs. It also reads health data, and it calls the model even when there is no new material.
 - A regular check calls the model only when there is new material or a recheck is due. Otherwise it records the check and waits for the next one.
 
 Only one evaluation runs at a time. If a foreground run or a Realtime voice session is active, the evaluation waits for it to end. If foreground work starts during an evaluation, the evaluation is cancelled, waits, and starts again. This cancellation does not count as a failure.
 
-An evaluation commits only when the model ends with `DONE`. A run that is not confirmed publishes nothing. If the same material fails definitively three times in a row, that material is dropped. An outage does not count as a failure; it schedules a recheck in 30 minutes.
+An evaluation commits only when the model ends with `DONE`. A run that is not confirmed publishes nothing. If the same material fails definitively three times in a row, that material is dropped. A definitive failure or a drop also uses up a due recheck, so the next try waits for the next regular check. An outage does not count as a failure; it schedules a recheck in 30 minutes. If an item fails to be stored for a reason other than a deleted `dedupe_key`, the items stored so far stay, the material is not marked as evaluated, and a recheck runs in 30 minutes.
 
 The next check is armed in two ways:
 
@@ -36,8 +36,8 @@ Each evaluation sees the following:
 | --- | --- | --- |
 | Conversation | The conversation after the feed's own cursor, in order: the user's messages and the assistant's text replies, each reply shortened to 300 characters. Tool calls are left out. It keeps the latest 40 user messages with the replies between them. This is the voice conversation in Realtime mode. Compaction summaries, scheduled-task prompts and the replies to them are skipped. The replies show what was already answered or done, and let the evaluation reuse what the assistant found. | Only a new user message |
 | `user.md`, `now.md` | Full text | When either changed |
-| Saved memories | Records added or revised since the last evaluation, at most 30 | Yes |
-| Notification facts | Facts written by [Notification Memory](notification-context-memory.md) that are new, or that expire within 48 hours | When new or revised |
+| Saved memories | Records added or revised since the last evaluation, at most 30. Records over the limit stay new and are shown by a follow-up evaluation 30 minutes later. | Yes |
+| Notification facts | Facts written by [Notification Memory](notification-context-memory.md) that are new, or that expire within 48 hours. At most 30, new facts first; the same follow-up applies. | When new or revised |
 | Calendar | Events in the next 48 hours (`calendar_query`), reduced to id, title, start, end, all-day and location | When the events changed |
 | Location | A coarse fix (`location_get`), reduced to city and district | When the city changed |
 | Health | Full evaluation only: 7 days of daily sleep, steps, workouts and resting heart rate, plus the latest weight and its 30-day change (`health_query`, two calls) | Never |
@@ -122,9 +122,9 @@ Clearing the conversation history (`/api/clear`) clears the feed, the deleted-it
 
 ## Notifications
 
-Every item is notified. `notify_at` comes from the model:
+Every item is queued for a notification; the delivery outcomes below decide whether the phone shows one. `notify_at` comes from the model:
 
-- It cannot be earlier than publication or later than `expires_at`.
+- It cannot be earlier than publication, and it must be before `expires_at`.
 - Without it, the item is notified right away.
 
 Notification frequency limits how often the phone is notified:
@@ -142,9 +142,9 @@ Delivery outcomes:
 | Situation | Result |
 | --- | --- |
 | The App is in the foreground | No system notification. The item is marked `in_app` and clients receive `feed.updated`. This counts toward the frequency. |
-| A notification route is available | `notification_send` is sent, and the item is marked `sent`. |
-| No route | The item stays `pending`. After an MCU wake, the feed waits up to 60 seconds for Wi-Fi and the App. It retries when the bridge connects or the App state changes, until the item expires. |
-| The App rejects the notification | The item is marked `failed` and is not retried. |
+| A notification route is available | `notification_send` is sent, and the item is marked `sent`. An item deleted or cleared while the notification was being prepared is left out of it. |
+| No route, or the send fails on the board's side | The item stays `pending`. After an MCU wake, the feed waits up to 60 seconds for Wi-Fi and the App. It retries when the bridge connects or the App state changes, until the item expires. |
+| The App answers and rejects the notification | The item is marked `failed` and is not retried. |
 
 A single item is sent as its title and the first 200 characters of its body. Several items become one digest, such as "3 new updates: …" ("3 条新动态：…" for a Chinese locale). An item citing health data shows only its title, so health details never appear on a lock screen; the evaluation keeps such titles neutral, with no conditions, figures or trends. The payload carries the item ids in `feed_ids` (see [`notification_send`](phone-bridge-protocol.md#10-notification_send)).
 

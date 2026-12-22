@@ -142,5 +142,7 @@ func (r *Runtime) clearHandoffSidecars() error {
 			return fmt.Errorf("remove handoff path %q: %w", path, err)
 		}
 	}
-	return nil
+	// The bridge still holds the previous phone's report in memory, and a
+	// pending save could write it back under phone-bridge/.
+	return r.phoneBridge.ForgetCompanionFacts()
 }

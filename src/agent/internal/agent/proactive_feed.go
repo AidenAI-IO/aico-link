@@ -81,6 +81,10 @@ type proactiveFeedService struct {
 	stateMu    sync.Mutex
 	generation uint64
 
+	// dispatchMu orders a notification dispatch with deletions, so an item
+	// the user deleted or cleared is never sent afterwards.
+	dispatchMu sync.Mutex
+
 	mu           sync.Mutex
 	timer        *time.Timer
 	evaluating   bool
@@ -338,6 +342,7 @@ func (s *proactiveFeedService) evaluateOnce(ctx context.Context) bool {
 		s.update(generation, func(st *feed.RunState) {
 			commitFeedProgress(st, material)
 			st.LastTickAt, st.Failures, st.FailedMaterial = now, 0, ""
+			st.RecheckAt = time.Time{}
 		})
 		return false
 	}
@@ -361,6 +366,9 @@ func (s *proactiveFeedService) evaluateOnce(ctx context.Context) bool {
 				st.RecheckAt = now.Add(feed.MinRecheck)
 				return
 			}
+			// A due recheck is consumed, or it would retry at once; the next
+			// regular tick tries the material again.
+			st.RecheckAt = time.Time{}
 			if st.FailedMaterial != key {
 				st.FailedMaterial, st.Failures = key, 0
 			}
@@ -380,11 +388,15 @@ func (s *proactiveFeedService) commitEvaluation(generation uint64, now time.Time
 	if generation != s.generation {
 		return
 	}
-	published := 0
+	published, failed := 0, 0
 	for _, item := range work.staged {
 		item.Trigger, item.RunID = work.trigger, work.runID
 		if _, err := s.store.Publish(item); err != nil {
 			s.warn("publish %q: %v", item.Title, err)
+			// The user deleted this matter; it stays dropped.
+			if !errors.Is(err, feed.ErrDismissed) {
+				failed++
+			}
 			continue
 		}
 		published++
@@ -393,17 +405,34 @@ func (s *proactiveFeedService) commitEvaluation(generation uint64, now time.Time
 	if err != nil {
 		s.warn("load run state: %v", err)
 	}
+	if failed > 0 {
+		// The material is evaluated again soon instead of being marked as
+		// done. Items already stored update in place by their dedupe key.
+		state.LastTickAt = now
+		state.RecheckAt = now.Add(feed.MinRecheck)
+		if err := feed.SaveState(s.dir, state); err != nil {
+			s.warn("save run state: %v", err)
+		}
+		s.warn("evaluation kept for retry: published=%d failed=%d", published, failed)
+		return
+	}
 	commitFeedProgress(&state, material)
 	state.LastTickAt, state.LastEvalAt = now, now
 	if full {
 		state.LastFullEvalAt = now
 	}
-	state.RecheckAt = work.recheck
+	state.RecheckAt = work.nextRecheck()
+	if material.truncated {
+		// New records over the limit were left for a follow-up review.
+		if followUp := now.Add(feed.MinRecheck); state.RecheckAt.IsZero() || followUp.Before(state.RecheckAt) {
+			state.RecheckAt = followUp
+		}
+	}
 	state.Failures, state.FailedMaterial = 0, ""
 	if err := feed.SaveState(s.dir, state); err != nil {
 		s.warn("save run state: %v", err)
 	}
-	s.info("evaluation finished: published=%d recheck=%s", published, formatOptionalTime(work.recheck))
+	s.info("evaluation finished: published=%d recheck=%s", published, formatOptionalTime(state.RecheckAt))
 }
 
 func commitFeedProgress(state *feed.RunState, material *feedMaterial) {
@@ -457,6 +486,7 @@ func (s *proactiveFeedService) updateLocked(fn func(*feed.RunState)) {
 // Clear removes every item and the evaluation progress, cancels a running
 // evaluation and the wake-up. The next regular check is a tick interval away.
 func (s *proactiveFeedService) Clear(ctx context.Context) error {
+	s.dispatchMu.Lock()
 	s.stateMu.Lock()
 	s.generation++
 	err := s.store.Clear()
@@ -464,6 +494,7 @@ func (s *proactiveFeedService) Clear(ctx context.Context) error {
 		err = stateErr
 	}
 	s.stateMu.Unlock()
+	s.dispatchMu.Unlock()
 	s.mu.Lock()
 	if s.evalCancel != nil {
 		s.evalCancel()
@@ -487,10 +518,12 @@ func (s *proactiveFeedService) Clear(ctx context.Context) error {
 // progress is kept, so material already evaluated does not bring the cleared
 // items back; an evaluation in flight is discarded.
 func (s *proactiveFeedService) ClearItems() error {
+	s.dispatchMu.Lock()
 	s.stateMu.Lock()
 	s.generation++
 	err := s.store.DismissAll()
 	s.stateMu.Unlock()
+	s.dispatchMu.Unlock()
 	s.mu.Lock()
 	if s.evalCancel != nil {
 		s.evalCancel()
@@ -506,7 +539,9 @@ func (s *proactiveFeedService) ClearItems() error {
 
 // Delete removes one item; a pending notification for it is dropped with it.
 func (s *proactiveFeedService) Delete(id string) (bool, error) {
+	s.dispatchMu.Lock()
 	deleted, err := s.store.Delete(id)
+	s.dispatchMu.Unlock()
 	if deleted {
 		s.kick()
 	}
@@ -572,6 +607,16 @@ func (s *proactiveFeedService) deliver(ctx context.Context, cfg Config) {
 		return
 	}
 	due = s.refreshBeforeNotify(ctx, cfg, due, location)
+	// Deletions wait for a dispatch in progress, and a dispatch sends only
+	// the items still pending once the route wait and refresh are over.
+	s.dispatchMu.Lock()
+	defer s.dispatchMu.Unlock()
+	due = s.stillPending(due)
+	if len(due) == 0 {
+		s.info("due items were deleted before their notification")
+		return
+	}
+	ids = feedItemIDs(due)
 	notification := composeFeedNotification(due, cfg.LocaleOrDefault())
 	if err := s.notifier.Send(ctx, notification); err != nil {
 		var appErr *bridgeAppError
@@ -589,6 +634,18 @@ func (s *proactiveFeedService) deliver(ctx context.Context, cfg Config) {
 		return
 	}
 	s.finishDelivery(ids, feed.NotifySent, "", location)
+}
+
+// stillPending keeps the current version of each item that is still in the
+// feed and waiting for its notification.
+func (s *proactiveFeedService) stillPending(items []feed.Item) []feed.Item {
+	current := make([]feed.Item, 0, len(items))
+	for _, item := range items {
+		if stored, ok := s.store.Get(item.ID); ok && stored.Notification.Status == feed.NotifyPending {
+			current = append(current, stored)
+		}
+	}
+	return current
 }
 
 func (s *proactiveFeedService) finishDelivery(ids []string, status, reason string, location *time.Location) {

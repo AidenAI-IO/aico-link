@@ -151,8 +151,8 @@ Example:
 The status also has `companion: {"known": bool, "connected_apps": [...]}`: the
 last `connected_apps` and whether the App has reported them. These facts are
 persisted in `<config_dir>/phone-bridge/companion.json`, so they survive an Agent
-restart. They are cleared when the HID connection ends or a different phone
-connects.
+restart. They are cleared when the HID connection ends, a different phone
+connects, or a handoff reset runs.
 
 The board writes the latest complete environment to the `environment` field of
 `GET /api/phone-bridge/status`, and keeps `app_state`, `return_entry`,

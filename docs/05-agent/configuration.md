@@ -1191,7 +1191,7 @@ for both task reports and voice notifications, without another user turn.
 
 ## `[memory_settings.proactive_feed]`
 
-The [proactive feed](proactive-feed.md) reviews memory and recent conversations on a schedule and publishes feed items, each also notified on the phone.
+The [proactive feed](proactive-feed.md) reviews memory and recent conversations on a schedule and publishes feed items. Each item is queued for a phone notification; whether one is shown depends on the delivery conditions, for example the App being in the foreground.
 
 ```toml
 [memory_settings.proactive_feed]

@@ -91,6 +91,46 @@ func (s *companionFactsFile) save(generation uint64, record companionFactsRecord
 	}
 }
 
+// ForgetCompanionFacts drops the reported facts and their saved file, as on a
+// handoff reset. A save still pending from an earlier report is superseded,
+// so it cannot write the previous phone's facts back.
+func (pb *PhoneBridge) ForgetCompanionFacts() error {
+	if pb == nil {
+		return nil
+	}
+	pb.mu.Lock()
+	pb.companionFacts, pb.companionFactsPhone = CompanionFacts{}, ""
+	store := pb.companionStore
+	var generation uint64
+	if store != nil {
+		store.mu.Lock()
+		store.queued++
+		generation = store.queued
+		store.mu.Unlock()
+	}
+	pb.mu.Unlock()
+	if store == nil {
+		return nil
+	}
+	return store.remove(generation)
+}
+
+// remove deletes the file as change generation. It waits for a save in
+// progress, and older saves that have not started are skipped.
+func (s *companionFactsFile) remove(generation uint64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	defer s.written.Broadcast()
+	if generation <= s.saved {
+		return nil
+	}
+	s.saved = generation
+	if err := os.Remove(s.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove companion facts: %w", err)
+	}
+	return nil
+}
+
 // WaitCompanionFactsSaved returns once every change made so far is on disk.
 func (pb *PhoneBridge) WaitCompanionFactsSaved() {
 	pb.mu.Lock()

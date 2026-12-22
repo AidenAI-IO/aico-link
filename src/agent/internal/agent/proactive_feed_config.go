@@ -1,10 +1,6 @@
 package agent
 
-import (
-	"fmt"
-
-	"aico-agent/internal/feed"
-)
+import "aico-agent/internal/feed"
 
 // ProactiveFeedConfig controls the background evaluator that publishes feed
 // items from memory, recent conversation and connected phone data.
@@ -38,7 +34,7 @@ func (c ProactiveFeedConfig) FrequencyOrDefault() feed.Frequency {
 
 func (c ProactiveFeedConfig) Validate() error {
 	if _, err := feed.ParseFrequency(c.NotificationFrequency); err != nil {
-		return fmt.Errorf("proactive_feed.notification_frequency: %w", err)
+		return fieldError("proactive_feed.notification_frequency", err)
 	}
 	return nil
 }

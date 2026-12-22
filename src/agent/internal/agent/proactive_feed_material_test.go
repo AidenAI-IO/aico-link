@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -170,6 +171,76 @@ func TestFeedCollectorReportsNewRecordsAndExpiringFacts(t *testing.T) {
 	}
 }
 
+func TestFeedCollectorKeepsRecordsOverTheLimitNewForTheNextEvaluation(t *testing.T) {
+	ctx := context.Background()
+	longTerm := NewLongTermMemoryStore(filepath.Join(t.TempDir(), "long_term"))
+	total := feedRecordChangeLimit + 5
+	for i := range total {
+		if _, err := longTerm.AddMemory(ctx, MemoryItem{ID: fmt.Sprintf("m%02d", i), Type: "fact", Content: fmt.Sprintf("Plan number %d.", i), EvidenceExcerpts: []string{"e"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	collector := feedCollector{longTerm: longTerm, location: time.UTC}
+	now := time.Now().UTC()
+	first, err := collector.collect(ctx, feedRequest(now))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first.MemoryChanges) != feedRecordChangeLimit || !first.truncated {
+		t.Fatalf("first shows %d records truncated=%t", len(first.MemoryChanges), first.truncated)
+	}
+	shown := map[string]bool{}
+	for _, record := range first.MemoryChanges {
+		shown[record.ID] = true
+	}
+	req := feedRequest(now)
+	req.cursors, req.records, req.signatures = first.cursors, first.records, first.signatures
+	second, err := collector.collect(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(second.MemoryChanges) != total-feedRecordChangeLimit || !second.hasNew() || second.truncated {
+		t.Fatalf("second shows %d records reasons=%v truncated=%t", len(second.MemoryChanges), second.newReasons, second.truncated)
+	}
+	for _, record := range second.MemoryChanges {
+		if shown[record.ID] || !record.New {
+			t.Fatalf("second shows %+v again or not as new", record)
+		}
+	}
+}
+
+func TestFeedCollectorShowsNewFactsBeforeExpiringSeenOnes(t *testing.T) {
+	ctx := context.Background()
+	temporary := NewLongTermMemoryStore(filepath.Join(t.TempDir(), "temporary"))
+	now := time.Now().UTC()
+	expires := now.Add(24 * time.Hour).Format(time.RFC3339)
+	for i := range feedRecordChangeLimit {
+		if _, err := temporary.AddMemory(ctx, MemoryItem{ID: fmt.Sprintf("old%02d", i), Type: "fact", Content: fmt.Sprintf("Parcel %d arrives tomorrow.", i), ExpiresAt: expires, EvidenceExcerpts: []string{"e"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	collector := feedCollector{temporary: temporary, location: time.UTC}
+	first, err := collector.collect(ctx, feedRequest(now))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := temporary.AddMemory(ctx, MemoryItem{ID: "fresh", Type: "fact", Content: "Train ticket refund approved.", EvidenceExcerpts: []string{"e"}}); err != nil {
+		t.Fatal(err)
+	}
+	req := feedRequest(now)
+	req.cursors, req.records, req.signatures = first.cursors, first.records, first.signatures
+	second, err := collector.collect(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(second.NotificationFacts, func(r feedRecord) bool { return r.ID == "fresh" && r.New }) {
+		t.Fatalf("new fact crowded out by expiring ones: %d facts", len(second.NotificationFacts))
+	}
+	if second.truncated {
+		t.Fatal("dropping expiring context marked the material truncated")
+	}
+}
+
 func TestFeedCollectorReadsOnlyConnectedAndEnabledPhoneSources(t *testing.T) {
 	now := time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)
 	phone := &fakeFeedPhone{
@@ -280,13 +351,17 @@ func TestFeedAgentPublishValidation(t *testing.T) {
 	if got := work.publish(feedAgentAction{Title: "One too many", Body: "x", Sources: memory}); !strings.HasPrefix(got, "Rejected") {
 		t.Fatalf("item over the cap accepted: %s", got)
 	}
-	if !work.recheck.Equal(now.Add(feed.MinRecheck)) {
-		t.Fatalf("recheck after the cap = %s, want a follow-up review in %s", work.recheck, feed.MinRecheck)
+	if !work.nextRecheck().Equal(now.Add(feed.MinRecheck)) {
+		t.Fatalf("recheck after the cap = %s, want a follow-up review in %s", work.nextRecheck(), feed.MinRecheck)
+	}
+	work.requestRecheck(feedAgentAction{At: now.Add(3 * time.Hour).Format(time.RFC3339)})
+	if !work.nextRecheck().Equal(now.Add(feed.MinRecheck)) {
+		t.Fatalf("a later feed_recheck postponed the cap follow-up to %s", work.nextRecheck())
 	}
 	if got := work.publish(feedAgentAction{Title: "Item b v2", Body: "y", DedupeKey: "b", Sources: memory}); !strings.HasPrefix(got, "Replaced") || work.staged[1].Title != "Item b v2" {
 		t.Fatalf("dedupe replace: %s %+v", got, work.staged)
 	}
-	work.recheck = time.Time{}
+	work.recheck, work.followUp = time.Time{}, time.Time{}
 	if got := work.requestRecheck(feedAgentAction{At: now.Add(5 * time.Minute).Format(time.RFC3339)}); !strings.Contains(got, now.Add(feed.MinRecheck).Format(time.RFC3339)) {
 		t.Fatalf("recheck not clamped: %s", got)
 	}

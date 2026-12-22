@@ -13,13 +13,13 @@ sidebar_position: 20
 评估按计划运行，不依赖空闲记忆 Worker。
 
 - 常规检查每 4 小时一次。
-- 评估中模型可以用 `feed_recheck` 申请更早的复查，时间限制在 30 分钟到 4 小时之后。
+- 评估中模型可以用 `feed_recheck` 申请更早的复查，时间限制在 30 分钟到 4 小时之后。评估自己安排的跟进（条目超出上限或记录超出限制时），不会被之后的 `feed_recheck` 推迟。
 - 每 24 小时至少有一次**完整评估**：它会额外读取健康数据，即使没有新素材也会调用模型。
 - 常规检查只有在有新素材或到了复查时间时才调用模型，否则只记录本次检查，等待下一次。
 
 同一时间只运行一个评估。如果前台任务或 Realtime 语音会话正在进行，评估会等它结束；评估进行中若有前台任务开始，评估会被取消，等待后重新开始，这种取消不计为失败。
 
-只有模型以 `DONE` 结束时才提交结果，未确认的运行不发布任何内容。同一份素材连续 3 次明确失败后会被丢弃；网络中断不计为失败，而是在 30 分钟后复查。
+只有模型以 `DONE` 结束时才提交结果，未确认的运行不发布任何内容。同一份素材连续 3 次明确失败后会被丢弃。明确失败或丢弃也会用掉已到期的复查，下一次尝试等到下一次常规检查。网络中断不计为失败，而是在 30 分钟后复查。条目保存失败时（用户已删除的 `dedupe_key` 除外），已保存的条目保留，素材不标记为已评估，30 分钟后复查。
 
 下一次检查通过两种方式安排：
 
@@ -36,8 +36,8 @@ sidebar_position: 20
 | --- | --- | --- |
 | 对话 | 主动动态自身游标之后的对话，按时间顺序：用户消息和助手的文字回复（每条回复截断到 300 字，不含工具调用）；保留最近 40 条用户消息及其间的回复（Realtime 模式下为语音对话）；跳过压缩摘要、定时任务提示及其回复。回复用来判断哪些问题已经答过、哪些事已经办了，并复用助手已经查到的内容 | 仅新的用户消息算 |
 | `user.md`、`now.md` | 全文 | 任一变化时 |
-| 已保存的记忆 | 上次评估之后新增或修改的记录，最多 30 条 | 是 |
-| 通知事实 | [通知记忆](notification-context-memory.md) 写入的、新的或 48 小时内到期的事实 | 新增或修改时 |
+| 已保存的记忆 | 上次评估之后新增或修改的记录，最多 30 条；超出的记录仍算新素材，30 分钟后由跟进评估展示 | 是 |
+| 通知事实 | [通知记忆](notification-context-memory.md) 写入的、新的或 48 小时内到期的事实；最多 30 条，新事实优先，同样有跟进评估 | 新增或修改时 |
 | 日历 | 未来 48 小时的日程（`calendar_query`），只保留 id、标题、开始、结束、全天和地点 | 日程变化时 |
 | 位置 | 粗略定位（`location_get`），只保留城市和区县 | 城市变化时 |
 | 健康 | 仅完整评估：7 天的每日睡眠、步数、运动和静息心率，以及最新体重和 30 天变化（`health_query`，两次调用） | 否 |
@@ -96,7 +96,26 @@ App 报告的 `connected_apps` 和时区会持久化到 `<config_dir>/phone-brid
 
 ## 动态条目
 
-字段见英文文档中的示例。`trigger` 为以下之一：`scheduled`、`recheck` 或 `daily`（完整评估）。
+字段见下方示例。`trigger` 为以下之一：`scheduled`、`recheck` 或 `daily`（完整评估）。
+
+```json
+{
+  "id": "feed_…",
+  "created_at": "2026-12-21T10:00:00Z",
+  "updated_at": "2026-12-21T10:00:00Z",
+  "title": "Tomorrow: flight to Tokyo",
+  "body": "CA925 departs 09:40 from PVG T2…",
+  "priority": "normal",
+  "dedupe_key": "trip:2026-12-22:tokyo",
+  "sources": [{"type": "memory", "ref": "mem_123"}, {"type": "calendar", "ref": "e1"}],
+  "expires_at": "2026-12-22T12:00:00Z",
+  "notify_at": "2026-12-21T12:00:00Z",
+  "refresh_before_notify": true,
+  "notification": {"status": "pending"},
+  "trigger": "scheduled",
+  "run_id": "…"
+}
+```
 
 条目保存在 `<config_dir>/feed/items.json`，评估进度保存在 `<config_dir>/feed/run-state.json`。以下保留规则是代码常量，不是配置项：
 
@@ -114,9 +133,9 @@ App 报告的 `connected_apps` 和时区会持久化到 `<config_dir>/phone-brid
 
 ## 通知
 
-每条动态都会推送。`notify_at` 由模型给出：
+每条动态都会排入通知；手机是否显示通知取决于下面的推送结果。`notify_at` 由模型给出：
 
-- 不能早于发布时间，也不能晚于 `expires_at`。
+- 不能早于发布时间，且必须早于 `expires_at`。
 - 不填则立即推送。
 
 通知频率限制推送节奏：
@@ -134,9 +153,9 @@ App 报告的 `connected_apps` 和时区会持久化到 `<config_dir>/phone-brid
 | 情况 | 结果 |
 | --- | --- |
 | App 在前台 | 不发系统通知，标记 `in_app`，客户端收到 `feed.updated`，计入频率 |
-| 有通知路由 | 发送 `notification_send`，标记 `sent` |
-| 没有路由 | 保持 `pending`。MCU 唤醒后最多等待 60 秒让 Wi-Fi 和 App 恢复；之后在 Bridge 连接或 App 状态变化时重试，直到过期 |
-| App 拒绝通知 | 标记 `failed`，不再重试 |
+| 有通知路由 | 发送 `notification_send`，标记 `sent`；准备通知期间被删除或清空的条目不会包含在内 |
+| 没有路由，或板子一侧发送失败 | 保持 `pending`。MCU 唤醒后最多等待 60 秒让 Wi-Fi 和 App 恢复；之后在 Bridge 连接或 App 状态变化时重试，直到过期 |
+| App 已收到并拒绝通知 | 标记 `failed`，不再重试 |
 
 单条通知显示标题和正文前 200 字。多条合并为一条摘要，如“3 条新动态：…”（非中文语言为 "3 new updates: …"）。引用健康数据的条目只显示标题，避免健康细节出现在锁屏上；评估时这类条目的标题保持中性，不写具体状况、数字或趋势。payload 通过 `feed_ids` 携带条目 id（见 [`notification_send`](phone-bridge-protocol.md#10-notification_send)）。
 

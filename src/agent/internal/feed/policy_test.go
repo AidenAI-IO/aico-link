@@ -35,6 +35,8 @@ func TestNextNotificationSlot(t *testing.T) {
 		{"medium daily cap", FrequencyMedium, DeliveryLog{LastAt: at(20, 7, 0), Day: "2026-12-20", Count: 4}, at(20, 10, 0), tomorrowMorning},
 		{"medium cap from yesterday resets", FrequencyMedium, DeliveryLog{LastAt: at(19, 22, 0), Day: "2026-12-19", Count: 4}, at(20, 10, 0), at(20, 10, 0)},
 		{"medium gap crossing midnight", FrequencyMedium, DeliveryLog{LastAt: at(20, 23, 30), Day: "2026-12-20", Count: 1}, at(21, 0, 30), at(21, 1, 30)},
+		{"medium capped late at night waits for the morning", FrequencyMedium, DeliveryLog{LastAt: at(20, 23, 30), Day: "2026-12-20", Count: 4}, at(20, 23, 45), tomorrowMorning},
+		{"medium below cap late at night keeps the gap", FrequencyMedium, DeliveryLog{LastAt: at(20, 23, 30), Day: "2026-12-20", Count: 3}, at(20, 23, 45), at(21, 1, 30)},
 		{"low second today", FrequencyLow, DeliveryLog{LastAt: at(20, 8, 0), Day: "2026-12-20", Count: 1}, at(20, 18, 0), tomorrowMorning},
 		{"low new day", FrequencyLow, DeliveryLog{LastAt: at(20, 8, 0), Day: "2026-12-20", Count: 1}, at(21, 7, 0), at(21, 7, 0)},
 	}

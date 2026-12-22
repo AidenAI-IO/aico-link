@@ -849,7 +849,7 @@ provider = "speko-main"
 
 ## `[memory_settings.proactive_feed]`
 
-[主动动态](proactive-feed.md) 按计划结合记忆与最近的对话生成动态条目，每条也会推送为手机通知。
+[主动动态](proactive-feed.md) 按计划结合记忆与最近的对话生成动态条目。每条都会排入手机通知，是否显示取决于推送条件，例如 App 在前台时不发系统通知。
 
 ```toml
 [memory_settings.proactive_feed]

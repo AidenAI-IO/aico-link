@@ -80,6 +80,9 @@ type feedMaterial struct {
 
 	// newReasons names the sources that changed; empty means nothing new.
 	newReasons []string
+	// truncated reports new records left out over the limit; they stay new
+	// for a follow-up evaluation.
+	truncated  bool
 	cursors    map[string]string
 	records    map[string]string
 	signatures map[string]string
@@ -291,7 +294,9 @@ func (c feedCollector) collectDocuments(m *feedMaterial, previous string) error 
 }
 
 // collectRecords shows saved memories added or revised since the last
-// evaluation, and notification facts that are new or expire soon.
+// evaluation, and notification facts that are new or expire soon. New
+// records come first; a new record over the limit is not recorded as seen,
+// so the next evaluation shows it.
 func (c feedCollector) collectRecords(ctx context.Context, m *feedMaterial, previous map[string]string, now time.Time) error {
 	for _, store := range []struct {
 		prefix string
@@ -307,22 +312,33 @@ func (c feedCollector) collectRecords(ctx context.Context, m *feedMaterial, prev
 			return err
 		}
 		changed := 0
+		var expiring []feedRecord
 		for _, record := range records {
 			key := store.prefix + record.ID
 			fingerprint := fmt.Sprintf("%d@%s", record.revision, record.createdAt)
-			m.records[key] = fingerprint
-			isNew := previous[key] != fingerprint
-			if isNew {
-				changed++
-			}
-			if !isNew && !(store.facts && feedExpiresWithin(record.ExpiresAt, now, feedFactExpiryHorizon)) {
+			shown := feedRecord{ID: record.ID, Type: record.Type, Content: record.Content, ExpiresAt: record.ExpiresAt}
+			if previous[key] == fingerprint {
+				m.records[key] = fingerprint
+				if store.facts && feedExpiresWithin(record.ExpiresAt, now, feedFactExpiryHorizon) {
+					expiring = append(expiring, shown)
+				}
 				continue
 			}
+			changed++
 			if len(*store.target) >= feedRecordChangeLimit {
+				m.truncated = true
+				if old, ok := previous[key]; ok {
+					m.records[key] = old
+				}
 				continue
 			}
-			*store.target = append(*store.target, feedRecord{ID: record.ID, Type: record.Type, Content: record.Content, ExpiresAt: record.ExpiresAt, New: isNew})
+			m.records[key] = fingerprint
+			shown.New = true
+			*store.target = append(*store.target, shown)
 		}
+		// Expiring facts already seen fill the slots new records left.
+		room := max(feedRecordChangeLimit-len(*store.target), 0)
+		*store.target = append(*store.target, expiring[:min(room, len(expiring))]...)
 		if changed > 0 {
 			m.newReasons = append(m.newReasons, strings.TrimSuffix(store.prefix, ":"))
 		}

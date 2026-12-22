@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -151,5 +152,22 @@ func TestAppendProactiveMessageWaitsForRunningTask(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("AppendProactiveMessage() did not resume after the task released the run lock")
+	}
+}
+
+func TestBridgeNotificationErrorSeparatesAppRefusalFromLocalFailures(t *testing.T) {
+	for _, code := range []string{CodeBridgeNotConnected, CodeBridgeWriteFailed, CodeBridgeConnectionClosed, CodeBridgeTimeout, CodeCommandMarshalFailed, CodeCommandIDCollision, CodeCanceled, CodeDeadlineExceeded, CodeAppBackgrounded} {
+		err := bridgeNotificationError(NewToolError(code, "local"))
+		var appErr *bridgeAppError
+		if err == nil || errors.As(err, &appErr) {
+			t.Errorf("%s: err = %v, want a retryable local failure", code, err)
+		}
+	}
+	var appErr *bridgeAppError
+	if err := bridgeNotificationError(NewToolError(CodePermissionDenied, "notifications off")); !errors.As(err, &appErr) {
+		t.Errorf("permission_denied: err = %v, want an App refusal", err)
+	}
+	if err := bridgeNotificationError(nil); err != nil {
+		t.Errorf("nil: err = %v", err)
 	}
 }

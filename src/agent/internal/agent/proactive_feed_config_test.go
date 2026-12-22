@@ -61,3 +61,14 @@ func TestValidateRejectsUnknownProactiveFeedFrequency(t *testing.T) {
 		t.Fatalf("Validate() = %v", err)
 	}
 }
+
+func TestProactiveFeedFrequencyErrorNamesItsOwnField(t *testing.T) {
+	cfg := DefaultConfig()
+	// ParseFrequency echoes the rejected value, which here contains another
+	// field's path.
+	cfg.ProactiveFeed.NotificationFrequency = "model.provider"
+	got := ParseConfigValidationErrors(cfg.Validate())
+	if len(got) != 1 || got[0].Field != "proactive_feed.notification_frequency" {
+		t.Fatalf("validation errors = %+v", got)
+	}
+}

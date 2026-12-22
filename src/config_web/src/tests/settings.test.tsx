@@ -1441,6 +1441,28 @@ it('shows proactive feed sources only for data connected in the App and saves ne
   expect(screen.queryByText('Notification frequency')).toBeNull();
   expect(screen.queryByText('Phone data it may use')).toBeNull();
 });
+it('shows a retry when proactive feed sources cannot be read', async () => {
+  let offline = true;
+  const { props, mount } = setup(
+    async (path) => {
+      if (path === '/api/proactive-feed/sources') {
+        if (offline) throw new Error('sources offline');
+        return { known: true, connected_apps: ['health'] };
+      }
+      return {};
+    },
+    { proactive_feed: { enabled: true } },
+  );
+  mount(<MemoryPage {...props} />);
+  await act(flush);
+  expect(screen.getByText('sources offline')).toBeTruthy();
+  expect(screen.queryByRole('switch', { name: 'Health' })).toBeNull();
+  offline = false;
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+  await act(flush);
+  expect(screen.queryByText('sources offline')).toBeNull();
+  expect(screen.getByRole('switch', { name: 'Health' })).toBeTruthy();
+});
 it('hides proactive feed sources when no phone data is connected', async () => {
   const { props, mount } = setup(
     async (path) =>

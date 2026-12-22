@@ -67,15 +67,20 @@ func NextNotificationSlot(freq Frequency, log DeliveryLog, now time.Time, loc *t
 	if !ok {
 		rule = frequencyRules[FrequencyMedium]
 	}
+	if loc == nil {
+		loc = time.Local
+	}
+	// A capped day waits for the next morning, even when the minimum gap
+	// alone would end shortly after midnight.
+	if rule.dailyCap > 0 && log.Count >= rule.dailyCap && log.Day == localDay(now, loc) {
+		local := now.In(loc)
+		return time.Date(local.Year(), local.Month(), local.Day()+1, NextDayHour, 0, 0, 0, loc)
+	}
 	slot := now
 	if !log.LastAt.IsZero() && rule.minGap > 0 {
 		if gapEnd := log.LastAt.Add(rule.minGap); gapEnd.After(slot) {
 			slot = gapEnd
 		}
-	}
-	if rule.dailyCap > 0 && log.Count >= rule.dailyCap && log.Day == localDay(slot, loc) {
-		local := slot.In(loc)
-		slot = time.Date(local.Year(), local.Month(), local.Day()+1, NextDayHour, 0, 0, 0, loc)
 	}
 	return slot
 }

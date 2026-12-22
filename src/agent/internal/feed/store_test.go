@@ -107,6 +107,12 @@ func TestPublishSameDedupeKeyUpdatesInPlace(t *testing.T) {
 	if b.Notification.Status != NotifySent {
 		t.Fatalf("an update without a later notify time re-notified: %+v", b.Notification)
 	}
+	repeated := item("Weekend trip: same plan")
+	repeated.DedupeKey = "trip"
+	repeated.NotifyAt = a.NotifyAt
+	if r, err := s.Publish(repeated); err != nil || r.Notification.Status != NotifySent {
+		t.Fatalf("republishing the original, now past notify time re-notified: %+v %v", r.Notification, err)
+	}
 	third := item("Weekend trip: leave early")
 	third.DedupeKey = "trip"
 	third.NotifyAt = c.now().Add(3 * time.Hour)

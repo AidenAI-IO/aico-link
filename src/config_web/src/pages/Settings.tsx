@@ -762,6 +762,11 @@ function ProactiveFeedSettings({
           />
         )}
       </Group>
+      {enabled && !local && companion.error && (
+        <Group caption={msg('memory.feed_sources', '可使用的手机数据')}>
+          <QueryError inGroup error={companion.error} retry={companion.retry} />
+        </Group>
+      )}
       {enabled && !local && available.length > 0 && (
         <Group
           caption={msg('memory.feed_sources', '可使用的手机数据')}

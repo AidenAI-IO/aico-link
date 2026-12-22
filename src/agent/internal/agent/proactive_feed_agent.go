@@ -129,7 +129,19 @@ type feedAgentRun struct {
 	material *feedMaterial
 	existing []feed.Item
 	staged   []feed.Item
+	// recheck is the review time the model asked for; followUp is the
+	// review scheduled when the item cap rejected the rest, which a later
+	// feed_recheck must not postpone.
 	recheck  time.Time
+	followUp time.Time
+}
+
+// nextRecheck is the earlier of the requested review and the cap follow-up.
+func (w *feedAgentRun) nextRecheck() time.Time {
+	if w.followUp.IsZero() || (!w.recheck.IsZero() && w.recheck.Before(w.followUp)) {
+		return w.recheck
+	}
+	return w.followUp
 }
 
 type feedSourceArg struct {
@@ -243,10 +255,7 @@ func (w *feedAgentRun) publish(args feedAgentAction) string {
 	if len(w.staged) >= feedMaxItemsPerRun {
 		// The rest is picked up by a follow-up review instead of waiting for
 		// the next regular one.
-		followUp := w.now.Add(feed.MinRecheck)
-		if w.recheck.IsZero() || followUp.Before(w.recheck) {
-			w.recheck = followUp
-		}
+		w.followUp = w.now.Add(feed.MinRecheck)
 		return fmt.Sprintf("Rejected: a review publishes at most %d items. A follow-up review runs in %s for the rest; finish now.", feedMaxItemsPerRun, feed.MinRecheck)
 	}
 	w.staged = append(w.staged, item)
