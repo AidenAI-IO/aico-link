@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -517,5 +518,55 @@ func TestPhoneBridgeProxySendQueuedCommandCancelsAfterCallerDeadline(t *testing.
 	}
 	if _, status := remoteAgent.queue.QueryResult("proxy-cancel-command"); status != StatusExpired {
 		t.Fatalf("canceled command queue status = %q, want expired/not found", status)
+	}
+}
+
+func TestPhoneBridgeProxyTellsBoardErrorsFromAppRefusals(t *testing.T) {
+	refusal := BridgeCommandResponse{ID: "n", Error: NewToolError(CodeToolExecutionFailed, "failed")}
+	fromApp := refusal
+	fromApp.fromApp = true
+	for _, tc := range []struct {
+		name    string
+		write   func(context.Context, *websocket.Conn) error
+		refused bool
+	}{
+		{"built by the remote board", func(ctx context.Context, conn *websocket.Conn) error {
+			return writeBenchmarkRelayResponse(ctx, conn, websocket.MessageText, refusal)
+		}, false},
+		{"answered by the App", func(ctx context.Context, conn *websocket.Conn) error {
+			return writeBenchmarkRelayResponse(ctx, conn, websocket.MessageText, fromApp)
+		}, true},
+		{"from a relay without the mark", func(ctx context.Context, conn *websocket.Conn) error {
+			return conn.Write(ctx, websocket.MessageText, []byte(`{"id":"n","error":{"code":"tool_execution_failed","message":"failed"}}`))
+		}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				conn, err := websocket.Accept(w, r, nil)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer conn.Close(websocket.StatusNormalClosure, "")
+				if _, _, err := conn.Read(r.Context()); err != nil {
+					t.Error(err)
+					return
+				}
+				if err := tc.write(r.Context(), conn); err != nil {
+					t.Error(err)
+				}
+			}))
+			defer remote.Close()
+			proxy := NewPhoneBridgeProxy(remote.URL, "task", nil)
+			defer proxy.queue.Stop()
+			resp, err := proxy.SendCommand(context.Background(), BridgeCommand{ID: "n", Type: "notification_send", TimeoutMs: 2000})
+			if err != nil || resp.Error == nil || resp.Error.Code != CodeToolExecutionFailed {
+				t.Fatalf("response = %+v, %v", resp, err)
+			}
+			var appErr *bridgeAppError
+			if got := errors.As(bridgeNotificationError(resp), &appErr); got != tc.refused {
+				t.Fatalf("classified as an App refusal = %t, want %t", got, tc.refused)
+			}
+		})
 	}
 }

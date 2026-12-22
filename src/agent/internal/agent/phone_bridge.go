@@ -58,7 +58,8 @@ type BridgeCommandResponse struct {
 	Data   json.RawMessage `json:"data,omitempty"`
 	// fromApp marks a response decoded from the App's own answer, directly
 	// or through a relay. A response the board built itself, such as for a
-	// timeout or a write failure, leaves it false. It is never serialized.
+	// timeout or a write failure, leaves it false. It is not serialized; see
+	// benchmarkRelayResponse for how the benchmark relay carries it.
 	fromApp bool
 }
 
@@ -1456,8 +1457,19 @@ func (pb *PhoneBridge) handleBenchmarkWebSocketRelay(w http.ResponseWriter, r *h
 	}
 }
 
+// benchmarkRelayResponse is a response on the benchmark relay socket.
+type benchmarkRelayResponse struct {
+	BridgeCommandResponse
+	// BridgeError marks an error the relaying bridge built itself: the App
+	// did not answer. A relay that does not send it only relays App answers.
+	BridgeError bool `json:"bridge_error,omitempty"`
+}
+
 func writeBenchmarkRelayResponse(ctx context.Context, conn *websocket.Conn, msgType websocket.MessageType, resp BridgeCommandResponse) error {
-	data, err := json.Marshal(resp)
+	data, err := json.Marshal(benchmarkRelayResponse{
+		BridgeCommandResponse: resp,
+		BridgeError:           resp.Error != nil && !resp.fromApp,
+	})
 	if err != nil {
 		return err
 	}
@@ -1528,14 +1540,15 @@ func (pb *PhoneBridge) sendProxyWebSocketCommand(ctx context.Context, cmd Bridge
 		}, nil
 	}
 
-	var resp BridgeCommandResponse
-	if err := json.Unmarshal(responseData, &resp); err != nil {
+	var relayed benchmarkRelayResponse
+	if err := json.Unmarshal(responseData, &relayed); err != nil {
 		return BridgeCommandResponse{
 			ID:    cmd.ID,
 			Error: NewToolError(CodeToolExecutionFailed, fmt.Sprintf("decode relayed command response: %v", err)),
 		}, nil
 	}
-	resp.fromApp = true
+	resp := relayed.BridgeCommandResponse
+	resp.fromApp = !relayed.BridgeError
 	return resp, nil
 }
 
