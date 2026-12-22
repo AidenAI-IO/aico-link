@@ -469,6 +469,41 @@ touchpad direction. Calibrate a landscape iPhone in coordinate debug first.
 The older `POST /api/coordinate-debug/control` endpoint remains available for
 bounded complete gestures, but the preview no longer uses it.
 
+### Keyboard input
+
+Keyboard input works in the standalone preview and the Inspector's live device
+screen. Enable remote control and click the phone image to give the video
+keyboard focus, then type into the field selected on the phone. Tab can also
+focus the video. Typing in the local chat composer or another page control
+does not send input to the device. A visible outline identifies keyboard focus.
+
+Printable ASCII characters preserve their case and punctuation through the
+configured keyboard layout. Enter, Tab/Shift+Tab, Backspace, Delete, arrows,
+Home/End, Page Up/Down, Insert, F1–F12 and modifier chords use the existing MNK
+keyboard backend. Repeated keydown events generate repeated complete taps;
+there is no persistent modifier or key-down state. Escape stays local and
+releases control (or closes the Inspector preview). Browser and operating
+system shortcuts can take precedence over the page.
+
+Ctrl/Cmd+V pastes the browser clipboard's plain text, up to 128 ASCII characters
+per paste, including newline and tab. CRLF/CR is normalized to newline before
+delivery. The entire paste is validated before sending. Unicode and local IME
+composition are not forwarded; use an English keyboard in the browser and the
+phone's input method for Chinese and other non-ASCII text. Input never focuses,
+clears, submits, or verifies a field automatically.
+
+The same control WebSocket advertises `keyboard` and `keyboard_text` in `ready`.
+`keyboard_tap` carries `keys` (one standard key plus optional `ctrl`, `alt`,
+`shift`, `meta`), while `keyboard_text` carries `text` (1–16 ASCII characters).
+Both carry `frame_seq` and `mapping` and use the existing ordered acknowledgement
+queue. Paste is split into bounded text messages. Keyboard messages acquire and
+release the runtime input gate, configuration lock, and device permission for
+each operation; they are rejected while a pointer contact is held or a worker
+owns the device. A stale frame, hidden/unfocused window, playback stop, or lost
+connection stops input and discards queued keys instead of replaying them.
+
+### Input queue and lifecycle
+
 The browser keeps one input event awaiting acknowledgement and at most 16 queued
 events. Heartbeat acknowledgements use a separate slot and do not block input.
 Only consecutive unsent moves are coalesced; down/up transitions are preserved.

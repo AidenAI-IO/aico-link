@@ -32,6 +32,7 @@ const videoPreviewHTML = `<!DOCTYPE html>
 .video-control-toggle { display: inline-flex; gap: 8px; align-items: center; color: var(--text); font-size: 13px; }
 .video-stage video.controllable { cursor: crosshair; touch-action: none; user-select: none; }
 .video-stage video { display: block; max-width: 100%; max-height: 75vh; width: auto; height: auto; object-fit: contain; }
+.video-stage video:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .video-surface { position: relative; display: inline-flex; max-width: 100%; }
 .video-pinch-overlay { position: absolute; inset: 0; pointer-events: none; }
 .video-pinch-dot { position: absolute; width: 24px; height: 24px; border: 2px solid #fff; border-radius: 50%; background: #4389ec99; box-shadow: 0 0 0 2px #162c52aa; transform: translate(-50%, -50%); }
@@ -63,9 +64,10 @@ const videoPreviewHTML = `<!DOCTYPE html>
 <button class="video-button" id="videoAppSwitch" type="button" disabled>App switcher</button>
 </div>
 <p class="video-intro">Click, double-click, hold or drag directly on the phone image. Pinch with two fingers on your trackpad to zoom at the cursor. For mouse zoom, place the cursor at the desired center, hold Option (Alt) to lock it, then left-drag to move both fingers around the yellow center marker. Release Option or the mouse to lift both fingers. Right-click opens the context action (a long press on touch devices). Escape cancels held fingers. Black bars are excluded. For an iPhone in landscape, calibrate its direction in coordinate debug first.</p>
+<p class="video-intro">Click the phone image to capture keyboard input: type ASCII text, use arrow/editing keys and Ctrl/Command shortcuts, or paste up to 128 characters. For Chinese and other languages, use an English keyboard here and the phone's input method. Escape releases control. Some browser/system shortcuts stay on your computer.</p>
 <p class="video-status" id="videoControlStatus" role="status">Control is off.</p>
 <p class="video-stats" id="videoStats" role="status">Waiting for frames…</p>
-<div class="video-stage"><div class="video-surface"><video id="videoCanvas" aria-label="Live HDMI video" autoplay muted playsinline disablepictureinpicture></video><div id="videoPinchOverlay" class="video-pinch-overlay" aria-hidden="true" hidden><span id="videoPinchFirst" class="video-pinch-dot"></span><span id="videoPinchSecond" class="video-pinch-dot"></span><span id="videoPinchCenter" class="video-pinch-center"></span></div>
+<div class="video-stage"><div class="video-surface"><video id="videoCanvas" aria-label="Live HDMI video" tabindex="0" title="Click to type on the device; Escape releases control" autoplay muted playsinline disablepictureinpicture></video><div id="videoPinchOverlay" class="video-pinch-overlay" aria-hidden="true" hidden><span id="videoPinchFirst" class="video-pinch-dot"></span><span id="videoPinchSecond" class="video-pinch-dot"></span><span id="videoPinchCenter" class="video-pinch-center"></span></div>
 <span id="videoViewOnly" role="status" hidden>Agent in control · View only</span></div></div>
 </section>
 </main>

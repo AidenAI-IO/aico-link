@@ -5,7 +5,7 @@ import vm from 'node:vm';
 
 const source = fs.readFileSync(new URL('../src/agent/internal/agent/web_ui/scripts/coordinate-control.js', import.meta.url), 'utf8');
 
-function setup({ actions = ['back', 'home', 'app_switch'], right = 'native', pinch = true } = {}) {
+function setup({ actions = ['back', 'home', 'app_switch'], right = 'native', pinch = true, keyboard = true, keyboardText = true } = {}) {
     let now = 0, captured = null, nextTimer = 0;
     const timers = new Map(), nodes = new Map(), sockets = [], requests = [];
     const target = () => ({ listeners: {}, addEventListener(name, fn) { this.listeners[name] = fn; } });
@@ -13,11 +13,12 @@ function setup({ actions = ['back', 'home', 'app_switch'], right = 'native', pin
     nodes.get('videoControlEnabled').checked = true;
     nodes.set('videoViewOnly', { hidden: true });
     const canvas = { ...target(), classList: { add() {}, remove() {} },
+        focus() { document.activeElement = this; },
         getBoundingClientRect: () => ({ left: 10, top: 20, width: 960, height: 540 }),
         setPointerCapture(id) { captured = id; }, hasPointerCapture: id => captured === id,
         releasePointerCapture() { captured = null; this.listeners.lostpointercapture({ pointerId: 1 }); } };
     const window = target();
-    const document = { ...target(), getElementById: id => nodes.get(id), hidden: false };
+    const document = { ...target(), getElementById: id => nodes.get(id), hidden: false, activeElement: null };
     class WebSocket {
         constructor(url) { this.url = url; sockets.push(this); }
         send(value) { requests.push(JSON.parse(value)); }
@@ -38,10 +39,16 @@ function setup({ actions = ['back', 'home', 'app_switch'], right = 'native', pin
     const pointer = (name, x = 490, y = 290, extra = {}) => canvas.listeners[name]?.({ pointerId: 1, isPrimary: true,
         button: 0, clientX: x, clientY: y, preventDefault() {}, ...extra });
     frame();
-    const ready = () => sockets.at(-1).receive({ type: 'ready', live: true, actions, right_click: right, pinch });
+    const ready = () => sockets.at(-1).receive({ type: 'ready', live: true, actions, right_click: right, pinch, keyboard, keyboard_text: keyboardText });
     ready();
     const ack = (success = true) => sockets.at(-1).receive({ type: 'ack', id: requests.at(-1).id, success, error: 'Input failed' });
-    return { remote, nodes, canvas, document, window, requests, sockets, timers, frame, pointer, ack, ready,
+    const key = (key, extra = {}) => {
+        const event = { key, preventDefault() { this.prevented = true; }, ...extra };
+        canvas.listeners.keydown(event);
+        return event;
+    };
+    const paste = text => canvas.listeners.paste({ clipboardData: { getData: () => text }, preventDefault() {} });
+    return { remote, nodes, canvas, document, window, requests, sockets, timers, frame, pointer, ack, ready, key, paste,
         advance(ms) { now += ms; }, get status() { return nodes.get('videoControlStatus').textContent; } };
 }
 
@@ -453,4 +460,116 @@ test('an unusable Option anchor can be retried without releasing Option', () => 
     app.pointer('pointermove', 490, 290, { altKey: true });
     app.pointer('pointerdown', 490, 290, { altKey: true });
     assert.equal(app.requests[0].type, 'pinch_down');
+});
+
+test('keyboard focus follows a screen click and keeps local editors local', () => {
+    const app = setup();
+    app.key('a');
+    assert.equal(app.requests.length, 0);
+    app.pointer('pointerdown'); app.pointer('pointerup'); app.ack(); app.ack();
+    assert.equal(app.document.activeElement, app.canvas);
+    app.key('A', { shiftKey: true }); app.key('!', { shiftKey: true, code: 'Digit1' });
+    assert.equal(app.requests[2].type, 'keyboard_text');
+    assert.equal(app.requests[2].text, 'A');
+    app.ack();
+    assert.equal(app.requests[3].text, '!');
+    app.ack();
+    app.document.activeElement = { tagName: 'TEXTAREA' };
+    assert.ok(!app.key('b').prevented);
+    assert.equal(app.requests.length, 4);
+});
+
+test('keyboard shortcuts and editing keys preserve order while repeats remain complete taps', () => {
+    const app = setup(); app.canvas.focus();
+    for (const [key, extra] of [['a', { ctrlKey: true }], ['a', { metaKey: true }], ['Tab', { shiftKey: true }], ['Backspace', {}], ['ArrowLeft', { repeat: true }]]) {
+        assert.ok(app.key(key, extra).prevented);
+    }
+    for (let i = 0; i < 5; i++) app.ack();
+    assert.deepEqual(app.requests.map(e => e.keys), [['ctrl', 'a'], ['meta', 'a'], ['shift', 'tab'], ['backspace'], ['left']]);
+    assert.ok(app.requests.every(e => e.type === 'keyboard_tap' && e.frame_seq === '42'));
+    app.key('Control', { ctrlKey: true }); app.key('Alt'); app.key('Shift');
+    assert.equal(app.requests.length, 5, 'modifier-only presses leave no held key');
+});
+
+test('paste uses local plain text with bounded batches and never sends remote Ctrl+V', () => {
+    const app = setup(); app.canvas.focus();
+    assert.ok(!app.key('v', { ctrlKey: true }).prevented);
+    const text = 'hello world!\r\nnext\tline with symbols <>!';
+    app.paste(text);
+    while (app.requests.length < 3) app.ack();
+    assert.equal(app.requests.map(e => e.text).join(''), text.replace(/\r\n/g, '\n'));
+    assert.ok(app.requests.every(e => e.type === 'keyboard_text' && e.text.length <= 16));
+    app.ack();
+    assert.ok(!app.sockets[0].closed);
+});
+
+test('invalid text is rejected before any paste is sent', () => {
+    for (const text of ['valid prefix 中文', 'x'.repeat(129), 'hello\x00world', 'hello\x7f']) {
+        const app = setup(); app.canvas.focus(); app.paste(text);
+        assert.equal(app.requests.length, 0);
+        assert.match(app.status, /ASCII/);
+        assert.ok(!app.sockets[0].closed);
+    }
+    const app = setup(); app.canvas.focus();
+    app.key('Process', { isComposing: true }); app.key('Dead'); app.key('你');
+    assert.equal(app.requests.length, 0, 'local IME preedit and Unicode are not partially replayed');
+});
+
+test('keyboard pauses for stale frames, active fingers, view-only and unavailable capabilities', () => {
+    for (const pause of [
+        app => app.advance(2001),
+        app => app.pointer('pointerdown'),
+        app => app.frame({ 'x-frame-view-only': '1' }),
+        app => { app.document.hidden = true; },
+        app => { app.nodes.get('videoControlEnabled').checked = false; }
+    ]) {
+        const app = setup(); app.canvas.focus(); pause(app);
+        const before = app.requests.length;
+        app.key('a'); app.paste('hello');
+        assert.equal(app.requests.length, before);
+    }
+    for (const caps of [{ keyboard: false }, { keyboardText: false }]) {
+        const app = setup(caps); app.canvas.focus(); app.key('a'); app.paste('hello');
+        assert.equal(app.requests.length, 0);
+    }
+});
+
+test('keyboard events wait for pointer release and queued text is discarded on disconnect', () => {
+    const app = setup();
+    app.pointer('pointerdown'); app.pointer('pointerup');
+    app.key('x');
+    assert.equal(app.requests.length, 1);
+    app.ack(); app.ack();
+    assert.equal(app.requests.at(-1).text, 'x');
+    app.key('y');
+    app.sockets[0].onclose();
+    app.advance(1100); app.frame(); app.ready();
+    assert.equal(app.requests.length, 3, 'old queued keys must never be replayed');
+    app.key('z');
+    assert.equal(app.requests.at(-1).text, 'z');
+});
+
+test('Escape retains its local control-release behavior', () => {
+    const app = setup(); app.canvas.focus();
+    app.key('Escape');
+    app.window.listeners.keydown({ key: 'Escape' });
+    assert.ok(app.sockets[0].closed);
+    assert.equal(app.requests.length, 0);
+});
+
+test('moving focus to local controls cancels pending keys and preserves an idle pointer connection', () => {
+    const app = setup(); app.canvas.focus();
+    app.key('a'); app.key('b');
+    app.document.activeElement = { tagName: 'TEXTAREA' };
+    app.canvas.listeners.blur();
+    assert.ok(app.sockets[0].closed);
+    app.advance(1100); app.frame(); app.ready(); app.canvas.focus();
+    app.key('c');
+    assert.deepEqual(app.requests.map(e => e.text), ['a', 'c']);
+    app.ack();
+    app.document.activeElement = app.nodes.get('videoBack');
+    app.canvas.listeners.blur();
+    assert.ok(!app.sockets[1].closed, 'an idle blur must keep phone navigation available');
+    app.nodes.get('videoBack').listeners.click();
+    assert.equal(app.requests.at(-1).type, 'navigation');
 });
