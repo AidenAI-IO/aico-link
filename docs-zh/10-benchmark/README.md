@@ -541,7 +541,7 @@ gh workflow run benchmark.yml --ref <branch> -f profile=baseline-gate
 
 ADB 用例需要一台已启动、并且可从 runner 主机访问的 Android 设备或模拟器。将 `BENCHMARK_ANDROID_SERIAL`
 设为其 adb 序列号，例如 `emulator-5554`；或设为逗号分隔的列表，例如
-`emulator-5554,emulator-5556,emulator-5558,emulator-5560,emulator-5562,emulator-5564,emulator-5566,emulator-5568`。
+`emulator-5554,emulator-5556,emulator-5558,emulator-5560,emulator-5562,emulator-5564,emulator-5566,emulator-5568,emulator-5570,emulator-5572`。
 工作流会将其作为 `ANDROID_SERIAL` 传给 runner。池中的每台设备都必须是独立的模拟器，且具有与单台设备相同的系统镜像，
 以及相同的 root、Aico App 和 SystemUI 就绪状态。当 `adb` 不在 runner 的 `PATH` 中时，工作流会使用
 `<sdk>/platform-tools/adb`，其中 `<sdk>` 是可选的 `BENCHMARK_ANDROID_SDK_DIR` 变量，默认为 `~/android-sdk`。
@@ -658,17 +658,23 @@ MobileGym 用例会标记为环境失败，整批结果显示未完成，其他�
 容器端口发布的时间。`setup_elapsed` 包含这段时间，以及准备 worker 配置、等待 Agent 就绪和检查时钟的时间。
 停止耗时单独记录。
 
-CI 最多同时运行十个 isolated 和 MobileGym 用例。runner 优先启动预计需要更多串行批次的 isolated 用例。
+CI 最多同时运行 16 个 isolated 和 MobileGym 用例。runner 优先启动预计需要更多串行批次的 isolated 用例。
 批次数按选中任务的执行次数除以 worker 并发数向上取整，批次数相同则保留矩阵顺序。
 如果剩余的 Agent 网络数量不足以启动下一个用例，较小的用例可以先运行。报告仍按矩阵顺序排列。
 
-每个 Agent 都需要一个独立的 Compose 网络。工作流在这台 runner 上以 29 减去已有的自定义 Docker 网桥数作为网络预算。
-调度容器用例之前，先为通过验证的 Android 设备和并发度最高的独占硬件用例预留容量。
-启用容器复用后，runner 为 MobileGym 池保留网络配额，直到最后一个 MobileGym 用例结束并移除池内的 Compose 项目。
-首次执行和门禁重试都通过 `--max-agents` 传入该上限。如果主机的 Docker 地址池或局域网路由发生变化，需要重新核对预算。
+每个 Agent 使用独立的 Compose 网络。工作流在这台 runner 上将 `BENCHMARK_CI_PHONE_SUBNET` 设为
+`10.253.240.0/24`。启用容器复用后，runner 会先检查主机路由与 Docker 网络，再为每台 ADB 模拟器和每个
+MobileGym 槽位分配独立的 `/29` 子网。isolated 用例和外部硬件可以使用 Docker 自动分配的地址池。
+如果网段冲突或查询失败，所有用例共用自动地址池。地址紧张时，调度器会限制 MobileGym 并发，尽量给 isolated
+用例留出空间。首次执行和门禁重试都通过 `--max-agents` 传入自动网络预算，按 29 减去已有的自定义网桥数计算。
+主机的局域网路由或 Docker 地址池发生变化时，需要重新核对两个地址范围。
+
+runner 需要运行用户级 systemd 管理器。每轮执行使用独立的 scope，取消时先停止 worker，再清理对应的容器与网络。
+工作流启动时通过 GitHub Actions API 查询历史运行的状态，在统计可用网络前清理已结束运行的残留 scope 和
+Compose 资源，包括已取消的运行。仍在运行的任务以及无法确认归属或状态的资源都会保留。
 
 ADB 用例使用独立的设备池，外部硬件用例共享一把互斥锁。
-当八台模拟器通过健康检查时，五个用例合计最多可以同时运行八个 Android 任务。
+当十台模拟器通过健康检查时，五个用例合计最多可以同时运行十个 Android 任务。
 一个套件可以使用所有空闲模拟器。通过健康检查的设备较少时，总并发上限随之降低。
 
 每次运行在其用例结束后会立即发布到 Langfuse（此时后续用例仍在运行），并被标记为已发布。用例结束后的独立发布步骤只发布没有该标记的运行，

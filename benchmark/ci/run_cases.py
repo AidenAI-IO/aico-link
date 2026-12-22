@@ -17,6 +17,7 @@ import argparse
 import collections
 import concurrent.futures
 import dataclasses as dc
+import ipaddress
 import json
 import os
 import subprocess
@@ -42,7 +43,7 @@ from ci.run_case import (
     mixed_mobilegym_run, run_case,
 )
 from runner.adb_pool import AndroidPool, android_serials, prepare_bridge_device
-from runner.agent_slot import POOL_ENV, agent_pool
+from runner.agent_slot import POOL_ENV, SUBNETS_ENV, agent_pool
 from runner.android_phone_bridge import BridgeStartupError
 from runner.environment import mobilegym_bridge_bind_host
 
@@ -212,6 +213,34 @@ def _case_queue(cases: list[SuiteCase], repeats: str) -> collections.deque[Suite
     return collections.deque(case for _, case in planned)
 
 
+def _phone_subnets(cidr: str, count: int) -> list[str]:
+    """Use the runner's reserved range only when it can cover the entire pool."""
+    if not cidr or not count:
+        return []
+    network = ipaddress.IPv4Network(cidr)
+    if network.prefixlen != 24 or not network.subnet_of(ipaddress.IPv4Network("10.0.0.0/8")):
+        raise ValueError("expected a reserved /24 in 10.0.0.0/8")
+    routes = json.loads(subprocess.check_output(["ip", "-j", "-4", "route", "show", "table", "all"], text=True))
+    used = [ipaddress.IPv4Network(route["dst"], strict=False)
+            for route in routes if route.get("dst") not in (None, "default", "0.0.0.0/0")]
+    ids = subprocess.check_output(["docker", "network", "ls", "-q"], text=True).split()
+    if ids:
+        pools = subprocess.check_output(
+            ["docker", "network", "inspect", "--format", "{{json .IPAM.Config}}", *ids], text=True,
+        )
+        for line in pools.splitlines():
+            for config in json.loads(line) or []:
+                subnet = config.get("Subnet")
+                if subnet and ":" not in subnet:
+                    used.append(ipaddress.IPv4Network(subnet, strict=False))
+    if any(network.overlaps(route) for route in used):
+        raise ValueError(f"{network} overlaps a route or Docker network")
+    slots = list(network.subnets(new_prefix=29))
+    if len(slots) < count:
+        raise ValueError(f"{network} has too few phone subnets for {count} slots")
+    return [str(slot) for slot in slots[:count]]
+
+
 def run_cases(
     cases: tuple[SuiteCase, ...],
     *,
@@ -268,24 +297,34 @@ def run_cases(
 
     device_cases = [case for case in cases if case.environment in HARDWARE_ENVIRONMENTS]
     isolated = [case for case in cases if case.environment == "isolated"]
-    # Each Agent starts a Compose project with its own network. Hardware
-    # cases run in separate executors but consume the same host subnets.
+    reuse = environment.get("BENCHMARK_CI_REUSE_AGENTS") == "1"
+    adb_count = len(devices) if any(case.environment == "adb" for case in device_cases) else 0
+    subnets = []
+    if reuse and environment.get("BENCHMARK_CI_PHONE_SUBNET"):
+        try:
+            subnets = _phone_subnets(environment["BENCHMARK_CI_PHONE_SUBNET"], adb_count + capacity)
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            emit(f"WARN    Cannot reserve phone networks ({exc}), using Docker automatic pools")
+    # --max-agents budgets automatically allocated bridges. Only phones with
+    # an explicit, checked subnet can bypass that budget.
     agent_limit = sum(case.max_concurrency for case in phone_cases + isolated)
     if max_agents is not None:
-        hardware = len(devices) if any(case.environment == "adb" for case in device_cases) else 0
+        hardware = 0 if subnets else adb_count
         hardware += max((case.max_concurrency for case in device_cases
                          if case.environment == "external"), default=0)
         agent_limit = max_agents - hardware
-        if agent_limit < 0 or (not agent_limit and (isolated or phone_cases)):
+        if agent_limit < 0 or (not agent_limit and (isolated or (phone_cases and not subnets))):
             raise CatalogError(f"Insufficient Agent networks: {max_agents} available, {hardware} reserved for hardware")
-        emit(f"agent budget: {agent_limit} for container cases, {hardware} for hardware")
+        emit(f"agent budget: {agent_limit} automatic networks for container cases, "
+             f"{hardware} for hardware, {len(subnets)} dedicated phone networks")
     repeats = environment.get("BENCHMARK_REPEATS", "").strip()
     pending_phones = _case_queue(phone_cases, repeats)
     independent = _case_queue(isolated, repeats)
 
-    reuse = environment.get("BENCHMARK_CI_REUSE_AGENTS") == "1"
     adb_environment = dict(environment)
     phone_environment = dict(environment)
+    adb_environment[SUBNETS_ENV] = " ".join(subnets[:adb_count])
+    phone_environment[SUBNETS_ENV] = " ".join(subnets[adb_count:])
     case_environments = {"adb": adb_environment, "mobilegym": phone_environment}
     # Every per-task ADB server binds to the same host gateway. Resolve
     # it before the Compose burst so a Docker timeout cannot quarantine a
@@ -450,7 +489,12 @@ def run_cases(
         return outcome
 
     workers = max(1, min(max_parallel, len(pending_phones) + len(independent)))
-    capacity = min(capacity, agent_limit)
+    if not subnets:
+        capacity = min(capacity, agent_limit)
+        # Under address pressure leave room for an independent case instead
+        # of blocking the entire isolated queue behind the phone pool.
+        if reuse and isolated and capacity and agent_limit > 1:
+            capacity = min(capacity, agent_limit - min(agent_limit // 2, max(c.max_concurrency for c in isolated)))
     pool = None
     if capacity and (reuse or (workers > 1 and len(pending_phones) > 1)):
         # Even a late group of large cases cannot use more than this many phones.
@@ -517,7 +561,9 @@ def run_cases(
                 # Stopped containers retain their Compose networks until
                 # the last phone case exits. Reserve those subnets as well.
                 reserved = pool.count if reuse and pool and phone_cases_left else 0
-                available = agent_limit - isolated_used - (reserved or min(capacity, phones))
+                available = agent_limit - isolated_used
+                if not subnets:
+                    available -= reserved or min(capacity, phones)
                 for case in pending:
                     required = case.max_concurrency
                     if case.environment == "mobilegym":
@@ -624,7 +670,7 @@ def cli(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--max-agents", type=int,
-        help="Bound concurrent Agent networks across container and hardware cases",
+        help="Bound Agent networks allocated from Docker automatic address pools",
     )
     parser.add_argument(
         "--publish-langfuse",

@@ -708,7 +708,7 @@ repository setting. If neither is set, the workflow uses `1`. The report derives
 ADB cases need a booted Android device or emulator reachable from the runner
 host. Set `BENCHMARK_ANDROID_SERIAL` to its adb serial, for example
 `emulator-5554`, or to a comma-separated list such as
-`emulator-5554,emulator-5556,emulator-5558,emulator-5560,emulator-5562,emulator-5564,emulator-5566,emulator-5568`.
+`emulator-5554,emulator-5556,emulator-5558,emulator-5560,emulator-5562,emulator-5564,emulator-5566,emulator-5568,emulator-5570,emulator-5572`.
 The workflow passes the pool to the runner as `ANDROID_SERIAL`. Each
 pooled device must be a separate emulator with the same system image and the
 same root, Aico App, and SystemUI readiness as a single device. When
@@ -898,24 +898,33 @@ the first start. `start_elapsed` covers staging the slot configuration
 through port publication. `setup_elapsed` includes that interval, worker
 configuration, Agent readiness and clock checks. Stop time is logged separately.
 
-Isolated and MobileGym cases share up to ten CI slots. The runner ranks
+Isolated and MobileGym cases share up to 16 CI slots. The runner ranks
 isolated cases by the estimated number of sequential batches, rounding the
 selected attempt count divided by worker concurrency up to a whole number.
 Ties preserve matrix order. A shorter case can fill a gap if the next case
 needs more Agent networks than are free. Reports retain matrix order.
 
-Each Agent needs a separate Compose network. On this runner the workflow budgets
-29 networks minus the existing custom Docker bridges. It reserves capacity for
-validated Android devices and the largest exclusive hardware case before
-admitting container cases. With reuse enabled, the runner reserves the
-MobileGym pool's network budget until the last MobileGym case finishes and
-its projects are removed. The workflow passes this limit with `--max-agents`
-on both the first pass and gate retries. Revisit the budget if the host's
-Docker address pools or LAN routes change.
+Each Agent gets a private Compose network. On this runner the workflow sets
+`BENCHMARK_CI_PHONE_SUBNET` to `10.253.240.0/24`. With reuse enabled, the
+runner checks host routes and Docker networks before assigning a separate
+`/29` to each ADB emulator and MobileGym slot. This leaves Docker's automatic
+address pools available for isolated cases and external hardware.
+On conflict or lookup failure all cases share the automatic pools. Under
+address pressure the scheduler limits MobileGym concurrency to leave space
+for isolated work when possible. Both passes use `--max-agents` to budget
+29 automatic networks minus existing custom bridges. Review both ranges
+when the runner's LAN routes or Docker address pools change.
+
+The runner needs a user systemd manager. Each pass runs in a separate
+scope so cancellation can stop the workers before removing their containers
+and networks. At startup the workflow checks earlier attempts through the
+GitHub Actions API. It removes leftover scopes and Compose resources for
+completed attempts, including cancelled runs, before counting networks.
+It preserves active attempts and resources whose owner or status is unknown.
 
 ADB cases use a separate device pool, and external hardware cases share an
-exclusive lock. With eight
-healthy emulators, up to eight Android attempts run concurrently across all
+exclusive lock. With ten
+healthy emulators, up to ten Android attempts run concurrently across all
 five cases. A single suite can use every free emulator. Fewer healthy devices
 reduce the overall limit automatically.
 

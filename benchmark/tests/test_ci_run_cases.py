@@ -112,6 +112,50 @@ def test_agent_network_budget_backfills_a_gap_and_releases_capacity(monkeypatch,
     assert started[2] == ("wide", 2)
 
 
+@pytest.mark.parametrize("conflict", ["", "route", "docker"])
+def test_phone_and_isolated_cases_can_start_together_on_a_busy_host(monkeypatch, tmp_path, conflict):
+    from runner.agent_slot import SUBNETS_ENV
+
+    cases = (
+        SuiteCase(id="phone", suite="phone.json", environment="mobilegym", max_concurrency=8),
+        SuiteCase(id="other", suite="other.json", environment="isolated", max_concurrency=2),
+        _case("hardware", "adb"),
+    )
+    together = threading.Barrier(3)
+    allocations = {}
+
+    def output(command, **kwargs):
+        if command[0] == "ip":
+            return json.dumps([{"dst": "default"}, {"dst": "10.0.0.0/8" if conflict == "route" else "192.168.0.0/24"}])
+        if "ls" in command:
+            return "id"
+        return json.dumps([{"Subnet": "10.253.240.16/28" if conflict == "docker" else "172.17.0.0/16"}])
+
+    def run(case, *, environment, **kwargs):
+        allocations[case.id] = (case.max_concurrency, set(environment.get(SUBNETS_ENV, "").split()))
+        together.wait(timeout=5)
+        return 0
+
+    monkeypatch.setattr(run_cases_module, "BENCHMARK_ROOT", tmp_path)
+    monkeypatch.setattr(run_cases_module, "mobilegym_bridge_bind_host", lambda: "172.17.0.1")
+    monkeypatch.setattr(run_cases_module, "run_case", run)
+    monkeypatch.setattr(subprocess, "check_output", output)
+    run_cases_module.run_cases(
+        cases, run_id_prefix="test", max_parallel=2, max_agents=10, environment={
+            "BENCHMARK_MOBILEGYM_CAPACITY": "8", "ANDROID_SERIAL": "a,b",
+            "BENCHMARK_CI_REUSE_AGENTS": "1", "BENCHMARK_CI_PHONE_SUBNET": "10.253.240.0/24",
+        },
+    )
+    assert allocations["other"] == (2, set())
+    phones, subnets = allocations["phone"]
+    adb = allocations["hardware"][1]
+    if conflict:
+        assert phones == 6 and not subnets and not adb
+    else:
+        assert phones == len(subnets) == 8
+        assert len(adb) == 2 and adb.isdisjoint(subnets)
+
+
 def test_retained_phone_networks_are_removed_before_readmission(monkeypatch, tmp_path):
     from runner import agent_slot
 

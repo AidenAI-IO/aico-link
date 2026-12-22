@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -15,13 +16,16 @@ from runner import webui
 
 
 POOL_ENV = "BENCHMARK_AGENT_POOL_DIR"
+SUBNETS_ENV = "BENCHMARK_AGENT_SUBNETS"
 
 
 @contextmanager
 def agent_pool(run_id_prefix: str):
     # A fresh namespace per batch also separates gate retries. Retain the
     # workflow prefix so its cancellation and stale-resource sweeps still work.
-    with tempfile.TemporaryDirectory(prefix=f"aico-benchmark-agent-{run_id_prefix}-") as directory:
+    # Actions also clears RUNNER_TEMP between jobs after uncatchable exits.
+    with tempfile.TemporaryDirectory(prefix=f"aico-benchmark-agent-{run_id_prefix}-",
+                                     dir=os.getenv("RUNNER_TEMP") or None) as directory:
         root = Path(directory)
         try:
             yield directory
@@ -39,12 +43,13 @@ def agent_pool(run_id_prefix: str):
 class AgentSlot:
     """One attempt's ownership of a container and its private network."""
 
-    def __init__(self, directory: str, key: str, agent_marker: Path | None):
+    def __init__(self, directory: str, key: str, agent_marker: Path | None, subnet: str = ""):
         root = Path(directory)
         self.project = f"{root.name}-{key}"
         self.path = root / self.project
         self.ready = self.path / "stopped"
         self.marker = agent_marker
+        self.subnet = subnet
         self.container = ""
         self.attach: subprocess.Popen | None = None
         self.started = False
@@ -80,6 +85,9 @@ class AgentSlot:
             )
             override = webui.BENCHMARK_DOCKER_DIR / "docker-compose.agent-slot.yml"
             command = webui.daemon_compose_command("-f", str(override), project=self.project)
+            if self.subnet:
+                env["BENCHMARK_AGENT_SUBNET"] = self.subnet
+                command.extend(["-f", str(webui.BENCHMARK_DOCKER_DIR / "docker-compose.agent-subnet.yml")])
             webui.run_logged_command(
                 [*command, "create", "--no-build", "--force-recreate", "daemon"], log_path, env=env,
             )

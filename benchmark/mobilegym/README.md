@@ -106,9 +106,11 @@ directories are temporary and disappear when it stops. Set the repository
 variable `BENCHMARK_CI_REUSE_AGENTS` to `0` to disable this optimization.
 
 The shared bridge returns its leases to the service after the last MobileGym
-case finishes. CI reserves networks for the MobileGym slot pool until it
-removes the retained containers and networks. ADB tasks lease emulators from
-a separate pool.
+case finishes. CI reserves a private network per MobileGym slot until it
+removes the retained containers. ADB tasks lease emulators from a separate
+pool. Both pools use dedicated subnets when available, leaving Docker's
+automatic address pools for isolated cases and external hardware. See the
+[CI network budget](../../docs/10-benchmark/README.md#github-actions-ci).
 
 Agent Experiment defaults to two phones and rejects requests above the
 service capacity. A full service with no leases acquired (HTTP 429) or a

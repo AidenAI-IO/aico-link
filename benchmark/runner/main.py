@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from runner.adb_pool import AndroidPool, UnhealthyDevice, android_serials, check_black_result, task_environment
 from runner.agent_client import AgentClient
-from runner.agent_slot import POOL_ENV, AgentSlot
+from runner.agent_slot import POOL_ENV, SUBNETS_ENV, AgentSlot
 from runner.android_phone_bridge import (
     ANDROID_BRIDGE_PACKAGE,
     BridgeStartupError,
@@ -775,6 +775,7 @@ def _cmd_run_auto_agent_setup_inner(
 
     slot_dir = getattr(args, "mobilegym_slot_dir", None)
     agent_pool_dir = os.environ.get(POOL_ENV)
+    subnets = os.environ.get(SUBNETS_ENV, "").split()
 
     def stop_pooled_agent(job: Job, runner_log: Path, url: str, route_id: str,
                           slot: AgentSlot | None) -> None:
@@ -927,7 +928,11 @@ def _cmd_run_auto_agent_setup_inner(
         if agent_pool_dir and (leased_serial or agent_marker is not None):
             key = (hashlib.sha256(leased_serial.encode()).hexdigest()[:24]
                    if leased_serial else agent_marker.stem)
-            slot = AgentSlot(agent_pool_dir, key, agent_marker)
+            subnet = ""
+            if subnets:
+                index = pool.serials.index(leased_serial) if leased_serial else int(agent_marker.stem)
+                subnet = subnets[index]
+            slot = AgentSlot(agent_pool_dir, key, agent_marker, subnet)
             # Even a base config containing a control token must not grant
             # the previous attempt access to this one.
             (config_dir / "control_token").write_text(os.urandom(24).hex(), encoding="utf-8")
