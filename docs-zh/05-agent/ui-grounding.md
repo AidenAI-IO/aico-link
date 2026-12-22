@@ -19,6 +19,11 @@ Agent 可以标注它在屏幕上检测到的界面组件，让模型按编号�
 
 `screenshot` 工具是一个普通的截图工具：无论设置如何，只有在模型传入 `grounding: true` 时才进行 grounding。
 
+如需查看检测结果而不修改 Agent 设置，请打开 **Debug → Coordinate**（`/debug#coordinate`），勾选 **Grounding (numbered boxes)**，然后截取设备屏幕。预览会显示带编号的检测框和框的数量。自动刷新和操作后的截图也使用此选项。如果检测失败，预览会显示原图和错误信息。上传的图片只留在浏览器中，不会发送给检测器。
+
+开启 grounding 后，在 **Confidence threshold** 中输入 `0` 到 `1` 之间的置信度阈值。按回车立即截图，或等到下一次刷新或操作时生效。阈值越高，保留的框越少。清空输入框即可使用 Agent 默认值（`0.9`）。预览会显示当前截图的框数和阈值。
+`POST /api/debug/coordinate/screenshot` 和 `POST /api/debug/coordinate/tap` 的可选数值参数 `confidence` 只对本次请求生效。显式指定阈值时使用 JPEG 路径，不改变共享检测器的常规设置。对比两个阈值时，建议都手动输入，即使其中一个是 `0.9`。
+
 操作后的 `screen_changed` 比较和局部放大都使用原图，只有面向模型的观察使用标注图。触摸标记最后绘制，检测器不会看到这些标记。在没有检测器的设备上，Agent 自行截取的截图保持普通，不带 grounding 也不带错误；只有显式的 `screenshot` 请求才会报告 grounding 不可用。
 
 ## 观察
@@ -48,8 +53,8 @@ UI grounding: the numbered boxes in this image are these elements, with center a
 
 检测器是 UI-DETR V6 学生模型：一个单类别 YOLOv5 模型，输入为 960×960，针对 RV1106 NPU 量化为 INT8。它只查找“界面组件”。它不识别文字，也不对控件分类，并且可能漏掉某个控件，或对同一个控件框出多次，因此模型仍需通过阅读图像来选择目标。模型、锚框和来源信息位于 [`assets/business/models/ui-detr/`](../../assets/business/models/ui-detr/README.md)。
 
-两条路径都将缩放后的内容居中放入 960×960 的张量，填充值为 114。RGA 在 JPEG 压缩前从 NV12 采样，因此得分和检测结果可能与 JPEG 路径的半像素双线性缩放略有差异。两条路径使用相同的坐标变换，得分等于 objectness 乘以类别概率，在归一化的源坐标上做 NMS，最多 50 个框。参考运行器针对召回率调优（置信度 0，NMS IoU 0.8），会在一个控件上留下多个几乎相同的框。Agent 改为传入 `--confidence 0.5
---nms-iou 0.5`，使每个标记都彼此区分。部分控件可能不会被标注。
+两条路径都将缩放后的内容居中放入 960×960 的张量，填充值为 114。RGA 在 JPEG 压缩前从 NV12 采样，因此得分和检测结果可能与 JPEG 路径的半像素双线性缩放略有差异。两条路径使用相同的坐标变换，得分等于 objectness 乘以类别概率，在归一化的源坐标上做 NMS，最多 50 个框。参考运行器针对召回率调优（置信度 0，NMS IoU 0.8），会在一个控件上留下多个几乎相同的框。Agent 改为传入 `--confidence 0.9
+--nms-iou 0.5`，过滤得分低于 0.9 的框并抑制重复框。部分控件可能不会被标注。
 
 ## 辅助进程
 
@@ -66,7 +71,8 @@ NPU 缓冲区来自 CMA，CMA 有足够空间容纳它们，但内核还需要�
 
 | 请求 | 响应 |
 | --- | --- |
-| 启动（`--confidence C --nms-iou T`，均为 0 到 1，默认 0 和 0.8） | `READY <model_width> <model_height> [SHARED] JPEG` |
+| 启动（`--confidence C --nms-iou T`，均为 0 到 1，默认 0 和 0.8） | `READY <model_width> <model_height> [CONFIDENCE] [SHARED] JPEG` |
+| `'C'` float32 置信度，后接一次 `'J'` 或 `'D'` 请求 | 与所附请求的响应相同；需要 `CONFIDENCE` 能力 |
 | `'J'` u32 宽度、u32 高度、u32 长度、JPEG 字节 | 与 `'D'` 相同 |
 | `'D'` u32 宽度、u32 高度、RGB888 字节 | `OK <n> <inference_ms>`，然后是 `n` 行源像素坐标 `<x1> <y1> <x2> <y2> <score>` |
 | `'Q'` | 退出 |
@@ -76,7 +82,7 @@ Linux 上的打包版 Agent 启用 `AICO_GROUNDING_SHARE=1`。`SHARED` 表示同
 套接字 `aico.ui-grounding.v1` 接受 Frame Service 请求。双方均校验对端 UID。模型驻留和关闭仍由 Agent 管理。
 只有此套接字接受 `R`：辅助程序回复 `R` 确认后，Frame Service 依次发送原裁剪宽度、高度和数据字节数
 （三个小端 uint32），再发送不带填充的紧凑 RGB888。旧版辅助程序收到 `R` 后会关闭连接，
-Frame Service 在发送像素前改用 `J` 重新连接。标准输入协议不变。
+Frame Service 在发送像素前改用 `J` 重新连接。只有标准输入接受 `C` 前缀。如果辅助程序未声明支持 `CONFIDENCE`，自定义阈值请求将返回原图和 grounding 错误。
 
 在设备上检查辅助程序和模型：
 
