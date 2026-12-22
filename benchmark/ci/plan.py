@@ -41,8 +41,8 @@ class SuiteCase:
     environment: str
     environment_variable: str = ""
     target_platform: str = "auto"
-    # Parallel tasks. An ADB case runs one task per device, so this is also the
-    # most devices it leases from the pool; fewer are used when fewer exist.
+    # ADB uses this limit only for standalone run_case. CI shares all
+    # validated devices across suites, one exclusive lease per task.
     max_concurrency: int = 1
     timeout_minutes: int = 180
     # False keeps the case out of the automatic runnable profile; it stays

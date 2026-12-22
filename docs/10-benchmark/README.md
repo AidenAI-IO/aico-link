@@ -537,9 +537,8 @@ The execution policy is based only on whether CI can prepare the environment:
 
 The scheduled sweep runs at 02:07 Asia/Shanghai every day. It selects every
 case whose environment is `isolated`, `mobilegym`, or `adb` and whose catalog
-`runnable` flag is true. This includes both ADB comparison pairs (four cases)
-and the built-in app case on the runner's configured Android emulator. ADB cases remain available through
-the manual `hardware` profile and lease devices from the same Android device
+`runnable` flag is true. This includes all five ADB cases. ADB cases remain
+available through the manual `hardware` profile and lease devices from the same Android device
 pool in every profile. The `all` profile runs each catalog case once, without duplication.
 MobileGym cases connect directly to the phone service. Set the repository
 variable `MOBILEGYM_PHONE_API_URL` to the API root reachable from the runner
@@ -550,7 +549,10 @@ Only ADB cases that use the Android Phone Bridge require the Aico App APK.
 MobileGym simulates the app in the local bridge and leaves ADB devices untouched.
 Manual runs with `validation_only` skip Langfuse telemetry and publication,
 so they need only Agent, Judge and selected environment credentials. The
-workflow still uploads diagnostic artifacts. Isolated and mock
+workflow still uploads diagnostic artifacts. When available, `vmstat` samples host
+load every 15 seconds during manual validation. The case step logs one CPU,
+I/O wait, memory and swap summary when it exits.
+Isolated and mock
 suites run with isolated Agent workers and need no external device.
 VPhone is currently excluded because it requires a separately hosted macOS
 Apple Silicon bridge; it remains available through manual `hardware`/`all`
@@ -577,14 +579,16 @@ For native Android, dispatch profile `adb` with
 `suites/adb_android_text_editing.json` for text editing, or
 `suites/adb_android_builtin_apps.json` for Chrome, Maps, Camera, Photos,
 Files, Messages, Clock, and Contacts workflows.
-Leave the suite input blank to run both comparison pairs, the built-in app
-suite, and the dedicated Bridge capability suite (six cases). See
+Leave the suite input blank to run basic operations, both text-editing
+variants, built-in apps, and Bridge capabilities. See
 [Android suites](../../benchmark/adbandroid/README.md#test-suite) for coverage
 and device prerequisites.
 
 Cases may declare `task_ids` to reuse a subset of an existing suite. IDs must
 exist, be unique, and support the case's target platform. An empty list selects
-the entire suite, subject to platform filtering. ADB cases require concurrency 1.
+the entire suite, subject to platform filtering. Standalone Android Phone Bridge
+runs use one worker per explicit serial. CI can run several Bridge tasks in
+parallel on different emulators.
 
 When a suite has cases in multiple environment profiles, an explicit suite
 selection runs only cases belonging to the requested profile. A selection with
@@ -704,8 +708,8 @@ repository setting. If neither is set, the workflow uses `1`. The report derives
 ADB cases need a booted Android device or emulator reachable from the runner
 host. Set `BENCHMARK_ANDROID_SERIAL` to its adb serial, for example
 `emulator-5554`, or to a comma-separated list such as
-`emulator-5554,emulator-5556,emulator-5558,emulator-5560,emulator-5562` to give ADB cases a
-device pool; the workflow passes it to the runner as `ANDROID_SERIAL`. Each
+`emulator-5554,emulator-5556,emulator-5558,emulator-5560,emulator-5562,emulator-5564,emulator-5566,emulator-5568,emulator-5570,emulator-5572`.
+The workflow passes the pool to the runner as `ANDROID_SERIAL`. Each
 pooled device must be a separate emulator with the same system image and the
 same root, Aico App, and SystemUI readiness as a single device. When
 `adb` is not already on the runner's `PATH`, the workflow uses
@@ -771,11 +775,26 @@ environment without a Phone Bridge connection. The connected variant establishes
 Phone Bridge on each task Agent while ADB continues to provide screenshots and
 input. Both variants retain the task's prepared screen; the connected variant
 does not bring the companion App to the foreground after task setup.
-Each ADB case leases devices from the pool for its whole run, so no two cases
-share an emulator. A case's catalog `max_concurrency` is the most devices it
-leases, one task per device; it uses fewer when fewer are configured. Aico App
-cases always use one device. Cases take their devices first come, first served,
-and the cases that need the most devices ask first.
+CI resolves the Docker bridge gateway once before dispatch and retries a
+timeout once. A persistent lookup failure affects only ADB suites and
+leaves the emulators available for a gate retry.
+Each runnable ADB task attempt leases one free emulator from the job pool.
+Tasks from any suite can use the device once the previous task has stopped
+its Agent, released its route and shut down the ADB bridge. The catalog
+`max_concurrency` for ADB applies only to standalone `ci.run_case` runs.
+CI records the serial and time spent waiting in `adb_serial` and
+`adb_wait_seconds` in each attempt's metrics. Reports remain per suite.
+Before starting an Agent, each worker wakes the emulator, sends Home and
+checks the screenshot. It retries transient failures up to twice. A device
+that stays black or unresponsive is quarantined for the rest of the job,
+including gate retries. The worker can lease another device for the unstarted
+attempt and records rejected serials in `adb_quarantined_serials`. If the
+final screenshot is black, the worker probes Home again before releasing
+the device and preserves the completed result.
+If the companion App cannot connect after two launches, CI can move the
+unstarted attempt to a different device once. The original serial is recorded
+in `adb_bridge_startup_failed_serial`. After successful cleanup that emulator
+remains eligible for native tasks only. A scored task is never replayed.
 
 The companion App reaches the board only after binding to a USB or Ethernet
 Android Network that routes to the board subnet, and the emulator has neither.
@@ -790,18 +809,22 @@ trigger this setup:
    missing, it bind-mounts a copy of `/vendor/etc/permissions` that adds it.
    If the stored configuration differs, it installs the benchmark configuration.
    Either change triggers one Android framework restart so EthernetService
-   loads the configuration. The bind mount is lost on reboot, so both checks
-   run on every Bridge run.
+   loads the configuration. The bind mount is lost on reboot. CI prepares
+   Ethernet before a device takes its first task, with up to two framework
+   restarts at a time. Each emulator joins the pool as soon as it accepts key
+   events, returns a UI hierarchy and shows a nonblack screen. A failed UI
+   check after a restart triggers one more framework restart and check.
+   If only Ethernet setup fails, the emulator can still run native tasks.
 2. It adds a veth pair, `eth1` with peer `aicobd` (`192.168.42.1/24`), which
    Android provisions as an Ethernet network. The App binds its board clients
    to that network. Requests to `192.168.42.1:8080` still reach the task Agent
    through the existing iptables DNAT rule and `adb reverse`.
 3. Background tasks wait for the Agent to report `fgs_bridge_enabled=true`
    and fail setup otherwise, instead of silently falling back to ADB text
-   input. The runner removes the veth pair when the run ends. CI also removes
-   it in the parent case's cleanup after terminating a timed-out runner, before
-   another case can use the shared emulator. The workflow's always-run cleanup
-   provides a further backstop for job cancellation.
+   input. In CI the runner removes the veth pair before returning the device
+   to the pool. If a worker dies or cleanup fails, the job quarantines the
+   device through any gate retry. The workflow cleans up remaining routes
+   after all cases finish.
 
 While `eth1` exists, Android prefers it as the default network, so the
 emulator has no internet access. Settings text editing and the Aico App
@@ -818,8 +841,8 @@ runs with different suite hashes are not a controlled Bridge comparison.
 `aico_app/android_bridge_capabilities_v1.json` is the connected Aico App
 suite. It tests Bridge-specific APIs rather than serving as the no-Bridge
 comparison workload. It explicitly starts its tasks with the companion App in
-the foreground. It runs with a rooted Android emulator and one Agent worker, checks the
-Phone Bridge connection per task, and covers clipboard round trips, semantic
+the foreground. Each task uses a rooted emulator and its own Agent,
+checks the Phone Bridge connection, and covers clipboard round trips, semantic
 app and URL opening, calendar create/query/delete, contacts create/query/update,
 local notifications, and single-line and multiline Unicode text entry. The
 write tasks use reserved fixtures (`AidenBridgeBenchmark` local calendar,
@@ -859,15 +882,52 @@ MobileGym-only jobs check capacity before building the daemon. In a mixed
 job, a failed capacity check marks MobileGym cases as environment failures
 and leaves the batch incomplete. Other cases still run. A gate retry checks
 capacity again when it includes MobileGym tasks.
-Device-backed cases do not use those
-slots and start immediately, because they are usually the critical path: ADB
-cases wait only for free devices in the Android pool, and external-hardware
-cases share an exclusive lock to avoid device/bridge contention. Device cases
-that need the most devices ask first; among equals, catalog order decides, so
-the catalog lists the longest single-device case first. With five emulators,
-`adb_android_builtin_apps` uses three and every other ADB case one, so the
-ADB cases finish in about 20 minutes instead of the 67 minutes they needed
-back to back on one emulator.
+
+By default, Benchmark CI keeps one stopped Agent container and its private
+network per ADB emulator or MobileGym slot between attempts. Each attempt
+starts a fresh process tree with a new control token, task route, read-only
+configuration and separate log. The root filesystem is read-only. Docker
+discards the temporary files, home directory and working directory on stop.
+The worker waits for shutdown and log capture to finish before handing off
+the container. The existing phone reset and fixture checks still run.
+Set the repository variable `BENCHMARK_CI_REUSE_AGENTS` to `0` to restore
+per-attempt Compose projects. Standalone CLI and WebUI runs are unchanged.
+
+In each worker's `runner.log`, `reused` distinguishes later starts from
+the first start. `start_elapsed` covers staging the slot configuration
+through port publication. `setup_elapsed` includes that interval, worker
+configuration, Agent readiness and clock checks. Stop time is logged separately.
+
+Isolated and MobileGym cases share up to 16 CI slots. The runner ranks
+isolated cases by the estimated number of sequential batches, rounding the
+selected attempt count divided by worker concurrency up to a whole number.
+Ties preserve matrix order. A shorter case can fill a gap if the next case
+needs more Agent networks than are free. Reports retain matrix order.
+
+Each Agent gets a private Compose network. On this runner the workflow sets
+`BENCHMARK_CI_PHONE_SUBNET` to `10.253.240.0/24`. With reuse enabled, the
+runner checks host routes and Docker networks before assigning a separate
+`/29` to each ADB emulator and MobileGym slot. This leaves Docker's automatic
+address pools available for isolated cases and external hardware.
+On conflict or lookup failure all cases share the automatic pools. Under
+address pressure the scheduler limits MobileGym concurrency to leave space
+for isolated work when possible. Both passes use `--max-agents` to budget
+29 automatic networks minus existing custom bridges. Review both ranges
+when the runner's LAN routes or Docker address pools change.
+
+The runner needs a user systemd manager. Each pass runs in a separate
+scope so cancellation can stop the workers before removing their containers
+and networks. At startup the workflow checks earlier attempts through the
+GitHub Actions API. It removes leftover scopes and Compose resources for
+completed attempts, including cancelled runs, before counting networks.
+It preserves active attempts and resources whose owner or status is unknown.
+
+ADB cases use a separate device pool, and external hardware cases share an
+exclusive lock. With ten
+healthy emulators, up to ten Android attempts run concurrently across all
+five cases. A single suite can use every free emulator. Fewer healthy devices
+reduce the overall limit automatically.
+
 Each run is published to Langfuse as soon as its case finishes, while later
 cases still run, and is marked as published. The separate publish step after
 the cases only publishes runs without that marker, such as a failed

@@ -159,6 +159,9 @@ jobs:
       && github.event.action == 'created' && github.event.issue.pull_request
       && github.workflow_ref == format('{0}/.github/workflows/benchmark-commands.yml@refs/heads/{1}', github.repository, github.event.repository.default_branch)) }}
     runs-on: aiden-hosted-02
+    permissions:
+      contents: read
+      actions: read
     # One runner serves this label, so a job matrix could never start a second job:
     # every case ran back to back and repaid the checkout/uv/docker setup 13 times.
     # A single job fans the cases out in-process instead, where the isolation that
@@ -172,7 +175,10 @@ jobs:
       result_prefix: ${{ steps.run_identity.outputs.result_prefix }}
     env:
       MATRIX: ${{ needs.plan.outputs.matrix }}
-      BENCHMARK_CI_MAX_PARALLEL: '4'
+      BENCHMARK_CI_MAX_PARALLEL: '16'
+      # Only the slot containers get explicit /29s. Check for conflicts on
+      # every pass before taking them out of the automatic network budget.
+      BENCHMARK_CI_PHONE_SUBNET: '10.253.240.0/24'
       # The gate retries unpassed tasks itself, so each pass runs every task once.
       BENCHMARK_REPEATS: ${{ needs.plan.outputs.profile == 'baseline-gate' && '1' || inputs.repeats || vars.BENCHMARK_REPEATS || '1' }}
       GATE: ${{ needs.plan.outputs.profile == 'baseline-gate' && '1' || '0' }}
@@ -200,6 +206,7 @@ jobs:
       DAEMON_IMAGE: ${{ vars.DAEMON_IMAGE || 'aico-agent-daemon:local' }}
       DAEMON_DOCKERFILE: benchmark/docker/Dockerfile.agent-daemon.cn
       BENCHMARK_CI_IMAGES_PREPARED: '1'
+      BENCHMARK_CI_REUSE_AGENTS: ${{ vars.BENCHMARK_CI_REUSE_AGENTS || '1' }}
       # The runner reaches openrouter.ai, the Cloudflare-fronted Langfuse host and
       # GitHub artifact storage through this proxy. Only https is proxied because all
       # three endpoints are https. Docker builds never inherit it. Realtime-text
@@ -247,39 +254,17 @@ jobs:
           persist-credentials: false
           # The command handler resolves this SHA before any benchmark job starts.
           ref: ${{ inputs.pr_head_sha || '' }}
-      - name: Reap orphaned benchmark containers and run directories
-        # Every other cleanup is keyed to this job's RUN_ID, so a cancelled job or a
-        # SIGKILLed runner leaks containers and run directories that nothing collects.
-        # Sweep by prefix and age instead. The threshold is past the longest suite
-        # timeout (360 min), so another active benchmark is never touched.
+      - name: Reap completed Benchmark attempts before budgeting networks
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+          python3 benchmark/ci/cleanup_agents.py --previous
+      - name: Reap old benchmark run directories
         continue-on-error: true
         env:
           REAP_AGE_HOURS: '8'
         run: |
-          set -uo pipefail
-          cutoff=$(( $(date +%s) - REAP_AGE_HOURS * 3600 ))
-          for id in $(docker ps -aq --filter "name=^/aico-benchmark-agent-"); do
-            # .Created is plain RFC3339. `docker ps --format CreatedAt` instead ends
-            # in a timezone abbreviation that GNU date refuses to parse.
-            created="$(docker inspect -f '{{.Created}}' "$id" 2>/dev/null)" || continue
-            [[ -n "$created" ]] || continue
-            created_epoch="$(date -d "$created" +%s 2>/dev/null)" || continue
-            if (( created_epoch < cutoff )); then
-              name="$(docker inspect -f '{{.Name}}' "$id" 2>/dev/null)"
-              echo "Reaping stale container ${name#/} (created $created)"
-              docker rm -f "$id" >/dev/null 2>&1 || true
-            fi
-          done
-          for id in $(docker network ls -q --filter "label=com.docker.compose.project"); do
-            project="$(docker network inspect -f '{{ index .Labels "com.docker.compose.project" }}' "$id" 2>/dev/null)" || continue
-            [[ "$project" == aico-benchmark-agent-* ]] || continue
-            created="$(docker network inspect -f '{{.Created}}' "$id" 2>/dev/null)" || continue
-            created_epoch="$(date -d "$created" +%s 2>/dev/null)" || continue
-            if (( created_epoch < cutoff )); then
-              echo "Reaping stale Compose network $project (created $created)"
-              docker network rm "$id" >/dev/null 2>&1 || true
-            fi
-          done
           # Artifacts live on GitHub and traces in Langfuse, so old run directories are
           # redundant locally. cli-services is shared across runs, not a run directory.
           if [[ -d benchmark/runs ]]; then
@@ -346,6 +331,11 @@ jobs:
           docker version
           docker compose version
           docker info
+          # Budget automatic subnets separately. Leave the default bridge and
+          # the subnet overlapping the runner LAN out of Docker's local pools.
+          existing="$(docker network ls --filter driver=bridge --filter type=custom -q | wc -l)"
+          echo "BENCHMARK_CI_MAX_AGENTS=$((29 - existing))" >> "$GITHUB_ENV"
+          echo "Existing custom bridge networks: $existing"
       - name: Validate Android devices
         id: android_devices
         # The ADB bridge shells out to adb. boot_completed is not enough: a dead
@@ -488,6 +478,9 @@ jobs:
             echo "No usable Android device among ${serials[*]}" >&2
             exit 1
           fi
+          # Keep interrupted leases quarantined across the gate retry too.
+          pool_dir="$(mktemp -d "$RUNNER_TEMP/benchmark-adb.XXXXXXXX")"
+          echo "BENCHMARK_ADB_POOL_DIR=$pool_dir" >> "$GITHUB_ENV"
           # Later steps and the case driver use only the usable devices.
           echo "serials=$(IFS=','; echo "${ready[*]}")" >> "$GITHUB_OUTPUT"
           echo "Android device pool: ${ready[*]}" >> "$GITHUB_STEP_SUMMARY"
@@ -605,15 +598,44 @@ jobs:
           AIDENBRIDGE_READY: ${{ (steps.aidenbridge_install.outcome == 'failure' || steps.aidenbridge_routing.outcome == 'failure') && '0' || '1' }}
           MOBILEGYM_PHONE_API_URL: ${{ vars.MOBILEGYM_PHONE_API_URL }}
           MOBILEGYM_API_KEY: ${{ contains(needs.plan.outputs.matrix, '"environment":"mobilegym"') && secrets.MOBILEGYM_API_KEY || '' }}
-        run: >-
-          BENCHMARK_AGENT_MODEL="${BENCHMARK_AGENT_MODEL#internal/}"
-          uv run python -m ci.run_cases
-          --matrix-json "$MATRIX"
-          --run-id-prefix "$RUN_ID_PREFIX"
-          --max-parallel "$BENCHMARK_CI_MAX_PARALLEL"
-          ${{ env.BENCHMARK_TELEMETRY == '1' && '--publish-langfuse' || '' }}
-          --publish-max-parallel 8
-          --publish-run-timeout-sec 300
+        run: |
+          # Sample host pressure during manual validation, including when SSH
+          # access to the self-hosted runner is unavailable.
+          if [[ "${{ inputs.validation_only }}" == "true" ]] && command -v vmstat >/dev/null; then
+            samples="$RUNNER_TEMP/benchmark-vmstat-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+            vmstat -n -w -S K 15 > "$samples" &
+            monitor_pid=$!
+            summarize_host_load() {
+              kill "$monitor_pid" 2>/dev/null || true
+              wait "$monitor_pid" 2>/dev/null || true
+              # Skip headers and the first row (averages since boot).
+              awk '
+                $1 ~ /^[0-9]+$/ && NF >= 17 && rows++ {
+                  if (!n || $15 < idle_min) idle_min = $15
+                  if (!n || $4 < free_min) free_min = $4
+                  if ($3 > swap_max) swap_max = $3
+                  if ($16 > io_max) io_max = $16
+                  idle += $15
+                  n++
+                }
+                END {
+                  if (n) printf "Runner (%d samples): CPU idle avg %.1f%% min %d%%, I/O wait max %d%%, free RAM min %.1f GiB, swap max %.1f MiB\n", n, idle/n, idle_min, io_max, free_min/1048576, swap_max/1024
+                }
+              ' "$samples" || true
+            }
+            trap summarize_host_load EXIT
+          fi
+          export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+          BENCHMARK_AGENT_MODEL="${BENCHMARK_AGENT_MODEL#internal/}" \
+            systemd-run --user --scope --quiet --unit="aico-benchmark-$RUN_ID_PREFIX.scope" \
+            uv run python -m ci.run_cases \
+            --matrix-json "$MATRIX" \
+            --run-id-prefix "$RUN_ID_PREFIX" \
+            --max-parallel "$BENCHMARK_CI_MAX_PARALLEL" \
+            --max-agents "$BENCHMARK_CI_MAX_AGENTS" \
+            ${{ env.BENCHMARK_TELEMETRY == '1' && '--publish-langfuse' || '' }} \
+            --publish-max-parallel 8 \
+            --publish-run-timeout-sec 300
       - name: Judge baseline gate first pass
         id: gate_first
         if: ${{ !cancelled() && env.GATE == '1' }}
@@ -638,11 +660,14 @@ jobs:
           MOBILEGYM_PHONE_API_URL: ${{ vars.MOBILEGYM_PHONE_API_URL }}
           MOBILEGYM_API_KEY: ${{ contains(steps.gate_first.outputs.retry_matrix, '"environment":"mobilegym"') && secrets.MOBILEGYM_API_KEY || '' }}
         run: >-
+          XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
           BENCHMARK_AGENT_MODEL="${BENCHMARK_AGENT_MODEL#internal/}"
+          systemd-run --user --scope --quiet --unit="aico-benchmark-$RUN_ID_PREFIX.scope"
           uv run python -m ci.run_cases
           --matrix-json "$MATRIX"
           --run-id-prefix "$RUN_ID_PREFIX"
           --max-parallel "$BENCHMARK_CI_MAX_PARALLEL"
+          --max-agents "$BENCHMARK_CI_MAX_AGENTS"
       - name: Enforce baseline gate
         if: ${{ !cancelled() && env.GATE == '1' }}
         working-directory: benchmark
@@ -654,6 +679,11 @@ jobs:
           --run-id-prefix "$RUN_ID_PREFIX-retry"
           --summary-path "$GITHUB_STEP_SUMMARY"
           --enforce
+      - name: Clean up benchmark services
+        if: ${{ always() }}
+        run: |
+          export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+          python3 benchmark/ci/cleanup_agents.py
       - name: Clean up Android services
         if: ${{ always() && contains(needs.plan.outputs.matrix, '"environment":"adb"') }}
         env:
@@ -676,24 +706,6 @@ jobs:
           for pid_file in benchmark/runs/cli-services/adb-android-"${RUN_ID_PREFIX}-"*/adb-android.pid; do
             [[ -s "$pid_file" ]] || continue
             kill -TERM "$(cat "$pid_file")" >/dev/null 2>&1 || true
-          done
-      - name: Clean up benchmark services
-        if: ${{ always() }}
-        env:
-          RUN_ID_PREFIX: ${{ steps.run_identity.outputs.result_prefix }}
-        run: |
-          set -uo pipefail
-          # Every run id in this job starts with the prefix, so one prefix sweep
-          # covers all the cases the fan-out started.
-          for id in $(docker ps -aq --filter "name=^/aico-benchmark-agent-${RUN_ID_PREFIX}-"); do
-            project="$(docker inspect -f '{{ index .Config.Labels "com.docker.compose.project" }}' "$id" 2>/dev/null)"
-            if [[ -n "$project" ]]; then
-              docker compose \
-                -f benchmark/docker/docker-compose.agent-daemon.yml \
-                -p "$project" down --volumes --remove-orphans \
-                >/dev/null 2>&1 || true
-            fi
-            docker rm -f "$id" >/dev/null 2>&1 || true
           done
       - name: Recycle Android emulators
         # The emulator never frees the host RenderThreads of an Android process

@@ -62,6 +62,7 @@ def test_reset_home_dismisses_and_checks_keyboard(monkeypatch, initial):
     monkeypatch.setattr("adbandroid.bridge.adb.time.sleep", lambda _: None)
     device.reset_home()
     assert calls == [
+        ["shell", "input", "keyevent", "KEYCODE_WAKEUP"],
         ["shell", "cmd", "statusbar", "collapse"],
         ["shell", "input", "keyevent", "KEYCODE_HOME"],
         ["shell", "dumpsys", "input_method"],
@@ -89,6 +90,7 @@ Input method service state for example.LatinIME:
     monkeypatch.setattr("adbandroid.bridge.adb.time.sleep", lambda _: None)
     device.reset_home()
     assert calls == [
+        ["shell", "input", "keyevent", "KEYCODE_WAKEUP"],
         ["shell", "cmd", "statusbar", "collapse"],
         ["shell", "input", "keyevent", "KEYCODE_HOME"],
     ]

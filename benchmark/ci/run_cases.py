@@ -6,10 +6,9 @@ time. Fanning out here collapses that setup to once per job and overlaps the
 cases that are genuinely independent: run directories, container names and
 published ports are all keyed by run id.
 
-Container-backed cases share a bounded pool of slots. ADB cases lease Android
-devices from a pool instead, so they never use a container slot: the runner
-may host several emulators, and an ADB case can spread its tasks over more than
-one. External hardware cannot be shared, so those cases run one at a time.
+Container-backed cases share a bounded pool of slots. Each ADB task leases
+one device from a separate pool shared across suite processes.
+External hardware cannot be shared, so those cases run one at a time.
 """
 
 from __future__ import annotations
@@ -18,13 +17,15 @@ import argparse
 import collections
 import concurrent.futures
 import dataclasses as dc
+import ipaddress
 import json
 import os
 import subprocess
 import sys
+import tempfile
 import threading
 import time
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -38,45 +39,18 @@ from ci.plan import (
 from ci.prepare_images import mobilegym_capacity
 from ci.publish_langfuse import DEFAULT_RUN_TIMEOUT_SEC, publish_run
 from ci.run_case import (
-    MOBILEGYM_VERSION_MIXED, SharedPhones, SharedPhoneSetupError, _incomplete_run_reasons, android_serials,
+    MOBILEGYM_VERSION_MIXED, SharedPhones, SharedPhoneSetupError, _incomplete_run_reasons,
     mixed_mobilegym_run, run_case,
 )
+from runner.adb_pool import AndroidPool, android_serials, prepare_bridge_device
+from runner.agent_slot import POOL_ENV, SUBNETS_ENV, agent_pool
+from runner.android_phone_bridge import BridgeStartupError
+from runner.environment import mobilegym_bridge_bind_host
 
 DEFAULT_MAX_PARALLEL = 2
 LOG_TAIL_LINES = 40
 # Set to "0" by the workflow when the shared Aico App install failed.
 AIDENBRIDGE_READY_ENV = "AIDENBRIDGE_READY"
-
-
-class DevicePool:
-    """Lease whole groups of ADB serials to cases first come, first served."""
-
-    def __init__(self, serials: list[str]) -> None:
-        self._free = list(serials)
-        self.size = len(serials)
-        self._waiting: collections.deque[object] = collections.deque()
-        self._changed = threading.Condition()
-
-    def acquire(self, count: int) -> list[str]:
-        count = min(max(1, count), self.size)
-        if count == 0:
-            return []
-        ticket = object()
-        with self._changed:
-            self._waiting.append(ticket)
-            self._changed.wait_for(
-                lambda: self._waiting[0] is ticket and len(self._free) >= count
-            )
-            self._waiting.popleft()
-            leased, self._free = self._free[:count], self._free[count:]
-            # The next waiter may fit in what is left.
-            self._changed.notify_all()
-            return leased
-
-    def release(self, serials: list[str]) -> None:
-        with self._changed:
-            self._free.extend(serials)
-            self._changed.notify_all()
 
 
 @dc.dataclass(frozen=True)
@@ -204,31 +178,67 @@ def _archive_mixed_run(run_dir: Path, attempt: int) -> Path:
     return rejected
 
 
-def _mobilegym_queue(cases: list[SuiteCase], repeats: str) -> collections.deque[SuiteCase]:
-    """Prioritize more runnable attempts, preserving matrix order for ties."""
+def _planned_attempts(case: SuiteCase, repeats: str) -> int | None:
+    """Estimate work from the selected tasks. Leave invalid inputs to the runner."""
+    try:
+        tasks = _suite_tasks(BENCHMARK_ROOT / "suites", case)
+        attempts = 0
+        for task_id in case.task_ids or tasks:
+            task = tasks[task_id]
+            platforms = task.get("platforms")
+            bridges = task.get("environment_bridge_types")
+            if platforms and case.target_platform != "auto" and case.target_platform not in platforms:
+                continue
+            if bridges and case.environment == "mobilegym" and "mobilegym" not in bridges:
+                continue
+            attempts += max(1, int(repeats or task.get("repeats", 1)))
+        return attempts
+    except (ValueError, KeyError, TypeError, OverflowError):
+        return None
+
+
+def _case_queue(cases: list[SuiteCase], repeats: str) -> collections.deque[SuiteCase]:
+    """Rank phone cases by demand and isolated cases by sequential batches."""
     planned = []
     for case in cases:
-        try:
-            tasks = _suite_tasks(BENCHMARK_ROOT / "suites", case)
-            attempts = 0
-            for task_id in case.task_ids or tasks:
-                task = tasks[task_id]
-                platforms = task.get("platforms")
-                bridges = task.get("environment_bridge_types")
-                if platforms and case.target_platform != "auto" and case.target_platform not in platforms:
-                    continue
-                if bridges and "mobilegym" not in bridges:
-                    continue
-                attempts += max(1, int(repeats or task.get("repeats", 1)))
-        except (ValueError, KeyError, TypeError, OverflowError):
-            # Keep the original limit and let the runner report invalid inputs.
-            attempts = 0
-        else:
-            # Even an entirely skipped suite needs a bridge to record its results.
+        attempts = _planned_attempts(case, repeats)
+        if attempts is not None:
+            # Even an entirely skipped suite needs a worker to record results.
             case = dc.replace(case, max_concurrency=min(case.max_concurrency, max(1, attempts)))
-        planned.append((attempts, case))
+        work = attempts or 0
+        if case.environment == "isolated":
+            work = (work + case.max_concurrency - 1) // case.max_concurrency
+        planned.append((work, case))
     planned.sort(key=lambda item: -item[0])
     return collections.deque(case for _, case in planned)
+
+
+def _phone_subnets(cidr: str, count: int) -> list[str]:
+    """Use the runner's reserved range only when it can cover the entire pool."""
+    if not cidr or not count:
+        return []
+    network = ipaddress.IPv4Network(cidr)
+    if network.prefixlen != 24 or not network.subnet_of(ipaddress.IPv4Network("10.0.0.0/8")):
+        raise ValueError("expected a reserved /24 in 10.0.0.0/8")
+    routes = json.loads(subprocess.check_output(["ip", "-j", "-4", "route", "show", "table", "all"], text=True))
+    used = [ipaddress.IPv4Network(route["dst"], strict=False)
+            for route in routes if route.get("dst") not in (None, "default", "0.0.0.0/0")]
+    ids = subprocess.check_output(["docker", "network", "ls", "-q"], text=True).split()
+    if ids:
+        pools = subprocess.check_output(
+            ["docker", "network", "inspect", "--format", "{{json .IPAM.Config}}", *ids], text=True,
+        )
+        for line in pools.splitlines():
+            for config in json.loads(line) or []:
+                subnet = config.get("Subnet")
+                if subnet and ":" not in subnet:
+                    used.append(ipaddress.IPv4Network(subnet, strict=False))
+    if any(network.overlaps(route) for route in used):
+        raise ValueError(f"{network} overlaps a route or Docker network")
+    slots = list(network.subnets(new_prefix=29))
+    if len(slots) < count:
+        raise ValueError(f"{network} has too few phone subnets for {count} slots")
+    return [str(slot) for slot in slots[:count]]
 
 
 def run_cases(
@@ -237,6 +247,7 @@ def run_cases(
     run_id_prefix: str,
     environment: Mapping[str, str],
     max_parallel: int = DEFAULT_MAX_PARALLEL,
+    max_agents: int | None = None,
     publish_max_parallel: int = 0,
     publish_run_timeout_sec: float = DEFAULT_RUN_TIMEOUT_SEC,
 ) -> list[CaseOutcome]:
@@ -245,7 +256,7 @@ def run_cases(
     # Shared phones and Macs cannot serve two cases at once. ADB cases lease
     # emulators from the pool instead; container-backed ones touch neither.
     external_lock = threading.Lock()
-    devices = DevicePool(android_serials(environment))
+    devices = android_serials(environment)
     # A service may have fewer phones than this job can run in parallel.
     # The bridge can lease fewer than this upper bound if other jobs are active.
     phone_cases = [case for case in cases if case.environment == "mobilegym"]
@@ -284,10 +295,74 @@ def run_cases(
         emit(f"SKIP    {case.id}: {summary}")
         return CaseOutcome(case.id, run_id, 2, 0.0, log_path, summary)
 
+    device_cases = [case for case in cases if case.environment in HARDWARE_ENVIRONMENTS]
+    isolated = [case for case in cases if case.environment == "isolated"]
+    reuse = environment.get("BENCHMARK_CI_REUSE_AGENTS") == "1"
+    adb_count = len(devices) if any(case.environment == "adb" for case in device_cases) else 0
+    subnets = []
+    if reuse and environment.get("BENCHMARK_CI_PHONE_SUBNET"):
+        try:
+            subnets = _phone_subnets(environment["BENCHMARK_CI_PHONE_SUBNET"], adb_count + capacity)
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            emit(f"WARN    Cannot reserve phone networks ({exc}), using Docker automatic pools")
+    # --max-agents budgets automatically allocated bridges. Only phones with
+    # an explicit, checked subnet can bypass that budget.
+    agent_limit = sum(case.max_concurrency for case in phone_cases + isolated)
+    if max_agents is not None:
+        hardware = 0 if subnets else adb_count
+        hardware += max((case.max_concurrency for case in device_cases
+                         if case.environment == "external"), default=0)
+        agent_limit = max_agents - hardware
+        if agent_limit < 0 or (not agent_limit and (isolated or (phone_cases and not subnets))):
+            raise CatalogError(f"Insufficient Agent networks: {max_agents} available, {hardware} reserved for hardware")
+        emit(f"agent budget: {agent_limit} automatic networks for container cases, "
+             f"{hardware} for hardware, {len(subnets)} dedicated phone networks")
+    repeats = environment.get("BENCHMARK_REPEATS", "").strip()
+    pending_phones = _case_queue(phone_cases, repeats)
+    independent = _case_queue(isolated, repeats)
+
+    adb_environment = dict(environment)
+    phone_environment = dict(environment)
+    adb_environment[SUBNETS_ENV] = " ".join(subnets[:adb_count])
+    phone_environment[SUBNETS_ENV] = " ".join(subnets[adb_count:])
+    case_environments = {"adb": adb_environment, "mobilegym": phone_environment}
+    # Every per-task ADB server binds to the same host gateway. Resolve
+    # it before the Compose burst so a Docker timeout cannot quarantine a
+    # healthy emulator. Only the ADB suites depend on this lookup.
+    gateway_failed = False
+    if devices and any(case.environment == "adb" for case in device_cases):
+        for attempt in range(2):
+            try:
+                adb_environment["AICO_MOBILEGYM_BRIDGE_BIND_HOST"] = mobilegym_bridge_bind_host()
+            except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                if not attempt and isinstance(exc, subprocess.TimeoutExpired):
+                    emit("RETRY   Docker bridge lookup timed out")
+                    continue
+                emit(f"ERROR   Docker bridge lookup failed: {exc}")
+                gateway_failed = True
+            break
+
+    restart_slots = threading.Semaphore(2)
+
+    def prepare_device(serial: str, reserved: threading.Event) -> None:
+        try:
+            with AndroidPool(Path(pool_dir), [serial]).lease("ethernet-preflight", phone_bridge=True):
+                reserved.set()
+                prepare_bridge_device(serial, restart_slots, emit)
+        except BridgeStartupError as exc:
+            emit(f"WARN    {serial} native tasks only: {exc}")
+        except Exception as exc:
+            emit(f"WARN    {serial} unavailable for this job: {exc}")
+        finally:
+            # A gate retry may find this serial already quarantined.
+            reserved.set()
+
     def execute(case: SuiteCase) -> CaseOutcome:
         run_id = f"{run_id_prefix}-{case.id}"
         if case.android_phone_bridge and environment.get(AIDENBRIDGE_READY_ENV) == "0":
             return setup_failed(case, run_id, "aidenbridge_setup_failed")
+        if case.environment == "adb" and gateway_failed:
+            return setup_failed(case, run_id, "adb_gateway_setup_failed")
         if case.environment == "mobilegym" and not capacity:
             return setup_failed(case, run_id, "mobilegym_setup_failed")
         # Keep each case's staging directory private.  Cases execute in parallel,
@@ -297,18 +372,12 @@ def run_cases(
             BENCHMARK_ROOT / "runs" / ".ci-case-logs" / run_id / "ci-case.log"
         )
         final_log_path = BENCHMARK_ROOT / "runs" / run_id / "ci-case.log"
-        leased: list[str] = []
-        case_environment = environment
         needs_external = case.environment == "external"
         if needs_external:
             emit(f"WAIT    {case.id} (hardware is exclusive)")
             external_lock.acquire()
-        elif case.environment == "adb" and devices.size:
-            emit(f"WAIT    {case.id} (needs {min(case.max_concurrency, devices.size)} Android device(s))")
-            leased = devices.acquire(case.max_concurrency)
-            case_environment = {**environment, "ANDROID_SERIAL": ",".join(leased)}
         case_started = time.monotonic()
-        on_devices = f", {','.join(leased)}" if leased else ""
+        on_devices = ", shared device pool" if case.environment == "adb" else ""
         if case.environment == "mobilegym":
             on_devices = f", up to {case.max_concurrency} MobileGym phone(s)"
         emit(f"START   {case.id} ({case.environment}, {case.suite}{on_devices})")
@@ -322,7 +391,8 @@ def run_cases(
                 returncode = run_case(
                     case,
                     run_id=run_id,
-                    environment=case_environment,
+                    environment=case_environments.get(case.environment, environment),
+                    **({"adb_pool_dir": pool_dir} if case.environment == "adb" else {}),
                     log_path=staged_log_path,
                     timeout_seconds=remaining,
                     shared_phones=pool if case.environment == "mobilegym" else None,
@@ -362,8 +432,6 @@ def run_cases(
         finally:
             if needs_external:
                 external_lock.release()
-            if leased:
-                devices.release(leased)
         outcome_log_path = staged_log_path
         if staged_log_path.is_file():
             try:
@@ -420,22 +488,15 @@ def run_cases(
             ))
         return outcome
 
-    # Device-backed cases wait on their devices, not on a container slot, and
-    # they are usually the critical path, so they all start at once. The ones
-    # that need the most devices ask first.
-    device_cases = sorted(
-        (case for case in cases if case.environment in HARDWARE_ENVIRONMENTS),
-        key=lambda case: -case.max_concurrency,
-    )
-    # Start large cases first, but let workers return phones after each task.
-    pending_phones = _mobilegym_queue(phone_cases, environment.get("BENCHMARK_REPEATS", "").strip())
-    independent = collections.deque(
-        case for case in cases
-        if case.environment not in HARDWARE_ENVIRONMENTS and case.environment != "mobilegym"
-    )
     workers = max(1, min(max_parallel, len(pending_phones) + len(independent)))
+    if not subnets:
+        capacity = min(capacity, agent_limit)
+        # Under address pressure leave room for an independent case instead
+        # of blocking the entire isolated queue behind the phone pool.
+        if reuse and isolated and capacity and agent_limit > 1:
+            capacity = min(capacity, agent_limit - min(agent_limit // 2, max(c.max_concurrency for c in isolated)))
     pool = None
-    if capacity and workers > 1 and len(pending_phones) > 1:
+    if capacity and (reuse or (workers > 1 and len(pending_phones) > 1)):
         # Even a late group of large cases cannot use more than this many phones.
         limits = sorted((case.max_concurrency for case in pending_phones), reverse=True)
         pool = SharedPhones(
@@ -457,30 +518,69 @@ def run_cases(
 
     emit(
         f"fan-out: {len(cases)} case(s), up to {workers} container case(s) at a time, "
-        f"{devices.size} Android device(s), {capacity} MobileGym phone(s)"
+        f"{len(devices)} Android device(s), {capacity} MobileGym phone(s)"
     )
     outcomes: list[CaseOutcome] = []
-    with ExitStack() as resources, concurrent.futures.ThreadPoolExecutor(
-        max_workers=max(1, len(device_cases)), thread_name_prefix="bench-ci-device"
+    job_pool = environment.get("BENCHMARK_ADB_POOL_DIR")
+    pool_context = nullcontext(job_pool) if job_pool else tempfile.TemporaryDirectory(prefix="benchmark-adb-")
+    with ExitStack() as batch, ExitStack() as resources, pool_context as pool_dir, concurrent.futures.ThreadPoolExecutor(
+        max_workers=max(1, len(device_cases) + len(devices)), thread_name_prefix="bench-ci-device"
     ) as device_executor, concurrent.futures.ThreadPoolExecutor(
         max_workers=workers, thread_name_prefix="bench-ci"
     ) as container_executor:
+        if reuse and any(case.environment == "adb" for case in device_cases):
+            adb_environment[POOL_ENV] = batch.enter_context(agent_pool(run_id_prefix))
         if pool:
             resources.callback(pool.close)
+            if reuse:
+                phone_environment[POOL_ENV] = resources.enter_context(agent_pool(run_id_prefix))
+        if not gateway_failed and environment.get(AIDENBRIDGE_READY_ENV) != "0" and any(
+            case.android_phone_bridge and _planned_attempts(case, repeats) != 0 for case in device_cases
+        ):
+            # Claim every device before submitting any suite. Workers can
+            # use each serial as soon as its preparation lease is released.
+            reservations = {serial: threading.Event() for serial in devices}
+            for serial, reserved in reservations.items():
+                device_executor.submit(prepare_device, serial, reserved)
+            for reserved in reservations.values():
+                reserved.wait()
         device_futures = [device_executor.submit(execute_and_publish, case) for case in device_cases]
-        running = {}
+        pending = []
         for case in [*first_wave, *pending_phones, *independent]:
-            if case.environment == "mobilegym" and capacity:
-                case = dc.replace(case, max_concurrency=min(capacity, case.max_concurrency))
-            running[container_executor.submit(execute_and_publish, case)] = case
+            limit = capacity if case.environment == "mobilegym" and capacity else agent_limit
+            pending.append(dc.replace(case, max_concurrency=min(limit, case.max_concurrency)))
+
+        running: dict[concurrent.futures.Future, SuiteCase] = {}
         phone_cases_left = len(phone_cases)
-        for future in concurrent.futures.as_completed(running):
-            outcomes.append(future.result())
-            if running[future].environment == "mobilegym":
-                phone_cases_left -= 1
-                if not phone_cases_left:
-                    # Do not hold leases until unrelated suites finish.
-                    resources.close()
+        while pending or running:
+            while pending and len(running) < workers:
+                # All phone cases share the same pool. Workers waiting for a
+                # phone have not started an Agent and use no Compose network.
+                phones = sum(item.max_concurrency for item in running.values() if item.environment == "mobilegym")
+                isolated_used = sum(item.max_concurrency for item in running.values() if item.environment == "isolated")
+                # Stopped containers retain their Compose networks until
+                # the last phone case exits. Reserve those subnets as well.
+                reserved = pool.count if reuse and pool and phone_cases_left else 0
+                available = agent_limit - isolated_used
+                if not subnets:
+                    available -= reserved or min(capacity, phones)
+                for case in pending:
+                    required = case.max_concurrency
+                    if case.environment == "mobilegym":
+                        required = 0 if reserved else min(required, max(0, capacity - phones))
+                    if required <= available:
+                        break
+                else:
+                    break
+                pending.remove(case)
+                running[container_executor.submit(execute_and_publish, case)] = case
+            done, _ = concurrent.futures.wait(running, return_when=concurrent.futures.FIRST_COMPLETED)
+            for future in done:
+                outcomes.append(future.result())
+                if running.pop(future).environment == "mobilegym":
+                    phone_cases_left -= 1
+                    if not phone_cases_left:
+                        resources.close()
         outcomes.extend(future.result() for future in device_futures)
     if publish_executor is not None:
         pending = sum(1 for future in publish_futures if not future.done())
@@ -569,6 +669,10 @@ def cli(argv: list[str] | None = None) -> int:
         ),
     )
     parser.add_argument(
+        "--max-agents", type=int,
+        help="Bound Agent networks allocated from Docker automatic address pools",
+    )
+    parser.add_argument(
         "--publish-langfuse",
         action="store_true",
         help="Publish each run to Langfuse as soon as its case finishes",
@@ -576,24 +680,26 @@ def cli(argv: list[str] | None = None) -> int:
     parser.add_argument("--publish-max-parallel", type=int, default=4)
     parser.add_argument("--publish-run-timeout-sec", type=float, default=DEFAULT_RUN_TIMEOUT_SEC)
     args = parser.parse_args(argv)
+    if args.max_agents is not None and args.max_agents < 1:
+        parser.error("--max-agents must be positive")
     if args.max_parallel < 1:
         parser.error("--max-parallel must be positive")
     if args.publish_max_parallel < 1 or args.publish_run_timeout_sec <= 0:
         parser.error("--publish-max-parallel and --publish-run-timeout-sec must be positive")
     try:
         cases = _cases_from_matrix(args.matrix_json)
+        outcomes = run_cases(
+            cases,
+            run_id_prefix=args.run_id_prefix,
+            environment=os.environ,
+            max_parallel=args.max_parallel,
+            max_agents=args.max_agents,
+            publish_max_parallel=args.publish_max_parallel if args.publish_langfuse else 0,
+            publish_run_timeout_sec=args.publish_run_timeout_sec,
+        )
     except CatalogError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 2
-
-    outcomes = run_cases(
-        cases,
-        run_id_prefix=args.run_id_prefix,
-        environment=os.environ,
-        max_parallel=args.max_parallel,
-        publish_max_parallel=args.publish_max_parallel if args.publish_langfuse else 0,
-        publish_run_timeout_sec=args.publish_run_timeout_sec,
-    )
     _write_step_summary(outcomes)
 
     failed = [outcome for outcome in outcomes if not outcome.ok]

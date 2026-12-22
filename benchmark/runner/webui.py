@@ -2245,7 +2245,7 @@ def stop_daemon_compose(job: Job) -> None:
     stop_daemon_project(daemon_compose_project(job), check=False)
 
 
-def stop_daemon_project(project: str, *, check: bool = True) -> None:
+def stop_daemon_project(project: str, *, check: bool = True, timeout: int = 30) -> None:
     """Shared phones require confirmed shutdown, including after a runner crash."""
     subprocess.run(
         daemon_compose_command(
@@ -2256,9 +2256,9 @@ def stop_daemon_project(project: str, *, check: bool = True) -> None:
         ),
         cwd=BENCHMARK_DOCKER_DIR,
         stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        stderr=subprocess.PIPE if check else subprocess.DEVNULL,
         check=check,
-        timeout=30 if check else None,
+        timeout=timeout if check else None,
     )
 
 
