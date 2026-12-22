@@ -108,12 +108,13 @@ def test_pooled_cases_can_fill_the_pool_without_reserving_it(monkeypatch, tmp_pa
     monkeypatch.setattr(run_cases_module, "BENCHMARK_ROOT", tmp_path)
     monkeypatch.setattr(run_cases_module, "_phone_subnets", lambda cidr, count: ["reserved"] * count)
     monkeypatch.setattr(run_cases_module, "run_case", run)
-    run_cases_module.run_cases(
+    outcomes = run_cases_module.run_cases(
         cases, run_id_prefix="test", max_agents=2, max_parallel=4, environment={
             "BENCHMARK_CI_REUSE_AGENTS": "1", "BENCHMARK_MOBILEGYM_CAPACITY": "3",
             "BENCHMARK_CI_PHONE_SUBNET": "10.253.240.0/24",
         },
     )
+    assert all(outcome.ok for outcome in outcomes)
     assert allocations["one"] == allocations["two"]
     assert allocations["app"] == allocations["touch"]
     assert allocations["one"][0] != allocations["app"][0]
