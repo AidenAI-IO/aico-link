@@ -76,12 +76,12 @@ func TestGeminiProviderNormalizesLiveSession(t *testing.T) {
 					"outputTranscription": map[string]any{"text": "hello", "finished": false},
 				}})
 				_ = conn.WriteJSON(map[string]any{"toolCall": map[string]any{"functionCalls": []any{map[string]any{"id": "call_1", "name": "clock", "args": map[string]any{"timezone": "UTC"}}}}})
-				_ = conn.WriteJSON(map[string]any{"serverContent": map[string]any{"turnComplete": true}})
 			case event["toolResponse"] != nil:
 				response := event["toolResponse"].(map[string]any)
 				if len(response["functionResponses"].([]any)) != 1 {
 					t.Errorf("tool response = %#v", event)
 				}
+				// Gemini Live completes the turn once, after the tool result.
 				_ = conn.WriteJSON(map[string]any{"serverContent": map[string]any{"turnComplete": true}, "usageMetadata": map[string]any{"promptTokenCount": 3, "responseTokenCount": 4, "totalTokenCount": 7}})
 			case event["clientContent"] != nil:
 				clientContents <- event["clientContent"].(map[string]any)
@@ -107,8 +107,6 @@ func TestGeminiProviderNormalizesLiveSession(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The server's turnComplete right after the toolCall arrives while the
-	// result is still owed, so only the one after the result ends the turn.
 	want := []EventKind{EventResponseStarted, EventTranscriptDelta, EventAudio, EventToolCall, EventUsage, EventResponseDone}
 	for _, kind := range want {
 		select {
