@@ -96,6 +96,62 @@ def test_run_cases_starts_mobilegym_together_without_prepopulating_run_dirs(
         )
 
 
+def test_isolated_queue_prioritizes_sequential_batches_and_preserves_ties(monkeypatch, tmp_path):
+    suite = tmp_path / "suites" / "work.json"
+    suite.parent.mkdir()
+    suite.write_text(json.dumps({"tasks": [
+        {"id": "a"}, {"id": "b"}, {"id": "c"}, {"id": "d", "repeats": 3},
+        {"id": "ios", "platforms": ["ios"]},
+    ]}))
+    cases = tuple(
+        SuiteCase(id=name, suite="suites/work.json", environment="isolated",
+                  task_ids=ids, max_concurrency=limit, target_platform="android")
+        for name, ids, limit in [
+            ("parallel", ["a", "b", "c", "ios"], 2),
+            ("serial", ["a", "b", "c"], 1),
+            ("repeat", ["d"], 1),
+        ]
+    )
+    started = []
+    monkeypatch.setattr(run_cases_module, "BENCHMARK_ROOT", tmp_path)
+    monkeypatch.setattr(run_cases_module, "run_case", lambda case, **kw: started.append(case.id) or 0)
+    outcomes = run_cases_module.run_cases(cases, run_id_prefix="test", environment={}, max_parallel=1)
+    assert started == ["serial", "repeat", "parallel"]
+    assert [outcome.case_id for outcome in outcomes] == [case.id for case in cases]
+    started.clear()
+    run_cases_module.run_cases(cases, run_id_prefix="retry", environment={"BENCHMARK_REPEATS": "1"},
+                               max_parallel=1)
+    assert started == ["serial", "parallel", "repeat"]
+
+
+def test_agent_network_budget_backfills_a_gap_and_releases_capacity(monkeypatch, tmp_path):
+    cases = (
+        _case("device", "adb"),
+        SuiteCase(id="phone", suite="suites/phone.json", environment="mobilegym", max_concurrency=2),
+        SuiteCase(id="wide", suite="suites/wide.json", environment="isolated", max_concurrency=2),
+        _case("narrow", "isolated"),
+    )
+    first_wave = threading.Barrier(2, timeout=5)
+    started = []
+
+    def run(case, **kwargs):
+        if case.environment == "adb":
+            return 0
+        started.append((case.id, case.max_concurrency))
+        if case.id != "wide":
+            first_wave.wait()
+        return int(case.id == "phone")
+
+    monkeypatch.setattr(run_cases_module, "BENCHMARK_ROOT", tmp_path)
+    monkeypatch.setattr(run_cases_module, "run_case", run)
+    run_cases_module.run_cases(
+        cases, run_id_prefix="test", max_parallel=3, max_agents=4,
+        environment={"ANDROID_SERIAL": "a,a", "BENCHMARK_MOBILEGYM_CAPACITY": "2"},
+    )
+    assert set(started[:2]) == {("phone", 2), ("narrow", 1)}
+    assert started[2] == ("wide", 2)
+
+
 def test_mobilegym_cases_start_with_remaining_slots(monkeypatch, tmp_path):
     cases = tuple(SuiteCase(id=str(i), suite="suites/test.json", environment="mobilegym",
                             max_concurrency=3) for i in range(2))

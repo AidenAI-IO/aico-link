@@ -865,8 +865,21 @@ job, a failed capacity check marks MobileGym cases as environment failures
 and leaves the batch incomplete. Other cases still run. A gate retry checks
 capacity again when it includes MobileGym tasks.
 
-Isolated and MobileGym cases share eight CI slots. ADB cases use a separate
-device pool, and external hardware cases share an exclusive lock. With eight
+Isolated and MobileGym cases share up to ten CI slots. The runner ranks
+isolated cases by the estimated number of sequential batches, rounding the
+selected attempt count divided by worker concurrency up to a whole number.
+Ties preserve matrix order. A shorter case can fill a gap if the next case
+needs more Agent networks than are free. Reports retain matrix order.
+
+Each Agent needs a separate Compose network. On this runner the workflow budgets
+29 networks minus the existing custom Docker bridges. It reserves capacity for
+validated Android devices and the largest exclusive hardware case before
+admitting container cases. The workflow passes this limit with `--max-agents`
+on both the first pass and gate retries. Revisit the budget if the host's
+Docker address pools or LAN routes change.
+
+ADB cases use a separate device pool, and external hardware cases share an
+exclusive lock. With eight
 healthy emulators, up to eight Android attempts run concurrently across all
 five cases. A single suite can use every free emulator. Fewer healthy devices
 reduce the overall limit automatically.

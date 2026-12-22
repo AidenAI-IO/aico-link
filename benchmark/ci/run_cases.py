@@ -171,29 +171,37 @@ def _archive_mixed_run(run_dir: Path, attempt: int) -> Path:
     return rejected
 
 
-def _mobilegym_queue(cases: list[SuiteCase], repeats: str) -> collections.deque[SuiteCase]:
-    """Prioritize more runnable attempts, preserving matrix order for ties."""
+def _planned_attempts(case: SuiteCase, repeats: str) -> int | None:
+    """Estimate work from the selected tasks. Leave invalid inputs to the runner."""
+    try:
+        tasks = _suite_tasks(BENCHMARK_ROOT / "suites", case)
+        attempts = 0
+        for task_id in case.task_ids or tasks:
+            task = tasks[task_id]
+            platforms = task.get("platforms")
+            bridges = task.get("environment_bridge_types")
+            if platforms and case.target_platform != "auto" and case.target_platform not in platforms:
+                continue
+            if bridges and case.environment == "mobilegym" and "mobilegym" not in bridges:
+                continue
+            attempts += max(1, int(repeats or task.get("repeats", 1)))
+        return attempts
+    except (ValueError, KeyError, TypeError, OverflowError):
+        return None
+
+
+def _case_queue(cases: list[SuiteCase], repeats: str) -> collections.deque[SuiteCase]:
+    """Rank phone cases by demand and isolated cases by sequential batches."""
     planned = []
     for case in cases:
-        try:
-            tasks = _suite_tasks(BENCHMARK_ROOT / "suites", case)
-            attempts = 0
-            for task_id in case.task_ids or tasks:
-                task = tasks[task_id]
-                platforms = task.get("platforms")
-                bridges = task.get("environment_bridge_types")
-                if platforms and case.target_platform != "auto" and case.target_platform not in platforms:
-                    continue
-                if bridges and "mobilegym" not in bridges:
-                    continue
-                attempts += max(1, int(repeats or task.get("repeats", 1)))
-        except (ValueError, KeyError, TypeError, OverflowError):
-            # Keep the original limit and let the runner report invalid inputs.
-            attempts = 0
-        else:
-            # Even an entirely skipped suite needs a bridge to record its results.
+        attempts = _planned_attempts(case, repeats)
+        if attempts is not None:
+            # Even an entirely skipped suite needs a worker to record results.
             case = dc.replace(case, max_concurrency=min(case.max_concurrency, max(1, attempts)))
-        planned.append((attempts, case))
+        work = attempts or 0
+        if case.environment == "isolated":
+            work = (work + case.max_concurrency - 1) // case.max_concurrency
+        planned.append((work, case))
     planned.sort(key=lambda item: -item[0])
     return collections.deque(case for _, case in planned)
 
@@ -204,6 +212,7 @@ def run_cases(
     run_id_prefix: str,
     environment: Mapping[str, str],
     max_parallel: int = DEFAULT_MAX_PARALLEL,
+    max_agents: int | None = None,
     publish_max_parallel: int = 0,
     publish_run_timeout_sec: float = DEFAULT_RUN_TIMEOUT_SEC,
 ) -> list[CaseOutcome]:
@@ -237,6 +246,23 @@ def run_cases(
         with print_lock:
             elapsed = time.monotonic() - started
             print(f"[{elapsed:7.1f}s] {message}", flush=True)
+
+    device_cases = [case for case in cases if case.environment in HARDWARE_ENVIRONMENTS]
+    isolated = [case for case in cases if case.environment == "isolated"]
+    # Each Agent starts a Compose project with its own network. Hardware
+    # cases run in separate executors but consume the same host subnets.
+    agent_limit = sum(case.max_concurrency for case in phone_cases + isolated)
+    if max_agents is not None:
+        hardware = len(devices) if any(case.environment == "adb" for case in device_cases) else 0
+        hardware += max((case.max_concurrency for case in device_cases
+                         if case.environment == "external"), default=0)
+        agent_limit = max_agents - hardware
+        if agent_limit < 0 or (not agent_limit and (isolated or phone_cases)):
+            raise CatalogError(f"Insufficient Agent networks: {max_agents} available, {hardware} reserved for hardware")
+        emit(f"agent budget: {agent_limit} for container cases, {hardware} for hardware")
+    repeats = environment.get("BENCHMARK_REPEATS", "").strip()
+    pending_phones = _case_queue(phone_cases, repeats)
+    independent = _case_queue(isolated, repeats)
 
     def execute(case: SuiteCase) -> CaseOutcome:
         run_id = f"{run_id_prefix}-{case.id}"
@@ -384,14 +410,6 @@ def run_cases(
             ))
         return outcome
 
-    device_cases = [case for case in cases if case.environment in HARDWARE_ENVIRONMENTS]
-    # The bridge cannot grow after launch. Reserve phones for the largest
-    # workloads before worker timing can affect their allocation.
-    pending_phones = _mobilegym_queue(phone_cases, environment.get("BENCHMARK_REPEATS", "").strip())
-    independent = collections.deque(
-        case for case in cases
-        if case.environment not in HARDWARE_ENVIRONMENTS and case.environment != "mobilegym"
-    )
     workers = max(1, min(max_parallel, len(pending_phones) + len(independent)))
     emit(
         f"fan-out: {len(cases)} case(s), up to {workers} container case(s) at a time, "
@@ -408,25 +426,36 @@ def run_cases(
         device_futures = [device_executor.submit(execute_and_publish, case) for case in device_cases]
         # With no service, execute still needs to record each setup failure.
         free = capacity
-        running: dict[concurrent.futures.Future, int] = {}
+        running: dict[concurrent.futures.Future, SuiteCase] = {}
         while pending_phones or independent or running:
             while len(running) < workers:
-                reserved = 0
+                available = agent_limit - sum(case.max_concurrency for case in running.values())
+                if available <= 0:
+                    break
                 if pending_phones and (free or not capacity):
                     case = pending_phones.popleft()
+                    reserved = min(free, case.max_concurrency, available) if capacity else 1
                     if capacity:
-                        reserved = min(free, case.max_concurrency)
                         free -= reserved
-                        case = dc.replace(case, max_concurrency=reserved)
+                    case = dc.replace(case, max_concurrency=reserved)
                 elif independent:
-                    # Waiting for a phone must not occupy a container worker.
-                    case = independent.popleft()
+                    # Backfill a narrow gap without permanently slowing a
+                    # larger case that can run at full width later.
+                    case = next((item for item in independent
+                                 if min(item.max_concurrency, agent_limit) <= available), None)
+                    if case is None:
+                        break
+                    independent.remove(case)
+                    if case.max_concurrency > agent_limit:
+                        case = dc.replace(case, max_concurrency=agent_limit)
                 else:
                     break
-                running[container_executor.submit(execute_and_publish, case)] = reserved
+                running[container_executor.submit(execute_and_publish, case)] = case
             done, _ = concurrent.futures.wait(running, return_when=concurrent.futures.FIRST_COMPLETED)
             for future in done:
-                free += running.pop(future)
+                case = running.pop(future)
+                if case.environment == "mobilegym" and capacity:
+                    free += case.max_concurrency
                 outcomes.append(future.result())
         outcomes.extend(future.result() for future in device_futures)
     if publish_executor is not None:
@@ -516,6 +545,10 @@ def cli(argv: list[str] | None = None) -> int:
         ),
     )
     parser.add_argument(
+        "--max-agents", type=int,
+        help="Bound concurrent Agent networks across container and hardware cases",
+    )
+    parser.add_argument(
         "--publish-langfuse",
         action="store_true",
         help="Publish each run to Langfuse as soon as its case finishes",
@@ -523,24 +556,26 @@ def cli(argv: list[str] | None = None) -> int:
     parser.add_argument("--publish-max-parallel", type=int, default=4)
     parser.add_argument("--publish-run-timeout-sec", type=float, default=DEFAULT_RUN_TIMEOUT_SEC)
     args = parser.parse_args(argv)
+    if args.max_agents is not None and args.max_agents < 1:
+        parser.error("--max-agents must be positive")
     if args.max_parallel < 1:
         parser.error("--max-parallel must be positive")
     if args.publish_max_parallel < 1 or args.publish_run_timeout_sec <= 0:
         parser.error("--publish-max-parallel and --publish-run-timeout-sec must be positive")
     try:
         cases = _cases_from_matrix(args.matrix_json)
+        outcomes = run_cases(
+            cases,
+            run_id_prefix=args.run_id_prefix,
+            environment=os.environ,
+            max_parallel=args.max_parallel,
+            max_agents=args.max_agents,
+            publish_max_parallel=args.publish_max_parallel if args.publish_langfuse else 0,
+            publish_run_timeout_sec=args.publish_run_timeout_sec,
+        )
     except CatalogError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 2
-
-    outcomes = run_cases(
-        cases,
-        run_id_prefix=args.run_id_prefix,
-        environment=os.environ,
-        max_parallel=args.max_parallel,
-        publish_max_parallel=args.publish_max_parallel if args.publish_langfuse else 0,
-        publish_run_timeout_sec=args.publish_run_timeout_sec,
-    )
     _write_step_summary(outcomes)
 
     failed = [outcome for outcome in outcomes if not outcome.ok]

@@ -172,7 +172,7 @@ jobs:
       result_prefix: ${{ steps.run_identity.outputs.result_prefix }}
     env:
       MATRIX: ${{ needs.plan.outputs.matrix }}
-      BENCHMARK_CI_MAX_PARALLEL: '8'
+      BENCHMARK_CI_MAX_PARALLEL: '10'
       # The gate retries unpassed tasks itself, so each pass runs every task once.
       BENCHMARK_REPEATS: ${{ needs.plan.outputs.profile == 'baseline-gate' && '1' || inputs.repeats || vars.BENCHMARK_REPEATS || '1' }}
       GATE: ${{ needs.plan.outputs.profile == 'baseline-gate' && '1' || '0' }}
@@ -347,6 +347,11 @@ jobs:
           docker version
           docker compose version
           docker info
+          # One user-defined bridge per Agent. Leave the default bridge and
+          # the subnet overlapping the runner LAN out of Docker's local pools.
+          existing="$(docker network ls --filter driver=bridge --filter type=custom -q | wc -l)"
+          echo "BENCHMARK_CI_MAX_AGENTS=$((29 - existing))" >> "$GITHUB_ENV"
+          echo "Existing custom bridge networks: $existing"
       - name: Validate Android devices
         id: android_devices
         # The ADB bridge shells out to adb. boot_completed is not enough: a dead
@@ -622,6 +627,7 @@ jobs:
             --matrix-json "$MATRIX" \
             --run-id-prefix "$RUN_ID_PREFIX" \
             --max-parallel "$BENCHMARK_CI_MAX_PARALLEL" \
+            --max-agents "$BENCHMARK_CI_MAX_AGENTS" \
             ${{ env.BENCHMARK_TELEMETRY == '1' && '--publish-langfuse' || '' }} \
             --publish-max-parallel 8 \
             --publish-run-timeout-sec 300
@@ -654,6 +660,7 @@ jobs:
           --matrix-json "$MATRIX"
           --run-id-prefix "$RUN_ID_PREFIX"
           --max-parallel "$BENCHMARK_CI_MAX_PARALLEL"
+          --max-agents "$BENCHMARK_CI_MAX_AGENTS"
       - name: Enforce baseline gate
         if: ${{ !cancelled() && env.GATE == '1' }}
         working-directory: benchmark
