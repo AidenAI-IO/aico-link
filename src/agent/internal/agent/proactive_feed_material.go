@@ -16,6 +16,7 @@ import (
 	"aico-agent/internal/agent/contextmanager"
 	"aico-agent/internal/agent/messages"
 	"aico-agent/internal/feed"
+	"aico-agent/internal/routines"
 )
 
 // Material limits of one proactive feed evaluation.
@@ -30,6 +31,7 @@ const (
 	feedHealthDays          = 7
 	feedBodyMassDays        = 30
 	feedCalendarEventLimit  = 30
+	feedScheduleLimit       = 20
 	feedHealthWorkoutsLimit = 20
 )
 
@@ -54,6 +56,15 @@ type feedPhoneSnapshot struct {
 	Status string `json:"status"`
 	Data   any    `json:"data,omitempty"`
 	Error  string `json:"error,omitempty"`
+}
+
+// feedSchedule is a reminder or scheduled task of the user that is still to
+// run.
+type feedSchedule struct {
+	Task  string `json:"task"`
+	RunAt string `json:"run_at"`
+	// RepeatEvery is empty for a schedule that runs once.
+	RepeatEvery string `json:"repeat_every,omitempty"`
 }
 
 // feedPhoneSource is one source of phone data.
@@ -96,8 +107,14 @@ type feedMaterial struct {
 	MemoryChanges     []feedRecord                 `json:"memory_changes,omitempty"`
 	NotificationFacts []feedRecord                 `json:"notification_facts,omitempty"`
 	Phone             map[string]feedPhoneSnapshot `json:"phone,omitempty"`
-	FeedItems         []feedItemSummary            `json:"existing_feed_items"`
-	Dismissed         []feedDismissedSummary       `json:"dismissed_items,omitempty"`
+	// Schedules is nil when the board cannot tell what is set, and empty
+	// when nothing is.
+	Schedules []feedSchedule         `json:"schedules,omitzero"`
+	FeedItems []feedItemSummary      `json:"existing_feed_items"`
+	Dismissed []feedDismissedSummary `json:"dismissed_items,omitempty"`
+	// DiscoveryOpen allows one discovery in this review; the instructions
+	// for it are added to the prompt.
+	DiscoveryOpen bool `json:"-"`
 
 	// newReasons names the sources that changed; empty means nothing new.
 	newReasons []string
@@ -179,6 +196,8 @@ type feedCollector struct {
 	phone     feedPhoneReader
 	sources   ProactiveFeedSourcesConfig
 	location  *time.Location
+	// schedules lists the user's routines; nil when none are kept here.
+	schedules func() []routines.Routine
 }
 
 type feedCollectRequest struct {
@@ -211,7 +230,27 @@ func (c feedCollector) collect(ctx context.Context, req feedCollectRequest) (*fe
 		return nil, err
 	}
 	c.collectPhone(ctx, m, req, location)
+	c.collectSchedules(m, location)
 	return m, nil
+}
+
+// collectSchedules shows what is really set, soonest first. The conversation
+// only has what the assistant said it set. Schedules are context, never new
+// material: setting one is part of the conversation already.
+func (c feedCollector) collectSchedules(m *feedMaterial, location *time.Location) {
+	if c.schedules == nil {
+		return
+	}
+	pending := slices.DeleteFunc(c.schedules(), func(r routines.Routine) bool { return r.Status != "scheduled" })
+	slices.SortFunc(pending, func(a, b routines.Routine) int { return a.RunAt.Compare(b.RunAt) })
+	m.Schedules = []feedSchedule{}
+	for _, r := range pending[:min(len(pending), feedScheduleLimit)] {
+		shown := feedSchedule{Task: truncateRunes(r.Task, feedReplyRunes), RunAt: r.RunAt.In(location).Format(time.RFC3339)}
+		if r.IntervalS > 0 {
+			shown.RepeatEvery = (time.Duration(r.IntervalS) * time.Second).String()
+		}
+		m.Schedules = append(m.Schedules, shown)
+	}
 }
 
 // feedConversationTurn is one message of the conversation since the last

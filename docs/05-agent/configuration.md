@@ -1207,7 +1207,7 @@ health = false
 | Field | Default | Description |
 | --- | --- | --- |
 | `enabled` | `true` | Run evaluations and send notifications. `false` keeps existing items. |
-| `notification_frequency` | `medium` | `high`: at least 15 minutes apart. `medium`: at least 2 hours apart, at most 4 a day. `low`: one a day. |
+| `notification_frequency` | `medium` | `high`: at least 30 minutes apart. `medium`: at least 2 hours apart, at most 4 a day. `low`: one a day. A [discovery](proactive-feed.md#discoveries) may add one a day. |
 | `sources.calendar` | `true` | Read the next 48 hours of calendar events |
 | `sources.location` | `false` | Read the current city and district |
 | `sources.health` | `false` | Read a daily health summary in the full evaluation |

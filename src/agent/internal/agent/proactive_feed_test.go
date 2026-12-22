@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1159,5 +1160,55 @@ func TestClearAllMemoryClearsTheFeedAfterTheMemory(t *testing.T) {
 	}
 	if !cleared {
 		t.Fatal("the feed was not cleared")
+	}
+}
+
+func TestProactiveFeedDiscoveryIsOpenOncePerDay(t *testing.T) {
+	h := newFeedHarness(t)
+	var open []bool
+	h.evaluate = func(_ context.Context, work *feedAgentRun) error {
+		open = append(open, work.material.DiscoveryOpen)
+		if work.material.DiscoveryOpen {
+			found := stagedFeedItem("Exhibition")
+			found.Kind = feed.KindDiscovery
+			work.staged = []feed.Item{found}
+			// A capped full evaluation is followed by another full one.
+			work.followUp = work.now.Add(feed.MinRecheck)
+		}
+		return nil
+	}
+	h.service.evaluateOnce(context.Background())
+	for _, wait := range []time.Duration{feed.MinRecheck, feed.TickInterval, feed.FullInterval} {
+		h.clock.add(wait)
+		h.service.evaluateOnce(context.Background())
+	}
+	if want := []bool{true, false, false, true}; !slices.Equal(open, want) {
+		t.Fatalf("discovery open = %v, want %v", open, want)
+	}
+}
+
+func TestProactiveFeedDiscoveryDoesNotUseUpTheFrequency(t *testing.T) {
+	h := newFeedHarness(t)
+	h.cfg.ProactiveFeed.NotificationFrequency = string(feed.FrequencyLow)
+	discovery := stagedFeedItem("Exhibition")
+	discovery.Kind = feed.KindDiscovery
+	for _, item := range []feed.Item{discovery, stagedFeedItem("Meeting")} {
+		if _, err := h.store.Publish(item); err != nil {
+			t.Fatal(err)
+		}
+		h.service.deliver(context.Background(), h.cfg)
+		h.clock.add(time.Minute)
+	}
+	if len(h.notifier.sent) != 2 || len(h.state().Delivery.Recent) != 1 {
+		t.Fatalf("sent = %d counted = %d, want the reminder sent after the discovery and only it counted", len(h.notifier.sent), len(h.state().Delivery.Recent))
+	}
+	// The discovery itself still respects a limit that reminders used up.
+	discovery.DedupeKey = "another"
+	if _, err := h.store.Publish(discovery); err != nil {
+		t.Fatal(err)
+	}
+	h.service.deliver(context.Background(), h.cfg)
+	if len(h.notifier.sent) != 2 {
+		t.Fatal("a discovery was sent over the daily limit")
 	}
 }

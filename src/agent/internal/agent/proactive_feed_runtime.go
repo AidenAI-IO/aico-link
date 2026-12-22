@@ -11,6 +11,7 @@ import (
 
 	"aico-agent/internal/agent/agentpath"
 	"aico-agent/internal/feed"
+	"aico-agent/internal/routines"
 )
 
 func proactiveFeedDir(cfg Config) string { return filepath.Join(cfg.ConfigDir, "feed") }
@@ -58,6 +59,12 @@ func (r *Runtime) StartProactiveFeed() error {
 		}
 		if r.phoneBridge != nil {
 			collector.phone = bridgeFeedReader{bridge: r.phoneBridge}
+		}
+		if r.routines != nil {
+			collector.schedules = func() []routines.Routine {
+				list, _ := r.routines.List()
+				return list
+			}
 		}
 		return collector
 	}

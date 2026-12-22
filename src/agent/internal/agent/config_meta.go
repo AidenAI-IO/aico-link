@@ -645,7 +645,7 @@ func ConfigMeta() ConfigMetadata {
 					{Key: "notification_frequency", Label: "Notification frequency", Widget: WidgetSelect,
 						Enum:        enumOptions("high", "medium", "low"),
 						Default:     string(defaults.ProactiveFeed.FrequencyOrDefault()),
-						Help:        "high: at most one notification every 15 minutes. medium: every 2 hours, up to 4 a day. low: one daily digest.",
+						Help:        "high: at most one notification every 30 minutes. medium: every 2 hours, up to 4 a day. low: one daily digest. A recommendation may add one a day.",
 						VisibleWhen: all(truthy("proactive_feed.enabled"))},
 					{Key: "sources.calendar", Label: "Calendar", Widget: WidgetBoolean,
 						Default:     defaults.ProactiveFeed.Sources.CalendarOrDefault(),

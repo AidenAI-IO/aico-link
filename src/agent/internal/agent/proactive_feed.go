@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -336,7 +337,12 @@ func (s *proactiveFeedService) evaluateOnce(ctx context.Context) bool {
 	existing, _ := s.store.List(feedListLimit, "")
 	material.FeedItems = summarizeFeedItems(existing)
 	material.Dismissed = summarizeDismissals(s.store.Dismissed())
-	work := &feedAgentRun{now: now, runID: uuid.NewString(), trigger: trigger, material: material, existing: existing}
+	// One discovery a day. A capped full evaluation is followed by another
+	// one, which finds the first one's discovery in the feed.
+	material.DiscoveryOpen = full && !slices.ContainsFunc(existing, func(item feed.Item) bool {
+		return item.Kind == feed.KindDiscovery && now.Sub(item.CreatedAt) < feed.TickInterval
+	})
+	work := &feedAgentRun{now: now, location: s.location(cfg), runID: uuid.NewString(), trigger: trigger, material: material, existing: existing}
 	s.info("evaluation started: trigger=%s new=%v", trigger, material.newReasons)
 	if err := s.evaluate(ctx, work); err != nil {
 		if foregroundPreempted(ctx) {

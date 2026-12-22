@@ -38,8 +38,8 @@ func TestNextNotificationSlot(t *testing.T) {
 		want time.Time
 	}{
 		{"first ever", FrequencyMedium, DeliveryLog{}, at(20, 10, 0), at(20, 10, 0)},
-		{"high gap open", FrequencyHigh, sent(9, at(20, 9, 40)), at(20, 10, 0), at(20, 10, 0)},
-		{"high gap closed", FrequencyHigh, sent(1, at(20, 9, 50)), at(20, 10, 0), at(20, 10, 5)},
+		{"high gap open", FrequencyHigh, sent(9, at(20, 9, 30)), at(20, 10, 0), at(20, 10, 0)},
+		{"high gap closed", FrequencyHigh, sent(1, at(20, 9, 50)), at(20, 10, 0), at(20, 10, 20)},
 		{"medium gap closed", FrequencyMedium, sent(1, at(20, 9, 0)), at(20, 10, 0), at(20, 11, 0)},
 		{"medium daily cap", FrequencyMedium, sent(4, at(20, 7, 0)), at(20, 10, 0), tomorrowMorning},
 		{"medium cap from yesterday resets", FrequencyMedium, sent(4, at(19, 22, 0)), at(20, 10, 0), at(20, 10, 0)},
@@ -77,6 +77,54 @@ func TestDailyCapFollowsATimeZoneChange(t *testing.T) {
 		}
 		if got := NextNotificationSlot(tc.freq, log, utc(23, 45), zone); !got.Equal(tc.want) {
 			t.Errorf("%s: slot = %s, want %s", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestNotifyTime(t *testing.T) {
+	loc := time.FixedZone("CST", 8*3600)
+	at := func(day, hour, minute int) time.Time { return time.Date(2026, 12, day, hour, minute, 0, 0, loc) }
+	now := at(22, 17, 0)
+	for _, tc := range []struct {
+		name string
+		m    Matter
+		now  time.Time
+		want time.Time // zero notifies now
+	}{
+		{"no time", Matter{}, now, time.Time{}},
+		{"all day: the evening before", Matter{At: at(24, 0, 0), AllDay: true}, now, at(23, 20, 0)},
+		{"all day, evening before passed: that morning", Matter{At: at(23, 0, 0), AllDay: true}, at(22, 21, 0), at(23, 8, 0)},
+		{"all day, already notified the evening before", Matter{At: at(23, 0, 0), AllDay: true, Notified: true}, at(22, 21, 0), time.Time{}},
+		{"all day, morning passed too", Matter{At: at(22, 0, 0), AllDay: true}, now, time.Time{}},
+		{"morning: the evening before", Matter{At: at(24, 8, 30)}, now, at(23, 20, 0)},
+		{"morning, evening before passed", Matter{At: at(23, 8, 30)}, at(22, 21, 0), time.Time{}},
+		{"later in the day: two hours before", Matter{At: at(23, 19, 30)}, now, at(23, 17, 30)},
+		{"a longer lead", Matter{At: at(23, 19, 30), Lead: 3 * time.Hour}, now, at(23, 16, 30)},
+		{"a shorter lead keeps two hours", Matter{At: at(23, 19, 30), Lead: 20 * time.Minute}, now, at(23, 17, 30)},
+		{"two hours before passed", Matter{At: at(22, 18, 0)}, now, time.Time{}},
+		{"timed deadline: the evening before", Matter{At: at(23, 20, 0), Deadline: true}, now, at(22, 20, 0)},
+		{"timed deadline, evening before passed: that morning", Matter{At: at(23, 20, 0), Deadline: true}, at(22, 21, 0), at(23, 8, 0)},
+		{"deadline before that morning", Matter{At: at(23, 7, 0), Deadline: true}, at(22, 21, 0), time.Time{}},
+		{"preparation days ahead", Matter{At: at(30, 14, 0), PrepareDays: 4}, now, at(26, 20, 0)},
+		{"preparation should have started", Matter{At: at(24, 14, 0), PrepareDays: 5}, now, time.Time{}},
+		{"another zone keeps the local day", Matter{At: at(24, 7, 0).UTC()}, now, at(23, 20, 0)},
+	} {
+		if got := NotifyTime(tc.m, tc.now, loc); !got.Equal(tc.want) {
+			t.Errorf("%s: %s, want %s", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestDiscoveryTimeStaysInTheDay(t *testing.T) {
+	loc := time.FixedZone("CST", 8*3600)
+	at := func(day, hour, minute int) time.Time { return time.Date(2026, 12, day, hour, minute, 0, 0, loc) }
+	for _, tc := range []struct{ now, want time.Time }{
+		{at(22, 7, 0), at(22, 10, 0)},
+		{at(22, 15, 0), time.Time{}},
+		{at(22, 20, 0), at(23, 10, 0)},
+	} {
+		if got := DiscoveryTime(tc.now.UTC(), loc); !got.Equal(tc.want) {
+			t.Errorf("at %s: %s, want %s", tc.now, got, tc.want)
 		}
 	}
 }

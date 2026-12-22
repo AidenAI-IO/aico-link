@@ -865,7 +865,7 @@ health = false
 | 字段 | 默认值 | 说明 |
 | --- | --- | --- |
 | `enabled` | `true` | 运行评估并推送通知；`false` 时保留已有条目 |
-| `notification_frequency` | `medium` | `high`：至少间隔 15 分钟；`medium`：至少间隔 2 小时，每天最多 4 次；`low`：每天一次 |
+| `notification_frequency` | `medium` | `high`：至少间隔 30 分钟；`medium`：至少间隔 2 小时，每天最多 4 次；`low`：每天一次。[发现](proactive-feed.md#发现)每天可能额外增加一条 |
 | `sources.calendar` | `true` | 读取未来 48 小时的日程 |
 | `sources.location` | `false` | 读取当前城市和区县 |
 | `sources.health` | `false` | 在完整评估中读取每日健康摘要 |

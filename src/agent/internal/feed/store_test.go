@@ -482,3 +482,19 @@ func TestSetNotificationKeepsTheOutcomeWhenTheWriteFails(t *testing.T) {
 		t.Fatalf("persisted notification = %+v", got.Notification)
 	}
 }
+
+func TestDueNotificationsPutDiscoveriesLast(t *testing.T) {
+	s, c, _ := newTestStore(t)
+	discovery := item("exhibition")
+	discovery.Kind = KindDiscovery
+	if _, err := s.Publish(discovery); err != nil {
+		t.Fatal(err)
+	}
+	c.add(time.Minute)
+	if _, err := s.Publish(item("meeting")); err != nil {
+		t.Fatal(err)
+	}
+	if got := titles(s.DueNotifications()); strings.Join(got, ",") != "meeting,exhibition" {
+		t.Fatalf("due = %v", got)
+	}
+}

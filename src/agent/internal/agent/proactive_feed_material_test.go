@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -422,8 +423,8 @@ func TestFeedAgentPublishValidation(t *testing.T) {
 	if got := work.publish(feedAgentAction{Title: "Dentist", Body: "Tomorrow 9:00", Sources: []feedSourceArg{{Type: feed.SourceCalendar, Ref: "e1"}}}); !strings.HasPrefix(got, "Rejected") {
 		t.Fatalf("unread calendar cited: %s", got)
 	}
-	if got := work.publish(feedAgentAction{Title: "Dentist", Body: "x", Sources: memory, NotifyAt: "tomorrow"}); !strings.HasPrefix(got, "Rejected") {
-		t.Fatalf("bad notify_at accepted: %s", got)
+	if got := work.publish(feedAgentAction{Title: "Dentist", Body: "x", DedupeKey: "k", Sources: memory, HappensAt: "soon"}); !strings.HasPrefix(got, "Rejected") {
+		t.Fatalf("bad happens_at accepted: %s", got)
 	}
 	if got := work.publish(feedAgentAction{Title: "No key", Body: "x", Sources: memory}); !strings.HasPrefix(got, "Rejected") {
 		t.Fatalf("item without dedupe_key accepted: %s", got)
@@ -462,7 +463,7 @@ func TestFeedAgentPublishValidation(t *testing.T) {
 
 func TestRunFeedEvaluationStagesItemsUntilDone(t *testing.T) {
 	model := &scriptedModel{responses: []*llms.ContentResponse{
-		toolCallResponse("p1", "feed_publish", `{"title":"Tokyo trip tomorrow","body":"Flight CA925 at 09:40.","dedupe_key":"trip:tokyo","sources":[{"type":"memory","ref":"trip"}]}`),
+		toolCallResponse("p1", "feed_publish", `{"title":"Tue 12/22 trip to Tokyo","body":"Flight CA925 at 09:40.","dedupe_key":"trip:tokyo","sources":[{"type":"memory","ref":"trip"}]}`),
 		toolCallResponse("r1", "feed_recheck", `{"at":"2026-12-21T12:00:00Z"}`),
 		contentResponse("DONE"),
 	}}
@@ -498,5 +499,129 @@ func TestRunFeedRefreshShowsTheWholeBody(t *testing.T) {
 	}
 	if !runtimeModelCallContains(model.messages[0], "Pickup code 7-2-3051") {
 		t.Fatal("the refresh saw a shortened body")
+	}
+}
+
+func TestFeedCollectorShowsPendingSchedulesAsContext(t *testing.T) {
+	zone := time.FixedZone("CST", 8*3600)
+	now := time.Date(2026, 12, 22, 9, 0, 0, 0, time.UTC)
+	collector := feedCollector{location: zone, schedules: func() []routines.Routine {
+		return []routines.Routine{
+			{Task: "Water the plants", RunAt: now.Add(5 * time.Hour), IntervalS: 86400, Status: "scheduled"},
+			{Task: "Meeting tonight", RunAt: now.Add(time.Hour), Status: "scheduled"},
+			{Task: "Old", RunAt: now.Add(-time.Hour), Status: "completed"},
+		}
+	}}
+	m, err := collector.collect(context.Background(), feedRequest(now))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []feedSchedule{
+		{Task: "Meeting tonight", RunAt: "2026-12-22T18:00:00+08:00"},
+		{Task: "Water the plants", RunAt: "2026-12-22T22:00:00+08:00", RepeatEvery: "24h0m0s"},
+	}
+	if !slices.Equal(m.Schedules, want) || m.hasNew() {
+		t.Fatalf("schedules = %+v new = %v, want %+v as context only", m.Schedules, m.newReasons, want)
+	}
+	// The model must be able to tell "nothing is set" from "unknown".
+	collector.schedules = func() []routines.Routine { return nil }
+	none, _ := collector.collect(context.Background(), feedRequest(now))
+	collector.schedules = nil
+	unknown, _ := collector.collect(context.Background(), feedRequest(now))
+	for m, shown := range map[*feedMaterial]bool{none: true, unknown: false} {
+		encoded, err := json.Marshal(m)
+		if err != nil || strings.Contains(string(encoded), `"schedules":[]`) != shown {
+			t.Fatalf("material = %s, want an empty list shown = %t", encoded, shown)
+		}
+	}
+}
+
+func TestFeedPublishDerivesTimesFromTheMatter(t *testing.T) {
+	zone := time.FixedZone("CST", 8*3600)
+	now := time.Date(2026, 12, 22, 21, 0, 0, 0, zone)
+	delivered := stagedFeedItem("Tax")
+	delivered.DedupeKey, delivered.Notification.Status = "tax", feed.NotifySent
+	for _, tc := range []struct {
+		name            string
+		args            feedAgentAction
+		notify, expires time.Time
+	}{
+		{"timed", feedAgentAction{DedupeKey: "play", HappensAt: "2026-12-23T19:30:00+08:00", LeadMinutes: 150},
+			time.Date(2026, 12, 23, 17, 0, 0, 0, zone), time.Date(2026, 12, 24, 0, 0, 0, 0, zone)},
+		{"timed deadline", feedAgentAction{DedupeKey: "parcel", Timing: feedTimingDeadline, HappensAt: "2026-12-24T20:00:00+08:00"},
+			time.Date(2026, 12, 23, 20, 0, 0, 0, zone), time.Date(2026, 12, 24, 20, 0, 0, 0, zone)},
+		{"needs a decision now", feedAgentAction{DedupeKey: "clash", Timing: feedTimingNow, HappensAt: "2026-12-24T15:00:00+08:00"},
+			time.Time{}, time.Date(2026, 12, 25, 0, 0, 0, 0, zone)},
+		{"date only", feedAgentAction{DedupeKey: "fee", HappensAt: "2026-12-23"},
+			time.Date(2026, 12, 23, 8, 0, 0, 0, zone), time.Date(2026, 12, 24, 0, 0, 0, 0, zone)},
+		{"delivered before", feedAgentAction{DedupeKey: "tax", HappensAt: "2026-12-23"},
+			time.Time{}, time.Date(2026, 12, 24, 0, 0, 0, 0, zone)},
+		{"own expiry", feedAgentAction{DedupeKey: "trip", HappensAt: "2026-12-24T08:00:00+08:00", ExpiresAt: "2026-12-24T18:00:00+08:00"},
+			time.Date(2026, 12, 23, 20, 0, 0, 0, zone), time.Date(2026, 12, 24, 18, 0, 0, 0, zone)},
+	} {
+		work := &feedAgentRun{now: now, location: zone, material: &feedMaterial{}, existing: []feed.Item{delivered}}
+		tc.args.Title, tc.args.Body, tc.args.Sources = "T", "B", []feedSourceArg{{Type: feed.SourceWeather}}
+		if got := work.publish(tc.args); !strings.HasPrefix(got, "Staged") {
+			t.Errorf("%s: %s", tc.name, got)
+			continue
+		}
+		if item := work.staged[0]; !item.NotifyAt.Equal(tc.notify) || !item.ExpiresAt.Equal(tc.expires) {
+			t.Errorf("%s: notify %s expires %s, want %s and %s", tc.name, item.NotifyAt, item.ExpiresAt, tc.notify, tc.expires)
+		}
+	}
+}
+
+func TestFeedPublishSendsBackRelativeDatesOnce(t *testing.T) {
+	work := &feedAgentRun{now: time.Now(), material: &feedMaterial{}}
+	args := feedAgentAction{Title: "明天开会", Body: "10:00", DedupeKey: "meeting", Sources: []feedSourceArg{{Type: feed.SourceMemory}}}
+	if got := work.publish(args); !strings.HasPrefix(got, "Rejected") {
+		t.Fatalf("relative date accepted: %s", got)
+	}
+	// It may be a name, such as the title of a show.
+	if got := work.publish(args); !strings.HasPrefix(got, "Staged") {
+		t.Fatalf("the same item was rejected again: %s", got)
+	}
+}
+
+func TestFeedPublishLimitsDiscoveries(t *testing.T) {
+	zone := time.FixedZone("CST", 8*3600)
+	now := time.Date(2026, 12, 22, 21, 0, 0, 0, zone)
+	web := []feedSourceArg{{Type: feed.SourceWeb, Ref: "https://example.com/show"}}
+	find := func(key string) feedAgentAction {
+		return feedAgentAction{Title: "Show", Body: "B", Kind: feed.KindDiscovery, Priority: feed.PriorityHigh, DedupeKey: key, Sources: web, ExpiresAt: "2026-12-31T22:00:00+08:00"}
+	}
+	run := func(open bool, existing ...feed.Item) *feedAgentRun {
+		return &feedAgentRun{now: now, location: zone, material: &feedMaterial{DiscoveryOpen: open}, existing: existing}
+	}
+	if got := run(false).publish(find("show")); !strings.HasPrefix(got, "Rejected") {
+		t.Fatalf("discovery accepted in a review without one: %s", got)
+	}
+	work := run(true)
+	noSource, noEnd := find("show"), find("show")
+	noSource.Sources = []feedSourceArg{{Type: feed.SourceMemory, Ref: "mem_1"}}
+	noEnd.ExpiresAt = ""
+	for name, args := range map[string]feedAgentAction{"no web page": noSource, "no end": noEnd} {
+		if got := work.publish(args); !strings.HasPrefix(got, "Rejected") {
+			t.Errorf("discovery with %s accepted: %s", name, got)
+		}
+	}
+	if got := work.publish(find("show")); !strings.HasPrefix(got, "Staged") {
+		t.Fatal(got)
+	}
+	if got := work.publish(find("fair")); !strings.HasPrefix(got, "Rejected") {
+		t.Fatalf("second discovery accepted: %s", got)
+	}
+	item := work.staged[0]
+	if want := time.Date(2026, 12, 23, 10, 0, 0, 0, zone); !item.NotifyAt.Equal(want) || item.Priority != feed.PriorityNormal {
+		t.Fatalf("notify %s priority %s, want %s and normal", item.NotifyAt, item.Priority, want)
+	}
+	// An update keeps the kind and does not notify a delivered item again.
+	old := stagedFeedItem("Show")
+	old.DedupeKey, old.Kind, old.Notification.Status = "show", feed.KindDiscovery, feed.NotifySent
+	update := find("show")
+	update.Kind = ""
+	work = run(false, old)
+	if got := work.publish(update); !strings.HasPrefix(got, "Staged") || work.staged[0].Kind != feed.KindDiscovery || !work.staged[0].NotifyAt.IsZero() {
+		t.Fatalf("update: %s %+v", got, work.staged)
 	}
 }

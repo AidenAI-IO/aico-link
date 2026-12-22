@@ -41,6 +41,7 @@ Each evaluation sees the following:
 | Calendar | Events in the next 48 hours (`calendar_query`), reduced to id, title, start, end, all-day and location | When the events changed |
 | Location | A coarse fix (`location_get`), reduced to city and district | When the city changed |
 | Health | Full evaluation only: 7 days of daily sleep, steps, workouts and resting heart rate, plus the latest weight and its 30-day change (`health_query`, two calls) | Never |
+| Schedules | The user's reminders and scheduled tasks still to run, at most 20, with their real times. They show what is really set, whatever the assistant said in the conversation. | Never |
 | Existing items | The newest 20 live feed items, with their full body | — |
 
 The board reads phone data itself; the model has no phone tools. A phone source is read only when both of these hold:
@@ -66,8 +67,10 @@ The evaluation runs as a silent recap task. It can use these board-side read too
 
 - A citation of `calendar`, `location` or `health` when that source was not read in this run.
 - A `web` source without a URL.
+- A discovery outside the limits below (see [Discoveries](#discoveries)).
 - A missing `dedupe_key`. Every item needs one, so that a retry of the same material updates the item instead of adding a copy.
-- A malformed time, or a `notify_at` that is not before `expires_at`.
+- A malformed time, or a matter whose notification would not come before `expires_at`.
+- A title or body with a relative day such as "tomorrow", once per item. The same words can be part of a name, so the item is accepted when it is published again.
 - An item over the limits: title 80 characters, body 2000, 1–10 sources.
 - A `dedupe_key` the user deleted (see [Items](#items)).
 
@@ -75,16 +78,33 @@ The evaluation runs as a silent recap task. It can use these board-side read too
 
 - **Calendar events and dated plans.** Every event in the calendar snapshot, and every dated plan in memory (trip, appointment, meeting, deadline), gets an item unless the feed already has one or the user deleted it.
 - **One item per matter.** Two matters that affect each other, such as two plans at the same time, share one item.
+- **Reminders that are set.** A matter that only needed a reminder, and has one at the right time, gets no item. A reminder set for another time than the user asked for gets an item that names both times.
 - **Other material.** Items from conversation, notifications and health data are published only when they save the user real work or keep them from missing something.
 
-The model prepares each item before writing it. It recalls what the user said about the matter. For a task or procedure, it searches the web for what it involves: steps, documents, where or how to do it, the deadline. When the user goes out or travels, it checks the weather. If a lookup fails, it falls back on well-established general knowledge and leaves out uncertain specifics such as amounts, dates or local rules. The body leads with when, where and the main action, because a notification shows only its start. Filler without a concrete fact is not allowed. Details the user needs to act, such as pickup codes, booking numbers, amounts and addresses, are copied exactly from the source. Items name the weekday and date instead of relative days such as "tomorrow", because a notification can arrive later than planned.
+The model prepares each item before writing it. It recalls what the user said about the matter. For a task or procedure, it searches the web for what it involves: steps, documents, where or how to do it, the deadline. When the user goes out or travels, it checks the weather. It takes facts from the result pages, not from the summary a search engine generates, and opens the page when a snippet does not settle a fact the user will act on. For a task or procedure, the item states the cost, the time it takes, the deadline or latest day to start, the place and what to bring, as far as they were found. When nothing is announced yet, the item may say how it went in earlier years, naming the year; having found nothing is not published. If a lookup fails, it falls back on well-established general knowledge and leaves out uncertain specifics such as amounts, dates or local rules. The body leads with when, where and the main action, because a notification shows only its start. Filler without a concrete fact is not allowed. Details the user needs to act, such as pickup codes, booking numbers, amounts and addresses, are copied exactly from the source. Items name the weekday and date instead of relative days such as "tomorrow", because a notification can arrive later than planned.
 
-Notification times follow fixed rules:
+The model gives the facts of the matter: its kind (`timing`: `event`, `deadline` or `now`), when it happens (`happens_at`, a time or only a date), how many days the user needs to prepare (`prepare_days`), and how long before it the user has to act (`lead_minutes`). The board derives the notification time from them:
 
-- A matter that needs preparation taking time, such as buying a gift or gathering documents, is notified at 20:00 on the day the preparation should start, often two or three days ahead.
-- An all-day event or a deadline is notified at 20:00 the evening before. If that time has passed, it is notified at 08:00 on the day.
-- A timed event before noon is notified at 20:00 the evening before.
-- A later event is notified about 2 hours before it starts, or earlier when the user has to travel.
+| Matter | Notification |
+| --- | --- |
+| `now`, such as a conflict to resolve, or no `happens_at` | Now |
+| Needs days of preparation | 20:00 on the day the preparation starts |
+| A deadline, or an all-day matter | 20:00 the evening before. If that has passed, 08:00 on the day, unless the item was already delivered |
+| An event before noon | 20:00 the evening before |
+| An event later in the day | 2 hours before, or `lead_minutes` when that is longer |
+
+A time that has passed means now. Without `expires_at`, a deadline with a time expires then, and any other item at the end of that day.
+
+### Discoveries
+
+A full evaluation may also publish one **discovery** (`kind: "discovery"`): something the user did not ask about but may like, such as an event nearby, something in season or news about an interest. It has no switch of its own. The board enforces these limits:
+
+- At most one per full evaluation, so about one a day. Other evaluations can only update an existing one.
+- It cites a web page, and it has an end (`happens_at` or `expires_at`).
+- It notifies between 10:00 and 20:00 local time; outside these hours it waits until 10:00.
+- It waits for the notification frequency like any item, but a notification with only a discovery does not count toward it. A discovery therefore never holds back a reminder, and `low` can send one reminder and one discovery on the same day.
+
+The model is told to rest a discovery on an interest the user expressed or a plain fact about their life, never on health data or past whereabouts, and to publish none when there is no such basis.
 
 An evaluation may run up to 24 model iterations within 5 minutes.
 
@@ -109,7 +129,7 @@ An evaluation may run up to 24 model iterations within 5 minutes.
 }
 ```
 
-`trigger` is one of the following: `scheduled`, `recheck` or `daily` (a full evaluation).
+`kind` is `discovery` for a [discovery](#discoveries) and is omitted for other items. `trigger` is one of the following: `scheduled`, `recheck` or `daily` (a full evaluation).
 
 Items are stored in `<config_dir>/feed/items.json`, and the evaluation progress in `<config_dir>/feed/run-state.json`. These retention limits are code constants, not settings:
 
@@ -125,7 +145,7 @@ Clearing the conversation history (`/api/clear`) clears the feed, the deleted-it
 
 ## Notifications
 
-Every item is queued for a notification; the delivery outcomes below decide whether the phone shows one. `notify_at` comes from the model:
+Every item is queued for a notification; the delivery outcomes below decide whether the phone shows one. `notify_at` is derived from the matter (see [What the evaluation publishes](#what-the-evaluation-publishes)):
 
 - It cannot be earlier than publication, and it must be before `expires_at`.
 - Without it, the item is notified right away.
@@ -134,7 +154,7 @@ Notification frequency limits how often the phone is notified:
 
 | `notification_frequency` | Rule |
 | --- | --- |
-| `high` | At least 15 minutes between notifications |
+| `high` | At least 30 minutes between notifications |
 | `medium` (default) | At least 2 hours between notifications, at most 4 per day |
 | `low` | One notification per day |
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -101,7 +102,7 @@ func (s *proactiveFeedService) deliver(ctx context.Context, cfg Config) {
 		s.dispatchMu.Lock()
 		defer s.dispatchMu.Unlock()
 		if due = s.stillPending(due); len(due) > 0 {
-			s.finishDelivery(feedItemIDs(due), feed.NotifyInApp)
+			s.finishDelivery(due, feed.NotifyInApp)
 		}
 		return
 	}
@@ -137,7 +138,7 @@ func (s *proactiveFeedService) deliver(ctx context.Context, cfg Config) {
 	ids := feedItemIDs(due)
 	// The user may have opened the App during the route wait or refresh.
 	if proactiveAppInForeground(s.notifier.Status()) {
-		s.finishDelivery(ids, feed.NotifyInApp)
+		s.finishDelivery(due, feed.NotifyInApp)
 		return
 	}
 	if slot, open := s.notificationSlot(cfg, location); !open {
@@ -152,7 +153,7 @@ func (s *proactiveFeedService) deliver(ctx context.Context, cfg Config) {
 	s.setRouteBlocked(err != nil && !refused)
 	switch {
 	case err == nil:
-		s.finishDelivery(ids, feed.NotifySent)
+		s.finishDelivery(due, feed.NotifySent)
 	case refused:
 		s.warn("notification rejected by the App: %v", err)
 		if setErr := s.store.SetNotification(ids, feed.Notification{Status: feed.NotifyFailed, Reason: err.Error()}); setErr != nil {
@@ -191,15 +192,19 @@ func (s *proactiveFeedService) stillPending(items []feed.Item) []feed.Item {
 	return current
 }
 
-func (s *proactiveFeedService) finishDelivery(ids []string, status string) {
+// finishDelivery records the outcome. A discovery on its own does not count
+// toward the frequency, so it never holds back a reminder.
+func (s *proactiveFeedService) finishDelivery(items []feed.Item, status string) {
 	at := s.now().UTC()
-	if err := s.store.SetNotification(ids, feed.Notification{Status: status, At: &at}); err != nil {
+	if err := s.store.SetNotification(feedItemIDs(items), feed.Notification{Status: status, At: &at}); err != nil {
 		s.warn("record notification: %v", err)
 	}
-	s.stateMu.Lock()
-	s.updateLocked(func(st *feed.RunState) { st.Delivery = st.Delivery.Record(at) })
-	s.stateMu.Unlock()
-	s.info("delivered %d item(s) as %s", len(ids), status)
+	if slices.ContainsFunc(items, func(item feed.Item) bool { return item.Kind != feed.KindDiscovery }) {
+		s.stateMu.Lock()
+		s.updateLocked(func(st *feed.RunState) { st.Delivery = st.Delivery.Record(at) })
+		s.stateMu.Unlock()
+	}
+	s.info("delivered %d item(s) as %s", len(items), status)
 }
 
 // deferNotifications moves due items to the next slot the frequency allows.

@@ -48,15 +48,21 @@ const (
 	SourceCalendar     = "calendar"
 	SourceLocation     = "location"
 	SourceHealth       = "health"
+	SourceWeather      = "weather"
+	SourceSchedule     = "schedule"
 	SourceWeb          = "web"
 )
 
-var sourceTypes = []string{SourceConversation, SourceMemory, SourceNotification, SourceCalendar, SourceLocation, SourceHealth, SourceWeb}
+var sourceTypes = []string{SourceConversation, SourceMemory, SourceNotification, SourceCalendar, SourceLocation, SourceHealth, SourceWeather, SourceSchedule, SourceWeb}
 
 const (
 	PriorityNormal = "normal"
 	PriorityHigh   = "high"
 )
+
+// KindDiscovery marks something the user did not ask about but may like, such
+// as an event nearby. Other items have no kind.
+const KindDiscovery = "discovery"
 
 // Notification states. Pending items wait for their notify_at and the
 // frequency policy; the others are final for the current content.
@@ -90,6 +96,7 @@ type Item struct {
 	UpdatedAt           time.Time    `json:"updated_at"`
 	Title               string       `json:"title"`
 	Body                string       `json:"body"`
+	Kind                string       `json:"kind,omitempty"`
 	Priority            string       `json:"priority"`
 	DedupeKey           string       `json:"dedupe_key,omitempty"`
 	Sources             []Source     `json:"sources"`
@@ -104,6 +111,11 @@ type Item struct {
 // HasSource reports whether the item cites a source of the given type.
 func (it Item) HasSource(kind string) bool {
 	return slices.ContainsFunc(it.Sources, func(s Source) bool { return s.Type == kind })
+}
+
+// Delivered reports whether the user has been shown the item.
+func (it Item) Delivered() bool {
+	return it.Notification.Status == NotifySent || it.Notification.Status == NotifyInApp
 }
 
 // expired reports whether the item is gone: past its expiry, or past the
@@ -210,11 +222,10 @@ func (s *Store) Publish(in Item) (Item, error) {
 	if index >= 0 {
 		old := next[index]
 		item.ID, item.CreatedAt = old.ID, old.CreatedAt
-		delivered := old.Notification.Status == NotifySent || old.Notification.Status == NotifyInApp
 		// Only a requested time still ahead reschedules a delivered item; a
 		// past one, even after the delivery, is the matter already notified.
 		requested := in.NotifyAt.After(now) && (old.Notification.At == nil || in.NotifyAt.After(*old.Notification.At))
-		if delivered && !requested {
+		if old.Delivered() && !requested {
 			item.NotifyAt, item.Notification = old.NotifyAt, old.Notification
 		}
 		next[index] = item
@@ -285,6 +296,7 @@ func normalize(in Item, now time.Time) (Item, error) {
 	item := Item{
 		Title:               strings.TrimSpace(in.Title),
 		Body:                strings.TrimSpace(in.Body),
+		Kind:                strings.TrimSpace(in.Kind),
 		Priority:            strings.TrimSpace(in.Priority),
 		DedupeKey:           strings.TrimSpace(in.DedupeKey),
 		Sources:             slices.Clone(in.Sources),
@@ -311,6 +323,9 @@ func normalize(in Item, now time.Time) (Item, error) {
 	}
 	if item.Priority != PriorityNormal && item.Priority != PriorityHigh {
 		return Item{}, fmt.Errorf("priority must be %s or %s", PriorityNormal, PriorityHigh)
+	}
+	if item.Kind != "" && item.Kind != KindDiscovery {
+		return Item{}, fmt.Errorf("unknown kind %q", item.Kind)
 	}
 	for _, source := range item.Sources {
 		if !slices.Contains(sourceTypes, source.Type) {
@@ -438,7 +453,7 @@ func (s *Store) dismissedKey(key string, now time.Time) bool {
 }
 
 // DueNotifications returns live pending items whose notify time has come,
-// high priority first, then by notify time.
+// high priority first and discoveries last, then by notify time.
 func (s *Store) DueNotifications() []Item {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -450,6 +465,12 @@ func (s *Store) DueNotifications() []Item {
 		}
 	}
 	slices.SortStableFunc(due, func(a, b Item) int {
+		if a.Kind != b.Kind {
+			if b.Kind == KindDiscovery {
+				return -1
+			}
+			return 1
+		}
 		if a.Priority != b.Priority {
 			if a.Priority == PriorityHigh {
 				return -1
