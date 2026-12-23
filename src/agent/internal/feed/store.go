@@ -205,6 +205,12 @@ func (s *Store) OnChange(fn func()) {
 // that is still ahead and later than that delivery. An item whose dedupe key the user deleted is
 // rejected with ErrDismissed.
 func (s *Store) Publish(in Item) (Item, error) {
+	return s.PublishFrom(in, nil)
+}
+
+// PublishFrom checks the version used to draft an update under the same lock
+// as the write. A nil base is an ordinary upsert.
+func (s *Store) PublishFrom(in Item, base *Item) (Item, error) {
 	s.mu.Lock()
 	now := s.now()
 	item, err := normalize(in, now)
@@ -219,6 +225,10 @@ func (s *Store) Publish(in Item) (Item, error) {
 	index := -1
 	if item.DedupeKey != "" {
 		index = slices.IndexFunc(next, func(old Item) bool { return old.DedupeKey == item.DedupeKey && !old.expired(now) })
+	}
+	if base != nil && (index < 0 || !next[index].sameVersion(*base)) {
+		s.mu.Unlock()
+		return Item{}, ErrChanged
 	}
 	if index >= 0 {
 		old := next[index]
@@ -244,6 +254,10 @@ func (s *Store) Publish(in Item) (Item, error) {
 	return item, nil
 }
 
+func (it Item) sameVersion(base Item) bool {
+	return it.ID == base.ID && it.revision == base.revision && it.UpdatedAt.Equal(base.UpdatedAt)
+}
+
 // Validate reports whether Publish would accept the item at the given time.
 func Validate(in Item, now time.Time) error {
 	_, err := normalize(in, now)
@@ -263,7 +277,7 @@ func (s *Store) Revise(base Item, title, body string) (Item, error) {
 		return Item{}, fmt.Errorf("feed item %s not found", base.ID)
 	}
 	revised := s.items[index]
-	if revised.revision != base.revision || !revised.UpdatedAt.Equal(base.UpdatedAt) {
+	if !revised.sameVersion(base) {
 		s.mu.Unlock()
 		return Item{}, ErrChanged
 	}

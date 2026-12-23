@@ -285,7 +285,7 @@ func TestProactiveFeedUnconfirmedRunCommitsNothing(t *testing.T) {
 	h := newFeedHarness(t)
 	h.evaluate = func(_ context.Context, work *feedAgentRun) error {
 		work.staged = []feed.Item{stagedFeedItem("Trip")}
-		return errMemoryTaskUnconfirmed
+		return errSilentTaskUnconfirmed
 	}
 	h.service.evaluateOnce(context.Background())
 	if items, _ := h.store.List(10, ""); len(items) != 0 {
@@ -299,7 +299,7 @@ func TestProactiveFeedUnconfirmedRunCommitsNothing(t *testing.T) {
 
 func TestProactiveFeedDropsMaterialAfterRepeatedFailures(t *testing.T) {
 	h := newFeedHarness(t)
-	h.evaluate = func(context.Context, *feedAgentRun) error { return errMemoryTaskUnconfirmed }
+	h.evaluate = func(context.Context, *feedAgentRun) error { return errSilentTaskUnconfirmed }
 	for range feedMaxFailures {
 		h.clock.add(feed.TickInterval)
 		h.service.evaluateOnce(context.Background())
@@ -321,7 +321,7 @@ func TestProactiveFeedDefinitiveFailureConsumesDueRecheck(t *testing.T) {
 	h := newFeedHarness(t)
 	now := h.clock.now()
 	h.saveState(feed.RunState{LastTickAt: now.Add(-time.Hour), LastFullEvalAt: now.Add(-time.Hour), RecheckAt: now.Add(-time.Minute)})
-	h.evaluate = func(context.Context, *feedAgentRun) error { return errMemoryTaskUnconfirmed }
+	h.evaluate = func(context.Context, *feedAgentRun) error { return errSilentTaskUnconfirmed }
 	h.service.evaluateOnce(context.Background())
 	state := h.state()
 	if state.Failures != 1 || !state.RecheckAt.IsZero() {
@@ -1089,6 +1089,36 @@ func TestProactiveFeedRefreshDoesNotOverwriteANewerEvaluation(t *testing.T) {
 	}
 	if items, _ := h.store.List(10, ""); items[0].Body != "newer plan" {
 		t.Fatalf("stored body = %q", items[0].Body)
+	}
+}
+
+func TestProactiveFeedEvaluationPreservesConcurrentRefresh(t *testing.T) {
+	h := newFeedHarness(t)
+	trip := stagedFeedItem("Flight")
+	trip.Body, trip.RefreshBeforeNotify = "Departure at 15:00", true
+	saved, err := h.store.Publish(trip)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.service.refresh = func(_ context.Context, item feed.Item, _ map[string]feedPhoneSnapshot, _ time.Time, _ *time.Location) (feed.Item, bool, error) {
+		item.Body = "Delayed until 16:00"
+		return item, true, nil
+	}
+	h.evaluate = func(ctx context.Context, work *feedAgentRun) error {
+		// Both writes use the same clock value. Only the revision differs.
+		h.service.deliver(ctx, h.cfg)
+		work.staged = []feed.Item{trip, stagedFeedItem("Meeting")}
+		return nil
+	}
+	h.service.evaluateOnce(context.Background())
+	if current, ok := h.store.Get(saved.ID); !ok || current.Body != "Delayed until 16:00" || !current.Delivered() {
+		t.Fatalf("evaluation overwrote the refreshed reminder: %+v", current)
+	}
+	if items, _ := h.store.List(10, ""); len(items) != 2 {
+		t.Fatalf("lost unrelated item: %+v", items)
+	}
+	if state := h.state(); !state.RecheckAt.Equal(h.clock.now().Add(feed.FollowUpDelay)) || state.Progress.Cursors["f"] != "" {
+		t.Fatalf("stale material should be retried: %+v", state)
 	}
 }
 

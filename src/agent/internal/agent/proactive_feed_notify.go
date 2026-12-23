@@ -377,7 +377,7 @@ func (s *proactiveFeedService) refreshItem(ctx context.Context, cfg Config, item
 			}
 			return
 		}
-		if ctx.Err() != nil || memoryTaskFailedDefinitively(err) || s.now().Sub(now) >= feedRefreshNetworkWait {
+		if ctx.Err() != nil || silentTaskFailedDefinitively(err) || s.now().Sub(now) >= feedRefreshNetworkWait {
 			s.warn("refresh %s failed; sending the original: %v", item.ID, err)
 			return
 		}

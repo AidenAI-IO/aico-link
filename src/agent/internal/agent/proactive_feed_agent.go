@@ -188,7 +188,7 @@ type feedAgentAction struct {
 	RefreshBeforeNotify bool            `json:"refresh_before_notify"`
 }
 
-var feedTools = recapTools[feedAgentRun, feedAgentAction]{
+var feedTools = workerTools[feedAgentRun, feedAgentAction]{
 	"feed_list": {
 		description: "List the live feed items and the items staged in this review.",
 		schema:      objectArgsSchema(map[string]any{}),
@@ -486,6 +486,13 @@ func (t feedPageTool) Call(ctx context.Context, input string) (string, error) {
 	return result, err
 }
 
+// submitFeedTask keeps Feed's own snapshot, prompt and tools. BackgroundWorkerRequest
+// is reserved for tasks delegated by the foreground agent.
+func (r *Runtime) submitFeedTask(ctx context.Context, req agenttask.Request) error {
+	req.Kind = agenttask.KindBackground
+	return submitSilentTask(ctx, r.TaskManager(), req, false)
+}
+
 // runFeedEvaluation runs one evaluation as a silent recap task and returns
 // its working copy. The staged items are valid only when err is nil.
 func (r *Runtime) runFeedEvaluation(ctx context.Context, work *feedAgentRun) error {
@@ -517,7 +524,7 @@ type feedRefreshAction struct {
 	Body  string `json:"body"`
 }
 
-var feedRefreshTools = recapTools[feedRefreshRun, feedRefreshAction]{
+var feedRefreshTools = workerTools[feedRefreshRun, feedRefreshAction]{
 	"feed_revise": {
 		description: "Replace the item's title and body with corrected content.",
 		schema: objectArgsSchema(map[string]any{
@@ -555,7 +562,7 @@ func (r *Runtime) runFeedRefresh(ctx context.Context, item feed.Item, phone map[
 	if err != nil {
 		return item, false, err
 	}
-	err = submitMemoryTask(ctx, r.TaskManager(), agenttask.Request{
+	err = r.submitFeedTask(ctx, agenttask.Request{
 		Material:      string(input),
 		MaxIterations: feedRefreshIterations,
 		MaxTokens:     feedEvalMaxTokens,

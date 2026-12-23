@@ -182,10 +182,12 @@ Delivery outcomes:
 
 A single item is sent as its title and the first 200 characters of its body. Several items become one digest, such as "3 new updates: …" ("3 条新动态：…" for a Chinese locale). For an item citing health data, the board includes only the item's title. The model is instructed to keep the title neutral. The board does not check the title for sensitive details. The payload carries the item ids in `feed_ids` (see [`notification_send`](phone-bridge-protocol.md#10-notification_send)).
 
-Before sending, the board refreshes items marked `refresh_before_notify` one at a time. **All refreshes in the same batch share 2 minutes.** Once that time runs out, the board uses the stored content for any items still awaiting refresh.
+Before sending, the board rechecks changing facts such as the weather for items marked `refresh_before_notify`. It runs each refresh as a silent `background` task, so it can start while memory maintenance or an evaluation is running. The task uses the registered read tools listed above and `feed_revise`, which can change only that item's title and body. The board saves the revision after `DONE`.
+
+Refreshes run one at a time. **The batch shares two minutes, including queue time and phone reads.** Unfinished items keep their saved text. If no item needs a refresh, sending the notification requires no model call.
 
 - Each refresh re-reads the calendar and location sources the item cites and may revise its title and body.
-- If an evaluation updates the item during the refresh, the board discards the revision and uses the newer version.
+- If an evaluation updates the item first, the board discards the stale refresh. If the refresh writes first, the evaluation keeps the refreshed item, saves unrelated items and retries the material in 30 minutes.
 - A network outage can trigger retries for up to 60 seconds within the shared budget. If a refresh fails, the board uses the stored content.
 
 The feed has no quiet-hours setting; it relies on the phone's Do Not Disturb.

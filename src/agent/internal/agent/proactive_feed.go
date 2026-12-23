@@ -382,7 +382,10 @@ func (s *proactiveFeedService) commitEvaluation(generation uint64, now time.Time
 	published, failed, discovered := 0, 0, false
 	for _, item := range work.staged {
 		item.Trigger, item.RunID = work.trigger, work.runID
-		stored, err := s.store.Publish(item)
+		// A refresh can finish after the evaluation took its snapshot. Keep
+		// the newer content and retry the material against a fresh snapshot.
+		base := work.existingItem(item.DedupeKey)
+		stored, err := s.store.PublishFrom(item, base)
 		if err != nil {
 			s.warn("publish %q: %v", item.Title, err)
 			// The user deleted this matter; it stays dropped.
@@ -392,7 +395,7 @@ func (s *proactiveFeedService) commitEvaluation(generation uint64, now time.Time
 			continue
 		}
 		published++
-		if stored.Kind == feed.KindDiscovery && work.existingItem(stored.DedupeKey) == nil {
+		if stored.Kind == feed.KindDiscovery && base == nil {
 			discovered = true
 		}
 	}

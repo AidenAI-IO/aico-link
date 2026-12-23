@@ -624,6 +624,48 @@ func TestProactiveFeedChecksChangesOnScheduleDuringForegroundWork(t *testing.T) 
 	})
 }
 
+func TestFeedRefreshWhileRecapBusy(t *testing.T) {
+	runner := &scriptedTaskRunner{runs: make(chan scriptedRun, 3)}
+	manager := agenttask.NewManager(runner)
+	defer manager.Close()
+	rt := &Runtime{taskManager: manager, tools: &ToolSet{tools: map[string]langtools.Tool{
+		"weather":      namedTestTool("weather", "Rain"),
+		"audio_volume": namedTestTool("audio_volume", "changed"),
+	}}}
+	if _, err := manager.Submit(agenttask.Request{Kind: agenttask.KindRecap, Prompt: "Consolidate memory"}); err != nil {
+		t.Fatal(err)
+	}
+	recap := runner.next(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		_, _, err := rt.runFeedRefresh(ctx, stagedFeedItem("Trip"), nil, time.Now(), time.UTC)
+		result <- err
+	}()
+	refresh := runner.next(t)
+	obs, ok := agenttask.TaskObservationFromContext(refresh.ctx)
+	if !ok || obs.Task.Kind != agenttask.KindBackground || !obs.Task.Silent {
+		t.Fatal("refresh did not start as a silent background task")
+	}
+	var names []string
+	for _, tool := range obs.Task.Tools {
+		names = append(names, tool.Name())
+	}
+	slices.Sort(names)
+	if !slices.Equal(names, []string{"feed_revise", "weather"}) {
+		t.Fatalf("unexpected refresh permissions: %v", names)
+	}
+	if len(manager.Outstanding()) != 0 || len(manager.CancelAll()) != 0 {
+		t.Fatal("internal tasks were visible to the foreground")
+	}
+	refresh.done <- "DONE"
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+	recap.done <- "DONE"
+}
+
 func TestRunFeedRefreshShowsTheWholeBody(t *testing.T) {
 	model := &scriptedModel{responses: []*llms.ContentResponse{contentResponse("DONE")}}
 	runtime := &Runtime{config: Config{ConfigDir: t.TempDir()}, models: &testModelResolver{model: model},
@@ -805,7 +847,7 @@ func TestRunFeedEvaluationAcceptsOnlyPagesItSaw(t *testing.T) {
 		publish("told", "https://user.example/ticket"),
 		contentResponse("DONE"),
 	}}
-	search := memoryTool{name: "web_search", schema: objectArgsSchema(nil), call: func(context.Context, string) (string, error) {
+	search := workerTool{name: "web_search", schema: objectArgsSchema(nil), call: func(context.Context, string) (string, error) {
 		return "[1] Show\nhttps://example.com/show?id=1&lang=zh\nsee (https://example.com/fair).", nil
 	}}
 	runtime := &Runtime{config: Config{ConfigDir: t.TempDir()}, models: &testModelResolver{model: model},
