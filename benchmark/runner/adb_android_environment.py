@@ -24,9 +24,9 @@ from pathlib import Path
 from typing import Any
 
 try:
-    from benchmark.runner.environment import append_log, now_iso, tail_text, wait_for_http_health
+    from benchmark.runner.environment import LOG_TAIL_BYTES, append_log, now_iso, tail_text, wait_for_http_health
 except ImportError:
-    from runner.environment import append_log, now_iso, tail_text, wait_for_http_health
+    from runner.environment import LOG_TAIL_BYTES, append_log, now_iso, tail_text, wait_for_http_health
 
 
 BENCHMARK_ROOT = Path(__file__).resolve().parents[1]
@@ -35,7 +35,6 @@ DEFAULT_ADB_BRIDGE_READY_TIMEOUT_SEC = 30
 ADB_ENV_MANIFEST_NAME = "adb_android.json"
 ADB_ENV_PID_NAME = "adb_android.pid"
 ADB_ENV_LOG_NAME = "adb_android.log"
-LOG_TAIL_BYTES = 96 * 1024
 
 
 @dc.dataclass

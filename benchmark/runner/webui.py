@@ -46,8 +46,14 @@ try:
     from benchmark.runner.environment import (
         DEFAULT_MOBILEGYM_PARALLEL_ENVS,
         DEFAULT_MOBILEGYM_READY_TIMEOUT_SEC,
+        LOG_TAIL_BYTES,
         EnvironmentManager,
         MobileGymEnvironment,
+        append_log,
+        new_environment_id,
+        now_iso,
+        tail_text,
+        wait_for_http_health,
     )
     from benchmark.runner.adb_android_environment import (
         ADBAndroidEnvironment,
@@ -67,8 +73,14 @@ except ImportError:
     from runner.environment import (
         DEFAULT_MOBILEGYM_PARALLEL_ENVS,
         DEFAULT_MOBILEGYM_READY_TIMEOUT_SEC,
+        LOG_TAIL_BYTES,
         EnvironmentManager,
         MobileGymEnvironment,
+        append_log,
+        new_environment_id,
+        now_iso,
+        tail_text,
+        wait_for_http_health,
     )
     from runner.adb_android_environment import (
         ADBAndroidEnvironment,
@@ -101,7 +113,6 @@ DEFAULT_JUDGE_MODEL = JudgeConfig().model
 DEFAULT_JUDGE_BASE_URL = JudgeConfig().base_url
 WEBUI_SETTINGS_FILE = "webui-settings.json"
 JOB_RECORD_FILE = "job.json"
-LOG_TAIL_BYTES = 96 * 1024
 TERMINAL_JOB_STATUSES = {"passed", "failed", "stopped", "canceled"}
 TERMINAL_TASK_STATUSES = {
     "passed",
@@ -2313,21 +2324,6 @@ def run_logged_command(
         raise subprocess.CalledProcessError(proc.returncode, cmd)
 
 
-def wait_for_http_health(url: str, timeout_sec: int) -> None:
-    deadline = time.monotonic() + max(1, timeout_sec)
-    last_error = ""
-    while time.monotonic() < deadline:
-        try:
-            with urllib.request.urlopen(url, timeout=2) as response:
-                if 200 <= response.status < 300:
-                    return
-        except Exception as exc:
-            last_error = str(exc)
-        time.sleep(1)
-    suffix = f": {last_error}" if last_error else ""
-    raise RuntimeError(f"service did not become ready at {url}{suffix}")
-
-
 def start_docker_logs(container_name: str, log_path: Path) -> subprocess.Popen | None:
     try:
         log_file = log_path.open("ab")
@@ -2711,35 +2707,9 @@ def update_state_status(path: Path, status: str, *, run_id: str = "") -> None:
     write_state(path, payload)
 
 
-def tail_text(path: Path, max_bytes: int) -> str:
-    try:
-        with path.open("rb") as handle:
-            handle.seek(0, os.SEEK_END)
-            size = handle.tell()
-            handle.seek(max(0, size - max_bytes))
-            return handle.read().decode("utf-8", errors="replace")
-    except Exception:
-        return ""
-
-
-def append_log(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as handle:
-        handle.write(text.rstrip() + "\n")
-
-
 def new_job_id() -> str:
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     return f"{stamp}-{os.urandom(3).hex()}"
-
-
-def new_environment_id() -> str:
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-    return f"mg-{stamp}-{os.urandom(3).hex()}"
-
-
-def now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
 
 
 class WebHandler(BaseHTTPRequestHandler):
