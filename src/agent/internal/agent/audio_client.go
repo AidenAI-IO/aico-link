@@ -132,28 +132,7 @@ func (r *AudioRecordChunkReader) readUntil(timeoutMs uint32, deadline time.Time)
 		}
 	}
 	_ = r.conn.SetDeadline(time.Now().Add(timeout))
-	headerJSON, err := json.Marshal(req)
-	if err != nil {
-		return nil, fmt.Errorf("marshal request: %w", err)
-	}
-	if err := writeUdsMessage(r.conn, udsMessage{HeaderJSON: string(headerJSON)}); err != nil {
-		return nil, fmt.Errorf("write request: %w", err)
-	}
-	respMsg, err := readUdsMessage(r.conn)
-	if err != nil {
-		return nil, fmt.Errorf("read response: %w", err)
-	}
-	var resp audioResponse
-	if err := json.Unmarshal([]byte(respMsg.HeaderJSON), &resp); err != nil {
-		return nil, fmt.Errorf("unmarshal response: %w", err)
-	}
-	if resp.Status == "TIMEOUT" {
-		return &AudioChunkResult{}, nil
-	}
-	if resp.Status != "OK" {
-		return nil, fmt.Errorf("read_record_chunk failed: %s", resp.Status)
-	}
-	return &AudioChunkResult{PCM: respMsg.Payload, EndOfStream: resp.EndOfStream}, nil
+	return recordChunkResult(exchangeAudioRequest(r.conn, req))
 }
 
 func (r *AudioRecordChunkReader) Close() error {
@@ -362,7 +341,11 @@ func (c *AudioServiceClient) sendRequest(req audioRequest, timeout time.Duration
 	if timeout > 0 {
 		conn.SetDeadline(time.Now().Add(timeout))
 	}
+	return exchangeAudioRequest(conn, req)
+}
 
+// exchangeAudioRequest uses the caller's connection and deadline for one request.
+func exchangeAudioRequest(conn net.Conn, req audioRequest) (*audioResponse, []byte, error) {
 	// Marshal request header JSON
 	headerJSON, err := json.Marshal(req)
 	if err != nil {
@@ -427,7 +410,10 @@ func (c *AudioServiceClient) readRecordChunkUntil(sessionID uint64, timeoutMs ui
 			timeout = remaining
 		}
 	}
-	resp, payload, err := c.sendRequest(req, timeout)
+	return recordChunkResult(c.sendRequest(req, timeout))
+}
+
+func recordChunkResult(resp *audioResponse, payload []byte, err error) (*AudioChunkResult, error) {
 	if err != nil {
 		return nil, err
 	}
