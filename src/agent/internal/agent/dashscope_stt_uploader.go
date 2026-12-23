@@ -18,13 +18,12 @@ import (
 
 // dashScopeUploader implements STTStreamUploader for DashScope real-time ASR.
 type dashScopeUploader struct {
-	conn        *websocket.Conn
-	packetBytes int
-	ctx         context.Context
+	conn *websocket.Conn
+	ctx  context.Context
 
 	mu         sync.Mutex
 	writeMu    sync.Mutex // Protects WriteMessage calls
-	pending    []byte
+	packets    sttPCMPacketBuffer
 	done       chan struct{}
 	ready      chan struct{}
 	ended      bool
@@ -104,14 +103,11 @@ func (u *dashScopeUploader) UploadPCM(pcm []byte) error {
 		u.mu.Unlock()
 		return fmt.Errorf("dashscope stream already finalized")
 	}
-	u.pending = append(u.pending, pcm...)
-	chunks := make([][]byte, 0)
-	for len(u.pending) >= u.packetBytes {
-		chunk := append([]byte(nil), u.pending[:u.packetBytes]...)
-		u.pending = u.pending[u.packetBytes:]
-		chunks = append(chunks, chunk)
-	}
+	chunks, err := u.packets.append(pcm)
 	u.mu.Unlock()
+	if err != nil {
+		return err
+	}
 
 	for _, chunk := range chunks {
 		if err := u.writeAudioChunk(chunk); err != nil {
@@ -146,8 +142,7 @@ func (u *dashScopeUploader) Finalize() (string, error) {
 	if !u.ended {
 		u.ended = true
 	}
-	pending := append([]byte(nil), u.pending...)
-	u.pending = nil
+	pending := u.packets.drain()
 	u.mu.Unlock()
 
 	// Send remaining audio.

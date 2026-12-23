@@ -171,12 +171,12 @@ func (s *DashScopeRealtimeSTT) newUploader(ctx context.Context, cfg STTStreamCon
 	}
 
 	uploader := &dashScopeUploader{
-		conn:        conn,
-		packetBytes: packetBytes,
-		done:        make(chan struct{}),
-		ready:       make(chan struct{}),
-		ctx:         ctx,
-		events:      newTranscriptEventQueue(),
+		conn:    conn,
+		packets: sttPCMPacketBuffer{packetBytes: packetBytes},
+		done:    make(chan struct{}),
+		ready:   make(chan struct{}),
+		ctx:     ctx,
+		events:  newTranscriptEventQueue(),
 	}
 
 	go uploader.readLoop()
