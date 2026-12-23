@@ -146,6 +146,14 @@ func TestMainModelCatalogOpenRouterAndOllama(t *testing.T) {
 				if endpoint != test.endpoint || req.Header.Get("Authorization") != test.key {
 					t.Fatalf("unexpected upstream request: %s", req.URL)
 				}
+				title, referer := req.Header.Get("X-OpenRouter-Title"), req.Header.Get("HTTP-Referer")
+				if test.provider == "openrouter" {
+					if title != "Aico Link" || referer != "https://aico.link" {
+						t.Fatalf("unexpected OpenRouter attribution: title=%q referer=%q", title, referer)
+					}
+				} else if title != "" || referer != "" {
+					t.Fatalf("unexpected OpenRouter attribution on %s catalog", test.provider)
+				}
 				query := req.URL.Query()
 				if test.name == "public" && (query.Get("input_modalities") != "text,image" ||
 					query.Get("supported_parameters") != "tools" || query.Get("endpoints") != "/api/v1/chat/completions") {
