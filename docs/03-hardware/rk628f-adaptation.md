@@ -151,7 +151,14 @@ receiver lock loss still needs to be evaluated independently.
 
 ## Hardware verification
 
-Check all of the following with the connected host awake:
+With the connected host awake, start a capture session in a second board
+terminal and keep it running through step 5. Wait for a fresh frame before
+checking lock. An idle receiver may have no EDID or timings. Press Ctrl+C
+to release the session, and start it again after reboot.
+
+```bash
+python3 scripts/board/board_hw_tools.py capture-session
+```
 
 1. Kernel log reports `RK628F/H (20230321)`.
 2. The host enumerates a display named `Aico Link` at 1920x1080, 60 Hz by

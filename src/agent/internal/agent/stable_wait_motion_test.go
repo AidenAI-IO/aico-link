@@ -133,7 +133,8 @@ func TestStabilityBlockedCapture(t *testing.T) {
 			select {
 			case err := <-done:
 				if mode == "timeout" {
-					if err != nil || !result.OK || result.Stable || result.ElapsedMs < 490 {
+					if err != nil || !result.OK || result.Stable || result.ElapsedMs < 490 ||
+						result.Reason != "capture_unavailable" || result.FramesDiffered != nil {
 						t.Fatalf("timeout result=%+v err=%v", result, err)
 					}
 				} else if !errors.Is(err, context.Canceled) {

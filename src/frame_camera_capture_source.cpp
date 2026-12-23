@@ -51,6 +51,14 @@ FrameCameraCaptureSource::FrameCameraCaptureSource(const CameraConfig& config)
     sync_config_strings();
 }
 
+FrameCameraCaptureSource::~FrameCameraCaptureSource() {
+    if (lock_fd_ >= 0 && !close()) {
+        AICO_LOG_ERROR("hdmi", "edid_clear_abandoned", "subdev=%s", subdev_device_.c_str());
+        ::close(edid_fd_);
+        ::close(lock_fd_);
+    }
+}
+
 std::string FrameCameraCaptureSource::detect_hdmi_subdev(std::string* name) {
     if (name) {
         name->clear();
@@ -101,6 +109,7 @@ void FrameCameraCaptureSource::sync_config_strings() {
 }
 
 bool FrameCameraCaptureSource::open(const WaitForSignal& wait) {
+    if (edid_fd_ >= 0 && !close()) return false;
     const uint64_t open_attempt = ++open_attempts_;
     const std::chrono::steady_clock::time_point open_started =
         std::chrono::steady_clock::now();
@@ -537,7 +546,7 @@ bool FrameCameraCaptureSource::discard() {
     return camera_.discard_frame_timeout(500);
 }
 
-void FrameCameraCaptureSource::close() {
+bool FrameCameraCaptureSource::close() {
     const std::chrono::steady_clock::time_point close_started =
         std::chrono::steady_clock::now();
     AICO_LOG_INFO("camera_source", "close_started",
@@ -546,7 +555,10 @@ void FrameCameraCaptureSource::close() {
     dma_pool_.reset();
     camera_.stop();
     if (!withdraw_edid()) {
-        // A failed pause already left the descriptor open for this last try.
+        // Retain the video lock and the exact subdevice for another clear.
+        // A removed device cannot be reached again through this descriptor.
+        if (errno != ENODEV) return false;
+        AICO_LOG_WARN("hdmi", "edid_device_removed", "subdev=%s", subdev_device_.c_str());
         ::close(edid_fd_);
         edid_fd_ = -1;
     }
@@ -560,6 +572,7 @@ void FrameCameraCaptureSource::close() {
     AICO_LOG_INFO("camera_source", "close_completed",
                    "elapsed_ms=%llu",
                    static_cast<unsigned long long>(elapsed_ms));
+    return true;
 }
 
 }  // namespace aico

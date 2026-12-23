@@ -38,7 +38,8 @@ public:
         CapturedFrame frame;
         return capture(&frame);
     }
-    virtual void close() = 0;
+    // False leaves cleanup pending. Do not reopen until it succeeds.
+    virtual bool close() = 0;
 };
 
 struct FrameCaptureManagerOptions {
@@ -66,6 +67,7 @@ public:
 
 private:
     void run();
+    bool close_source();
     void maybe_start_jpeg_warmup(const CapturedFrame& frame);
     void recover(int* backoff_ms,
                  int max_backoff_ms,

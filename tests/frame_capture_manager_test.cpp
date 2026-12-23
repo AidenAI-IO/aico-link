@@ -151,9 +151,10 @@ public:
         return true;
     }
 
-    void close() override {
+    bool close() override {
         std::lock_guard<std::mutex> lock(mutex_);
         ++close_count;
+        return true;
     }
 
     void fail_next_capture() {
@@ -480,6 +481,27 @@ TEST_CASE("FrameCaptureManager reopens source after capture failure") {
 
     manager.stop();
     server.stop();
+}
+
+TEST_CASE("capture cleanup retries without opening a new stream while idle") {
+    class PendingClose : public FakeCaptureSource {
+    public:
+        std::atomic<int> attempts{0};
+        bool close() override { return ++attempts > 1; }
+    } source;
+    TempSocketPath socket_path;
+    FrameServiceServer server(socket_path.path.c_str(), 4);
+    source.open_failures_remaining = 1;
+    FrameCaptureManager manager(&source, &server, {});
+    REQUIRE(manager.start());
+    CapturedFrame frame;
+    REQUIRE(manager.capture(1000, &frame) == FrameServiceStatus::SERVICE_RECOVERING);
+    for (int i = 0; i < 200 && source.attempts < 2; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(source.attempts == 2);
+    CHECK(source.opened_count() == 1);
+    manager.stop();
 }
 
 TEST_CASE("capture session owns continuous capture without a video client until disconnect") {

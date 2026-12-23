@@ -29,7 +29,10 @@ bool clear_edid(int fd, const char*) {
     CHECK_FALSE(bridge.streaming);
     CHECK(fd == bridge.fd);
     bridge.events += "clear ";
-    if (bridge.fail_clear) return false;
+    if (bridge.fail_clear) {
+        errno = EIO;
+        return false;
+    }
     bridge.fd = -1;
     return true;
 }
@@ -131,9 +134,15 @@ TEST_CASE("Frame camera owns EDID only during negotiation and capture") {
             REQUIRE(source.open(demand));
             bridge.fail_clear = true;
             CHECK_FALSE(source.pause());
-            bridge.fail_clear = false;
-            source.close();
+            CHECK_FALSE(source.close());
             CHECK(bridge.events == "set training lock init off clear clear ");
+            aico::FrameCameraCaptureSource contender(config);
+            CHECK_FALSE(contender.open(demand));
+            bridge.fail_clear = false;
+            REQUIRE(source.close());
+            CHECK(bridge.events == "set training lock init off clear clear clear ");
+            REQUIRE(contender.open(demand));
+            REQUIRE(contender.close());
         }
     }
     unlink(path);

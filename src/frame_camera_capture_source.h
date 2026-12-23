@@ -11,6 +11,7 @@ namespace aico {
 class FrameCameraCaptureSource : public FrameCaptureSource {
 public:
     explicit FrameCameraCaptureSource(const CameraConfig& config);
+    ~FrameCameraCaptureSource() override;
 
     bool open(const WaitForSignal& wait) override;
     bool pause() override;
@@ -19,7 +20,7 @@ public:
     bool capture_stream(CapturedFrame* frame) override;
     bool pause_for_rearm() override;
     bool discard() override;
-    void close() override;
+    bool close() override;
 
 private:
     static std::string detect_hdmi_subdev(std::string* name);

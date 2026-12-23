@@ -70,8 +70,8 @@ void FrameCaptureManager::stop() {
     if (thread_.joinable()) {
         thread_.join();
     }
-    if (source_) {
-        source_->close();
+    if (source_ && !close_source()) {
+        AICO_LOG_ERROR("capture", "shutdown_cleanup_failed", "source cleanup still pending");
     }
     if (jpeg_warmup_thread_.joinable()) {
         jpeg_warmup_thread_.join();
@@ -253,6 +253,26 @@ FrameServiceStatus FrameCaptureManager::capture(uint32_t timeout_ms, CapturedFra
     return status;
 }
 
+bool FrameCaptureManager::close_source() {
+    // Keep ownership even without demand. Retry only teardown, never a new
+    // capture. A persistent driver error must not prevent service shutdown.
+    int shutdown_retries = 2;
+    auto& watchdog = server_->capture_watchdog();
+    for (;;) {
+        watchdog.progress();
+        const bool closed = source_->close();
+        watchdog.waiting();
+        if (closed) return true;
+        std::unique_lock<std::mutex> lock(mutex_);
+        if (!running_) {
+            if (shutdown_retries-- == 0) return false;
+            work_cv_.wait_for(lock, std::chrono::milliseconds(100));
+        } else {
+            work_cv_.wait_for(lock, std::chrono::seconds(1), [&]() { return !running_; });
+        }
+    }
+}
+
 void FrameCaptureManager::recover(int* backoff_ms,
                                   int max_backoff_ms,
                                   const char* error,
@@ -277,9 +297,7 @@ void FrameCaptureManager::recover(int* backoff_ms,
     // STREAMOFF can itself block for seconds during receiver training. Count
     // that time toward the retry interval instead of sleeping again afterwards.
     const auto retry_at = failed_at + std::chrono::milliseconds(*backoff_ms);
-    server_->capture_watchdog().progress();
-    source_->close();
-    server_->capture_watchdog().waiting();
+    if (!close_source()) return;
     bool interrupted = false;
     {
         std::unique_lock<std::mutex> lock(mutex_);

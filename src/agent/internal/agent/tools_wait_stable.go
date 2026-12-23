@@ -84,9 +84,10 @@ func (t *WaitStableScreenTool) cropBlack() bool {
 }
 
 type waitStableScreenResult struct {
-	OK        bool  `json:"ok"`
-	Stable    bool  `json:"stable"`
-	ElapsedMs int64 `json:"elapsed_ms"`
+	OK        bool   `json:"ok"`
+	Stable    bool   `json:"stable"`
+	ElapsedMs int64  `json:"elapsed_ms"`
+	Reason    string `json:"reason,omitempty"`
 	// FramesDiffered reports any frame-to-frame change during the wait. It is
 	// not the post-action screen_changed before/after signal.
 	FramesDiffered *bool `json:"frames_differed,omitempty"`
@@ -104,6 +105,7 @@ type waitStableScreenObservationResult struct {
 	OK           bool   `json:"ok"`
 	Stable       bool   `json:"stable"`
 	ElapsedMs    int64  `json:"elapsed_ms"`
+	Reason       string `json:"reason,omitempty"`
 	ScreenStable *bool  `json:"screen_stable,omitempty"`
 	StableWaitMs *int64 `json:"stable_wait_ms,omitempty"`
 	// FramesDiffered and IgnoredMotionBlocks are described on
@@ -142,7 +144,7 @@ func (t *WaitStableScreenTool) Description() string {
 			`Consecutive frames are compared on a grid of screen blocks; a block changes when its mean brightness moves more than diff_threshold. The screen is stable when no more than 1%% of blocks change for stable_ms. Small areas that keep moving in every frame (video, carousel, clock) are ignored after a few frames and reported as ignored_motion_blocks; large changes such as a page transition are always waited out. `+
 			`Returns {"ok":true,"stable":true/false,"elapsed_ms":N,"frames_differed":true/false,...} and provides the screenshot as a visual observation. `+
 			`frames_differed reports whether any frame-to-frame change was observed during this wait window; it is not a before/after action-success signal. Inspect the returned screenshot to judge the preceding action. `+
-			`stable=false means the wait timed out while the screen was still changing; that is not an error and the screenshot is still captured as a best-effort observation.`,
+			`stable=false means stability was not confirmed before timeout. If no fresh frames could be compared, reason="capture_unavailable" and frames_differed is omitted. The screenshot is still captured as a best-effort observation.`,
 		resolved.TimeoutMs,
 		resolved.StableMs,
 		resolved.DiffThreshold,
@@ -179,6 +181,7 @@ func (t *WaitStableScreenTool) Call(ctx context.Context, input string) (string, 
 		OK:                  result.OK,
 		Stable:              result.Stable,
 		ElapsedMs:           result.ElapsedMs,
+		Reason:              result.Reason,
 		ScreenStable:        &stable,
 		StableWaitMs:        &elapsed,
 		FramesDiffered:      result.FramesDiffered,
@@ -343,11 +346,16 @@ func (t *WaitStableScreenTool) wait(ctx context.Context, input string) (waitStab
 
 	finish := func(stable bool) waitStableScreenResult {
 		result := waitStableScreenResult{
-			OK:             true,
-			Stable:         stable,
-			ElapsedMs:      time.Since(start).Milliseconds(),
-			FramesDiffered: waitStableBoolPtr(framesDiffered),
-			LastDiff:       lastDiff,
+			OK:        true,
+			Stable:    stable,
+			ElapsedMs: time.Since(start).Milliseconds(),
+			LastDiff:  lastDiff,
+		}
+		if lastDiff == nil {
+			// HDMI negotiation can consume the entire polling budget.
+			result.Reason = "capture_unavailable"
+		} else {
+			result.FramesDiffered = waitStableBoolPtr(framesDiffered)
 		}
 		if stable {
 			result.IgnoredMotionBlocks = last.ignored

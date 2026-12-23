@@ -161,8 +161,10 @@ advertise a boot profile. Before `STREAMON`, the worker acquires the video
 device lock, prepares EDID and waits for timing lock without rewriting EDID
 on each probe. After `STREAMOFF` it clears EDID on the same subdevice (pad 0,
 zero blocks). It also clears EDID if startup fails or demand ends during
-negotiation. Sessions and video subscribers share one negotiation while
-capture stays active.
+negotiation. If clearing fails, the worker keeps the video lock and retries
+cleanup before reopening, even if no clients remain. Shutdown retries are
+bounded. Sessions and video subscribers share one negotiation while capture
+stays active.
 
 On resume after renegotiating a known good RK628 input, two snapshots 30 ms apart with
 no locks, measured dimensions or clock skip the potentially blocking

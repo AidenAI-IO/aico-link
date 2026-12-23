@@ -319,6 +319,27 @@ FAKE="$WORK/hdmibin"
 mkdir -p "$FAKE" "$WORK/art"
 export FAKE_HDMI_DIR="$WORK" HDMI_MODE_FILE="$WORK/hdmi-mode"
 echo 0 >"$WORK/seq"
+# The receiver is locked only while the suite holds a live capture session.
+export FRAME_SOCKET="$WORK/frame.sock"
+python3 - "$FRAME_SOCKET" <<'PY' &
+import json, pathlib, socket, struct, sys
+path = sys.argv[1]
+active = pathlib.Path(path + ".active")
+with socket.socket(socket.AF_UNIX) as server:
+    server.bind(path)
+    server.listen()
+    while True:
+        conn, _ = server.accept()
+        with conn:
+            size, extra = struct.unpack("<IQ", conn.recv(12, socket.MSG_WAITALL))
+            assert not extra and json.loads(conn.recv(size, socket.MSG_WAITALL))["method"] == "capture_session"
+            reply = b'{"method":"capture_session","status":"OK"}'
+            conn.sendall(struct.pack("<IQ", len(reply), 0) + reply)
+            active.touch()
+            assert not conn.recv(1)
+            active.unlink()
+PY
+SERVER_PID=$!
 cat >"$FAKE/frame_service_cli" <<'EOF'
 #!/bin/sh
 while [ "$#" -gt 0 ]; do
@@ -327,7 +348,10 @@ done
 seq=$(( $(cat "$FAKE_HDMI_DIR/seq") + 3 ))
 echo "$seq" >"$FAKE_HDMI_DIR/seq"
 case "$cmd" in
-    health) echo "state=RUNNING capture_mode=buffered latest_seq=$seq frame_age_ms=20 ring=3/4 consecutive_failures=0 last_error=- last_recovery_ts=0 avg_frame_serve_latency_ms=1.0 avg_capture_copy_latency_ms=1.0" ;;
+    health)
+        active=0
+        [ ! -f "$FRAME_SOCKET.active" ] || active=1
+        echo "state=RUNNING capture_mode=on_demand active_capture_sessions=$active latest_seq=$seq frame_age_ms=20 consecutive_failures=0" ;;
     latest-frame) echo "seq=$seq width=1920 height=1080 pixel_format=NV12 bytes=3110400 stale=false" ;;
     screenshot) cp "$FAKE_HDMI_DIR/ui.bmp" "$out" ;;
 esac
@@ -342,6 +366,7 @@ fi
 EOF
 cat >"$FAKE/v4l2-ctl" <<'EOF'
 #!/bin/sh
+[ -f "$FRAME_SOCKET.active" ] || exit 1
 mode="$(cat "$HDMI_MODE_FILE" 2>/dev/null || echo 1080p60)"
 echo "	Active width: 1920"
 echo "	Active height: 1080"
@@ -352,6 +377,11 @@ command -v timeout >/dev/null 2>&1 || printf '#!/bin/sh\nshift\nexec "$@"\n' >"$
 chmod +x "$FAKE"/*
 out="$(AICO_HW_TEST_ROOT=1 HDMI_SUBDEV=/dev/fake-subdev PATH="$FAKE:$PATH" sh "$SCRIPT_DIR/board_hw_hdmi.sh" \
     --modes all --no-jpeg --fps-seconds 1 --min-fps 1 --settle-seconds 5 --artifact-dir "$WORK/art" --run-id evidence-hdmi 2>&1)" || true
+[ ! -f "$FRAME_SOCKET.active" ] || fail "HDMI suite left a capture session open"
+kill "$SERVER_PID"
+wait "$SERVER_PID" 2>/dev/null || true
+SERVER_PID=""
+unset FRAME_SOCKET
 ls "$WORK/art/aico_hw_evidence-hdmi/"hdmi_1080p30.bmp >/dev/null 2>&1 || fail "HDMI screenshots should be kept in the evidence directory"
 for line in "[PASS] DV timings locked: 1920x1080@60.00" "[PASS] 1080p30: selected and capture restarted" \
     "[PASS] 1080p30: receiver timings 1920x1080@30.00 match 30 Hz" "[PASS] 1080p60: receiver timings 1920x1080@60.00 match 60 Hz" \
