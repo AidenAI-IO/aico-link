@@ -890,16 +890,19 @@ def test_invoke_unknown_tool_returns_error(bridge_server):
     assert "unknown tool" in data["output"].lower()
 
 
-def test_decode_tool_input_formats(bridge_server):
-    """Test various input formats are decoded correctly."""
-    server, base_url, state = bridge_server
+@pytest.mark.parametrize("body, expected", [
+    ({"raw_input": '  {"text": "test"}  ', "input": {"text": "ignored"}}, "test"),
+    ({"input": {"text": "test2"}}, "test2"),
+    ({"input": '{"text": "test3"}'}, "test3"),
+    ({"input": json.dumps('{"text": "quoted"}')}, "quoted"),
+])
+def test_decode_tool_input_formats(bridge_server, body, expected):
+    _, base_url, state = bridge_server
     state.active_episode_id = "test-episode-006"
 
-    # Test raw_input format
-    request_body = json.dumps({"raw_input": '{"text": "test"}'}).encode()
     req = Request(
         f"{base_url}/api/tools/keyboard_text",
-        data=request_body,
+        data=json.dumps(body).encode(),
         method="POST",
         headers={"Content-Type": "application/json"},
     )
@@ -908,35 +911,9 @@ def test_decode_tool_input_formats(bridge_server):
         assert resp.status == 200
         data = json.loads(resp.read().decode())
     assert data["is_error"] is False
-    assert data["raw_input"] == '{"text": "test"}'
-
-    # Test input as object
-    request_body = json.dumps({"input": {"text": "test2"}}).encode()
-    req = Request(
-        f"{base_url}/api/tools/keyboard_text",
-        data=request_body,
-        method="POST",
-        headers={"Content-Type": "application/json"},
-    )
-
-    with urlopen(req, timeout=5) as resp:
-        assert resp.status == 200
-        data = json.loads(resp.read().decode())
-    assert data["is_error"] is False
-
-    # Test input as JSON string
-    request_body = json.dumps({"input": '{"text": "test3"}'}).encode()
-    req = Request(
-        f"{base_url}/api/tools/keyboard_text",
-        data=request_body,
-        method="POST",
-        headers={"Content-Type": "application/json"},
-    )
-
-    with urlopen(req, timeout=5) as resp:
-        assert resp.status == 200
-        data = json.loads(resp.read().decode())
-    assert data["is_error"] is False
+    assert json.loads(data["raw_input"]) == {"text": expected}
+    if "raw_input" in body:
+        assert data["raw_input"] == body["raw_input"]
 
 
 def test_multi_env_tools_require_benchmark_task_id_header():

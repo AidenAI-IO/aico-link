@@ -1,5 +1,6 @@
 """Input rules shared by the MobileGym, ADB Android and VPhone tools APIs."""
 
+import json
 from typing import Any
 
 
@@ -22,6 +23,28 @@ _ALLOWED_FIELDS = {
     "mouse_move": {"x", "y"},
     "quick_action": {"action", "list", "alternative", "alternative_index"},
 }
+
+
+def decode_tool_input(request_body: dict[str, Any]) -> str:
+    """Preserve explicit raw input and unwrap one layer of quoted JSON strings."""
+    raw = request_body.get("raw_input")
+    if raw is not None:
+        return str(raw)
+    value = request_body.get("input")
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        return json.dumps(value)
+
+    trimmed = value.strip()
+    if trimmed in ("", "null"):
+        return ""
+    if trimmed.startswith('"') and trimmed.endswith('"'):
+        try:
+            return json.loads(trimmed)
+        except json.JSONDecodeError:
+            pass
+    return trimmed
 
 
 def unknown_tool_fields(tool_name: str, tool_input: dict[str, Any]) -> list[str]:
