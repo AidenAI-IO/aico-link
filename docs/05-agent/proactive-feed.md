@@ -14,9 +14,9 @@ The board runs feed evaluations and pre-send refreshes as silent [Background tas
 
 The board runs one evaluation at a time. If a reminder falls due during an evaluation, the board can refresh and send it while the evaluation continues. If both are due at the same check, the board handles the reminder first. Disabling the feed, changing phone source switches or clearing the feed cancels a running evaluation.
 
-- **Regular check.** The board checks for new material 4 hours after the last check. If nothing has changed, it records progress and skips the model.
-- **Automatic retry or follow-up.** The board schedules a check 30 minutes later if collection fails, a temporary error interrupts evaluation, some items fail to save, or an item or record limit leaves work unfinished. A due follow-up can run the model even without new material.
-- **Full evaluation.** The first check on a fresh installation is a full evaluation. The next is due 24 hours after the last completed full evaluation. Intermediate checks leave that deadline unchanged. When both checks fall due together, the board runs one full evaluation. It calls the model even without new material and includes health data if shared.
+- **Regular check.** The board checks for new material 4 hours after the last check started. If nothing has changed, it records progress and skips the model.
+- **Automatic retry or follow-up.** If collection fails, a temporary error interrupts evaluation, some items fail to save, or an item or record limit leaves work unfinished, the next check is due 30 minutes from the start of that run. It can call the model even without new material.
+- **Full evaluation.** The first check on a fresh installation is a full evaluation. After a full evaluation succeeds, the next one is due 24 hours from the start of that run. Intermediate checks leave that deadline unchanged. When both checks fall due together, the board runs one full evaluation. It calls the model even without new material and includes health data if shared.
 
 Saving a conversation message or editing `user.md` or `now.md` leaves the schedule unchanged. At the next check the Agent compares the conversation cursor and document contents with the last saved progress. For example, after a 10:00 check, a conversation at 10:15 and a memory update at 10:30 are reviewed together at 14:00 unless a full evaluation or automatic follow-up is due sooner. A notification due at 11:00 can still be refreshed and sent at 11:00.
 
