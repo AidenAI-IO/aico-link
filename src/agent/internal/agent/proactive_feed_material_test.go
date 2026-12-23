@@ -601,18 +601,23 @@ func TestProactiveFeedChecksChangesOnScheduleDuringForegroundWork(t *testing.T) 
 		}
 
 		// Realtime holds this signal for the entire session. A foreground
-		// turn starting during the scheduled recap must also leave it running.
+		// turn starting during the scheduled evaluation must also leave it running.
 		r.MemoryTaskStarted()
 		defer r.MemoryTaskFinished()
+		preempted := false
 		r.TaskManager().SetLifecycleObserver(func(task agenttask.Task, phase string) {
-			if task.Kind == agenttask.KindRecap && phase == "running" {
+			if task.Kind == agenttask.KindBackground && task.Silent && phase == "running" {
 				r.MemoryTaskStarted()
 				r.Preempt()
+				preempted = true
 				r.MemoryTaskFinished()
 			}
 		})
 		time.Sleep(time.Second)
 		synctest.Wait()
+		if !preempted {
+			t.Fatal("no foreground turn started during the scheduled evaluation")
+		}
 		if state := s.state(); !state.LastEvalAt.Equal(time.Now()) || model.callCount != 2 {
 			t.Fatalf("scheduled evaluation: state = %+v calls = %d", state, model.callCount)
 		}
@@ -624,7 +629,7 @@ func TestProactiveFeedChecksChangesOnScheduleDuringForegroundWork(t *testing.T) 
 	})
 }
 
-func TestFeedRefreshWhileRecapBusy(t *testing.T) {
+func TestFeedEvaluationAndRefreshWhileRecapBusy(t *testing.T) {
 	runner := &scriptedTaskRunner{runs: make(chan scriptedRun, 3)}
 	manager := agenttask.NewManager(runner)
 	defer manager.Close()
@@ -638,32 +643,57 @@ func TestFeedRefreshWhileRecapBusy(t *testing.T) {
 	recap := runner.next(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	result := make(chan error, 1)
+	checkTools := func(run scriptedRun, want ...string) {
+		t.Helper()
+		obs, ok := agenttask.TaskObservationFromContext(run.ctx)
+		if !ok || obs.Task.Kind != agenttask.KindBackground || !obs.Task.Silent {
+			t.Fatal("feed work did not start as a silent background task")
+		}
+		var names []string
+		for _, tool := range obs.Task.Tools {
+			names = append(names, tool.Name())
+		}
+		slices.Sort(names)
+		if !slices.Equal(names, want) {
+			t.Fatalf("feed task has tools %v, want %v", names, want)
+		}
+	}
+
+	// Keep the evaluation and memory maintenance in flight until the
+	// reminder has refreshed. Neither task should delay the reminder.
+	evaluated := make(chan error, 1)
+	go func() {
+		evaluated <- rt.runFeedEvaluation(ctx, &feedAgentRun{material: &feedMaterial{}})
+	}()
+	evaluation := runner.next(t)
+	checkTools(evaluation, "feed_list", "feed_publish", "weather")
+	refreshed := make(chan error, 1)
 	go func() {
 		_, _, err := rt.runFeedRefresh(ctx, stagedFeedItem("Trip"), nil, time.Now(), time.UTC)
-		result <- err
+		refreshed <- err
 	}()
 	refresh := runner.next(t)
-	obs, ok := agenttask.TaskObservationFromContext(refresh.ctx)
-	if !ok || obs.Task.Kind != agenttask.KindBackground || !obs.Task.Silent {
-		t.Fatal("refresh did not start as a silent background task")
-	}
-	var names []string
-	for _, tool := range obs.Task.Tools {
-		names = append(names, tool.Name())
-	}
-	slices.Sort(names)
-	if !slices.Equal(names, []string{"feed_revise", "weather"}) {
-		t.Fatalf("unexpected refresh permissions: %v", names)
-	}
+	checkTools(refresh, "feed_revise", "weather")
 	if len(manager.Outstanding()) != 0 || len(manager.CancelAll()) != 0 {
 		t.Fatal("internal tasks were visible to the foreground")
 	}
-	refresh.done <- "DONE"
-	if err := <-result; err != nil {
+	finish := func(run scriptedRun) {
+		t.Helper()
+		select {
+		case run.done <- "DONE":
+		case <-run.ctx.Done():
+			t.Fatalf("task stopped before completion: %v", run.ctx.Err())
+		}
+	}
+	finish(refresh)
+	if err := <-refreshed; err != nil {
 		t.Fatal(err)
 	}
-	recap.done <- "DONE"
+	finish(evaluation)
+	if err := <-evaluated; err != nil {
+		t.Fatal(err)
+	}
+	finish(recap)
 }
 
 func TestRunFeedRefreshShowsTheWholeBody(t *testing.T) {

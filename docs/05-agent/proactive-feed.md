@@ -10,11 +10,13 @@ The implementation is in `internal/feed` (the store, the notification frequency 
 
 ## When an evaluation runs
 
-The board schedules evaluations independently of idle memory maintenance, which still pauses during user interaction. A foreground task or Realtime voice session can start or continue while the feed runs. Only one feed evaluation runs at a time. Disabling the feed, changing phone source switches or clearing the feed still cancels a running evaluation.
+The board runs feed evaluations and pre-send refreshes as silent [Background tasks](foreground-background-agents.md). Memory maintenance uses `Recap` and can run alongside both. Starting a foreground task or a Realtime voice session pauses idle memory maintenance but leaves the feed running.
+
+The board runs one evaluation at a time. If a reminder falls due during an evaluation, the board can refresh and send it while the evaluation continues. If both are due at the same check, the board handles the reminder first. Disabling the feed, changing phone source switches or clearing the feed cancels a running evaluation.
 
 - **Regular check.** The board checks for new material 4 hours after the last check. If nothing has changed, it records progress and skips the model.
 - **Automatic retry or follow-up.** The board schedules a check 30 minutes later if collection fails, a temporary error interrupts evaluation, some items fail to save, or an item or record limit leaves work unfinished. A due follow-up can run the model even without new material.
-- **Full evaluation.** The first check on a fresh installation is a full evaluation. The next is due 24 hours after the last completed full evaluation. Intermediate checks leave that deadline unchanged. A full evaluation calls the model even without new material and includes health data if shared.
+- **Full evaluation.** The first check on a fresh installation is a full evaluation. The next is due 24 hours after the last completed full evaluation. Intermediate checks leave that deadline unchanged. When both checks fall due together, the board runs one full evaluation. It calls the model even without new material and includes health data if shared.
 
 Saving a conversation message or editing `user.md` or `now.md` leaves the schedule unchanged. At the next check the Agent compares the conversation cursor and document contents with the last saved progress. For example, after a 10:00 check, a conversation at 10:15 and a memory update at 10:30 are reviewed together at 14:00 unless a full evaluation or automatic follow-up is due sooner. A notification due at 11:00 can still be refreshed and sent at 11:00.
 
@@ -52,7 +54,7 @@ The board reads phone data itself; the model has no phone tools. A phone source 
 
 The instructions for the model describe only the phone sources this evaluation has. When the user disconnects a source in the App or turns off its toggle, items that cite it stay in the feed. The board skips system notifications for those items. If the App is already in the foreground when delivery is due, it displays the feed as usual and the board marks the item `in_app`.
 
-When an evaluation needs phone data, the board can wait up to 60 seconds for the phone and its source report. The App's last reported `connected_apps` and time zone survive an Agent restart in `<config_dir>/phone-bridge/companion.json`. A background route can use that report while the WebSocket is disconnected. After a WebSocket reconnect, the board waits for a fresh report before reading phone data. If none arrives in time, the evaluation continues without phone data.
+When an evaluation needs phone data, the board can wait up to 60 seconds for the phone and its source report. The App's last reported `connected_apps` and time zone survive an Agent restart in `<config_dir>/phone-bridge/companion.json`. While the WebSocket is disconnected, the board can use that report if the App can still receive commands in the background. After a WebSocket reconnect, the board waits for a fresh report before reading phone data. If none arrives in time, the evaluation continues without phone data.
 
 Phone reads share a 40-second budget and never bring the App to the foreground. A failed read marks that source `unavailable` for this evaluation.
 
@@ -60,7 +62,7 @@ The board sends reduced phone snapshots to the configured model. The feed's run 
 
 ## Evaluation tools
 
-The evaluation runs as a silent recap task. It can use `recall_memory`, `recall_session_chunks`, `web_search`, `web_scraper` and `weather` when registered. The model has two feed tools. The board determines the next check time.
+Evaluations and refreshes can use the same read-only tools when registered on the board. These are `recall_memory`, `recall_session_chunks`, `web_search`, `web_scraper` and `weather`. The board binds the following two tools only for the current evaluation and schedules the next check itself.
 
 | Tool | Effect |
 | --- | --- |
@@ -174,8 +176,8 @@ Delivery outcomes:
 | Situation | Result |
 | --- | --- |
 | The App is in the foreground, also when it was opened while a notification was being prepared | No system notification. The item is marked `in_app` and clients receive `feed.updated`. This counts toward the frequency unless the batch contains only discoveries. |
-| A notification route is available | `notification_send` is sent, and the item is marked `sent`. Just before sending, the feed re-reads the items: one deleted or cleared, or postponed to a later `notify_at`, is left out, and nothing is sent if the feed was disabled meanwhile. If the notification frequency was lowered meanwhile, the notification waits for the next allowed time. An evaluation that publishes during a send waits for it to finish. |
-| No route, or the send fails on the board's side | The item stays `pending`. After an MCU wake, the feed waits up to 60 seconds for Wi-Fi and the App. It retries when the bridge connects, or the App state or its background route changes, until the item expires. The board still schedules a wake-up for items due later. |
+| The App can receive the command in the background | The board sends `notification_send` and marks the item `sent` after the App accepts it. Just before sending, the board excludes deleted, cleared or postponed items, checks that the feed is still enabled and applies the latest frequency setting. An evaluation ready to publish waits for the send to finish. |
+| The App is unreachable or the board fails to send | The item stays `pending`. After an MCU wake, the board waits up to 60 seconds for Wi-Fi and the App. It retries when the phone reconnects or the App's ability to receive commands in the background changes, until the item expires. The board still schedules a wake-up for items due later. |
 | The item cites phone data the user no longer shares | The item is marked `skipped`. |
 | The item cites phone data, and the App has not reported `connected_apps` yet, or not since it reconnected | The item stays `pending` until the report arrives. Other items are sent. |
 | The App answers and rejects the notification | The item is marked `failed` and is not retried. |

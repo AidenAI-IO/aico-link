@@ -344,7 +344,7 @@ func (s *proactiveFeedService) evaluateOnce(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		definitive := memoryTaskFailedDefinitively(err)
+		definitive := silentTaskFailedDefinitively(err)
 		s.warn("evaluation failed (definitive=%t): %v", definitive, err)
 		s.update(generation, func(st *feed.RunState) {
 			st.LastTickAt = now

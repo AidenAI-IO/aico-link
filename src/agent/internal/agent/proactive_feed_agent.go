@@ -29,8 +29,8 @@ const (
 	feedRefreshIterations = 8
 )
 
-// feedReadTools are the board-side tools an evaluation may use. Phone data
-// reaches it only through the material, read by code.
+// Evaluations and refreshes share this list of read-only tools. The board
+// collects phone data separately and passes it in the task material.
 var feedReadTools = []string{"recall_memory", "recall_session_chunks", "web_search", "web_scraper", "weather"}
 
 const feedAgentInstructions = `You curate a proactive feed for the user of a personal phone assistant. Every few hours you review what is new about the user and prepare feed items: what they will need soon, looked up and organized so they can act on it at once.
@@ -493,7 +493,7 @@ func (r *Runtime) submitFeedTask(ctx context.Context, req agenttask.Request) err
 	return submitSilentTask(ctx, r.TaskManager(), req, false)
 }
 
-// runFeedEvaluation runs one evaluation as a silent recap task and returns
+// runFeedEvaluation runs one evaluation as a silent background task and returns
 // its working copy. The staged items are valid only when err is nil.
 func (r *Runtime) runFeedEvaluation(ctx context.Context, work *feedAgentRun) error {
 	input, err := json.MarshalIndent(work.material, "", "  ")
@@ -501,7 +501,7 @@ func (r *Runtime) runFeedEvaluation(ctx context.Context, work *feedAgentRun) err
 		return err
 	}
 	work.pages.add(string(input))
-	return submitMemoryTask(ctx, r.TaskManager(), agenttask.Request{
+	return r.submitFeedTask(ctx, agenttask.Request{
 		Material:      string(input),
 		MaxIterations: feedEvalIterations,
 		MaxTokens:     feedEvalMaxTokens,
