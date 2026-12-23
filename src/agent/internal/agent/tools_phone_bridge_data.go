@@ -18,6 +18,27 @@ func nextBridgeCmdID(prefix string) string {
 	return fmt.Sprintf("%s_%d_%d", prefix, time.Now().UnixMilli(), openAppCmdSeq.Add(1))
 }
 
+// sendBridgeToolCommand records transport and app failures as structured tool
+// errors. Each data tool still decides which response fields it can return.
+func sendBridgeToolCommand(ctx context.Context, bridge *PhoneBridge, restorer *PhoneBridgeRestorer, cmd BridgeCommand) (BridgeCommandResponse, bool) {
+	resp, restored, err := sendRoutedBridgeCommand(ctx, bridge, restorer, cmd)
+	if err != nil {
+		resp.Error = NewToolError(CodeBridgeNotConnected, err.Error())
+	}
+	if resp.Error != nil {
+		SetToolError(ctx, resp.Error)
+	}
+	return resp, restored
+}
+
+func bridgeDataSuccess(result map[string]any, restored bool) string {
+	result["ok"] = true
+	if restored {
+		result["restored_from_return_entry"] = true
+	}
+	return jsonString(result)
+}
+
 // ClipboardTool reads and writes the connected phone's system clipboard.
 type ClipboardTool struct {
 	bridge   *PhoneBridge
@@ -74,18 +95,12 @@ func (t *ClipboardTool) Call(ctx context.Context, input string) (string, error) 
 }
 
 func (t *ClipboardTool) read(ctx context.Context) (string, error) {
-	resp, restored, err := sendRoutedBridgeCommand(ctx, t.bridge, t.restorer, BridgeCommand{
+	resp, restored := sendBridgeToolCommand(ctx, t.bridge, t.restorer, BridgeCommand{
 		ID:        nextBridgeCmdID("clip_read"),
 		Type:      "clipboard_read",
 		TimeoutMs: 5000,
 	})
-	if err != nil {
-		te := NewToolError(CodeBridgeNotConnected, err.Error())
-		SetToolError(ctx, te)
-		return toolErrorString(te), nil
-	}
 	if resp.Error != nil {
-		SetToolError(ctx, resp.Error)
 		return toolErrorString(resp.Error), nil
 	}
 	var data struct {
@@ -98,38 +113,24 @@ func (t *ClipboardTool) read(ctx context.Context) (string, error) {
 			return toolErrorString(te), nil
 		}
 	}
-	result := map[string]interface{}{"ok": true, "text": data.Text}
-	if restored {
-		result["restored_from_return_entry"] = true
-	}
-	return jsonString(result), nil
+	return bridgeDataSuccess(map[string]any{"text": data.Text}, restored), nil
 }
 
 func (t *ClipboardTool) write(ctx context.Context, text string) (string, error) {
 	payload, _ := json.Marshal(map[string]string{"text": text})
-	resp, restored, err := sendRoutedBridgeCommand(ctx, t.bridge, t.restorer, BridgeCommand{
+	resp, restored := sendBridgeToolCommand(ctx, t.bridge, t.restorer, BridgeCommand{
 		ID:        nextBridgeCmdID("clip_write"),
 		Type:      "clipboard_write",
 		Payload:   payload,
 		TimeoutMs: 5000,
 	})
-	if err != nil {
-		te := NewToolError(CodeBridgeNotConnected, err.Error())
-		SetToolError(ctx, te)
-		return toolErrorString(te), nil
-	}
 	if resp.Error != nil {
-		SetToolError(ctx, resp.Error)
 		return toolErrorString(resp.Error), nil
-	}
-	result := map[string]interface{}{"ok": true}
-	if restored {
-		result["restored_from_return_entry"] = true
 	}
 	if t.bridge != nil {
 		t.bridge.NoteClipboardWrite(text)
 	}
-	return jsonString(result), nil
+	return bridgeDataSuccess(map[string]any{}, restored), nil
 }
 
 // CalendarTool creates, queries, and deletes system calendar events on the
@@ -223,19 +224,13 @@ func (t *CalendarTool) create(ctx context.Context, args calendarArgs) (string, e
 		"notes":                args.Notes,
 		"alarm_minutes_before": args.AlarmMinutesBefore,
 	})
-	resp, restored, err := sendRoutedBridgeCommand(ctx, t.bridge, t.restorer, BridgeCommand{
+	resp, restored := sendBridgeToolCommand(ctx, t.bridge, t.restorer, BridgeCommand{
 		ID:        nextBridgeCmdID("cal_create"),
 		Type:      "calendar_create",
 		Payload:   payload,
 		TimeoutMs: 8000,
 	})
-	if err != nil {
-		te := NewToolError(CodeBridgeNotConnected, err.Error())
-		SetToolError(ctx, te)
-		return toolErrorString(te), nil
-	}
 	if resp.Error != nil {
-		SetToolError(ctx, resp.Error)
 		return toolErrorString(resp.Error), nil
 	}
 	var data struct {
@@ -248,11 +243,7 @@ func (t *CalendarTool) create(ctx context.Context, args calendarArgs) (string, e
 			return toolErrorString(te), nil
 		}
 	}
-	result := map[string]interface{}{"ok": true, "event_id": data.EventID}
-	if restored {
-		result["restored_from_return_entry"] = true
-	}
-	return jsonString(result), nil
+	return bridgeDataSuccess(map[string]any{"event_id": data.EventID}, restored), nil
 }
 
 func (t *CalendarTool) query(ctx context.Context, args calendarArgs) (string, error) {
@@ -262,19 +253,13 @@ func (t *CalendarTool) query(ctx context.Context, args calendarArgs) (string, er
 		return toolErrorString(te), nil
 	}
 	payload, _ := json.Marshal(map[string]string{"from": args.From, "to": args.To})
-	resp, restored, err := sendRoutedBridgeCommand(ctx, t.bridge, t.restorer, BridgeCommand{
+	resp, restored := sendBridgeToolCommand(ctx, t.bridge, t.restorer, BridgeCommand{
 		ID:        nextBridgeCmdID("cal_query"),
 		Type:      "calendar_query",
 		Payload:   payload,
 		TimeoutMs: 8000,
 	})
-	if err != nil {
-		te := NewToolError(CodeBridgeNotConnected, err.Error())
-		SetToolError(ctx, te)
-		return toolErrorString(te), nil
-	}
 	if resp.Error != nil {
-		SetToolError(ctx, resp.Error)
 		return toolErrorString(resp.Error), nil
 	}
 	var data struct {
@@ -290,11 +275,7 @@ func (t *CalendarTool) query(ctx context.Context, args calendarArgs) (string, er
 	if data.Events == nil {
 		data.Events = []map[string]interface{}{}
 	}
-	result := map[string]interface{}{"ok": true, "events": data.Events}
-	if restored {
-		result["restored_from_return_entry"] = true
-	}
-	return jsonString(result), nil
+	return bridgeDataSuccess(map[string]any{"events": data.Events}, restored), nil
 }
 
 func (t *CalendarTool) delete(ctx context.Context, args calendarArgs) (string, error) {
@@ -304,26 +285,16 @@ func (t *CalendarTool) delete(ctx context.Context, args calendarArgs) (string, e
 		return toolErrorString(te), nil
 	}
 	payload, _ := json.Marshal(map[string]string{"event_id": args.EventID})
-	resp, restored, err := sendRoutedBridgeCommand(ctx, t.bridge, t.restorer, BridgeCommand{
+	resp, restored := sendBridgeToolCommand(ctx, t.bridge, t.restorer, BridgeCommand{
 		ID:        nextBridgeCmdID("cal_delete"),
 		Type:      "calendar_delete",
 		Payload:   payload,
 		TimeoutMs: 8000,
 	})
-	if err != nil {
-		te := NewToolError(CodeBridgeNotConnected, err.Error())
-		SetToolError(ctx, te)
-		return toolErrorString(te), nil
-	}
 	if resp.Error != nil {
-		SetToolError(ctx, resp.Error)
 		return toolErrorString(resp.Error), nil
 	}
-	result := map[string]interface{}{"ok": true}
-	if restored {
-		result["restored_from_return_entry"] = true
-	}
-	return jsonString(result), nil
+	return bridgeDataSuccess(map[string]any{}, restored), nil
 }
 
 // ContactsTool queries, creates, and updates contacts on the connected phone.
@@ -478,23 +449,13 @@ func (t *ContactsTool) query(ctx context.Context, args contactsArgs) (string, er
 		"query": args.Query,
 		"limit": limit,
 	})
-	resp, restored, err := sendRoutedBridgeCommand(ctx, t.bridge, t.restorer, BridgeCommand{
+	resp, restored := sendBridgeToolCommand(ctx, t.bridge, t.restorer, BridgeCommand{
 		ID:        nextBridgeCmdID("contacts_query"),
 		Type:      "contacts_query",
 		Payload:   payload,
 		TimeoutMs: 8000,
 	})
-	if err != nil {
-		te := NewToolError(CodeBridgeNotConnected, err.Error())
-		SetToolError(ctx, te)
-		return toolErrorString(te), nil
-	}
-	result := map[string]interface{}{"ok": true}
-	if restored {
-		result["restored_from_return_entry"] = true
-	}
 	if resp.Error != nil {
-		SetToolError(ctx, resp.Error)
 		return toolErrorString(resp.Error), nil
 	}
 	var data struct {
@@ -510,8 +471,7 @@ func (t *ContactsTool) query(ctx context.Context, args contactsArgs) (string, er
 	if data.Contacts == nil {
 		data.Contacts = []map[string]interface{}{}
 	}
-	result["contacts"] = data.Contacts
-	return jsonString(result), nil
+	return bridgeDataSuccess(map[string]any{"contacts": data.Contacts}, restored), nil
 }
 
 func (t *ContactsTool) create(ctx context.Context, args contactsArgs) (string, error) {
@@ -527,23 +487,13 @@ func (t *ContactsTool) create(ctx context.Context, args contactsArgs) (string, e
 		"organization":  args.Organization,
 		"notes":         args.Notes,
 	})
-	resp, restored, err := sendRoutedBridgeCommand(ctx, t.bridge, t.restorer, BridgeCommand{
+	resp, restored := sendBridgeToolCommand(ctx, t.bridge, t.restorer, BridgeCommand{
 		ID:        nextBridgeCmdID("contacts_create"),
 		Type:      "contacts_create",
 		Payload:   payload,
 		TimeoutMs: 8000,
 	})
-	if err != nil {
-		te := NewToolError(CodeBridgeNotConnected, err.Error())
-		SetToolError(ctx, te)
-		return toolErrorString(te), nil
-	}
-	result := map[string]interface{}{"ok": true}
-	if restored {
-		result["restored_from_return_entry"] = true
-	}
 	if resp.Error != nil {
-		SetToolError(ctx, resp.Error)
 		return toolErrorString(resp.Error), nil
 	}
 	var data struct {
@@ -556,8 +506,7 @@ func (t *ContactsTool) create(ctx context.Context, args contactsArgs) (string, e
 			return toolErrorString(te), nil
 		}
 	}
-	result["contact_id"] = data.ContactID
-	return jsonString(result), nil
+	return bridgeDataSuccess(map[string]any{"contact_id": data.ContactID}, restored), nil
 }
 
 func (t *ContactsTool) update(ctx context.Context, args contactsArgs) (string, error) {
@@ -574,26 +523,16 @@ func (t *ContactsTool) update(ctx context.Context, args contactsArgs) (string, e
 		"organization":  args.Organization,
 		"notes":         args.Notes,
 	})
-	resp, restored, err := sendRoutedBridgeCommand(ctx, t.bridge, t.restorer, BridgeCommand{
+	resp, restored := sendBridgeToolCommand(ctx, t.bridge, t.restorer, BridgeCommand{
 		ID:        nextBridgeCmdID("contacts_update"),
 		Type:      "contacts_update",
 		Payload:   payload,
 		TimeoutMs: 8000,
 	})
-	if err != nil {
-		te := NewToolError(CodeBridgeNotConnected, err.Error())
-		SetToolError(ctx, te)
-		return toolErrorString(te), nil
-	}
-	result := map[string]interface{}{"ok": true}
-	if restored {
-		result["restored_from_return_entry"] = true
-	}
 	if resp.Error != nil {
-		SetToolError(ctx, resp.Error)
 		return toolErrorString(resp.Error), nil
 	}
-	return jsonString(result), nil
+	return bridgeDataSuccess(map[string]any{}, restored), nil
 }
 
 // NotificationTool sends local notifications through Phone Bridge and reads
@@ -766,23 +705,13 @@ func (t *NotificationTool) Call(ctx context.Context, input string) (string, erro
 		"sound":       args.Sound,
 		"badge":       args.Badge,
 	})
-	resp, restored, err := sendRoutedBridgeCommand(ctx, t.bridge, t.restorer, BridgeCommand{
+	resp, restored := sendBridgeToolCommand(ctx, t.bridge, t.restorer, BridgeCommand{
 		ID:        nextBridgeCmdID("notification"),
 		Type:      "notification_send",
 		Payload:   payload,
 		TimeoutMs: 5000,
 	})
-	if err != nil {
-		te := NewToolError(CodeBridgeNotConnected, err.Error())
-		SetToolError(ctx, te)
-		return toolErrorString(te), nil
-	}
-	result := map[string]interface{}{"ok": true}
-	if restored {
-		result["restored_from_return_entry"] = true
-	}
 	if resp.Error != nil {
-		SetToolError(ctx, resp.Error)
 		return toolErrorString(resp.Error), nil
 	}
 	var data struct {
@@ -795,8 +724,7 @@ func (t *NotificationTool) Call(ctx context.Context, input string) (string, erro
 			return toolErrorString(te), nil
 		}
 	}
-	result["notification_id"] = data.NotificationID
-	return jsonString(result), nil
+	return bridgeDataSuccess(map[string]any{"notification_id": data.NotificationID}, restored), nil
 }
 
 func (t *NotificationTool) query(ctx context.Context, args notificationArgs) (string, error) {
