@@ -15,6 +15,16 @@ from concurrent.futures import TimeoutError as FutureTimeoutError
 from http.server import BaseHTTPRequestHandler
 from typing import Any
 
+from mobile_tool_validation import (
+    MAX_SWIPE_HOLD_MS,
+    MAX_SWIPE_STEPS,
+    decode_tool_input,
+    directional_swipe_end,
+    normalized_point_arg as _normalized_point_arg,
+    swipe_timing_options,
+    unknown_tool_fields,
+)
+
 from .actions import action_to_dict, build_action
 from .episode import (
     BridgeEpisodeState,
@@ -23,14 +33,12 @@ from .episode import (
     NoBridgeEnvAvailableError,
     StaleEpisodeError,
 )
-from .protocol import encode_screenshot
+from .protocol import encode_observation_screenshot, observation_value
 from .remote import RemotePhone
 
 
 DEFAULT_SWIPE_SPEED = 2500.0
 MAX_SWIPE_DURATION_MS = 10_000
-MAX_SWIPE_HOLD_MS = 10_000
-MAX_SWIPE_STEPS = 1_000
 MAX_MOUSE_SCROLL_DELTA = 127
 MOUSE_SCROLL_BASE_DURATION_MS = 300
 MOUSE_SCROLL_DURATION_STEP_MS = 75
@@ -273,7 +281,7 @@ class ToolsAPIHandler:
             return
 
         # Decode input (matches Go agent's decodeToolInvokeInput)
-        raw_input = self._decode_tool_input(request_body)
+        raw_input = decode_tool_input(request_body)
 
         # Parse input as JSON (tools expect JSON object input). keyboard_text
         # intentionally mirrors the Go tool's plain-text compatibility fallback.
@@ -393,31 +401,6 @@ class ToolsAPIHandler:
                 },
             )
 
-    def _decode_tool_input(self, request_body: dict[str, Any]) -> str:
-        """Decode tool input from request body (matches Go decodeToolInvokeInput)."""
-        if "raw_input" in request_body and request_body["raw_input"] is not None:
-            return str(request_body["raw_input"])
-
-        if "input" in request_body:
-            input_value = request_body["input"]
-            if input_value is None or input_value == "":
-                return ""
-            if isinstance(input_value, str):
-                trimmed = input_value.strip()
-                if trimmed in ("", "null"):
-                    return ""
-                # If it's a quoted string, unwrap it
-                if trimmed.startswith('"') and trimmed.endswith('"'):
-                    try:
-                        return json.loads(trimmed)
-                    except json.JSONDecodeError:
-                        pass
-                return trimmed
-            # input is already a dict/list, re-serialize it
-            return json.dumps(input_value)
-
-        return ""
-
     def _get_active_session(self, state: BridgeEpisodeState, tool_input: dict[str, Any]) -> tuple[dict[str, str], bool]:
         """Get active episode session."""
         episode_id = state.active_episode_id
@@ -427,7 +410,7 @@ class ToolsAPIHandler:
 
     def _submit_tool_call(self, state: BridgeEpisodeState, tool_name: str, tool_input: dict[str, Any]) -> dict[str, Any]:
         """Submit tool call to MobileGym environment."""
-        unknown = _unknown_tool_fields(tool_name, tool_input)
+        unknown = unknown_tool_fields(tool_name, tool_input)
         if unknown:
             return {"output": f"error: unknown fields: {unknown!r}", "is_error": True}
         episode_id = state.active_episode_id
@@ -506,7 +489,7 @@ class ToolsAPIHandler:
                     )
                     duration_value = tool_input.get("duration_ms")
                     duration_ms = 700 if duration_value is None else _swipe_duration_arg(duration_value)
-                timing = _swipe_timing_options(tool_input)
+                timing = swipe_timing_options(tool_input)
                 action = build_action(
                     gesture_type,
                     {
@@ -778,7 +761,7 @@ class ToolsAPIHandler:
                     return {"output": str(exc), "is_error": True}
                 screenshot = None
                 if self.capture:
-                    screenshot = _encode_observation_screenshot(await _maybe_await(env.get_observation()))
+                    screenshot = encode_observation_screenshot(await _maybe_await(env.get_observation()))
                 state.log_action(
                     tool_name=tool_name, tool_input=tool_input,
                     mobilegym_action={"type": "input"},
@@ -823,10 +806,10 @@ class ToolsAPIHandler:
 
             screenshot = None
             if self.capture:
-                observation = _observation_value(step_result, "observation")
+                observation = observation_value(step_result, "observation")
                 if observation is None:
                     observation = await _maybe_await(env.get_observation())
-                screenshot = _encode_observation_screenshot(observation)
+                screenshot = encode_observation_screenshot(observation)
             state.log_action(
                 tool_name=tool_name,
                 tool_input=tool_input,
@@ -859,7 +842,7 @@ class ToolsAPIHandler:
             if not self.capture:
                 return {"is_error": False}
             observation = await _maybe_await(env.get_observation())
-            screenshot = _encode_observation_screenshot(observation)
+            screenshot = encode_observation_screenshot(observation)
             output_data = {
                 "action_output": "ok",
                 "data": screenshot["data"],
@@ -888,20 +871,6 @@ async def _maybe_await(value: Any) -> Any:
     return value
 
 
-def _encode_observation_screenshot(observation: Any) -> dict[str, Any]:
-    payload = _observation_value(observation, "screenshot")
-    if payload is None:
-        payload = _observation_value(observation, "screenshot_bytes")
-    if isinstance(payload, str):
-        payload = payload.encode("utf-8")
-    if not isinstance(payload, bytes):
-        raise ValueError("observation does not contain screenshot bytes")
-    mime_type = _observation_value(observation, "mime_type") or _infer_screenshot_mime_type(payload)
-    width = _observation_int(observation, "width") or _observation_int(observation, "screenshot_width")
-    height = _observation_int(observation, "height") or _observation_int(observation, "screenshot_height")
-    return encode_screenshot(payload, mime_type=str(mime_type), width=width, height=height)
-
-
 def _resolve_swipe(
     start: dict[str, float], tool_input: dict[str, Any]
 ) -> tuple[dict[str, float], dict[str, float], int]:
@@ -917,16 +886,7 @@ def _resolve_swipe(
     if has_end:
         end = _normalized_point_arg(tool_input, field="end", x_key="end_x", y_key="end_y")
     else:
-        if not direction:
-            raise ValueError("end or direction is required for swipe")
-        if direction not in {"up", "down", "left", "right"}:
-            raise ValueError(f"unsupported swipe direction: {direction!r}; use up, down, left, or right")
-        travel = _distance_to_edge(start, direction)
-        if duration_ms is not None:
-            travel = speed * duration_ms / 1000
-        end = _direction_end(start, direction, travel)
-        if not 0 <= end["x"] <= 1000 or not 0 <= end["y"] <= 1000:
-            raise ValueError("speed and duration_ms move the swipe past the screen edge")
+        end = directional_swipe_end(start, direction, speed, duration_ms)
 
     distance = math.hypot(end["x"] - start["x"], end["y"] - start["y"])
     if distance == 0:
@@ -971,106 +931,6 @@ def _swipe_speed_arg(value: Any) -> float:
     if not math.isfinite(speed) or speed <= 0:
         raise ValueError("speed must be a positive finite number")
     return speed
-
-
-def _distance_to_edge(start: dict[str, float], direction: str) -> float:
-    return {
-        "up": start["y"],
-        "down": 1000 - start["y"],
-        "left": start["x"],
-        "right": 1000 - start["x"],
-    }[direction]
-
-
-def _direction_end(start: dict[str, float], direction: str, travel: float) -> dict[str, float]:
-    end = dict(start)
-    axis, sign = {
-        "up": ("y", -1),
-        "down": ("y", 1),
-        "left": ("x", -1),
-        "right": ("x", 1),
-    }[direction]
-    end[axis] += sign * travel
-    return end
-
-
-def _point_arg(
-    tool_input: dict[str, Any],
-    *,
-    field: str = "point",
-    x_key: str = "x",
-    y_key: str = "y",
-) -> dict[str, float]:
-    point = tool_input.get(field)
-    if isinstance(point, dict):
-        unknown = sorted(set(point) - {"x", "y"})
-        if unknown:
-            raise ValueError(f"unknown {field} fields: {unknown!r}")
-        if "x" not in point or "y" not in point:
-            raise ValueError(f"{field}.x and {field}.y are required")
-        return {"x": _finite_float(point["x"], f"{field}.x"), "y": _finite_float(point["y"], f"{field}.y")}
-    if isinstance(point, (list, tuple)):
-        if len(point) != 2:
-            raise ValueError(f"{field} must contain [x, y]")
-        return {"x": _finite_float(point[0], f"{field}[0]"), "y": _finite_float(point[1], f"{field}[1]")}
-
-    if x_key in tool_input and y_key in tool_input:
-        return {"x": _finite_float(tool_input[x_key], x_key), "y": _finite_float(tool_input[y_key], y_key)}
-
-    raise ValueError(f"{field} is required")
-
-
-def _normalized_point_arg(
-    tool_input: dict[str, Any],
-    *,
-    field: str = "point",
-    x_key: str = "x",
-    y_key: str = "y",
-) -> dict[str, float]:
-    point = _point_arg(tool_input, field=field, x_key=x_key, y_key=y_key)
-    if not 0.0 <= point["x"] <= 1000.0 or not 0.0 <= point["y"] <= 1000.0:
-        raise ValueError("coordinates must use the normalized 0-1000 scale")
-    return point
-
-
-def _unknown_tool_fields(tool_name: str, tool_input: dict[str, Any]) -> list[str]:
-    allowed = {
-        "touch_gesture": {
-            "type", "point", "start", "end", "x", "y", "start_x", "start_y",
-            "end_x", "end_y", "direction", "speed", "duration_ms", "hold_before_ms", "hold_after_ms",
-            "hold_ms", "pause_ms", "steps", "button",
-        },
-        "mouse_move": {"x", "y"},
-        "quick_action": {"action", "list", "alternative", "alternative_index"},
-    }.get(tool_name)
-    return [] if allowed is None else sorted(set(tool_input) - allowed)
-
-
-def _swipe_timing_options(tool_input: dict[str, Any]) -> dict[str, int]:
-    options: dict[str, int] = {}
-    for name in ("hold_before_ms", "hold_after_ms"):
-        value = tool_input.get(name)
-        if value is None:
-            continue
-        if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= MAX_SWIPE_HOLD_MS:
-            raise ValueError(f"{name} must be an integer in range [0, {MAX_SWIPE_HOLD_MS}]")
-        options[name] = value
-    value = tool_input.get("steps")
-    if value is not None:
-        if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= MAX_SWIPE_STEPS:
-            raise ValueError(f"steps must be an integer in range [1, {MAX_SWIPE_STEPS}]")
-        options["steps"] = value
-    return options
-
-
-def _finite_float(value: Any, name: str) -> float:
-    try:
-        parsed = float(value)
-    except (TypeError, ValueError) as exc:
-        raise ValueError(f"{name} must be a number") from exc
-    if math.isnan(parsed) or math.isinf(parsed):
-        raise ValueError(f"{name} must be a finite number")
-    return parsed
 
 
 def _unsupported_keyboard_text_chars(text: str) -> str:
@@ -1141,28 +1001,3 @@ def _mobilegym_quick_action_catalog() -> list[dict[str, str]]:
 def _mobilegym_reserved_quick_action(action: str, platform: str, reason: str) -> dict[str, Any]:
     output = {"ok": False, "action": action, "platform": platform, "status": "reserved", "reason": reason}
     return {"output": json.dumps(output), "is_error": False}
-
-
-def _infer_screenshot_mime_type(payload: bytes) -> str:
-    if payload.startswith(b"\x89PNG\r\n\x1a\n"):
-        return "image/png"
-    if payload.startswith(b"\xff\xd8"):
-        return "image/jpeg"
-    return "application/octet-stream"
-
-
-def _observation_int(observation: Any, name: str) -> int | None:
-    value = _observation_value(observation, name)
-    if value is None:
-        return None
-    return int(value)
-
-
-def _observation_value(observation: Any, name: str) -> Any:
-    if isinstance(observation, dict):
-        value = observation.get(name)
-    else:
-        value = getattr(observation, name, None)
-    if callable(value):
-        return value()
-    return value

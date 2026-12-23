@@ -158,7 +158,11 @@ curl -X POST http://127.0.0.1:8080/api/tools/weather \
 
 如果显示画面在坐标操作发送前旋转，工具返回 `is_error: true`，并设置 `tool_error.details.action_dispatched: false`。`output` 仍携带新截图，以便调用方重新选择坐标。
 
-成功的 `wait_for_stable_screen` 输出包含稳定性字段 `ok`、`stable`、`elapsed_ms`、`frames_differed`，以及可选的 `ignored_motion_blocks` 和 `last_diff`，同时还返回一张包含 `width`、`height`、`format`、`size` 和 base64 JPEG `data` 的截图。该等待使用与操作后结构检测器相同的 40×80 块网格比较连续帧（忽略顶部 8%，范围限定在手机屏幕的有效区域内）；当某块的平均亮度变化超过 `screen_stable_diff_threshold`（默认 6）时视为该块发生变化，当持续 `screen_stable_ms` 期间发生变化的块不超过 1% 时，屏幕即视为稳定。在连续三次比较中都发生变化的块被视为持续运动（视频、轮播、时钟）并被排除，记为 `ignored_motion_blocks`，除非它们覆盖网格的 20% 以上，那种情况属于需要等待结束的过渡。`frames_differed=false` 表示在等待窗口内没有观察到帧变化；它不是操作后 `screen_changed` 的前后对比信号。`stable=false` 表示屏幕仍在变化，但该截图仍可作为当前观察结果使用。
+成功的 `wait_for_stable_screen` 输出包含稳定性字段 `ok`、`stable`、`elapsed_ms`，以及可选的 `frames_differed`、`ignored_motion_blocks` 和 `last_diff`，同时还返回一张包含 `width`、`height`、`format`、`size` 和 base64 JPEG `data` 的截图。该等待使用与操作后结构检测器相同的 40×80 块网格比较连续帧（忽略顶部 8%，范围限定在手机屏幕的有效区域内）；当某块的平均亮度变化超过 `screen_stable_diff_threshold`（默认 6）时视为该块发生变化，当持续 `screen_stable_ms` 期间发生变化的块不超过 1% 时，屏幕即视为稳定。在连续三次比较中都发生变化的块被视为持续运动（视频、轮播、时钟）并被排除，记为 `ignored_motion_blocks`，除非它们覆盖网格的 20% 以上，那种情况属于需要等待结束的过渡。`frames_differed=false` 表示在等待窗口内没有观察到帧变化；它不是操作后 `screen_changed` 的前后对比信号。
+
+在本地开发板上，该工具保持采集会话直至完成最终截图。未显式传入 `timeout_ms` 时，工具先等待最多 10 秒获取新的 HDMI 帧，再开始配置的稳定性轮询。显式传入 `timeout_ms` 时跳过这段额外等待。
+
+`stable=false` 表示等待超时，未能确认屏幕稳定。如果没有新帧可供比较（例如正在进行 HDMI 协商），结果会包含 `reason: "capture_unavailable"` 并省略 `frames_differed`。这并不表示屏幕在变化。最终截图仍可作为当前观察结果使用。
 
 `enter_text` 接受可选的 `route` 字段。`device` 跳过配套 App。`app` 仅在 `app_connected`、`app_fgs_enabled` 或 `app_pip_enabled` 至少有一项为真时使用 App 剪贴板路径。省略 `route` 会保留已有的自动选择和安全回退。
 

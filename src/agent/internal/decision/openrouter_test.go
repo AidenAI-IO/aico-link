@@ -23,6 +23,9 @@ func TestAskOpenRouterUsesNativeDecisions(t *testing.T) {
 				if r.Method != http.MethodPost || r.URL.Path != "/api/alpha/decisions" || r.Header.Get("Authorization") != "Bearer sk-or-test" {
 					t.Errorf("request = %s %s, authorization = %q", r.Method, r.URL.Path, r.Header.Get("Authorization"))
 				}
+				if r.Header.Get("X-OpenRouter-Title") != "Aico Link" || r.Header.Get("HTTP-Referer") != "https://aico.link" {
+					t.Error("missing Aico Link attribution on OpenRouter decision request")
+				}
 				if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
 					t.Errorf("decode request: %v", err)
 				}

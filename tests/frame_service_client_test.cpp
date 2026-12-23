@@ -1,6 +1,7 @@
 #include "doctest.h"
 #include "frame_ipc.h"
 #include "frame_service_client.h"
+#include "temp_socket_path.h"
 #include "uds_server.h"
 #include <atomic>
 #include <chrono>
@@ -19,23 +20,9 @@ using aico::FrameResult;
 using aico::FrameServiceClient;
 using aico::FrameServiceStatus;
 using aico::HealthResult;
+using test_support::TempSocketPath;
 
 namespace {
-
-struct TempSocketPath {
-    std::string path;
-
-    TempSocketPath() {
-        char tmpl[] = "/tmp/aico_frame_client_XXXXXX";
-        int fd = ::mkstemp(tmpl);
-        REQUIRE(fd >= 0);
-        ::close(fd);
-        ::unlink(tmpl);
-        path = tmpl;
-    }
-
-    ~TempSocketPath() { ::unlink(path.c_str()); }
-};
 
 struct SingleReplyServer {
     TempSocketPath path;
@@ -206,14 +193,23 @@ TEST_CASE("FrameServiceClient rejects frame response with mismatched payload siz
     CHECK(client.latest_frame(0, 0, &result) == FrameServiceStatus::TRANSPORT_ERROR);
 }
 
-TEST_CASE("FrameServiceClient maps service error status") {
-    SingleReplyServer server(
-        R"({"type":"error","method":"latest_frame","status":"SERVICE_RECOVERING","message":"recovering"})",
-        std::vector<uint8_t>());
-    FrameServiceClient client(server.path.path.c_str());
-    FrameResult result;
-
-    CHECK(client.latest_frame(0, 0, &result) == FrameServiceStatus::SERVICE_RECOVERING);
+TEST_CASE("FrameServiceClient distinguishes malformed JSON from service errors") {
+    const struct {
+        const char* header;
+        FrameServiceStatus expected;
+    } cases[] = {
+        {"not JSON", FrameServiceStatus::TRANSPORT_ERROR},
+        {R"({"status":"UNKNOWN_STATUS"})", FrameServiceStatus::INTERNAL_ERROR},
+        {R"({"type":"error","method":"latest_frame","status":"SERVICE_RECOVERING","message":"recovering"})",
+         FrameServiceStatus::SERVICE_RECOVERING},
+    };
+    for (const auto& test : cases) {
+        CAPTURE(std::string(test.header));
+        SingleReplyServer server(test.header, {});
+        FrameServiceClient client(server.path.path.c_str());
+        FrameResult result;
+        CHECK(client.latest_frame(0, 0, &result) == test.expected);
+    }
 }
 
 TEST_CASE("FrameServiceClient returns transport error when socket is unavailable") {

@@ -381,6 +381,7 @@ type DelegationMessage struct {
 }
 
 type Event struct {
+	LateTranscript bool `json:",omitempty"` // Output for the just-completed response.
 	Kind           EventKind
 	Delegation     *Delegation
 	SessionID      string

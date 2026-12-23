@@ -434,6 +434,10 @@ func executeDeviceCLI(ctx context.Context, s *Server, args []string, capture *de
 	}
 	if capture.deferObservation || typeAtFocus(calls[0]) != nil {
 		// Standalone type --at shares the foreground tap, settle, and hint path.
+		if typeAtFocus(calls[0]) != nil {
+			// Negotiate before tapping, not inside the one-second focus window.
+			defer beginStabilityCapture(ctx, s.runtime.toolSnapshot().ScreenProvider(), true)()
+		}
 		return capture.executeInShell(scoped, s, calls)
 	}
 	// Standalone HTTP drag retains its existing per-phase verification.
@@ -599,6 +603,9 @@ func (c *deviceCLICapture) finishShell(ctx context.Context, r *Runtime, succeede
 		c.drag.release = nil
 	}
 	tools := r.toolSnapshot()
+	if c.changeWait == nil && slices.ContainsFunc(c.calls, deviceCLIToolEvidence.dispatchedUIAction) {
+		defer beginStabilityCapture(ctx, tools.ScreenProvider(), true)()
+	}
 	start := time.Now()
 	settled := c.waitForFinalScreen(ctx, tools)
 	waited := time.Now()

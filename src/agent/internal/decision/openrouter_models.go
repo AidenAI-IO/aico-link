@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+
+	"aico-agent/internal/openrouterapp"
 )
 
 const OpenRouterModelsURL = "https://openrouter.ai/api/v1/models?output_modalities=decisions&order=top-weekly"
@@ -24,6 +26,7 @@ func ListOpenRouterModels(ctx context.Context, client *http.Client) ([]ModelInfo
 	if err != nil {
 		return nil, err
 	}
+	openrouterapp.SetHeaders(req.Header)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err

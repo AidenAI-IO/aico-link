@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"aico-agent/internal/providerretry"
-	"aico-agent/internal/stream"
 )
 
 const (
@@ -172,12 +171,12 @@ func (s *DashScopeRealtimeSTT) newUploader(ctx context.Context, cfg STTStreamCon
 	}
 
 	uploader := &dashScopeUploader{
-		conn:        conn,
-		packetBytes: packetBytes,
-		done:        make(chan struct{}),
-		ready:       make(chan struct{}),
-		ctx:         ctx,
-		events:      make(chan stream.TranscriptEvent, 32),
+		conn:    conn,
+		packets: sttPCMPacketBuffer{packetBytes: packetBytes},
+		done:    make(chan struct{}),
+		ready:   make(chan struct{}),
+		ctx:     ctx,
+		events:  newTranscriptEventQueue(),
 	}
 
 	go uploader.readLoop()

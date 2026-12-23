@@ -43,11 +43,11 @@ The command atomically saves `/userdata/system/hdmi-mode` and restarts
 without a saved selection, the default is 1080p60. Status reports the configured
 mode, not confirmation of a locked video input. There is no automatic downgrade.
 
-After discovering an RK628 receiver, the frame service applies the selection
-before opening capture, including when the bridge appears after service startup.
-It compares the current EDID first and applies a changed profile once; ordinary
-capture recovery does not repeat that negotiation. TC358743 retains its existing
-policy. An explicitly configured `FRAME_SERVICE_EDID` overrides this mode policy;
+Before each `STREAMON`, Frame Service compares the selected profile with
+the RK628 EDID and writes it if missing or different. It retries timing
+queries without rewriting EDID during negotiation. After `STREAMOFF` it
+clears EDID, so the next capture must negotiate again.
+An explicitly configured `FRAME_SERVICE_EDID` overrides this mode policy;
 keep it set to `auto` when using the mode command.
 
 An EDID change can take the Android source about 30 seconds to finish
@@ -55,8 +55,8 @@ renegotiating. A temporary zero pixel clock during that interval does not
 establish that the new mode is unsupported. Observe source display state
 and receiver lock before evaluating capture.
 
-Userspace EDID updates stop streaming, hold HPD low, and schedule receiver
-configuration again. An absent input returns `ENOLCK` rather than a
+Userspace EDID updates stop streaming and hold HPD low. Only a nonempty
+EDID schedules receiver configuration again. An absent input returns `ENOLCK` rather than a
 successful fallback VGA timing. Without a plugin GPIO, failed training
 retries autonomously with a ten-second delay.
 
@@ -151,7 +151,14 @@ receiver lock loss still needs to be evaluated independently.
 
 ## Hardware verification
 
-Check all of the following with the connected host awake:
+With the connected host awake, start a capture session in a second board
+terminal and keep it running through step 5. Wait for a fresh frame before
+checking lock. An idle receiver may have no EDID or timings. Press Ctrl+C
+to release the session, and start it again after reboot.
+
+```bash
+python3 scripts/board/board_hw_tools.py capture-session
+```
 
 1. Kernel log reports `RK628F/H (20230321)`.
 2. The host enumerates a display named `Aico Link` at 1920x1080, 60 Hz by

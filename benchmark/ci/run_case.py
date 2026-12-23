@@ -16,6 +16,8 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from ci.plan import BENCHMARK_ROOT, CatalogError, SuiteCase, load_catalog
+from runner.adb_pool import android_serials
+from runner.agent_slot import ISOLATED_SLOTS_ENV, POOL_ENV
 from runner.android_phone_bridge import ANDROID_BRIDGE_PACKAGE, remove_board_network
 from runner.environment import start_remote_bridge, stop_remote_bridge
 from runner.platform import read_environment_health
@@ -275,12 +277,6 @@ def _environment_url(
     return value, None
 
 
-def android_serials(environment: Mapping[str, str]) -> list[str]:
-    """ADB devices the case may use: ANDROID_SERIAL is a comma-separated list."""
-    serials = (item.strip() for item in environment.get("ANDROID_SERIAL", "").split(","))
-    return list(dict.fromkeys(serial for serial in serials if serial))
-
-
 def _environment_urls(
     case: SuiteCase,
     *,
@@ -487,6 +483,7 @@ def _incomplete_run_reasons(returncode: int, manifest_path: Path) -> list[str]:
         result_identities: list[tuple[str, int]] = []
         invalid_identities = 0
         invalid_preconditions = 0
+        adb_pool_errors = 0
         commits = []
         result_counts = {
             "passed": 0,
@@ -520,6 +517,8 @@ def _incomplete_run_reasons(returncode: int, manifest_path: Path) -> list[str]:
             if not isinstance(metrics, dict):
                 raise TypeError("result metrics must be an object")
             commits.append(metrics.get("mobilegym_commit"))
+            if metrics.get("adb_pool_error"):
+                adb_pool_errors += 1
             if metrics.get("preconditions_passed") is False:
                 invalid_preconditions += 1
     except (
@@ -534,6 +533,8 @@ def _incomplete_run_reasons(returncode: int, manifest_path: Path) -> list[str]:
     else:
         if mixed_mobilegym_versions(commits):
             reasons.append(MOBILEGYM_VERSION_MIXED)
+        if adb_pool_errors:
+            reasons.append(f"adb_pool_errors={adb_pool_errors}")
         if invalid_preconditions:
             reasons.append(f"invalid_preconditions={invalid_preconditions}")
         manifest_counts = {
@@ -608,18 +609,25 @@ def run_case(
     run_id: str,
     environment: Mapping[str, str],
     log_path: Path | None = None,
+    adb_pool_dir: str | None = None,
     timeout_seconds: float | None = None,
     shared_phones: SharedPhones | None = None,
 ) -> int:
     runtime_environment = _runtime_environment(environment)
     runtime_environment["BENCHMARK_EXECUTION_ENVIRONMENT"] = case.environment
-    if case.environment == "adb":
+    if adb_pool_dir:
+        if case.environment != "adb" or not android_serials(runtime_environment):
+            raise RuntimeError("ADB pool requires an ADB case and ANDROID_SERIAL")
+        runtime_environment.pop("AICO_ENVIRONMENT_URL", None)
+    elif case.environment == "adb":
         # A case drives at most max_concurrency devices; a Phone Bridge case, one.
         runtime_environment["ANDROID_SERIAL"] = ",".join(
             android_serials(runtime_environment)[:case.max_concurrency]
         )
     if case.environment != "mobilegym":
         runtime_environment.pop("MOBILEGYM_API_KEY", None)
+    if case.environment == "isolated":
+        runtime_environment.pop("AICO_ENVIRONMENT_URL", None)
     services: list[dict[str, Any]] = []
     deadline = (
         time.monotonic() + timeout_seconds
@@ -649,7 +657,7 @@ def run_case(
     try:
         try:
             if shared_phones is None:
-                environment_urls = _environment_urls(
+                environment_urls = [] if adb_pool_dir else _environment_urls(
                     case,
                     run_id=run_id,
                     environment=runtime_environment,
@@ -676,7 +684,7 @@ def run_case(
             run_id,
             "--auto-agent-setup",
             "--max-concurrency",
-            str(case.max_concurrency),
+            str(len(android_serials(runtime_environment)) if adb_pool_dir else case.max_concurrency),
             "--verbose",
         ]
         if case.execution_mode != "backend-text":
@@ -706,7 +714,11 @@ def run_case(
             command.extend(["--additional-environment-url", url])
         if case.target_platform != "auto":
             command.extend(["--target-platform", case.target_platform])
-        if case.android_phone_bridge:
+        if adb_pool_dir:
+            command.extend(["--adb-pool-dir", adb_pool_dir])
+            if case.android_phone_bridge:
+                command.append("--adb-pool-phone-bridge")
+        elif case.android_phone_bridge:
             command.extend([
                 "--android-phone-bridge-serial",
                 runtime_environment["ANDROID_SERIAL"],
@@ -749,13 +761,18 @@ def run_case(
         return _effective_exit_code(returncode, manifest_path)
     finally:
         # The runner's context manager cannot unwind after SIGTERM/SIGKILL.
-        # Restore the shared emulator before the next case can acquire it.
-        if case.android_phone_bridge and runtime_environment.get("ANDROID_SERIAL"):
+        # Standalone runs own their device. Pooled jobs quarantine unfinished
+        # leases until workflow cleanup, so never touch sibling devices here.
+        if not adb_pool_dir and case.android_phone_bridge and runtime_environment.get("ANDROID_SERIAL"):
             try:
                 remove_board_network(runtime_environment["ANDROID_SERIAL"])
             except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
                 print(f"Warning: failed to remove emulator board network: {exc}", file=sys.stderr)
-        _stop_daemon_projects_by_run_id(run_id)
+        # Slot projects belong to the batch. A sibling suite may already
+        # own the container when this case finishes.
+        pooled = adb_pool_dir or slot_dir or runtime_environment.get(ISOLATED_SLOTS_ENV)
+        if not (runtime_environment.get(POOL_ENV) and pooled):
+            _stop_daemon_projects_by_run_id(run_id)
         for service in services:
             _stop_service(service)
         if log_file is not None:

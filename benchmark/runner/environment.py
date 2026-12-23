@@ -52,6 +52,21 @@ def bridge_environment(source: Mapping[str, str]) -> dict[str, str]:
     }}
 
 
+def start_local_bridge_process(
+    command: list[str], log_path: Path, *, cwd: Path | None = None
+) -> subprocess.Popen:
+    """Launch an ADB or desktop bridge with both output streams in its log."""
+    append_log(log_path, "$ " + " ".join(command))
+    with log_path.open("ab") as log:
+        return subprocess.Popen(
+            command,
+            cwd=str(cwd or Path(__file__).resolve().parents[1]),
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            start_new_session=os.name == "posix",
+        )
+
+
 def stop_remote_bridge(proc: subprocess.Popen) -> None:
     if proc.poll() is None:
         proc.terminate()

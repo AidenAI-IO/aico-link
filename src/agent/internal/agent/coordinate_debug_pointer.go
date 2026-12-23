@@ -28,6 +28,8 @@ type coordinatePointerEvent struct {
 	ElapsedMS int                   `json:"elapsed_ms,omitempty"`
 	Action    string                `json:"action,omitempty"`
 	Points    []mnk.Point           `json:"points,omitempty"`
+	Keys      []string              `json:"keys,omitempty"`
+	Text      string                `json:"text,omitempty"`
 }
 
 func decodeCoordinatePointerEvent(body []byte, event *coordinatePointerEvent) error {
@@ -152,6 +154,7 @@ type coordinatePointerCapabilities struct {
 	rightMode    string
 	live         bool
 	pinch        bool
+	keyboardText bool
 	providerType reflect.Type
 }
 
@@ -163,7 +166,8 @@ func pointerCapabilities(runtime *Runtime, provider mnk.Provider) coordinatePoin
 	}
 	pinch, ok := provider.(mnk.LivePinchProvider)
 	return coordinatePointerCapabilities{platform: runtime.devicePlatformFromState(), rightMode: mode, live: live,
-		pinch: ok && pinch.SupportsLivePinch(), providerType: reflect.TypeOf(provider)}
+		pinch: ok && pinch.SupportsLivePinch(), keyboardText: coordinateKeyboardTextProvider(runtime, provider) != nil,
+		providerType: reflect.TypeOf(provider)}
 }
 
 // One connection owns one pressed contact. Hold the run gate, configuration
@@ -179,6 +183,8 @@ type coordinatePointerSession struct {
 	advertised     *coordinatePointerCapabilities
 	elapsedMS      int
 	pinching       bool
+	keyboardBatch  *iosKeyboardIsolationBatch
+	keyboardIdleAt time.Time
 }
 
 func (s *coordinatePointerSession) acquire(ctx context.Context) error {
@@ -226,6 +232,9 @@ func (s *coordinatePointerSession) release() {
 
 func (s *coordinatePointerSession) cancel() error {
 	defer s.release()
+	if s.keyboardBatch != nil {
+		return s.releaseKeyboard()
+	}
 	if s.pointer == nil {
 		return nil
 	}
@@ -288,7 +297,16 @@ func (s *coordinatePointerSession) dispatch(ctx context.Context, e coordinatePoi
 		return nil
 	case "pointer_cancel":
 		return s.cancel()
+	case "keyboard_tap", "keyboard_text":
+		return s.keyboard(ctx, e)
+	case "keyboard_release":
+		return s.releaseKeyboard()
 	case "pointer_down", "pinch_down", "navigation":
+		if s.keyboardBatch != nil {
+			if err := s.releaseKeyboard(); err != nil {
+				return err
+			}
+		}
 		if s.unlock != nil {
 			return errors.New("release the current pointer first")
 		}
@@ -488,7 +506,8 @@ func (s *Server) handleCoordinateDebugPointer(w http.ResponseWriter, r *http.Req
 	session.advertised = &capabilities
 	s.runtime.configOperations.RUnlock()
 	if err := write(map[string]any{"type": "ready", "live": capabilities.live, "platform": capabilities.platform,
-		"actions": coordinateNavigationActions(capabilities.platform), "right_click": capabilities.rightMode, "pinch": capabilities.pinch}); err != nil {
+		"actions": coordinateNavigationActions(capabilities.platform), "right_click": capabilities.rightMode, "pinch": capabilities.pinch,
+		"keyboard": provider != nil, "keyboard_text": capabilities.keyboardText}); err != nil {
 		return
 	}
 
@@ -531,11 +550,20 @@ func (s *Server) handleCoordinateDebugPointer(w http.ResponseWriter, r *http.Req
 		if !session.pressed.IsZero() {
 			deadline = session.pressed.Add(30 * time.Second)
 		}
+		if session.keyboardBatch != nil && session.keyboardIdleAt.Before(deadline) {
+			deadline = session.keyboardIdleAt
+		}
 		waitCtx, cancelWait := context.WithDeadline(connectionCtx, deadline)
 		var event coordinatePointerEvent
 		select {
 		case <-waitCtx.Done():
 			cancelWait()
+			if connectionCtx.Err() == nil && session.keyboardBatch != nil && !time.Now().Before(session.keyboardIdleAt) {
+				if err := session.releaseKeyboard(); err != nil {
+					return
+				}
+				continue
+			}
 			return
 		case next, ok := <-events:
 			cancelWait()
