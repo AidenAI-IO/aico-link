@@ -4,6 +4,8 @@ import base64
 import io
 from typing import Any
 
+from screenshot_encoding import encode_provider_frame as _encode_provider_frame
+
 
 def bridge_ok(data: Any | None = None) -> dict[str, Any]:
     return {"ok": True, "data": {} if data is None else data}
@@ -119,27 +121,17 @@ def encode_provider_frame(
         if dimensions is None:
             raise ValueError("cannot determine screenshot dimensions")
         width, height = dimensions
-    source_width = int(source_width or width)
-    source_height = int(source_height or height)
-    return {
-        "meta": {
-            "seq": int(seq),
-            "width": int(width),
-            "height": int(height),
-            "source_width": source_width,
-            "source_height": source_height,
-            "crop_x": 0,
-            "crop_y": 0,
-            "crop_width": int(width),
-            "crop_height": int(height),
-            "pixel_format": pixel_format,
-            "stride": 8 * width if pixel_format == "luma_grid" else 0,
-            "bytes": len(payload),
-            "stale": False,
-        },
-        "capture_info": {"capture_backend": backend},
-        "image": base64.b64encode(payload).decode("ascii"),
-    }
+    return _encode_provider_frame(
+        payload,
+        width=width,
+        height=height,
+        seq=seq,
+        backend=backend,
+        source_width=source_width,
+        source_height=source_height,
+        pixel_format=pixel_format,
+        stride=8 * width if pixel_format == "luma_grid" else 0,
+    )
 
 
 def encode_image_as_format(
