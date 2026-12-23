@@ -569,6 +569,9 @@ func TestRunFeedEvaluationStagesItemsUntilDone(t *testing.T) {
 func TestProactiveFeedChecksChangesOnScheduleDuringForegroundWork(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}})
+		// On the board, the resident UI helper waits on real pipes and
+		// prevents synctest from advancing to the scheduled check.
+		cfg.UIGroundingEnabled = boolPtr(false)
 		model := &scriptedModel{responses: []*llms.ContentResponse{
 			contentResponse("I will check the concert time."),
 			contentResponse("DONE"),
