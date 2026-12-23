@@ -377,6 +377,9 @@ command -v timeout >/dev/null 2>&1 || printf '#!/bin/sh\nshift\nexec "$@"\n' >"$
 chmod +x "$FAKE"/*
 out="$(AICO_HW_TEST_ROOT=1 HDMI_SUBDEV=/dev/fake-subdev PATH="$FAKE:$PATH" sh "$SCRIPT_DIR/board_hw_hdmi.sh" \
     --modes all --no-jpeg --fps-seconds 1 --min-fps 1 --settle-seconds 5 --artifact-dir "$WORK/art" --run-id evidence-hdmi 2>&1)" || true
+# The fake server observes EOF asynchronously after the lease holder exits.
+i=0
+while [ -f "$FRAME_SOCKET.active" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
 [ ! -f "$FRAME_SOCKET.active" ] || fail "HDMI suite left a capture session open"
 kill "$SERVER_PID"
 wait "$SERVER_PID" 2>/dev/null || true

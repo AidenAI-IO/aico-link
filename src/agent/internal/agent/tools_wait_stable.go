@@ -157,8 +157,22 @@ func (t *WaitStableScreenTool) ArgsSchema() map[string]any {
 	})
 }
 
+// Scope local HDMI demand to the operation, including its final observation.
+// HTTP and ADB providers do not need an HDMI lease.
+func beginStabilityCapture(ctx context.Context, provider screenprovider.Provider, warm bool) func() {
+	if local, ok := provider.(*screenprovider.Fallback); ok {
+		return local.BeginStabilityCapture(ctx, warm)
+	}
+	return func() {}
+}
+
 func (t *WaitStableScreenTool) Call(ctx context.Context, input string) (string, error) {
-	result, err := t.wait(ctx, input)
+	timeout, err := parseStableTimeout(input)
+	if err != nil {
+		return toolErrorResultf(ctx, CodeToolExecutionFailed, "%v", err), nil
+	}
+	defer beginStabilityCapture(ctx, t.client, timeout == nil)()
+	result, err := t.poll(ctx, timeout)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return "", err
@@ -297,23 +311,34 @@ func (t *WaitStableScreenTool) captureWaitFrame(ctx context.Context) (*frameMeta
 	return t.client.LatestFrameWithFormat("jpeg", screenshotJPEGQuality, t.cropBlack(), hint)
 }
 
-func (t *WaitStableScreenTool) wait(ctx context.Context, input string) (waitStableScreenResult, error) {
+func parseStableTimeout(input string) (*int, error) {
 	var args struct {
 		TimeoutMs *int `json:"timeout_ms"`
 	}
 	if trimmed := strings.TrimSpace(input); trimmed != "" {
 		if err := json.Unmarshal([]byte(input), &args); err != nil {
-			return waitStableScreenResult{}, fmt.Errorf("invalid input: %w", err)
+			return nil, fmt.Errorf("invalid input: %w", err)
 		}
 	}
+	if args.TimeoutMs != nil && (*args.TimeoutMs < 1 || *args.TimeoutMs > 30000) {
+		return nil, fmt.Errorf("timeout_ms must be 1–30000")
+	}
+	return args.TimeoutMs, nil
+}
 
+func (t *WaitStableScreenTool) wait(ctx context.Context, input string) (waitStableScreenResult, error) {
+	timeout, err := parseStableTimeout(input)
+	if err != nil {
+		return waitStableScreenResult{}, err
+	}
+	return t.poll(ctx, timeout)
+}
+
+func (t *WaitStableScreenTool) poll(ctx context.Context, override *int) (waitStableScreenResult, error) {
 	resolvedDefaults := t.defaults.Resolved()
 	timeoutMs := resolvedDefaults.TimeoutMs
-	if args.TimeoutMs != nil {
-		if *args.TimeoutMs < 1 || *args.TimeoutMs > 30000 {
-			return waitStableScreenResult{}, fmt.Errorf("timeout_ms must be 1–30000")
-		}
-		timeoutMs = *args.TimeoutMs
+	if override != nil {
+		timeoutMs = *override
 	}
 	timeout := time.Duration(timeoutMs) * time.Millisecond
 	stableFor := time.Duration(resolvedDefaults.StableMs) * time.Millisecond

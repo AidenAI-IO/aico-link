@@ -771,7 +771,8 @@ ApiResponse handle_wait_stable_request(const std::string& body) {
     aico::FrameVideoStream stream;
     aico::VideoStreamOptions options;
     options.format = "raw";
-    options.fps = 5;
+    // Allow several distinct samples even for short explicit waits.
+    options.fps = stable_ms < 200 ? 30 : 10;
     options.timeout_ms = timeout_ms > 60000 ? 60000 : static_cast<uint32_t>(timeout_ms);
     const uint64_t start_ms = now_ms();
     const uint64_t deadline_ms = start_ms + static_cast<uint64_t>(timeout_ms);
