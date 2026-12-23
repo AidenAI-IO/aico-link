@@ -34,9 +34,7 @@ type dashScopeUploader struct {
 	closeOnce  sync.Once
 	eventSeq   atomic.Int64
 
-	eventsMu     sync.Mutex
-	events       chan stream.TranscriptEvent
-	eventsClosed bool
+	events       transcriptEventQueue
 	segmentID    string
 	revision     uint64
 	segmentFinal bool
@@ -49,47 +47,7 @@ func (u *dashScopeUploader) TranscriptEvents() <-chan stream.TranscriptEvent {
 	if u == nil {
 		return nil
 	}
-	return u.events
-}
-
-func (u *dashScopeUploader) emitTranscript(event stream.TranscriptEvent) {
-	if u == nil || u.events == nil {
-		return
-	}
-	if err := event.Validate(); err != nil {
-		return
-	}
-	u.eventsMu.Lock()
-	defer u.eventsMu.Unlock()
-	if u.eventsClosed {
-		return
-	}
-	select {
-	case u.events <- event:
-	default:
-		// Hypotheses are replaceable snapshots. Keep the channel bounded and
-		// prefer a recent update over blocking the websocket reader.
-		select {
-		case <-u.events:
-		default:
-		}
-		select {
-		case u.events <- event:
-		default:
-		}
-	}
-}
-
-func (u *dashScopeUploader) closeTranscriptEvents() {
-	if u == nil || u.events == nil {
-		return
-	}
-	u.eventsMu.Lock()
-	defer u.eventsMu.Unlock()
-	if !u.eventsClosed {
-		u.eventsClosed = true
-		close(u.events)
-	}
+	return u.events.ch
 }
 
 func (u *dashScopeUploader) transcriptUpdate(text, itemID string, final bool) {
@@ -122,13 +80,13 @@ func (u *dashScopeUploader) transcriptUpdate(text, itemID string, final bool) {
 
 	segment := stream.TranscriptSegment{SegmentID: itemID, Revision: revision, Text: text}
 	if final {
-		u.emitTranscript(stream.NewTranscriptSegmentFinal(itemID, revision, text))
+		u.events.emit(stream.NewTranscriptSegmentFinal(itemID, revision, text))
 		if strings.TrimSpace(text) != "" {
-			u.emitTranscript(stream.NewTurnCommit([]stream.TranscriptSegment{segment}, text))
+			u.events.emit(stream.NewTurnCommit([]stream.TranscriptSegment{segment}, text))
 		}
 		return
 	}
-	u.emitTranscript(stream.NewTranscriptHypothesis(itemID, revision, text))
+	u.events.emit(stream.NewTranscriptHypothesis(itemID, revision, text))
 }
 
 func (u *dashScopeUploader) nextEventID() string {
@@ -266,7 +224,7 @@ func (u *dashScopeUploader) finish(transcript string, err error) {
 	u.err = err
 	close(u.done)
 	u.mu.Unlock()
-	u.closeTranscriptEvents()
+	u.events.close()
 }
 
 func (u *dashScopeUploader) readLoop() {
@@ -280,7 +238,7 @@ func (u *dashScopeUploader) readLoop() {
 			close(u.done)
 		}
 		u.mu.Unlock()
-		u.closeTranscriptEvents()
+		u.events.close()
 		_ = u.conn.Close()
 	}()
 
