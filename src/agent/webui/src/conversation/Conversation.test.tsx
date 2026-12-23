@@ -61,6 +61,38 @@ afterEach(() => {
 });
 
 describe("React conversation", () => {
+  it("sends one answer and lets the row report the outcome", async () => {
+    const fetch = vi.fn(async () => new Response("{}"));
+    vi.stubGlobal("fetch", fetch);
+    const row = (status: string, answer?: string): ConversationMessage => ({
+      ...message("takeover:task-1", "takeover", "Which folder?"),
+      status,
+      takeover: {
+        task_id: "task-1",
+        type: "choice",
+        instruction: "Which folder?",
+        options: [
+          { id: "1", label: "Photos" },
+          { id: "2", label: "Videos" },
+        ],
+        answer,
+      },
+    });
+    const view = mount([row("waiting")]);
+    for (const name of ["Videos", "Photos"])
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name }));
+      });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledWith(
+      "/api/agent-tasks/task-1/takeover",
+      expect.objectContaining({ body: '{"option_id":"2"}' }),
+    );
+    view.update([row("answered", "2")]);
+    expect(screen.queryByRole("button", { name: "Videos" })).toBeNull();
+    screen.getByText("✓ Videos");
+  });
+
   it("shows a user recording once alongside other attachments", () => {
     const transcript = "Read this document";
     const play = vi.fn().mockResolvedValue(undefined);

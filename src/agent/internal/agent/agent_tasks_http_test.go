@@ -36,7 +36,11 @@ func (f *fakeAgentTasks) Cancel(id string) (agenttask.Task, bool, error) {
 	f.cancelled = id
 	return agenttask.Task{ID: id, Status: agenttask.StatusCancelled}, false, nil
 }
-func (f *fakeAgentTasks) Reorder([]string) error { return f.reorder }
+func (f *fakeAgentTasks) Reorder([]string) error      { return f.reorder }
+func (f *fakeAgentTasks) Takeovers() []agenttask.Task { return nil }
+func (f *fakeAgentTasks) ResolveTakeover(string, string, func(agenttask.Kind, string) agenttask.Request) (*agenttask.Task, error) {
+	return nil, agenttask.ErrTakeoverSettled
+}
 func (f *fakeAgentTasks) CancelUnfinished(id string) (agenttask.Task, error) {
 	if task, ok := f.Query(id); !ok || task.CompletedAt != nil {
 		return agenttask.Task{}, errors.New("no unfinished agent task")

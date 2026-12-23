@@ -13,6 +13,7 @@ import (
 	"aico-agent/internal/agent/messages"
 	"aico-agent/internal/agent/model"
 	"aico-agent/internal/agent/screen"
+	"aico-agent/internal/agenttask"
 	"aico-agent/internal/logging"
 	"aico-agent/internal/util"
 
@@ -120,6 +121,8 @@ const (
 )
 
 type AgentLoop struct {
+	// onTakeover runs before a run hands over to the user.
+	onTakeover func()
 	// True when the model supplied a final answer within the run budget.
 	modelCompleted   bool
 	Model            model.Model
@@ -784,6 +787,28 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 		return "", iterationRestartBudget, nil
 	}
 
+	if l.Profile.Worker && toolNameEqual(name, toolFinish) && !toolExecution.Result.IsError() {
+		answer, takeover, err := parseFinish(toolExecution.Call.Input)
+		if err != nil {
+			return "", iterationContinue, err
+		}
+		// A goal that arrives now continues the run, so nothing is handed over.
+		if resumed, err := l.resumeForFinalSteer(ctx, llmExecutor, policy); err != nil || resumed {
+			return "", iterationRestartBudget, err
+		}
+		if record := agenttask.TakeoverRecorderFromContext(ctx); record != nil && takeover != nil {
+			if l.onTakeover != nil {
+				l.onTakeover()
+			}
+			record(*takeover)
+		}
+		l.modelCompleted = true
+		if l.Recorder != nil {
+			l.Recorder.RecordDefaultFinish(answer)
+		}
+		answer, err = l.finishRun(ctx, answer)
+		return answer, iterationDone, err
+	}
 	if isRunPausingTool(toolExecution.Call.Action.Tool) && !toolExecution.Result.IsError() {
 		// Pausing ends the run, so this is its last steer check: a steer
 		// queued now resumes the run instead of waiting behind the pause.

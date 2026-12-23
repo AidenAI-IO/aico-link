@@ -94,14 +94,14 @@ func (c *inputLifecycle) runClassicTextReports(ctx context.Context) {
 		voice := c.server.RealtimeVoiceStatus()
 		speakable := c.classicCanSpeak()
 		if voice.State == "idle" && !busy && reportedTurns == turns && !speakable {
-			c.classicStandby.poll(delivery, c.runtime.SendTaskNotification)
+			c.classicStandby.poll(delivery, c.runtime.SendTaskNotification, recordStandbyResult(c.server))
 			c.mu.Unlock()
 			continue
 		}
 		if speakable && voice.State == "idle" && !busy {
 			// The phone can still be notified, but a successful reply must not
 			// settle a result the speaker has not played.
-			c.classicStandby.poll(delivery, c.notifyClassicStandbyWithoutSettle)
+			c.classicStandby.poll(delivery, c.notifyClassicStandbyWithoutSettle, recordStandbyResult(c.server))
 		} else {
 			c.classicStandby.finish(delivery)
 		}
