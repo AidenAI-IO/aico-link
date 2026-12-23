@@ -89,6 +89,8 @@ An evaluation can publish zero to ten items. Coverage of individual events depen
 - Check the user's actual reminders. Skip a reminder that already meets the user's request. If the times disagree, show both times.
 - Use other material only when it can save the user work or help them avoid missing something.
 
+During a **full evaluation**, the model also checks what has become actionable as time has passed. It works back from open plans and deadlines in the user's time zone, giving priority to steps that cannot wait another four hours. For example, a flight booking may be unchanged while check-in has just opened. The model should verify the timing, compare it with existing reminders and update the same item only if the facts or next action have changed. Missing information alone does not establish a cancellation. The review can end without publishing anything.
+
 Before writing, the model is asked to recall the user's plans, look up missing details and check the weather for outings. It should verify facts the user will act on against the source page. For a procedure, useful details include steps, documents, cost, duration, location and the latest date to start. If only earlier information is available, it should name the year. If a lookup fails, it should omit uncertain figures, dates and local rules.
 
 The writing instructions ask the model to lead with the time, place and action, preserve details such as pickup codes and booking numbers, and use dates and weekdays because delivery may be delayed.

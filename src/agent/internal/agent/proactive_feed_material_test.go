@@ -218,6 +218,68 @@ func TestFeedCollectorKeepsLatestUserMessagesWithTheirReplies(t *testing.T) {
 	}
 }
 
+func TestFeedCollectorClassifiesReplyAcrossCompactionAtMessageLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		prompt    string
+		keepReply bool
+	}{
+		{"scheduled", scheduledTaskPrompt(routines.Routine{ID: "r1", Task: "Check the train"}), false},
+		{"ordinary", "Check the train", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			folder := t.TempDir()
+			manager, err := contextmanager.NewContextManager(folder, "system")
+			if err != nil {
+				t.Fatal(err)
+			}
+			cursor := time.Now().UTC().Add(-time.Hour)
+			reply := messages.Message{Role: messages.MessageRoleAssistant, Content: "Train on time", Timestamp: cursor.Add(time.Second)}
+			if err := manager.AppendMessages([]messages.Message{
+				{Role: messages.MessageRoleUser, Content: tc.prompt, Timestamp: cursor}, reply,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			// Compaction kept the reply but summarized its prompt.
+			revision, err := contextmanager.NewContextManagerRevisionFromMessageList(manager, []messages.Message{
+				{Role: messages.MessageRoleUser, Content: "summary", CompactionSummary: true}, reply,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := manager.Activate(revision); err != nil {
+				t.Fatal(err)
+			}
+			var batch []messages.Message
+			var want []string
+			if tc.keepReply {
+				want = append(want, reply.Content)
+			}
+			for i := range feedMessageLimit {
+				text := fmt.Sprintf("question %d", i)
+				want = append(want, text)
+				batch = append(batch, messages.Message{Role: messages.MessageRoleUser, Content: text, Timestamp: cursor.Add(time.Duration(i+2) * time.Second)})
+			}
+			if err := manager.AppendMessages(batch); err != nil {
+				t.Fatal(err)
+			}
+			req := feedRequest(time.Now())
+			req.previous.Cursors = map[string]string{folder: cursor.Format(time.RFC3339Nano)}
+			m, err := feedCollector{folders: []string{folder}}.collect(context.Background(), req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, turn := range m.Conversation {
+				got = append(got, turn.Text)
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("conversation = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 func TestFeedCollectorReportsNewRecordsAndExpiringFacts(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()

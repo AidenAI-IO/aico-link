@@ -74,11 +74,21 @@ func feedInstructions(m *feedMaterial) string {
 			}
 		}
 	}
+	if m.FullEvaluation {
+		text.WriteString(feedFullReviewInstructions)
+	}
 	if m.DiscoveryOpen {
 		text.WriteString(feedDiscoveryInstructions)
 	}
 	return text.String()
 }
+
+const feedFullReviewInstructions = `
+
+This is a full review. Even when new_conversation and memory_changes are empty, ask what the user needs to do now because time has passed.
+- Use now and timezone to revisit open plans in now_md, schedules, notification_facts and existing_feed_items. Use user_md for relevant preferences. Work back from each upcoming event or deadline to the latest time to prepare, book or leave. Prioritize actions that cannot wait until the next regular check in four hours.
+- Compare the user's intent with actual reminders and overlapping plans. Verify time-sensitive facts that could change the next action. For example, check whether a flight's check-in window has opened or a changed departure time calls for an earlier trip to the airport.
+- An accurate existing item already covers its plan. Update it in full under the same dedupe_key only when verified details or the action the user should take have changed. Missing data alone does not establish a cancellation. Skip completed or dismissed matters and avoid repeating an unchanged reminder. If nothing needs attention, publish nothing.`
 
 // feedDiscoveryInstructions follows the instructions above in a review that
 // may publish a discovery.

@@ -321,8 +321,8 @@ func (c feedCollector) collectConversation(ctx context.Context, m *feedMaterial,
 
 // feedConversationAfter returns the text messages after a time, oldest first
 // and without compaction summaries. It reads back through the revisions
-// compaction left behind until it reaches that time or has the
-// feedMessageLimit user messages an evaluation can show. The second result
+// compaction left behind until it reaches that time or has more user
+// messages than an evaluation can show. The second result
 // says whether the turn in progress at the cursor was a scheduled task.
 func feedConversationAfter(ctx context.Context, folder string, after time.Time) ([]messages.Message, bool, error) {
 	type identity struct {
@@ -356,7 +356,9 @@ func feedConversationAfter(ctx context.Context, folder string, after time.Time) 
 				users++
 			}
 		}
-		return createdAt.After(after) && users < feedMessageLimit
+		// At exactly the limit, a leading reply still fits. Its prompt can
+		// be in the parent revision. Only an overflow trims that reply.
+		return createdAt.After(after) && users <= feedMessageLimit
 	})
 	if err != nil {
 		return nil, false, err
