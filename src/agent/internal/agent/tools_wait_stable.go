@@ -5,7 +5,6 @@ import (
 	"aico-agent/internal/agent/screenprovider"
 	"aico-agent/internal/logging"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -215,83 +214,8 @@ func (t *WaitStableScreenTool) captureScreenshot(ctx context.Context) (screensho
 	if err != nil {
 		return screenshotResult{}, err
 	}
-	if meta.Stale {
-		return screenshotResult{}, fmt.Errorf("frame service: STALE_FRAME")
-	}
-	if meta.PixelFormat != "jpeg" {
-		return screenshotResult{}, fmt.Errorf("screen capture returned an unsupported frame")
-	}
-	if touchscreenRCADebugEnabledCached() {
-		touchscreenRCALogf("wait_stable.captureScreenshot frame meta=%s capture_backend=%q mapping_before={%s}", formatTouchscreenRCAMetadata(meta), captureInfo.Backend, t.screen.Format())
-	}
-	active := screen.ScreenActiveArea{}
-	sourceWidth := int(meta.Width)
-	sourceHeight := int(meta.Height)
-	alreadyCropped := false
-	if fullWidth, fullHeight, sourceActive, ok := frameMetadataSourceActiveArea(meta); ok {
-		sourceWidth = fullWidth
-		sourceHeight = fullHeight
-		active = sourceActive
-		alreadyCropped = true
-	} else if cropBlack {
-		active = detectScreenshotActiveAreaForScreen(t.screen, jpegData, int(meta.Width), int(meta.Height))
-	} else {
-		active = screen.ScreenActiveArea{X: 0, Y: 0, Width: sourceWidth, Height: sourceHeight, Valid: true}
-	}
-	if touchscreenRCADebugEnabledCached() {
-		touchscreenRCALogf(
-			"wait_stable.captureScreenshot resolved active_area source=%dx%d active=%s already_cropped=%v jpeg_dimensions=%dx%d mapping_before_update={%s}",
-			sourceWidth,
-			sourceHeight,
-			active.Format(),
-			alreadyCropped,
-			meta.Width,
-			meta.Height,
-			t.screen.Format(),
-		)
-	}
-	if t.screen != nil {
-		t.screen.UpdateActiveArea(sourceWidth, sourceHeight, active)
-	}
-	displayWidth := int(meta.Width)
-	displayHeight := int(meta.Height)
-	displayData := jpegData
-	if cropBlack && !alreadyCropped && active.Valid && (active.X != 0 || active.Y != 0 || active.Width != displayWidth || active.Height != displayHeight) {
-		croppedData, croppedWidth, croppedHeight, err := cropJPEGToActiveArea(jpegData, active, screenshotJPEGQuality)
-		if err != nil {
-			return screenshotResult{}, fmt.Errorf("crop screenshot to active area: %w", err)
-		}
-		displayWidth = croppedWidth
-		displayHeight = croppedHeight
-		displayData = croppedData
-	}
-	if t.screen != nil {
-		t.screen.UpdateScreenshot(displayData, displayWidth, displayHeight)
-	}
-	result := screenshotResult{
-		Width:        displayWidth,
-		Height:       displayHeight,
-		SourceWidth:  sourceWidth,
-		SourceHeight: sourceHeight,
-		ActiveArea:   &active,
-		ActiveWidth:  active.Width,
-		ActiveHeight: active.Height,
-		Format:       "jpeg",
-		Size:         len(displayData),
-		Data:         base64.StdEncoding.EncodeToString(displayData),
-	}
-	applyScreenCaptureInfo(&result, captureInfo)
-	if touchscreenRCADebugEnabledCached() {
-		touchscreenRCALogf(
-			"wait_stable.captureScreenshot result display=%dx%d size=%d capture_backend=%q mapping_after={%s}",
-			displayWidth,
-			displayHeight,
-			len(displayData),
-			result.CaptureBackend,
-			t.screen.Format(),
-		)
-	}
-	return result, nil
+	result, _, err := shot.prepareScreenshot(meta, jpegData, captureInfo, cropBlack, "wait_stable.captureScreenshot")
+	return result, err
 }
 
 func (t *WaitStableScreenTool) captureWaitFrame(ctx context.Context) (*frameMetadata, []byte, screenCaptureInfo, error) {

@@ -264,33 +264,10 @@ func captureActiveAreaFrame(client screenshotFrameClient, screenState *screen.Sc
 		return capturedFrame{}, fmt.Errorf("screen capture returned an unsupported frame")
 	}
 
-	active := screen.ScreenActiveArea{}
-	sourceWidth := int(meta.Width)
-	sourceHeight := int(meta.Height)
-	alreadyCropped := false
-	if fullWidth, fullHeight, sourceActive, ok := frameMetadataSourceActiveArea(meta); ok {
-		sourceWidth = fullWidth
-		sourceHeight = fullHeight
-		active = sourceActive
-		alreadyCropped = true
-	} else if cropBlack {
-		active = detectScreenshotActiveAreaForScreen(screenState, jpegData, int(meta.Width), int(meta.Height))
-	} else {
-		active = screen.ScreenActiveArea{X: 0, Y: 0, Width: sourceWidth, Height: sourceHeight, Valid: true}
-	}
-
-	displayWidth := int(meta.Width)
-	displayHeight := int(meta.Height)
-	displayData := jpegData
-	if cropBlack && !alreadyCropped && active.Valid &&
-		(active.X != 0 || active.Y != 0 || active.Width != displayWidth || active.Height != displayHeight) {
-		croppedData, croppedWidth, croppedHeight, cropErr := cropJPEGToActiveArea(jpegData, active, screenshotJPEGQuality)
-		if cropErr != nil {
-			return capturedFrame{}, fmt.Errorf("crop screenshot to active area: %w", cropErr)
-		}
-		displayWidth = croppedWidth
-		displayHeight = croppedHeight
-		displayData = croppedData
+	sourceWidth, sourceHeight, active, alreadyCropped := resolveScreenshotArea(meta, jpegData, screenState, cropBlack)
+	displayData, displayWidth, displayHeight, err := displayScreenshotJPEG(meta, jpegData, active, cropBlack && !alreadyCropped)
+	if err != nil {
+		return capturedFrame{}, err
 	}
 
 	return capturedFrame{
@@ -304,6 +281,30 @@ func captureActiveAreaFrame(client screenshotFrameClient, screenState *screen.Sc
 		AlreadyCropped: alreadyCropped,
 		CaptureInfo:    captureInfo,
 	}, nil
+}
+
+func resolveScreenshotArea(meta *frameMetadata, jpegData []byte, state *screen.ScreenState, cropBlack bool) (int, int, screen.ScreenActiveArea, bool) {
+	if width, height, active, ok := frameMetadataSourceActiveArea(meta); ok {
+		return width, height, active, true
+	}
+	width, height := int(meta.Width), int(meta.Height)
+	active := screen.ScreenActiveArea{Width: width, Height: height, Valid: true}
+	if cropBlack {
+		active = detectScreenshotActiveAreaForScreen(state, jpegData, width, height)
+	}
+	return width, height, active, false
+}
+
+func displayScreenshotJPEG(meta *frameMetadata, jpegData []byte, active screen.ScreenActiveArea, crop bool) ([]byte, int, int, error) {
+	width, height := int(meta.Width), int(meta.Height)
+	if !crop || !active.Valid || (active.X == 0 && active.Y == 0 && active.Width == width && active.Height == height) {
+		return jpegData, width, height, nil
+	}
+	data, width, height, err := cropJPEGToActiveArea(jpegData, active, screenshotJPEGQuality)
+	if err != nil {
+		return nil, 0, 0, fmt.Errorf("crop screenshot to active area: %w", err)
+	}
+	return data, width, height, nil
 }
 
 func applyScreenCaptureInfo(result *screenshotResult, info screenCaptureInfo) {
@@ -499,32 +500,47 @@ func (t *ScreenshotTool) call(ctx context.Context, args screenshotArgs, waitForR
 	if err != nil {
 		return "", err
 	}
+	result, displayData, err := t.prepareScreenshot(meta, jpegData, captureInfo, cropBlack, "screenshot")
+	if err != nil {
+		return "", err
+	}
+	if progress != nil {
+		progress.seq = meta.Seq
+		if result.Width == int(meta.Width) && result.Height == int(meta.Height) {
+			progress.set(result.Width, result.Height, meta.Progress)
+		}
+		if progress.data == nil {
+			progress.plain = displayData
+		}
+	}
+	if wantGround {
+		t.groundCapture(ctx, &result, meta, displayData, deferred, args.Grounding)
+	}
+
+	out, _ := json.Marshal(postActionScreenshotResult{
+		screenshotResult: result,
+		ActionOutput:     "ok",
+	})
+	return string(out), nil
+}
+
+// prepareScreenshot updates the shared touch mapping for model observations.
+// Screen memory uses the same area and crop helpers without publishing a mapping.
+func (t *ScreenshotTool) prepareScreenshot(meta *frameMetadata, jpegData []byte, captureInfo screenCaptureInfo, cropBlack bool, logPrefix string) (screenshotResult, []byte, error) {
 	if meta.Stale {
-		return "", fmt.Errorf("frame service: STALE_FRAME")
+		return screenshotResult{}, nil, fmt.Errorf("frame service: STALE_FRAME")
 	}
 	if meta.PixelFormat != "jpeg" {
-		return "", fmt.Errorf("screen capture returned an unsupported frame")
+		return screenshotResult{}, nil, fmt.Errorf("screen capture returned an unsupported frame")
 	}
 	if touchscreenRCADebugEnabledCached() {
-		touchscreenRCALogf("screenshot frame meta=%s capture_backend=%q mapping_before={%s}", formatTouchscreenRCAMetadata(meta), captureInfo.Backend, t.screen.Format())
+		touchscreenRCALogf("%s frame meta=%s capture_backend=%q mapping_before={%s}", logPrefix, formatTouchscreenRCAMetadata(meta), captureInfo.Backend, t.screen.Format())
 	}
-	active := screen.ScreenActiveArea{}
-	sourceWidth := int(meta.Width)
-	sourceHeight := int(meta.Height)
-	alreadyCropped := false
-	if fullWidth, fullHeight, sourceActive, ok := frameMetadataSourceActiveArea(meta); ok {
-		sourceWidth = fullWidth
-		sourceHeight = fullHeight
-		active = sourceActive
-		alreadyCropped = true
-	} else if cropBlack {
-		active = detectScreenshotActiveAreaForScreen(t.screen, jpegData, int(meta.Width), int(meta.Height))
-	} else {
-		active = screen.ScreenActiveArea{X: 0, Y: 0, Width: sourceWidth, Height: sourceHeight, Valid: true}
-	}
+	sourceWidth, sourceHeight, active, alreadyCropped := resolveScreenshotArea(meta, jpegData, t.screen, cropBlack)
 	if touchscreenRCADebugEnabledCached() {
 		touchscreenRCALogf(
-			"screenshot resolved active_area source=%dx%d active=%s already_cropped=%v jpeg_dimensions=%dx%d mapping_before_update={%s}",
+			"%s resolved active_area source=%dx%d active=%s already_cropped=%v jpeg_dimensions=%dx%d mapping_before_update={%s}",
+			logPrefix,
 			sourceWidth,
 			sourceHeight,
 			active.Format(),
@@ -538,18 +554,9 @@ func (t *ScreenshotTool) call(ctx context.Context, args screenshotArgs, waitForR
 		t.screen.UpdateActiveArea(sourceWidth, sourceHeight, active)
 	}
 
-	// Crop to active_area so LLM sees only the mirrored phone touch region.
-	displayWidth := int(meta.Width)
-	displayHeight := int(meta.Height)
-	displayData := jpegData
-	if cropBlack && !alreadyCropped && active.Valid && (active.X != 0 || active.Y != 0 || active.Width != displayWidth || active.Height != displayHeight) {
-		croppedData, croppedWidth, croppedHeight, err := cropJPEGToActiveArea(jpegData, active, screenshotJPEGQuality)
-		if err != nil {
-			return "", fmt.Errorf("crop screenshot to active area: %w", err)
-		}
-		displayWidth = croppedWidth
-		displayHeight = croppedHeight
-		displayData = croppedData
+	displayData, displayWidth, displayHeight, err := displayScreenshotJPEG(meta, jpegData, active, cropBlack && !alreadyCropped)
+	if err != nil {
+		return screenshotResult{}, nil, err
 	}
 	if t.screen != nil {
 		t.screen.UpdateScreenshot(displayData, displayWidth, displayHeight)
@@ -570,7 +577,8 @@ func (t *ScreenshotTool) call(ctx context.Context, args screenshotArgs, waitForR
 	applyScreenCaptureInfo(&result, captureInfo)
 	if touchscreenRCADebugEnabledCached() {
 		touchscreenRCALogf(
-			"screenshot result display=%dx%d size=%d capture_backend=%q mapping_after={%s}",
+			"%s result display=%dx%d size=%d capture_backend=%q mapping_after={%s}",
+			logPrefix,
 			displayWidth,
 			displayHeight,
 			len(displayData),
@@ -579,24 +587,7 @@ func (t *ScreenshotTool) call(ctx context.Context, args screenshotArgs, waitForR
 		)
 	}
 
-	if progress != nil {
-		progress.seq = meta.Seq
-		if displayWidth == int(meta.Width) && displayHeight == int(meta.Height) {
-			progress.set(displayWidth, displayHeight, meta.Progress)
-		}
-		if progress.data == nil {
-			progress.plain = displayData
-		}
-	}
-	if wantGround {
-		t.groundCapture(ctx, &result, meta, displayData, deferred, args.Grounding)
-	}
-
-	out, _ := json.Marshal(postActionScreenshotResult{
-		screenshotResult: result,
-		ActionOutput:     "ok",
-	})
-	return string(out), nil
+	return result, displayData, nil
 }
 
 // Reuse the paired frame only when it matches the displayed crop. A
