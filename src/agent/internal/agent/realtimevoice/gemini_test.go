@@ -866,3 +866,24 @@ func TestGeminiEarlyOutputPreservesUserTurn(t *testing.T) {
 		}
 	}
 }
+
+func TestGeminiLateOutputStaysBeforeNextReply(t *testing.T) {
+	s := &geminiSession{}
+	s.translate([]byte(`{"serverContent":{"modelTurn":{"parts":[]},"turnComplete":true}}`))
+	var events []Event
+	for _, frame := range []string{
+		`{"serverContent":{"outputTranscription":{"text":"late"}}}`,
+		`{"serverContent":{"outputTranscription":{"text":" ending","finished":true}}}`,
+		`{"serverContent":{"inputTranscription":{"text":"next?"}}}`,
+		`{"serverContent":{"outputTranscription":{"text":"new"}}}`,
+		`{"serverContent":{"modelTurn":{"parts":[]}}}`,
+	} {
+		events = append(events, s.translate([]byte(frame))...)
+	}
+	if len(events) != 6 || events[0].Kind != EventTranscriptDelta || events[0].Text != "late" ||
+		events[1].Kind != EventTranscriptFinal || events[1].Text != " ending" ||
+		events[2].Role != "user" || events[3].Kind != EventTranscriptFinal || events[3].Text != "next?" ||
+		events[4].Kind != EventResponseStarted || events[5].Text != "new" {
+		t.Fatalf("unexpected transcript order: %+v", events)
+	}
+}

@@ -400,6 +400,7 @@ type geminiSession struct {
 	infoMu              sync.RWMutex
 	responseMu          sync.Mutex
 	responseActive      bool
+	responseCompleted   bool
 	responseInterrupted bool
 	earlyOutput         []Event
 	// awaitingToolResults holds the calls of the current interaction that have
@@ -421,6 +422,7 @@ type geminiSession struct {
 // has been finalized. The caller holds responseMu.
 func (s *geminiSession) startResponseLocked(events []Event) []Event {
 	s.responseActive = true
+	s.responseCompleted = false
 	s.responseInterrupted = false
 	events = append(events, Event{Kind: EventResponseStarted})
 	events = append(events, s.earlyOutput...)
@@ -543,6 +545,10 @@ func (s *geminiSession) SendText(ctx context.Context, text string) error {
 	}})
 }
 func (s *geminiSession) CreateResponse(ctx context.Context) error {
+	// Text chats and task updates have no input transcription to open the turn.
+	s.responseMu.Lock()
+	s.responseCompleted = false
+	s.responseMu.Unlock()
 	return s.writeJSON(ctx, map[string]any{"clientContent": map[string]any{"turnComplete": true}})
 }
 
@@ -701,6 +707,7 @@ func (s *geminiSession) translate(body []byte) []Event {
 			events = append(events, Event{Kind: EventInterruption, At: "assistant"})
 			s.responseActive = false
 			s.responseInterrupted = true
+			s.responseCompleted = false
 			s.earlyOutput = nil
 			s.awaitingToolResults = nil
 		}
@@ -710,6 +717,7 @@ func (s *geminiSession) translate(body []byte) []Event {
 		// when the response began. Accumulating them would file a second, usually
 		// worse, user message for the same speech.
 		if content.InputTranscription != nil && content.InputTranscription.Text != "" && !s.responseActive {
+			s.responseCompleted = false
 			s.appendUserTranscript(content.InputTranscription.Text)
 			events = append(events, Event{Kind: EventTranscriptDelta, Role: "user", Text: content.InputTranscription.Text, TextSource: "audio"})
 		}
@@ -721,7 +729,9 @@ func (s *geminiSession) translate(body []byte) []Event {
 				kind = EventTranscriptFinal
 			}
 			output := Event{Kind: kind, Role: "assistant", Text: transcript.Text, TextSource: "audio", Final: transcript.Finished}
-			if s.responseActive {
+			// Standalone output after completion belongs to the previous reply
+			// until new input or a model turn establishes the next one.
+			if s.responseActive || (s.responseCompleted && content.ModelTurn == nil) {
 				events = append(events, output)
 			} else if !s.responseInterrupted || content.ModelTurn != nil {
 				s.earlyOutput = append(s.earlyOutput, output)
@@ -768,6 +778,7 @@ func (s *geminiSession) translate(body []byte) []Event {
 					if s.responseInterrupted {
 						events = append(events, Event{Kind: EventResponseCancelled, Status: "cancelled"})
 					} else {
+						s.responseCompleted = true
 						events = append(events, Event{Kind: EventResponseDone, Status: "completed"})
 					}
 					s.responseActive = false
@@ -784,6 +795,7 @@ func (s *geminiSession) translate(body []byte) []Event {
 				if s.responseInterrupted {
 					events = append(events, Event{Kind: EventResponseCancelled, Status: "cancelled"})
 				} else {
+					s.responseCompleted = true
 					events = append(events, Event{Kind: EventResponseDone, Status: "completed"})
 				}
 				s.responseActive = false
