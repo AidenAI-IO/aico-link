@@ -136,3 +136,26 @@ func TestRealtimeSemanticEmitterGroupsAnonymousReplies(t *testing.T) {
 		sink.events = nil
 	}
 }
+
+func TestRealtimeSemanticEmitterLateTranscriptUsesCompletedIdentity(t *testing.T) {
+	for _, turn := range []string{"", "chat"} {
+		sink := &recordingRealtimeSemanticSink{}
+		e := newRealtimeSemanticEmitter(sink)
+		e.turnID = turn
+		e.beginResponse("")
+		done := realtimevoice.Event{Kind: realtimevoice.EventResponseDone, Status: "completed"}
+		e.emitTerminal(done, true)
+		e.turnID = ""
+		late := realtimevoice.Event{Kind: realtimevoice.EventTranscriptDelta, Role: "assistant", Text: " ending", LateTranscript: true}
+		e.emit(late)
+		e.invalidateOutput()
+		e.emit(late)
+		e.beginResponse("")
+		e.emitTerminal(done, false)
+		e.emit(late)
+		if len(sink.events) != 3 || sink.events[1].Kind != streamcontract.EventTextDelta || sink.events[1].TurnID != turn ||
+			sink.events[1].ResponseID != sink.events[0].ResponseID || (turn == "" && sink.events[1].ResponseID == "") {
+			t.Fatalf("turn %q: %+v", turn, sink.events)
+		}
+	}
+}

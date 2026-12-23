@@ -87,15 +87,17 @@ type realtimeToolResult struct {
 // invalidation; this adapter only mirrors accepted events into the shared
 // semantic contract. PCM stays on the playback/audio path.
 type realtimeSemanticEmitter struct {
-	sink            streamcontract.EventSink
-	sequence        uint64
-	outputEpoch     uint64
-	responseEpoch   map[string]uint64
-	localResponseID string
-	conversationID  string
-	sessionEpoch    uint64
-	turnID          string
-	collaboration   *streamcontract.Collaboration
+	sink                streamcontract.EventSink
+	sequence            uint64
+	outputEpoch         uint64
+	responseEpoch       map[string]uint64
+	localResponseID     string
+	completedTurnID     string
+	completedResponseID string
+	conversationID      string
+	sessionEpoch        uint64
+	turnID              string
+	collaboration       *streamcontract.Collaboration
 }
 
 func newRealtimeSemanticEmitter(sink streamcontract.EventSink) *realtimeSemanticEmitter {
@@ -115,6 +117,7 @@ func (e *realtimeSemanticEmitter) nextResponseEpoch() {
 	if e == nil {
 		return
 	}
+	e.completedTurnID, e.completedResponseID = "", ""
 	e.outputEpoch++
 	if e.outputEpoch == 0 {
 		e.outputEpoch = 1
@@ -129,6 +132,7 @@ func (e *realtimeSemanticEmitter) beginResponse(responseID string) {
 	if e == nil {
 		return
 	}
+	e.completedTurnID, e.completedResponseID = "", ""
 	e.localResponseID = ""
 	if responseID != "" {
 		e.responseEpoch[responseID] = e.outputEpoch
@@ -186,7 +190,12 @@ func (e *realtimeSemanticEmitter) emit(source realtimevoice.Event, outputEpoch .
 		OutputEpoch:    epoch,
 		CallID:         source.CallID,
 	}
-	if identity.ResponseID == "" && e.localResponseID != "" {
+	if source.LateTranscript {
+		identity.TurnID, identity.ResponseID = e.completedTurnID, e.completedResponseID
+		if identity.TurnID == "" && identity.ResponseID == "" {
+			return
+		}
+	} else if identity.ResponseID == "" && e.localResponseID != "" {
 		switch source.Kind {
 		case realtimevoice.EventTranscriptDelta, realtimevoice.EventTranscriptFinal:
 			if source.Role == "assistant" {
@@ -204,6 +213,14 @@ func (e *realtimeSemanticEmitter) emit(source realtimevoice.Event, outputEpoch .
 		bridged.Collaboration = e.collaboration
 		_ = e.sink.Emit(context.Background(), bridged)
 	}
+}
+
+// Only public, successful replies may receive late Gemini transcription.
+func (e *realtimeSemanticEmitter) emitTerminal(event realtimevoice.Event, public bool) {
+	if public && event.Kind == realtimevoice.EventResponseDone && event.Status == "completed" {
+		e.completedTurnID, e.completedResponseID = e.turnID, e.localResponseID
+	}
+	e.emit(event, 0)
 }
 
 func (e *realtimeSemanticEmitter) emitError(err error) {
@@ -2803,6 +2820,14 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 				((event.Kind == realtimevoice.EventTranscriptDelta || event.Kind == realtimevoice.EventTranscriptFinal) && event.Role == "assistant")) {
 				continue
 			}
+			// Late text revises history only. It must not start implicit playback
+			// or enter the buffers of a newly queued chat.
+			if event.LateTranscript {
+				if semanticEmitter != nil {
+					semanticEmitter.emit(event)
+				}
+				continue
+			}
 			switch event.Kind {
 			case realtimevoice.EventReady:
 				// Providers may emit a ready frame after Open; negotiated rates
@@ -3267,7 +3292,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 					// Terminal events describe the response outcome even when the
 					// response was invalidated by a user interruption. They are
 					// lifecycle/control events, so do not attach the old output epoch.
-					semanticEmitter.emit(terminalEvent, 0)
+					semanticEmitter.emitTerminal(terminalEvent, !wasCanceled && !responseDiscarded && !responseSuppressed && activeNotificationToken == "")
 				}
 				cancelPending = false
 				stopCancelAckTimer()

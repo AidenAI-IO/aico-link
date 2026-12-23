@@ -731,7 +731,8 @@ func (s *geminiSession) translate(body []byte) []Event {
 			output := Event{Kind: kind, Role: "assistant", Text: transcript.Text, TextSource: "audio", Final: transcript.Finished}
 			// Standalone output after completion belongs to the previous reply
 			// until new input or a model turn establishes the next one.
-			if s.responseActive || (s.responseCompleted && content.ModelTurn == nil) {
+			output.LateTranscript = s.responseCompleted && content.ModelTurn == nil
+			if s.responseActive || output.LateTranscript {
 				events = append(events, output)
 			} else if !s.responseInterrupted || content.ModelTurn != nil {
 				s.earlyOutput = append(s.earlyOutput, output)

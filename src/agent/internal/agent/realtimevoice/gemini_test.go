@@ -880,7 +880,8 @@ func TestGeminiLateOutputStaysBeforeNextReply(t *testing.T) {
 	} {
 		events = append(events, s.translate([]byte(frame))...)
 	}
-	if len(events) != 6 || events[0].Kind != EventTranscriptDelta || events[0].Text != "late" ||
+	if len(events) != 6 || !events[0].LateTranscript || !events[1].LateTranscript || events[5].LateTranscript ||
+		events[0].Kind != EventTranscriptDelta || events[0].Text != "late" ||
 		events[1].Kind != EventTranscriptFinal || events[1].Text != " ending" ||
 		events[2].Role != "user" || events[3].Kind != EventTranscriptFinal || events[3].Text != "next?" ||
 		events[4].Kind != EventResponseStarted || events[5].Text != "new" {

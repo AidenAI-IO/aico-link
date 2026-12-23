@@ -635,3 +635,26 @@ func TestConversationAnchorsLateTranscriptAboveItsReply(t *testing.T) {
 		t.Fatal("live clients need the assistant row ID to place late ASR")
 	}
 }
+
+func TestRawConversationLateOutputUpdatesCompletedReply(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "history.jsonl")
+	store := newTestConversationStore(t, path, nil)
+	emit := func(id string, kind stream.EventKind, text string, late bool) {
+		e := conversationEvent(kind, text)
+		e.Origin, e.TurnID, e.ResponseID = "realtimevoice", "", id
+		e.Payload = map[string]any{"Text": text, "LateTranscript": late}
+		store.observe(e)
+	}
+	emit("one", stream.EventTextDelta, "first", false)
+	id := store.messages[0].ID
+	emit("one", stream.EventResponseTerminal, "", false)
+	emit("one", stream.EventTextDelta, " reply", true)
+	emit("one", stream.EventTextFinal, "first reply!", true)
+	emit("two", stream.EventResponseTerminal, "", false)
+	emit("two", stream.EventTextDelta, "only late", true)
+	flushConversation(t, store)
+	got := newTestConversationStore(t, path, nil).messages
+	if len(got) != 2 || got[0].ID != id || got[0].Content != "first reply!" || got[1].Content != "only late" || got[0].Status != "" || got[1].Status != "" {
+		t.Fatalf("reloaded replies: %+v", got)
+	}
+}

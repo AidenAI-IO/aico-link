@@ -641,6 +641,28 @@ func (s *conversationStore) observe(event stream.Event) {
 		source = "voice"
 	}
 	text := eventString(payload, "text", "Text", "content", "Content", "reasoning_content", "ReasoningContent", "output")
+	if event.Origin == "realtimevoice" && string(payload["LateTranscript"]) == "true" &&
+		(event.Kind == stream.EventTextDelta || event.Kind == stream.EventTextFinal) {
+		// No further terminal will close a draft. Persist each revision as complete,
+		// including replies whose first text arrived after the terminal.
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if _, ignored := s.ignored[requestID]; ignored || requestID == "" || text == "" || s.active[requestID] != "" {
+			return
+		}
+		if index, ok := s.indices[s.completed[requestID]]; ok {
+			message := s.messages[index]
+			if event.Kind == stream.EventTextFinal && strings.HasPrefix(text, message.Content) {
+				message.Content = text
+			} else {
+				message.Content += text
+			}
+			s.publish(message, true)
+		} else {
+			s.appendMessageLocked(Message{Type: "assistant", RequestID: requestID, Content: text, Source: source, Timestamp: event.ReceivedAt})
+		}
+		return
+	}
 	switch event.Kind {
 	case stream.EventTextDelta, stream.EventReasoningDelta, stream.EventReasoningReset:
 		if requestID == "" {
