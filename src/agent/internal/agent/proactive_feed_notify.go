@@ -136,17 +136,18 @@ func (s *proactiveFeedService) deliver(ctx context.Context, cfg Config) {
 		s.info("feed disabled before its notification; %d item(s) stay pending", len(due))
 		return
 	}
-	due = s.holdDiscoveriesLocked(s.stillPending(due), location)
+	due = s.stillPending(due)
+	// The user may have opened the App during the route wait or refresh.
+	if len(due) > 0 && proactiveAppInForeground(s.notifier.Status()) {
+		s.finishDelivery(due, feed.NotifyInApp)
+		return
+	}
+	due = s.holdDiscoveriesLocked(due, location)
 	if len(due) == 0 {
 		s.info("due items were deleted or postponed before their notification")
 		return
 	}
 	ids := feedItemIDs(due)
-	// The user may have opened the App during the route wait or refresh.
-	if proactiveAppInForeground(s.notifier.Status()) {
-		s.finishDelivery(due, feed.NotifyInApp)
-		return
-	}
 	if slot, open := s.notificationSlot(cfg, location); !open {
 		s.deferNotifications(due, slot)
 		return

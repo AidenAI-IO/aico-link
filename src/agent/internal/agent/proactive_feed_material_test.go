@@ -621,6 +621,14 @@ func TestFeedPublishLimitsDiscoveries(t *testing.T) {
 	if want := time.Date(2026, 12, 23, 10, 0, 0, 0, zone); !item.NotifyAt.Equal(want) || item.Priority != feed.PriorityNormal {
 		t.Fatalf("notify %s priority %s, want %s and normal", item.NotifyAt, item.Priority, want)
 	}
+	// An ordinary item stays one: it counts toward the frequency and keeps
+	// its own notification time.
+	ordinary := stagedFeedItem("Show")
+	ordinary.DedupeKey = "show"
+	work = run(true, ordinary)
+	if got := work.publish(find("show")); !strings.HasPrefix(got, "Staged") || work.staged[0].Kind != "" || work.staged[0].Priority != feed.PriorityHigh {
+		t.Fatalf("ordinary item turned into a discovery: %s %+v", got, work.staged)
+	}
 	// An update keeps the kind and does not notify a delivered item again.
 	old := stagedFeedItem("Show")
 	old.DedupeKey, old.Kind, old.Notification.Status = "show", feed.KindDiscovery, feed.NotifySent

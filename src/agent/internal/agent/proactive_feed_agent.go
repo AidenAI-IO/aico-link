@@ -281,15 +281,22 @@ func (w *feedAgentRun) publish(args feedAgentAction) string {
 	return fmt.Sprintf("Staged item %d of %d.", len(w.staged), feedMaxItemsPerRun)
 }
 
-// discovery applies the limits of a discovery. An update of one stays a
-// discovery, whatever the call says.
+// discovery applies the limits of a discovery. An update keeps the kind of
+// the item in the feed, whatever the call says.
 func (w *feedAgentRun) discovery(item *feed.Item) string {
-	same := func(old feed.Item) bool { return old.DedupeKey == item.DedupeKey && old.Kind == feed.KindDiscovery }
-	index := slices.IndexFunc(w.existing, same)
-	if index < 0 && !slices.ContainsFunc(w.staged, same) && item.Kind != feed.KindDiscovery {
+	index := slices.IndexFunc(w.existing, func(old feed.Item) bool { return old.DedupeKey == item.DedupeKey })
+	switch {
+	case index >= 0:
+		item.Kind = w.existing[index].Kind
+	case slices.ContainsFunc(w.staged, func(old feed.Item) bool {
+		return old.DedupeKey == item.DedupeKey && old.Kind == feed.KindDiscovery
+	}):
+		item.Kind = feed.KindDiscovery
+	}
+	if item.Kind != feed.KindDiscovery {
 		return ""
 	}
-	item.Kind, item.Priority = feed.KindDiscovery, feed.PriorityNormal
+	item.Priority = feed.PriorityNormal
 	switch {
 	case index < 0 && !w.material.DiscoveryOpen:
 		return "Rejected: this review cannot publish a discovery."

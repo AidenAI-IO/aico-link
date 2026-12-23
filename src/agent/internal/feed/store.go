@@ -61,7 +61,7 @@ const (
 )
 
 // KindDiscovery marks something the user did not ask about but may like, such
-// as an event nearby. Other items have no kind.
+// as an event nearby. Other items have no kind. An update keeps the kind.
 const KindDiscovery = "discovery"
 
 // Notification states. Pending items wait for their notify_at and the
@@ -221,7 +221,7 @@ func (s *Store) Publish(in Item) (Item, error) {
 	}
 	if index >= 0 {
 		old := next[index]
-		item.ID, item.CreatedAt = old.ID, old.CreatedAt
+		item.ID, item.CreatedAt, item.Kind = old.ID, old.CreatedAt, old.Kind
 		// Only a requested time still ahead reschedules a delivered item; a
 		// past one, even after the delivery, is the matter already notified.
 		requested := in.NotifyAt.After(now) && (old.Notification.At == nil || in.NotifyAt.After(*old.Notification.At))

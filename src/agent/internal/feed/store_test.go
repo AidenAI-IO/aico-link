@@ -498,3 +498,20 @@ func TestDueNotificationsPutDiscoveriesLast(t *testing.T) {
 		t.Fatalf("due = %v", got)
 	}
 }
+
+func TestPublishKeepsTheKindOfAnItem(t *testing.T) {
+	for _, kind := range []string{"", KindDiscovery} {
+		s, c, _ := newTestStore(t)
+		first := item("Exhibition")
+		first.DedupeKey, first.Kind = "exhibition", kind
+		if _, err := s.Publish(first); err != nil {
+			t.Fatal(err)
+		}
+		c.add(time.Minute)
+		update := first
+		update.Kind = map[string]string{"": KindDiscovery, KindDiscovery: ""}[kind]
+		if got, err := s.Publish(update); err != nil || got.Kind != kind {
+			t.Errorf("updated kind = %q, %v, want %q", got.Kind, err, kind)
+		}
+	}
+}

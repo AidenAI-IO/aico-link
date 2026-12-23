@@ -1280,3 +1280,24 @@ func TestProactiveFeedUpdatingADiscoveryKeepsTheNextOneOpen(t *testing.T) {
 		t.Fatal("updating a discovery closed the next day's")
 	}
 }
+
+func TestProactiveFeedDiscoveryShownInAnOpenedAppAfterItsHours(t *testing.T) {
+	h := newFeedHarness(t)
+	h.clock.add(10*time.Hour - time.Second) // 19:59:59
+	discovery := stagedFeedItem("Exhibition")
+	discovery.Kind, discovery.RefreshBeforeNotify = feed.KindDiscovery, true
+	if _, err := h.store.Publish(discovery); err != nil {
+		t.Fatal(err)
+	}
+	h.service.refresh = func(_ context.Context, item feed.Item, _ map[string]feedPhoneSnapshot, _ time.Time, _ *time.Location) (feed.Item, bool, error) {
+		h.clock.add(2 * time.Second)
+		h.notifier.mu.Lock()
+		h.notifier.status = PhoneBridgeStatus{Connected: true, AppState: "active"}
+		h.notifier.mu.Unlock()
+		return item, false, nil
+	}
+	h.service.deliver(context.Background(), h.cfg)
+	if items, _ := h.store.List(1, ""); len(h.notifier.sent) != 0 || items[0].Notification.Status != feed.NotifyInApp {
+		t.Fatalf("sent = %d notification = %+v, want it shown in the App", len(h.notifier.sent), items[0].Notification)
+	}
+}
