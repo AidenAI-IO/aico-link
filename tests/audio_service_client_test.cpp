@@ -112,13 +112,25 @@ TEST_CASE("AudioServiceClient::stop_recording propagates SESSION_NOT_FOUND") {
 // start_playback
 // -----------------------------------------------------------------------
 
-TEST_CASE("AudioServiceClient::start_playback parses session_id from response") {
-    StubServer stub(R"({"status":"OK","session_id":"7"})");
+TEST_CASE("AudioServiceClient preserves the playback session ID from start to stop") {
+    TempSocketPath sock;
+    UdsServer server(sock.path.c_str(), [](const UdsMessage& req, int fd) {
+        if (req.header_json.find("start_playback") != std::string::npos) {
+            write_uds_message(fd, R"({"status":"OK","session_id":"9007199254740993"})", {});
+        } else if (req.header_json.find("stop_playback") != std::string::npos &&
+                   audio_json_u64(req.header_json.c_str(), "session_id") == 9007199254740993ULL) {
+            write_uds_message(fd, audio_response_json(AicoServiceStatus::OK), {});
+        } else {
+            write_uds_message(fd, audio_response_json(AicoServiceStatus::SESSION_NOT_FOUND), {});
+        }
+    });
+    REQUIRE(server.start() == AicoServiceStatus::OK);
 
-    AudioServiceClient client(stub.path());
+    AudioServiceClient client(sock.path.c_str());
     aico::PlaybackStartResult ps;
     REQUIRE(client.start_playback({}, &ps) == AicoServiceStatus::OK);
-    CHECK(ps.session_id == 7ULL);
+    CHECK(ps.session_id == 9007199254740993ULL);
+    CHECK(client.stop_playback(ps.session_id) == AicoServiceStatus::OK);
 }
 
 // -----------------------------------------------------------------------
