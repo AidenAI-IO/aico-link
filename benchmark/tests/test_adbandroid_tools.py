@@ -512,12 +512,18 @@ def test_tool_response_envelope_matches_mobilegym(bridge):
 # ---- duration clamping ---------------------------------------------------------
 
 
-def test_swipe_duration_out_of_range_is_rejected(bridge):
+@pytest.mark.parametrize("timing", [
+    {"duration_ms": 99999999},
+    {"hold_before_ms": -1},
+    {"hold_after_ms": True},
+    {"steps": 0},
+])
+def test_invalid_swipe_timing_is_rejected_before_device_input(bridge, timing):
     _, device, base_url = bridge
     status, body = _invoke(
         base_url,
         "touch_gesture",
-        {"type": "swipe", "start": {"x": 500, "y": 800}, "end": {"x": 500, "y": 200}, "duration_ms": 99999999},
+        {"type": "swipe", "start": {"x": 500, "y": 800}, "end": {"x": 500, "y": 200}, **timing},
     )
     assert status == 200 and body["is_error"] is True
     assert not [call for call in device.calls if call[0] == "swipe"]

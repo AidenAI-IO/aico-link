@@ -8,6 +8,8 @@ import time
 from http.server import BaseHTTPRequestHandler
 from typing import Any, Callable
 
+from mobile_tool_validation import MAX_SWIPE_HOLD_MS, MAX_SWIPE_STEPS, swipe_timing_options, unknown_tool_fields
+
 from .client import VPhoneSocketError
 from .device import MAX_TEXT_LENGTH, unsupported_vphone_text_chars
 from .protocol import encode_screenshot
@@ -15,8 +17,6 @@ from .state import NoBridgeEnvAvailableError, VPhoneBridgeState, benchmark_task_
 
 
 MAX_ACTION_DURATION_MS = 10_000
-MAX_SWIPE_HOLD_MS = 10_000
-MAX_SWIPE_STEPS = 1_000
 MAX_REQUEST_BODY_BYTES = 10 * 1024 * 1024
 DEFAULT_ACTION_SETTLE_SEC = 0.6
 DEFAULT_DOUBLE_TAP_PAUSE_MS = 120
@@ -281,7 +281,7 @@ class VPhoneToolsAPIHandler:
         return payload
 
     def _submit_tool_call(self, tool_name: str, tool_input: dict[str, Any]) -> dict[str, Any]:
-        unknown = _unknown_tool_fields(tool_name, tool_input)
+        unknown = unknown_tool_fields(tool_name, tool_input)
         if unknown:
             return {"output": f"error: unknown fields: {unknown!r}", "is_error": True}
         dispatch: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
@@ -351,7 +351,7 @@ class VPhoneToolsAPIHandler:
                 else:
                     end = _normalized_point_arg(tool_input, field="end", x_key="end_x", y_key="end_y")
                     duration = _duration_ms_arg(tool_input.get("duration_ms"), 700)
-                timing = _swipe_timing_options(tool_input)
+                timing = swipe_timing_options(tool_input)
                 x1, y1 = _to_pixels(start, width, height)
                 x2, y2 = _to_pixels(end, width, height)
                 def swipe() -> None:
@@ -701,36 +701,6 @@ def _normalized_point_arg(
     if not 0 <= point["x"] <= 1000 or not 0 <= point["y"] <= 1000:
         raise ValueError("coordinates must use the normalized 0-1000 scale")
     return point
-
-
-def _unknown_tool_fields(tool_name: str, tool_input: dict[str, Any]) -> list[str]:
-    allowed = {
-        "touch_gesture": {
-            "type", "point", "start", "end", "x", "y", "start_x", "start_y",
-            "end_x", "end_y", "direction", "speed", "duration_ms", "hold_before_ms", "hold_after_ms",
-            "hold_ms", "pause_ms", "steps", "button",
-        },
-        "mouse_move": {"x", "y"},
-        "quick_action": {"action", "list", "alternative", "alternative_index"},
-    }.get(tool_name)
-    return [] if allowed is None else sorted(set(tool_input) - allowed)
-
-
-def _swipe_timing_options(tool_input: dict[str, Any]) -> dict[str, int]:
-    options: dict[str, int] = {}
-    for name in ("hold_before_ms", "hold_after_ms"):
-        value = tool_input.get(name)
-        if value is None:
-            continue
-        if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= MAX_SWIPE_HOLD_MS:
-            raise ValueError(f"{name} must be an integer in range [0, {MAX_SWIPE_HOLD_MS}]")
-        options[name] = value
-    value = tool_input.get("steps")
-    if value is not None:
-        if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= MAX_SWIPE_STEPS:
-            raise ValueError(f"steps must be an integer in range [1, {MAX_SWIPE_STEPS}]")
-        options["steps"] = value
-    return options
 
 
 def _to_pixels(point: dict[str, float], width: int, height: int) -> tuple[int, int]:

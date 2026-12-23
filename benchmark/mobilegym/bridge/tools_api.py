@@ -15,6 +15,8 @@ from concurrent.futures import TimeoutError as FutureTimeoutError
 from http.server import BaseHTTPRequestHandler
 from typing import Any
 
+from mobile_tool_validation import MAX_SWIPE_HOLD_MS, MAX_SWIPE_STEPS, swipe_timing_options, unknown_tool_fields
+
 from .actions import action_to_dict, build_action
 from .episode import (
     BridgeEpisodeState,
@@ -29,8 +31,6 @@ from .remote import RemotePhone
 
 DEFAULT_SWIPE_SPEED = 2500.0
 MAX_SWIPE_DURATION_MS = 10_000
-MAX_SWIPE_HOLD_MS = 10_000
-MAX_SWIPE_STEPS = 1_000
 MAX_MOUSE_SCROLL_DELTA = 127
 MOUSE_SCROLL_BASE_DURATION_MS = 300
 MOUSE_SCROLL_DURATION_STEP_MS = 75
@@ -427,7 +427,7 @@ class ToolsAPIHandler:
 
     def _submit_tool_call(self, state: BridgeEpisodeState, tool_name: str, tool_input: dict[str, Any]) -> dict[str, Any]:
         """Submit tool call to MobileGym environment."""
-        unknown = _unknown_tool_fields(tool_name, tool_input)
+        unknown = unknown_tool_fields(tool_name, tool_input)
         if unknown:
             return {"output": f"error: unknown fields: {unknown!r}", "is_error": True}
         episode_id = state.active_episode_id
@@ -506,7 +506,7 @@ class ToolsAPIHandler:
                     )
                     duration_value = tool_input.get("duration_ms")
                     duration_ms = 700 if duration_value is None else _swipe_duration_arg(duration_value)
-                timing = _swipe_timing_options(tool_input)
+                timing = swipe_timing_options(tool_input)
                 action = build_action(
                     gesture_type,
                     {
@@ -1017,36 +1017,6 @@ def _normalized_point_arg(
     if not 0.0 <= point["x"] <= 1000.0 or not 0.0 <= point["y"] <= 1000.0:
         raise ValueError("coordinates must use the normalized 0-1000 scale")
     return point
-
-
-def _unknown_tool_fields(tool_name: str, tool_input: dict[str, Any]) -> list[str]:
-    allowed = {
-        "touch_gesture": {
-            "type", "point", "start", "end", "x", "y", "start_x", "start_y",
-            "end_x", "end_y", "direction", "speed", "duration_ms", "hold_before_ms", "hold_after_ms",
-            "hold_ms", "pause_ms", "steps", "button",
-        },
-        "mouse_move": {"x", "y"},
-        "quick_action": {"action", "list", "alternative", "alternative_index"},
-    }.get(tool_name)
-    return [] if allowed is None else sorted(set(tool_input) - allowed)
-
-
-def _swipe_timing_options(tool_input: dict[str, Any]) -> dict[str, int]:
-    options: dict[str, int] = {}
-    for name in ("hold_before_ms", "hold_after_ms"):
-        value = tool_input.get(name)
-        if value is None:
-            continue
-        if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= MAX_SWIPE_HOLD_MS:
-            raise ValueError(f"{name} must be an integer in range [0, {MAX_SWIPE_HOLD_MS}]")
-        options[name] = value
-    value = tool_input.get("steps")
-    if value is not None:
-        if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= MAX_SWIPE_STEPS:
-            raise ValueError(f"steps must be an integer in range [1, {MAX_SWIPE_STEPS}]")
-        options["steps"] = value
-    return options
 
 
 def _finite_float(value: Any, name: str) -> float:
