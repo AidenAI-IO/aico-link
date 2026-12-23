@@ -81,6 +81,8 @@ func TestTakeoverAnswersOverHTTP(t *testing.T) {
 				t.Fatalf("options = %+v", options)
 			}
 
+			// A decline from the task list can arrive before the explanation.
+			early := tc.option == agenttask.TakeoverReject
 			row := func(status string) *MessageTakeover {
 				t.Helper()
 				for {
@@ -90,8 +92,12 @@ func TestTakeoverAnswersOverHTTP(t *testing.T) {
 					if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil {
 						t.Fatal(err)
 					}
-					if len(page.Messages) == 2 && page.Messages[1].Type == messageTypeTakeover && page.Messages[1].Status == status {
-						return page.Messages[1].Takeover
+					index := 1
+					if early {
+						index = 0
+					}
+					if len(page.Messages) == index+1 && page.Messages[index].Type == messageTypeTakeover && page.Messages[index].Status == status {
+						return page.Messages[index].Takeover
 					}
 					if ctx.Err() != nil {
 						t.Fatalf("conversation = %s, want a reply, then one %s row", w.Body, status)
@@ -104,9 +110,11 @@ func TestTakeoverAnswersOverHTTP(t *testing.T) {
 			if err := q.Ack(agenttask.FinishedEventID(first.ID)); err != nil {
 				t.Fatal(err)
 			}
-			time.Sleep(20 * time.Millisecond)
-			server.rawConversation().appendMessage(Message{Type: "assistant", Content: "Found two folders."})
-			row(takeoverWaiting)
+			if !early {
+				time.Sleep(20 * time.Millisecond)
+				server.rawConversation().appendMessage(Message{Type: "assistant", Content: "Found two folders."})
+				row(takeoverWaiting)
+			}
 
 			// A double tap, or two clients, must start the work once.
 			post := func() *httptest.ResponseRecorder {
@@ -182,5 +190,17 @@ func TestTakeoverAnswersOverHTTP(t *testing.T) {
 				t.Fatal("the work ran twice")
 			}
 		})
+	}
+}
+
+func TestTakeoverAnswerAfterHistoryReset(t *testing.T) {
+	store := newConversationStore("", nil)
+	before := store.sessionID
+	if err := store.reset(); err != nil {
+		t.Fatal(err)
+	}
+	store.answerTakeover(before, agenttask.Task{ID: "old", Takeover: &agenttask.Takeover{}}, "1")
+	if len(store.messages) != 0 {
+		t.Fatal("late answer restored cleared history")
 	}
 }

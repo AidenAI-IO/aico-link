@@ -175,13 +175,11 @@ func (m *Manager) ContinueTakeover(taskID, said string, cause Cause, build func(
 // settleTakeoverLocked ends the wait for the user. A result still waiting to
 // be told goes with it, so the user is not asked again.
 func (m *Manager) settleTakeoverLocked(taskID string) error {
-	if err := m.deliveryQueue.Withdraw(TakeoverEventID(taskID)); err != nil {
+	// Keep the takeover available for retry until both writes succeed.
+	if err := m.deliveryQueue.Withdraw(FinishedEventID(taskID)); err != nil {
 		return err
 	}
-	if err := m.deliveryQueue.Withdraw(FinishedEventID(taskID)); err != nil {
-		logSettlementFailure(FinishedEventID(taskID), err)
-	}
-	return nil
+	return m.deliveryQueue.Withdraw(TakeoverEventID(taskID))
 }
 
 type takeoverAnswer struct {

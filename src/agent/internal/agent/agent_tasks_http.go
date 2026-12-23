@@ -106,7 +106,9 @@ func (s *Server) takeoverViews(tasks []agenttask.Task) []agenttask.Task {
 //	POST /api/agent-tasks/{id}/takeover   {"option_id": "..."} answers a takeover
 func (s *Server) handleAgentTasks(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	tasks := s.agentTaskController()
+	s.agentTasks.mu.RLock()
+	tasks, replaced := s.agentTasks.controller, s.agentTasks.replaced
+	s.agentTasks.mu.RUnlock()
 	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/agent-tasks"), "/")
 	switch {
 	case rest == "":
@@ -166,6 +168,12 @@ func (s *Server) handleAgentTasks(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		taskID := strings.TrimSuffix(rest, "/takeover")
+		store := s.rawConversation()
+		store.mu.Lock()
+		sessionID := store.sessionID
+		store.mu.Unlock()
+		// ResolveTakeover withdraws the durable request, including on decline.
+		pending := s.takeoverViews(tasks.Takeovers())
 		next, err := tasks.ResolveTakeover(taskID, request.OptionID, s.runtime.TaskRequest)
 		switch {
 		case errors.Is(err, agenttask.ErrTakeoverSettled):
@@ -175,7 +183,16 @@ func (s *Server) handleAgentTasks(w http.ResponseWriter, r *http.Request) {
 		case err != nil:
 			http.Error(w, err.Error(), http.StatusServiceUnavailable)
 		default:
-			s.rawConversation().answerTakeover(taskID, request.OptionID)
+			s.agentTasks.mu.RLock()
+			if s.agentTasks.replaced == replaced {
+				for _, task := range pending {
+					if task.ID == taskID {
+						store.answerTakeover(sessionID, task, request.OptionID)
+						break
+					}
+				}
+			}
+			s.agentTasks.mu.RUnlock()
 			writeJSON(w, takeoverResponse{Task: next})
 		}
 	case !strings.Contains(rest, "/"):

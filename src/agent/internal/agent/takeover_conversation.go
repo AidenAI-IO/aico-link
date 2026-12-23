@@ -53,11 +53,7 @@ func (s *conversationStore) syncTakeovers(pending []agenttask.Task) (held bool) 
 			held = true
 			continue
 		}
-		s.publish(ConversationMessage{ID: id, Message: Message{
-			Type: messageTypeTakeover, Status: takeoverWaiting, Source: "worker",
-			Content:  task.Takeover.Instruction,
-			Takeover: &MessageTakeover{Takeover: *task.Takeover, TaskID: task.ID, Goal: task.Prompt},
-		}}, true)
+		s.publish(takeoverRow(task), true)
 	}
 	for _, row := range slices.Clone(s.messages) {
 		if row.Type == messageTypeTakeover && row.Status == takeoverWaiting && !waiting[row.ID] {
@@ -75,16 +71,26 @@ func (s *conversationStore) repliedSince(at time.Time) bool {
 	})
 }
 
-// answerTakeover records which button settled the row. It never adds a row:
-// the history may have been cleared since.
-func (s *conversationStore) answerTakeover(taskID, optionID string) {
+func takeoverRow(task agenttask.Task) ConversationMessage {
+	return ConversationMessage{ID: takeoverRowID(task.ID), Message: Message{
+		Type: messageTypeTakeover, Status: takeoverWaiting, Source: "worker",
+		Content:  task.Takeover.Instruction,
+		Takeover: &MessageTakeover{Takeover: *task.Takeover, TaskID: task.ID, Goal: task.Prompt},
+	}}
+}
+
+// answerTakeover can precede publication. Use the queued request captured
+// before settlement, but never restore a row across a history reset.
+func (s *conversationStore) answerTakeover(sessionID string, task agenttask.Task, optionID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	index, exists := s.indices[takeoverRowID(taskID)]
-	if !exists || s.messages[index].Takeover == nil {
+	if s.sessionID != sessionID {
 		return
 	}
-	row := s.messages[index]
+	row := takeoverRow(task)
+	if index, exists := s.indices[row.ID]; exists {
+		row = s.messages[index]
+	}
 	takeover := *row.Takeover
 	takeover.Answer = optionID
 	row.Takeover, row.Status = &takeover, takeoverAnswered

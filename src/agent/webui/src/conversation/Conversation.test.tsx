@@ -79,6 +79,8 @@ describe("React conversation", () => {
       },
     });
     const view = mount([row("waiting")]);
+    const outcome = screen.getByRole("status");
+    expect(outcome.textContent).toBe("");
     for (const name of ["Videos", "Photos"])
       await act(async () => {
         fireEvent.click(screen.getByRole("button", { name }));
@@ -90,7 +92,8 @@ describe("React conversation", () => {
     );
     view.update([row("answered", "2")]);
     expect(screen.queryByRole("button", { name: "Videos" })).toBeNull();
-    screen.getByText("✓ Videos");
+    expect(screen.getByRole("status")).toBe(outcome);
+    expect(outcome.textContent).toBe("✓ Videos");
   });
 
   it("shows a user recording once alongside other attachments", () => {

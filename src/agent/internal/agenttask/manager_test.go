@@ -167,6 +167,14 @@ func TestManagerDelegatedGUIUsesLatestGoalWithoutAnotherQueueSlot(t *testing.T) 
 		strings.Count(current.Prompt, "end navigation") != 1 || strings.Count(current.Prompt, "open messages") != 1 {
 		t.Fatalf("lost or duplicated a goal: %+v", current)
 	}
+	resume := &Resume{TaskID: "previous", Answer: "approved"}
+	continued, err := m.ApplyDelegation([]string{lookup.ID}, "", &Request{Kind: KindGUI, Prompt: "delete folder", Resume: resume})
+	if err != nil || continued.ID == gui.ID || continued.Resume == nil || *continued.Resume != *resume {
+		t.Fatalf("continuation lost its own transcript: %+v, %v", continued, err)
+	}
+	if _, err := m.CancelUnfinished(continued.ID); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := m.CancelUnfinished(gui.ID); err != nil {
 		t.Fatal(err)
 	}

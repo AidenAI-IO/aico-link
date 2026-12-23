@@ -44,11 +44,12 @@ export function TakeoverCard({
           <div className="message-copy">
             {takeover.instruction || message.content}
           </div>
-          {!waiting && (
-            <div className="takeover-outcome">
-              {chosen ? `✓ ${chosen.label}` : "No longer waiting"}
-            </div>
-          )}
+          <div
+            role="status"
+            className={waiting ? undefined : "takeover-outcome"}
+          >
+            {!waiting && (chosen ? `✓ ${chosen.label}` : "No longer waiting")}
+          </div>
           {waiting && Boolean(takeover.options?.length) && (
             <div className={`takeover-options ${takeover.type}`}>
               {takeover.options?.map(({ id, label }) => (

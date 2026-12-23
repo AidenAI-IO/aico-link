@@ -2191,12 +2191,19 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 		}
 		return nil
 	}
+	var retryTakeoverNote bool
 	// noteTakeoverAnswers tells a running session what the user tapped. A
 	// session without text input learns it when the next one starts. A Live
 	// session would answer the note, or obey it and stay silent about the
 	// result that follows, so it hears only the result.
 	noteTakeoverAnswers := func() error {
-		if tasks == nil || !supportsText {
+		retryTakeoverNote = false
+		if tasks == nil || (commentary == nil && !supportsText) {
+			return nil
+		}
+		// Even a context-only clientContent turn interrupts Gemini generation.
+		if providerName == realtimevoice.ProviderGemini && (!currentAdmission().canInjectBackgroundResponse() || cancelPending || len(foregroundTools) != 0) {
+			retryTakeoverNote = true
 			return nil
 		}
 		note, settle := agent.TakeoverAnswerNote(tasks)
@@ -2208,8 +2215,15 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 				return markRealtimeProviderFailure(fmt.Errorf("note takeover answer: %w", err))
 			}
 		}
+		if commentary != nil && userContext == nil {
+			return nil // No delivery path in this session.
+		}
 		if err := appendRealtimeNoticeMessage(userContext, note); err != nil {
 			logging.Warnf("agent", "realtime", "Persist takeover answer note failed: %v", err)
+			if commentary != nil {
+				retryTakeoverNote = true
+				return nil
+			}
 		}
 		settle()
 		return nil
@@ -2715,6 +2729,11 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 				return err
 			}
 		case <-deliveryRetry:
+			if retryTakeoverNote {
+				if err := noteTakeoverAnswers(); err != nil {
+					return err
+				}
+			}
 			if commentary != nil {
 				delivery.reconcile() // Retry local ACK writes only.
 			} else if err := receiveTaskEvents(); err != nil {

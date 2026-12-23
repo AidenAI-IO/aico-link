@@ -894,7 +894,12 @@ func (m *Manager) ApplyTaskChanges(stopIDs []string, updateID string, next *Requ
 // settled names finished tasks whose wait for the user this plan ends, by
 // continuing or by dropping their work.
 func (m *Manager) ApplyDelegation(stopIDs []string, updateID string, next *Request, settled ...string) (Task, error) {
-	return m.applyTaskChanges(stopIDs, updateID, next, appendGUI, settled...)
+	policy := appendGUI
+	// A continuation needs its own transcript and answer, not a goal revision.
+	if next != nil && next.Resume != nil {
+		policy = submitNew
+	}
+	return m.applyTaskChanges(stopIDs, updateID, next, policy, settled...)
 }
 
 type submissionPolicy uint8
