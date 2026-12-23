@@ -13,9 +13,10 @@ function status(item: { status?: string }, snapshot: Snapshot, model: DeviceStat
   if (item.status === 'wifi') {
     if (!snapshot.wifi_status || snapshot.wifi_status.state === 'UNKNOWN')
       return { value: unknown };
-    return snapshot.wifi_status?.connected
-      ? { value: msg('wifi.connected', '已连接'), tone: 'success' }
-      : { value: msg('ui.not_connected', '未连接') };
+    if (!snapshot.wifi_status.connected) return { value: msg('ui.not_connected', '未连接') };
+    if (snapshot.wifi_status.ipv4_ready === false)
+      return { value: msg('wifi.waiting_ipv4', '等待 IPv4 网络') };
+    return { value: msg('wifi.connected', '已连接'), tone: 'success' };
   }
   if (item.status === 'voice' && snapshot.config) {
     const mode = voiceMode(snapshot);

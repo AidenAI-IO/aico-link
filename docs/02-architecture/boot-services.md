@@ -334,10 +334,14 @@ The AIC8800 firmware does not hand over seamlessly. A manual `wpa_cli roam`
 completed in about 0.7 seconds and lost two of 100 gateway pings. Other
 transitions reported a local disconnect (`reason=0`), sometimes followed by
 `ASSOC-REJECT status_code=1`, and recovered on the stronger AP after 0.5 to 14
-seconds of carrier loss. `20-wlan0.network` therefore sets
-`IgnoreCarrierLoss=3s`, so systemd-networkd keeps the DHCP address through a
-short gap instead of releasing it and repeating DHCP. A longer gap still
-releases the lease and acquires it again.
+seconds of carrier loss.
+
+`20-wlan0.network` sets `IgnoreCarrierLoss=5min` so systemd-networkd can
+keep a valid DHCP lease across roaming and short deep sleeps on the same
+network. The five minutes start when `wlan0` loses carrier and include
+time asleep. If the gap exceeds that window, networkd drops the old
+configuration and runs DHCP again when carrier returns. The setting does
+not extend the lease lifetime or guarantee immediate gateway reachability.
 
 To observe roaming decisions, raise the supplicant log level temporarily:
 

@@ -300,8 +300,8 @@ audit_rootfs() {
     roaming_settings=$(grep -Ev '^[[:space:]]*(#|$)' "${ROOTFS_MOUNT}/etc/aico/wifi-roaming.conf" || true)
     [ "${roaming_settings}" = 'bgscan="simple:30:-70:3600"' ] \
         || fail "wpa_supplicant roaming policy is missing or overridden"
-    grep -Fqx 'IgnoreCarrierLoss=3s' "${ROOTFS_MOUNT}/etc/systemd/network/20-wlan0.network" \
-        || fail "wlan0 does not keep its address across roaming"
+    grep -Fqx 'IgnoreCarrierLoss=5min' "${ROOTFS_MOUNT}/etc/systemd/network/20-wlan0.network" \
+        || fail "wlan0 is missing the five-minute carrier-loss window for roaming and deep sleep"
     grep -Eq '^After=.*aico-wifi-proxy\.service' \
         "${ROOTFS_MOUNT}/etc/systemd/system/aico-wifi-proxy-agent-restart.service" \
         || fail "Wi-Fi proxy restart service is missing proxy ordering"
