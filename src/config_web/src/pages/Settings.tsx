@@ -712,13 +712,14 @@ function ProactiveFeedSettings({
   const local = props.model.local;
   const companion = useQuery(
     (signal) =>
-      local
+      local || !enabled
         ? Promise.resolve(null)
         : props.model.send<{ known: boolean; connected_apps: string[] }>(
             '/api/proactive-feed/sources',
             { signal, cache: 'no-store' },
           ),
-    [props.model, local],
+    [props.model, local, enabled],
+    enabled && !local ? 10000 : 0,
   );
   const connected = companion.data?.connected_apps ?? [];
   const available = FEED_SOURCES.filter((source) => connected.includes(source));
@@ -772,7 +773,7 @@ function ProactiveFeedSettings({
           caption={msg('memory.feed_sources', '可使用的手机数据')}
           footnote={msg(
             'memory.feed_sources_help',
-            '仅列出你在 Aico App 中连接的数据。原始数据不会被保存。',
+            '这里只显示已在 Aico App 中连接的数据源。开启后，Aico 会将数据摘要发送给模型。默认开启的模型请求日志可能包含这些摘要。',
           )}
         >
           {available.map((source) => (

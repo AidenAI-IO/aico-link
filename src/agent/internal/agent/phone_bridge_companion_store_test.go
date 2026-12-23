@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -102,6 +103,40 @@ func TestHandoffResetForgetsLiveCompanionFactsAndPendingSaves(t *testing.T) {
 	if restarted.CompanionAppFacts().Known {
 		t.Fatal("previous phone's facts came back after the reset")
 	}
+}
+
+func TestCompanionFactsRetryFailedReset(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		root := filepath.Join(t.TempDir(), "config")
+		dir := filepath.Join(root, "phone-bridge")
+		path := filepath.Join(dir, "companion.json")
+		bridge := newPhoneBridgeForTest()
+		defer bridge.queue.Stop()
+		if err := bridge.UseCompanionFactsFile(path); err != nil {
+			t.Fatal(err)
+		}
+		// A file in the path blocks cleanup until the saved directory returns.
+		if err := os.WriteFile(root, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := bridge.ResetCompanionFacts(dir); err == nil {
+			t.Fatal("reset succeeded with inaccessible storage")
+		}
+		if err := os.Remove(root); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(`{"known":true}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(2 * companionFactsRetryDelay)
+		synctest.Wait()
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("old companion report survived reset retry: %v", err)
+		}
+	})
 }
 
 func TestCompanionFactsWithoutAPhoneIDAreNotServedToAPhoneThatAssociatesLater(t *testing.T) {

@@ -20,6 +20,8 @@ const (
 	// feedTimerCap bounds the in-process timer so a wall-clock jump, such as
 	// after a suspend, is noticed without waiting for a stale deadline.
 	feedTimerCap = 5 * time.Minute
+	// A failed cancellation leaves the previous wake-up on disk.
+	feedCancelRetry = 30 * time.Second
 	// feedMaxFailures is how many definitive failures on the same material
 	// are tolerated before the material is dropped.
 	feedMaxFailures = 3
@@ -196,12 +198,19 @@ func (s *proactiveFeedService) disarm() {
 		s.evalCancel()
 	}
 	armed := s.systemArmed
-	s.systemArmed, s.systemAt = false, time.Time{}
+	s.systemAt = time.Time{}
 	s.mu.Unlock()
-	if armed && s.system != nil {
-		if err := s.system.CancelSystem(s.ctx, proactiveFeedOwner); err != nil {
-			s.warn("cancel wake-up: %v", err)
-		}
+	if !armed || s.system == nil {
+		return
+	}
+	err := s.system.CancelSystem(s.ctx, proactiveFeedOwner)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err == nil {
+		s.systemArmed = false
+	} else if s.ctx.Err() == nil {
+		s.warn("cancel wake-up: %v", err)
+		s.timer = time.AfterFunc(feedCancelRetry, s.kick)
 	}
 }
 
@@ -239,7 +248,8 @@ func (s *proactiveFeedService) reschedule() {
 	if _, err := s.system.SaveSystem(s.ctx, proactiveFeedOwner, next); err != nil {
 		s.warn("arm wake-up at %s: %v", next.Format(time.RFC3339), err)
 		s.mu.Lock()
-		s.systemArmed = false
+		// A previous deadline may still be armed. Reconcile on the next step.
+		s.systemAt = time.Time{}
 		s.mu.Unlock()
 	}
 }
@@ -407,8 +417,9 @@ func (s *proactiveFeedService) commitEvaluation(generation uint64, now time.Time
 			continue
 		}
 		published++
-		// An update keeps the creation time and is not another discovery.
-		discovered = discovered || (stored.Kind == feed.KindDiscovery && stored.CreatedAt.Equal(stored.UpdatedAt))
+		if stored.Kind == feed.KindDiscovery && work.existingItem(stored.DedupeKey) == nil {
+			discovered = true
+		}
 	}
 	state := s.loadStateLocked()
 	if discovered {

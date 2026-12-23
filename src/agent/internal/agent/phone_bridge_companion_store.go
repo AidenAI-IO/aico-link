@@ -105,6 +105,10 @@ func (pb *PhoneBridge) setCompanionFactsLocked(facts CompanionFacts, phoneID str
 func (s *companionFactsFile) apply(change companionFactsChange) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.applyLocked(change)
+}
+
+func (s *companionFactsFile) applyLocked(change companionFactsChange) error {
 	defer s.written.Broadcast()
 	if change.generation <= s.attempted {
 		return nil
@@ -185,16 +189,11 @@ func (pb *PhoneBridge) ResetCompanionFacts(dir string) error {
 	store.mu.Lock()
 	pb.mu.Unlock()
 	defer store.mu.Unlock()
-	defer store.written.Broadcast()
 	store.queued++
-	store.attempted, store.failed = store.queued, nil
-	if err := removeCompanionFactsDir(dir); err != nil {
-		return err
-	}
-	if err := os.Remove(store.path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("remove companion facts: %w", err)
-	}
-	return nil
+	// Always supersede older reports with a retryable file removal, even
+	// when the directory cleanup failed. A newer report supersedes the retry.
+	dirErr := removeCompanionFactsDir(dir)
+	return errors.Join(dirErr, store.applyLocked(companionFactsChange{generation: store.queued}))
 }
 
 func removeCompanionFactsDir(dir string) error {

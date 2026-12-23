@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -91,6 +92,15 @@ func TestFeedCollectorReadsConversationAfterCursor(t *testing.T) {
 	if len(second.Conversation) != 0 || second.hasNew() {
 		t.Fatalf("second collect = %+v reasons=%v", second.Conversation, second.newReasons)
 	}
+	// A review can finish after the scheduled prompt but before its reply.
+	req.previous.Cursors[folder] = base.Add(3 * time.Second).Format(time.RFC3339Nano)
+	split, err := collector.collect(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(split.Conversation, first.Conversation[2:]) {
+		t.Fatalf("scheduled reply crossed the cursor: %+v", split.Conversation)
+	}
 }
 
 func TestFeedCollectorReadsMessagesCompactionDropped(t *testing.T) {
@@ -113,6 +123,7 @@ func TestFeedCollectorReadsMessagesCompactionDropped(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	parent := manager.GetSessionID()
 	revision, err := contextmanager.NewContextManagerRevisionFromMessageList(manager, []messages.Message{
 		{Role: messages.MessageRoleUser, Content: "summary", CompactionSummary: true}, kept,
 	})
@@ -127,7 +138,24 @@ func TestFeedCollectorReadsMessagesCompactionDropped(t *testing.T) {
 	}
 	req := feedRequest(base.Add(2 * time.Hour))
 	req.previous.Cursors = map[string]string{folder: base.Format(time.RFC3339Nano)}
-	m, err := feedCollector{folders: []string{folder}, location: time.UTC}.collect(context.Background(), req)
+	collector := feedCollector{folders: []string{folder}, location: time.UTC}
+	for _, name := range []string{parent + ".jsonl", revision.GetSessionID() + ".meta.json"} {
+		path := filepath.Join(folder, name)
+		original, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := collector.collect(context.Background(), req); err == nil {
+			t.Errorf("accepted incomplete history with unreadable %s", name)
+		}
+		if err := os.WriteFile(path, original, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m, err := collector.collect(context.Background(), req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -423,7 +451,7 @@ func TestFeedAgentPublishValidation(t *testing.T) {
 	now := time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)
 	work := &feedAgentRun{now: now, material: &feedMaterial{Phone: map[string]feedPhoneSnapshot{feed.SourceCalendar: {Status: feedPhoneUnavailable}}}}
 	memory := []feedSourceArg{{Type: feed.SourceMemory, Ref: "mem_1"}}
-	if got := work.publish(feedAgentAction{Title: "Dentist", Body: "Tomorrow 9:00", Sources: []feedSourceArg{{Type: feed.SourceCalendar, Ref: "e1"}}}); !strings.HasPrefix(got, "Rejected") {
+	if got := work.publish(feedAgentAction{Title: "Dentist", Body: "Tue 12/22 9:00", DedupeKey: "dentist", Sources: []feedSourceArg{{Type: feed.SourceCalendar, Ref: "e1"}}}); !strings.HasPrefix(got, "Rejected") {
 		t.Fatalf("unread calendar cited: %s", got)
 	}
 	if got := work.publish(feedAgentAction{Title: "Dentist", Body: "x", DedupeKey: "k", Sources: memory, HappensAt: "soon"}); !strings.HasPrefix(got, "Rejected") {
@@ -642,6 +670,15 @@ func TestFeedPublishLimitsDiscoveries(t *testing.T) {
 	work = run(false, old)
 	if got := work.publish(update); !strings.HasPrefix(got, "Staged") || work.staged[0].Kind != feed.KindDiscovery || !work.staged[0].NotifyAt.IsZero() {
 		t.Fatalf("update: %s %+v", got, work.staged)
+	}
+	work = run(true, old)
+	for _, action := range []feedAgentAction{update, find("fair")} {
+		if got := work.publish(action); !strings.HasPrefix(got, "Staged") {
+			t.Fatalf("update and one new discovery should both fit: %s", got)
+		}
+	}
+	if got := work.publish(find("concert")); !strings.HasPrefix(got, "Rejected") {
+		t.Fatalf("second new discovery accepted after update: %s", got)
 	}
 }
 

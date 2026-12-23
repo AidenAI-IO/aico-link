@@ -1463,14 +1463,26 @@ it('shows a retry when proactive feed sources cannot be read', async () => {
   expect(screen.queryByText('sources offline')).toBeNull();
   expect(screen.getByRole('switch', { name: 'Health' })).toBeTruthy();
 });
-it('hides proactive feed sources when no phone data is connected', async () => {
+it('updates proactive feed switches when the App connects or disconnects a source', async () => {
+  vi.useFakeTimers();
+  const connected: string[] = [];
   const { props, mount } = setup(
     async (path) =>
-      path === '/api/proactive-feed/sources' ? { known: true, connected_apps: [] } : {},
+      path === '/api/proactive-feed/sources' ? { known: true, connected_apps: [...connected] } : {},
     { proactive_feed: { enabled: true } },
   );
-  mount(<MemoryPage {...props} />);
-  await act(flush);
-  expect(screen.getByText('Notification frequency')).toBeTruthy();
-  expect(screen.queryByText('Phone data it may use')).toBeNull();
+  try {
+    mount(<MemoryPage {...props} />);
+    await act(flush);
+    expect(screen.getByText('Notification frequency')).toBeTruthy();
+    expect(screen.queryByText('Phone data it may use')).toBeNull();
+    connected.push('health');
+    await act(async () => vi.advanceTimersByTimeAsync(10000));
+    expect(screen.getByRole('switch', { name: 'Health' })).toBeTruthy();
+    connected.pop();
+    await act(async () => vi.advanceTimersByTimeAsync(10000));
+    expect(screen.queryByText('Phone data it may use')).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
 });

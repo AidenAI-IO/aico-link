@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"aico-agent/internal/feed"
@@ -33,10 +34,11 @@ func (c *feedTestClock) add(d time.Duration) {
 }
 
 type fakeFeedSystem struct {
-	mu       sync.Mutex
-	saved    []time.Time
-	cancels  int
-	handlers map[string]func(routines.Routine)
+	mu            sync.Mutex
+	saved         []time.Time
+	cancels       int
+	nextCancelErr error
+	handlers      map[string]func(routines.Routine)
 }
 
 func (f *fakeFeedSystem) HandleSystem(owner string, fn func(routines.Routine)) {
@@ -59,7 +61,9 @@ func (f *fakeFeedSystem) CancelSystem(context.Context, string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.cancels++
-	return nil
+	err := f.nextCancelErr
+	f.nextCancelErr = nil
+	return err
 }
 
 func (f *fakeFeedSystem) lastSaved() time.Time {
@@ -564,6 +568,20 @@ func TestProactiveFeedRescheduleArmsEarliestWakeUp(t *testing.T) {
 	if h.system.cancels == 0 {
 		t.Fatal("disabling the feed kept the wake-up")
 	}
+}
+
+func TestProactiveFeedRetriesFailedWakeCancellation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newFeedHarness(t)
+		h.cfg.ProactiveFeed.Enabled = boolPtr(false)
+		h.system.nextCancelErr = errors.New("cannot save routine")
+		h.service.start()
+		time.Sleep(3 * feedCancelRetry)
+		synctest.Wait()
+		if h.system.cancels != 2 || len(h.system.saved) != 0 || h.evals != 0 {
+			t.Fatalf("disabled feed: cancels=%d saves=%d evaluations=%d", h.system.cancels, len(h.system.saved), h.evals)
+		}
+	})
 }
 
 func TestProactiveFeedDeliversInAppWhenForeground(t *testing.T) {

@@ -21,7 +21,7 @@ Only one evaluation runs at a time. If a foreground run or a Realtime voice sess
 
 An evaluation commits only when the model ends with `DONE`. A run that is not confirmed publishes nothing. If the same material fails definitively three times in a row, that material is dropped. A definitive failure or a drop also uses up a due recheck, so the next try waits for the next regular check. An outage does not count as a failure; it schedules a recheck in 30 minutes. If an item fails to be stored for a reason other than a deleted `dedupe_key`, the items stored so far stay, the material is not marked as evaluated, and a recheck runs in 30 minutes.
 
-If the Agent cannot save evaluation progress, it keeps the progress and next deadline in memory until the next successful write. A restart before then restores the last saved state.
+If the Agent cannot read a required conversation revision, it keeps the previous cursor and retries collection in 30 minutes. If it cannot save evaluation progress, it keeps the progress and next deadline in memory until the next successful write. A restart before then restores the last saved state.
 
 The next check is armed in two ways:
 
@@ -111,7 +111,7 @@ A new item whose planned notification time has passed is due immediately. The [n
 
 A full evaluation may also publish one **discovery** (`kind: "discovery"`): something the user did not ask about but may like, such as an event nearby, something in season or news about an interest. It has no switch of its own. The board enforces these limits:
 
-- At most one per full evaluation, so about one a day, even when the user deletes it. Other evaluations can only update an existing one.
+- A full evaluation can add one new discovery, even if it also updates existing discoveries. Deleting it does not free that slot. Other evaluations can only update existing discoveries.
 - It cites a web page, and it has an end (`happens_at` or `expires_at`).
 - It notifies between 10:00 and 20:00 local time; outside these hours it waits until 10:00, also when the frequency or an unreachable phone delayed it.
 - It waits for the notification frequency like any item, but a notification with only a discovery does not count toward it. A discovery therefore never holds back a reminder, and `low` can send one reminder and one discovery on the same day.
@@ -194,10 +194,12 @@ The feed has no quiet-hours setting; it relies on the phone's Do Not Disturb.
 
 | Request | Result |
 | --- | --- |
-| `GET /api/feed?limit=20&before=<id>` | `{"items": [...], "next_before": "<id>"}`, newest first, without expired items. `limit` is 1–100. `next_before` is omitted on the last page. |
+| `GET /api/feed?limit=20&before=<cursor>` | `{"items": [...], "next_before": "<cursor>"}`, newest first, without expired items. `limit` is 1–100. `next_before` is omitted on the last page. |
 | `GET /api/feed/{id}` | The item, or `404` |
 | `DELETE /api/feed/{id}` | `204`, or `404`. This removes the item and its pending notification. While its deletion record is kept, `feed_publish` rejects its `dedupe_key` (see [Items](#items)). |
 | `DELETE /api/feed` | `204`. This removes every item. While their deletion records are kept, `feed_publish` rejects their `dedupe_key`s (see [Items](#items)). Evaluation progress is kept. |
+
+Omit `before` on the first request. Pass the previous page's `next_before` unchanged as `before` to continue even if the last item expires or is deleted. Older clients can still use a live item ID.
 
 The endpoints return `503` before the feed starts. Every change publishes the semantic event `feed.updated` with an empty payload; clients reload the feed.
 
@@ -216,13 +218,13 @@ location = false
 health = false
 ```
 
-Setting `enabled = false` stops evaluations and wake-ups, and keeps existing items. Changes apply without a restart. Changing a phone source switch cancels an evaluation in progress and restarts it with the new settings while the feed is enabled.
+Setting `enabled = false` stops evaluations and notifications, keeps existing items and cancels the feed's wake-up. If cancellation fails, the Agent retries after 30 seconds. Changes apply without a restart. Changing a phone source switch cancels an evaluation in progress and restarts it with the new settings while the feed is enabled.
 
 In Config Web, Memory settings show these controls:
 
 - The feed switch.
 - The notification frequency, shown only when the feed is enabled.
-- A toggle for each phone source the user connected in the App. The source section is hidden when none is connected.
+- A toggle for each phone source connected in the App. While the feed is enabled and the page is visible, Config Web checks the list every 10 seconds. The source section is hidden when none is connected.
 - A button to clear the feed.
 
 On a PC agent, only the switch and the clear button are available.

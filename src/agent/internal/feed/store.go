@@ -104,6 +104,9 @@ type Item struct {
 	Notification        Notification `json:"notification"`
 	Trigger             string       `json:"trigger,omitempty"`
 	RunID               string       `json:"run_id,omitempty"`
+	// Refreshes only run in this process. Distinguish content updates
+	// even when the clock returns the same time for both writes.
+	revision uint64
 }
 
 // HasSource reports whether the item cites a source of the given type.
@@ -220,6 +223,7 @@ func (s *Store) Publish(in Item) (Item, error) {
 	if index >= 0 {
 		old := next[index]
 		item.ID, item.CreatedAt, item.Kind = old.ID, old.CreatedAt, old.Kind
+		item.revision = old.revision + 1
 		// Only a requested time still ahead reschedules a delivered item; a
 		// past one, even after the delivery, is the matter already notified.
 		requested := in.NotifyAt.After(now) && (old.Notification.At == nil || in.NotifyAt.After(*old.Notification.At))
@@ -259,12 +263,13 @@ func (s *Store) Revise(base Item, title, body string) (Item, error) {
 		return Item{}, fmt.Errorf("feed item %s not found", base.ID)
 	}
 	revised := s.items[index]
-	if !revised.UpdatedAt.Equal(base.UpdatedAt) {
+	if revised.revision != base.revision || !revised.UpdatedAt.Equal(base.UpdatedAt) {
 		s.mu.Unlock()
 		return Item{}, ErrChanged
 	}
 	revised.Title, revised.Body = strings.TrimSpace(title), strings.TrimSpace(body)
 	revised.UpdatedAt = now
+	revised.revision++
 	if err := validateContent(revised); err != nil {
 		s.mu.Unlock()
 		return Item{}, err
@@ -347,8 +352,8 @@ func normalize(in Item, now time.Time) (Item, error) {
 	return item, nil
 }
 
-// List returns live items newest first. before is the ID of the last item of
-// the previous page; next is empty on the last page.
+// List returns live items newest first. A cursor carries both ordering fields
+// so the previous page's last item can expire or be deleted between requests.
 func (s *Store) List(limit int, before string) (items []Item, next string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -359,9 +364,20 @@ func (s *Store) List(limit int, before string) (items []Item, next string) {
 			live = append(live, it)
 		}
 	}
-	sortNewestFirst(live)
+	slices.SortFunc(live, newestFirst)
 	start := 0
-	if before != "" {
+	if stamp, id, ok := strings.Cut(before, "~"); ok {
+		at, err := time.Parse(time.RFC3339Nano, stamp)
+		if err != nil || id == "" {
+			return []Item{}, ""
+		}
+		var found bool
+		start, found = slices.BinarySearchFunc(live, Item{CreatedAt: at, ID: id}, newestFirst)
+		if found {
+			start++
+		}
+	} else if before != "" {
+		// Older clients can still pass a live item ID.
 		i := slices.IndexFunc(live, func(it Item) bool { return it.ID == before })
 		if i < 0 {
 			return []Item{}, ""
@@ -374,7 +390,8 @@ func (s *Store) List(limit int, before string) (items []Item, next string) {
 	end := min(len(live), start+limit)
 	items = slices.Clone(live[start:end])
 	if end < len(live) && len(items) > 0 {
-		next = items[len(items)-1].ID
+		last := items[len(items)-1]
+		next = last.CreatedAt.UTC().Format(time.RFC3339Nano) + "~" + last.ID
 	}
 	return items, next
 }
@@ -612,19 +629,17 @@ func (s *Store) pruned(items []Item) []Item {
 		kept = append(kept, it)
 	}
 	if len(kept) > MaxItems {
-		sortNewestFirst(kept)
+		slices.SortFunc(kept, newestFirst)
 		kept = kept[:MaxItems]
 	}
 	return kept
 }
 
-func sortNewestFirst(items []Item) {
-	slices.SortStableFunc(items, func(a, b Item) int {
-		if c := b.CreatedAt.Compare(a.CreatedAt); c != 0 {
-			return c
-		}
-		return strings.Compare(b.ID, a.ID)
-	})
+func newestFirst(a, b Item) int {
+	if c := b.CreatedAt.Compare(a.CreatedAt); c != 0 {
+		return c
+	}
+	return strings.Compare(b.ID, a.ID)
 }
 
 func (s *Store) changed() {

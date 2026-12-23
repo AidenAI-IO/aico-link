@@ -5,7 +5,6 @@ import (
 	"aico-agent/internal/logging"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -61,31 +60,27 @@ func VisitConversationText(ctx context.Context, folder string, visit func(string
 // false. Compaction and a task switch start a revision that retains only part
 // of the earlier messages, with their timestamps and text unchanged, so a
 // reader that needs all of them must look at its ancestors too. createdAt is
-// when the revision was made; its ancestors hold nothing later. An ancestor
-// that cannot be read ends the walk without an error.
+// when the revision was made; its ancestors hold nothing later. Return read
+// errors so a caller cannot advance its cursor over an incomplete history.
 func VisitRevisions(ctx context.Context, folder string, visit func(createdAt time.Time, text []messages.Message) bool) error {
 	id, err := ReadCurrentSessionID(folder)
 	if err != nil {
 		return err
 	}
 	seen := map[string]bool{}
-	for id != "" && !seen[id] {
-		if _, err := validateArtifactSessionID(id); err != nil {
-			return err
+	for id != "" {
+		if _, err := validateArtifactSessionID(id); err != nil || seen[id] {
+			return fmt.Errorf("invalid session lineage")
 		}
 		seen[id] = true
 		var text []messages.Message
 		err := VisitStoredMessages(ctx, filepath.Join(folder, id+".jsonl"), func(m messages.Message) { text = append(text, m) })
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			if ctx.Err() != nil || len(seen) == 1 {
-				return err
-			}
-			logging.Warnf("agent", "session_read", "failed to read conversation revision %s: %v", id, err)
-			return nil
+		if err != nil {
+			return err
 		}
 		meta, _, err := loadSessionMetadata(folder, id)
 		if err != nil {
-			logging.Warnf("agent", "session_read", "earlier conversation revisions are unreachable: %v", err)
+			return fmt.Errorf("read revision %s: %w", id, err)
 		}
 		if !visit(meta.CreatedAt, text) {
 			return nil

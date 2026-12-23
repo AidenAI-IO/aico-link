@@ -146,8 +146,11 @@ func TestListPagesNewestFirstAndHidesExpired(t *testing.T) {
 	}
 	c.add(time.Hour) // item 2 expires
 	page, next := s.List(2, "")
-	if len(page) != 2 || page[0].ID != ids[4] || page[1].ID != ids[3] || next != ids[3] {
+	if len(page) != 2 || page[0].ID != ids[4] || page[1].ID != ids[3] || next == "" {
 		t.Fatalf("page 1 = %v next %q", titles(page), next)
+	}
+	if legacy, _ := s.List(2, ids[3]); len(legacy) != 2 || legacy[0].ID != ids[1] {
+		t.Fatalf("page with legacy ID cursor = %v", titles(legacy))
 	}
 	page, next = s.List(2, next)
 	if len(page) != 2 || page[0].ID != ids[1] || page[1].ID != ids[0] || next != "" {
@@ -155,6 +158,24 @@ func TestListPagesNewestFirstAndHidesExpired(t *testing.T) {
 	}
 	if _, ok := s.Get(ids[2]); ok {
 		t.Fatal("Get returned an expired item")
+	}
+}
+
+func TestListContinuesPastDeletedItemWithTiedCreationTimes(t *testing.T) {
+	s, _, _ := newTestStore(t)
+	for _, title := range []string{"A", "B", "C"} {
+		if _, err := s.Publish(item(title)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	all, _ := s.List(3, "")
+	_, cursor := s.List(2, "")
+	if ok, err := s.Delete(all[1].ID); err != nil || !ok {
+		t.Fatalf("delete: %v, %v", ok, err)
+	}
+	page, _ := s.List(2, cursor)
+	if len(page) != 1 || page[0].ID != all[2].ID {
+		t.Fatalf("page after deletion = %v, want %s", titles(page), all[2].Title)
 	}
 }
 
@@ -274,11 +295,21 @@ func ptr[T any](v T) *T { return &v }
 
 func TestReviseReplacesContentAndKeepsNotification(t *testing.T) {
 	s, c, _ := newTestStore(t)
-	published, err := s.Publish(item("Weather"))
+	input := item("Weather")
+	input.DedupeKey = "weather"
+	first, err := s.Publish(input)
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.add(time.Minute)
+	// Both a publication and a refresh can supersede a base in the same clock tick.
+	input.Body = "Cloudy"
+	published, err := s.Publish(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Revise(first, "Old", "x"); !errors.Is(err, ErrChanged) {
+		t.Fatalf("stale refresh after publication: %v", err)
+	}
 	revised, err := s.Revise(published, "Weather update", "rain later")
 	if err != nil {
 		t.Fatal(err)

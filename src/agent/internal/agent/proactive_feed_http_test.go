@@ -40,8 +40,11 @@ func TestFeedHTTPListGetDeleteAndClear(t *testing.T) {
 
 	rec := serve(http.MethodGet, "/api/feed?limit=2")
 	var page feedPage
-	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &page) != nil || len(page.Items) != 2 || page.Items[0].Title != "C" || page.NextBefore != ids[1] {
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &page) != nil || len(page.Items) != 2 || page.Items[0].Title != "C" || page.NextBefore == "" {
 		t.Fatalf("page 1 = %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := serve(http.MethodDelete, "/api/feed/"+ids[1]); rec.Code != http.StatusNoContent {
+		t.Fatalf("delete page boundary status = %d", rec.Code)
 	}
 	rec = serve(http.MethodGet, "/api/feed?limit=2&before="+page.NextBefore)
 	page = feedPage{}
@@ -76,8 +79,8 @@ func TestFeedHTTPListGetDeleteAndClear(t *testing.T) {
 
 	replay, _, unsubscribe := server.semanticEvents.Subscribe(&cursor)
 	unsubscribe()
-	if len(replay.Events) != 5 {
-		t.Fatalf("events = %d, want one per change (3 publishes, delete, clear)", len(replay.Events))
+	if len(replay.Events) != 6 {
+		t.Fatalf("events = %d, want one per change (3 publishes, 2 deletes, clear)", len(replay.Events))
 	}
 	for _, event := range replay.Events {
 		if event.Kind != stream.EventFeedUpdated {

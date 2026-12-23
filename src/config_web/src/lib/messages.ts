@@ -1198,7 +1198,7 @@ export const messages: Record<string, Record<string, string>> = {
     'memory.feed_frequency_low': 'Low',
     'memory.feed_sources': 'Phone data it may use',
     'memory.feed_sources_help':
-      'Only data you connected in the Aico App is listed. Raw data is never stored.',
+      'Only sources connected in the Aico App appear here. Aico sends summaries from enabled sources to the model. Model request logs are on by default and may include these summaries.',
     'memory.feed_source_calendar': 'Calendar',
     'memory.feed_source_location': 'Location',
     'memory.feed_source_health': 'Health',
@@ -2547,7 +2547,8 @@ export const messages: Record<string, Record<string, string>> = {
     'memory.feed_frequency_medium': '中',
     'memory.feed_frequency_low': '低',
     'memory.feed_sources': '可使用的手机数据',
-    'memory.feed_sources_help': '仅列出你在 Aico App 中连接的数据。原始数据不会被保存。',
+    'memory.feed_sources_help':
+      '这里只显示已在 Aico App 中连接的数据源。开启后，Aico 会将数据摘要发送给模型。默认开启的模型请求日志可能包含这些摘要。',
     'memory.feed_source_calendar': '日历',
     'memory.feed_source_location': '位置',
     'memory.feed_source_health': '健康',

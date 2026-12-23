@@ -277,11 +277,10 @@ func (c feedCollector) collectConversation(ctx context.Context, m *feedMaterial,
 	users := 0
 	for _, folder := range c.folders {
 		after, _ := time.Parse(time.RFC3339Nano, m.progress.Cursors[folder])
-		list, err := feedConversationAfter(ctx, folder, after)
+		list, scheduled, err := feedConversationAfter(ctx, folder, after)
 		if err != nil {
 			return err
 		}
-		scheduled := false
 		for _, message := range list {
 			text := strings.TrimSpace(message.Content)
 			at := message.Timestamp.Format(time.RFC3339)
@@ -323,8 +322,9 @@ func (c feedCollector) collectConversation(ctx context.Context, m *feedMaterial,
 // feedConversationAfter returns the text messages after a time, oldest first
 // and without compaction summaries. It reads back through the revisions
 // compaction left behind until it reaches that time or has the
-// feedMessageLimit user messages an evaluation can show.
-func feedConversationAfter(ctx context.Context, folder string, after time.Time) ([]messages.Message, error) {
+// feedMessageLimit user messages an evaluation can show. The second result
+// says whether the turn in progress at the cursor was a scheduled task.
+func feedConversationAfter(ctx context.Context, folder string, after time.Time) ([]messages.Message, bool, error) {
 	type identity struct {
 		at   int64
 		role messages.MessageRole
@@ -333,9 +333,16 @@ func feedConversationAfter(ctx context.Context, folder string, after time.Time) 
 	seen := map[identity]bool{}
 	users := 0
 	var list []messages.Message
+	var preceding messages.Message
 	err := contextmanager.VisitRevisions(ctx, folder, func(createdAt time.Time, text []messages.Message) bool {
 		for _, message := range text {
-			if message.CompactionSummary || !message.Timestamp.After(after) || strings.TrimSpace(message.Content) == "" {
+			if message.CompactionSummary || strings.TrimSpace(message.Content) == "" {
+				continue
+			}
+			if !message.Timestamp.After(after) {
+				if message.Role == messages.MessageRoleUser && message.Timestamp.After(preceding.Timestamp) {
+					preceding = message
+				}
 				continue
 			}
 			// Revisions repeat the messages they retained.
@@ -352,10 +359,10 @@ func feedConversationAfter(ctx context.Context, folder string, after time.Time) 
 		return createdAt.After(after) && users < feedMessageLimit
 	})
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	slices.SortStableFunc(list, func(a, b messages.Message) int { return a.Timestamp.Compare(b.Timestamp) })
-	return list, nil
+	return list, isScheduledTaskPrompt(strings.TrimSpace(preceding.Content)), nil
 }
 
 func (c feedCollector) collectDocuments(m *feedMaterial, previous string) error {

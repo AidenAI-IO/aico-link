@@ -305,13 +305,22 @@ func (w *feedAgentRun) publish(args feedAgentAction) string {
 	return fmt.Sprintf("Staged item %d of %d.", len(w.staged), feedMaxItemsPerRun)
 }
 
+func (w *feedAgentRun) existingItem(key string) *feed.Item {
+	for i := range w.existing {
+		if w.existing[i].DedupeKey == key {
+			return &w.existing[i]
+		}
+	}
+	return nil
+}
+
 // discovery applies the limits of a discovery. An update keeps the kind of
 // the item in the feed, whatever the call says.
 func (w *feedAgentRun) discovery(item *feed.Item) string {
-	index := slices.IndexFunc(w.existing, func(old feed.Item) bool { return old.DedupeKey == item.DedupeKey })
+	existing := w.existingItem(item.DedupeKey)
 	switch {
-	case index >= 0:
-		item.Kind = w.existing[index].Kind
+	case existing != nil:
+		item.Kind = existing.Kind
 	case slices.ContainsFunc(w.staged, func(old feed.Item) bool {
 		return old.DedupeKey == item.DedupeKey && old.Kind == feed.KindDiscovery
 	}):
@@ -322,10 +331,10 @@ func (w *feedAgentRun) discovery(item *feed.Item) string {
 	}
 	item.Priority = feed.PriorityNormal
 	switch {
-	case index < 0 && !w.material.DiscoveryOpen:
+	case existing == nil && !w.material.DiscoveryOpen:
 		return "Rejected: this review cannot publish a discovery."
-	case index < 0 && slices.ContainsFunc(w.staged, func(old feed.Item) bool {
-		return old.Kind == feed.KindDiscovery && old.DedupeKey != item.DedupeKey
+	case existing == nil && slices.ContainsFunc(w.staged, func(old feed.Item) bool {
+		return old.Kind == feed.KindDiscovery && old.DedupeKey != item.DedupeKey && w.existingItem(old.DedupeKey) == nil
 	}):
 		return "Rejected: a review publishes at most one discovery."
 	case !item.HasSource(feed.SourceWeb):
@@ -334,7 +343,7 @@ func (w *feedAgentRun) discovery(item *feed.Item) string {
 		return "Rejected: a discovery needs happens_at or expires_at, so it leaves the feed when it is over."
 	}
 	item.NotifyAt = time.Time{}
-	if index < 0 || !w.existing[index].Delivered() {
+	if existing == nil || !existing.Delivered() {
 		item.NotifyAt = feed.DiscoveryTime(w.now, w.zone())
 	}
 	return ""
@@ -360,9 +369,9 @@ func (w *feedAgentRun) schedule(item *feed.Item, happensAt string, args feedAgen
 		matter.AllDay = true
 	}
 	matter.At = at
-	matter.Notified = slices.ContainsFunc(w.existing, func(old feed.Item) bool {
-		return old.DedupeKey == item.DedupeKey && old.Delivered()
-	})
+	if existing := w.existingItem(item.DedupeKey); existing != nil {
+		matter.Notified = existing.Delivered()
+	}
 	if item.ExpiresAt == nil {
 		expires := at
 		if matter.AllDay || !matter.Deadline {

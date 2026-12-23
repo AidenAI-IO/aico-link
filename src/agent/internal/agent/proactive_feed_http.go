@@ -19,7 +19,7 @@ type feedPage struct {
 	NextBefore string      `json:"next_before,omitempty"`
 }
 
-// handleFeed serves GET /api/feed?limit=20&before=<id>, newest first, and
+// handleFeed serves GET /api/feed?limit=20&before=<cursor>, newest first, and
 // DELETE /api/feed, which removes every item.
 func (s *Server) handleFeed(w http.ResponseWriter, r *http.Request) {
 	service := s.proactiveFeed(w)
