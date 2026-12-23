@@ -440,23 +440,21 @@ func (c *AudioServiceClient) readRecordChunkUntil(sessionID uint64, timeoutMs ui
 	return &AudioChunkResult{PCM: payload, EndOfStream: resp.EndOfStream}, nil
 }
 
-// StopRecording stops a recording session
-func (c *AudioServiceClient) StopRecording(sessionID uint64) error {
-	req := audioRequest{
-		Op:        "stop_recording",
-		SessionID: sessionID,
-	}
-
+// sendCommand sends a request that only needs the service status.
+func (c *AudioServiceClient) sendCommand(req audioRequest) error {
 	resp, _, err := c.sendRequest(req, 5*time.Second)
 	if err != nil {
 		return err
 	}
-
 	if resp.Status != "OK" {
-		return fmt.Errorf("stop_recording failed: %s", resp.Status)
+		return fmt.Errorf("%s failed: %s", req.Op, resp.Status)
 	}
-
 	return nil
+}
+
+// StopRecording stops a recording session
+func (c *AudioServiceClient) StopRecording(sessionID uint64) error {
+	return c.sendCommand(audioRequest{Op: "stop_recording", SessionID: sessionID})
 }
 
 // StartPlayback starts a new playback session
@@ -481,42 +479,17 @@ func (c *AudioServiceClient) StartPlayback(format AudioFormat) (*PlaybackStartRe
 
 // WritePlayChunk writes a PCM chunk to a playback session
 func (c *AudioServiceClient) WritePlayChunk(sessionID uint64, data []byte, isFinal bool) error {
-	req := audioRequest{
+	return c.sendCommand(audioRequest{
 		Op:        "write_play_chunk",
 		SessionID: sessionID,
 		IsFinal:   isFinal,
 		payload:   data,
-	}
-
-	resp, _, err := c.sendRequest(req, 5*time.Second)
-	if err != nil {
-		return err
-	}
-
-	if resp.Status != "OK" {
-		return fmt.Errorf("write_play_chunk failed: %s", resp.Status)
-	}
-
-	return nil
+	})
 }
 
 // StopPlayback stops a playback session
 func (c *AudioServiceClient) StopPlayback(sessionID uint64) error {
-	req := audioRequest{
-		Op:        "stop_playback",
-		SessionID: sessionID,
-	}
-
-	resp, _, err := c.sendRequest(req, 5*time.Second)
-	if err != nil {
-		return err
-	}
-
-	if resp.Status != "OK" {
-		return fmt.Errorf("stop_playback failed: %s", resp.Status)
-	}
-
-	return nil
+	return c.sendCommand(audioRequest{Op: "stop_playback", SessionID: sessionID})
 }
 
 // SetPlaybackVolume sets the default playback volume and applies it to active sessions.
@@ -525,21 +498,7 @@ func (c *AudioServiceClient) SetPlaybackVolume(volume int) error {
 		return fmt.Errorf("volume must be in range 0..100, got %d", volume)
 	}
 
-	req := audioRequest{
-		Op:     "set_playback_volume",
-		Volume: uint32(volume),
-	}
-
-	resp, _, err := c.sendRequest(req, 5*time.Second)
-	if err != nil {
-		return err
-	}
-
-	if resp.Status != "OK" {
-		return fmt.Errorf("set_playback_volume failed: %s", resp.Status)
-	}
-
-	return nil
+	return c.sendCommand(audioRequest{Op: "set_playback_volume", Volume: uint32(volume)})
 }
 
 // GetPlaybackVolume returns the current playback volume in the range 0..100.
