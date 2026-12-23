@@ -11,6 +11,7 @@ from typing import Any, Callable
 from mobile_tool_validation import (
     MAX_SWIPE_HOLD_MS,
     MAX_SWIPE_STEPS,
+    decode_tool_input,
     directional_swipe_end,
     swipe_timing_options,
     unknown_tool_fields,
@@ -198,7 +199,7 @@ class VPhoneToolsAPIHandler:
         request_body = self._read_request_body(handler)
         if request_body is None:
             return
-        raw_input = _decode_tool_input(request_body)
+        raw_input = decode_tool_input(request_body)
         try:
             tool_input = _parse_tool_input(raw_input, tool_name)
         except ValueError as exc:
@@ -657,27 +658,6 @@ def _parse_tool_input(raw_input: str, tool_name: str) -> dict[str, Any]:
     if not isinstance(parsed, dict):
         raise ValueError("tool input must be a JSON object")
     return parsed
-
-
-def _decode_tool_input(request_body: dict[str, Any]) -> str:
-    if request_body.get("raw_input") is not None:
-        return str(request_body["raw_input"])
-    if "input" not in request_body or request_body["input"] in (None, ""):
-        return ""
-    value = request_body["input"]
-    if isinstance(value, str):
-        trimmed = value.strip()
-        if trimmed in {"", "null"}:
-            return ""
-        if trimmed.startswith('"') and trimmed.endswith('"'):
-            try:
-                decoded = json.loads(trimmed)
-                if isinstance(decoded, str):
-                    return decoded
-            except json.JSONDecodeError:
-                pass
-        return trimmed
-    return json.dumps(value)
 
 
 def _point_arg(

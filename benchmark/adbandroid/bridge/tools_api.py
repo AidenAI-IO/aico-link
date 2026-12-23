@@ -22,6 +22,7 @@ from mnk_provider import validate_insert_text
 from mobile_tool_validation import (
     MAX_SWIPE_HOLD_MS,
     MAX_SWIPE_STEPS,
+    decode_tool_input,
     directional_swipe_end,
     swipe_timing_options,
     unknown_tool_fields,
@@ -277,7 +278,7 @@ class ADBToolsAPIHandler:
             return
 
         # Decode input (matches Go agent's decodeToolInvokeInput)
-        raw_input = _decode_tool_input(request_body)
+        raw_input = decode_tool_input(request_body)
 
         # Parse input as JSON (tools expect JSON object input). keyboard_text
         # intentionally mirrors the Go tool's plain-text compatibility fallback.
@@ -951,32 +952,6 @@ class ADBToolsAPIHandler:
 
 
 # ---- shared helpers (mirroring mobilegym/bridge/tools_api.py) ---------------
-
-
-def _decode_tool_input(request_body: dict[str, Any]) -> str:
-    """Decode tool input from request body (matches Go decodeToolInvokeInput)."""
-    if "raw_input" in request_body and request_body["raw_input"] is not None:
-        return str(request_body["raw_input"])
-
-    if "input" in request_body:
-        input_value = request_body["input"]
-        if input_value is None or input_value == "":
-            return ""
-        if isinstance(input_value, str):
-            trimmed = input_value.strip()
-            if trimmed in ("", "null"):
-                return ""
-            # If it's a quoted string, unwrap it
-            if trimmed.startswith('"') and trimmed.endswith('"'):
-                try:
-                    return json.loads(trimmed)
-                except json.JSONDecodeError:
-                    pass
-            return trimmed
-        # input is already a dict/list, re-serialize it
-        return json.dumps(input_value)
-
-    return ""
 
 
 def _statusbar_with_fallback(device: Any, primary: Callable[[], None], fallback: Callable[[], None]) -> None:
