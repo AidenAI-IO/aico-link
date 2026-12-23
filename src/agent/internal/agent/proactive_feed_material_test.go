@@ -17,6 +17,7 @@ import (
 	"aico-agent/internal/routines"
 
 	"github.com/tmc/langchaingo/llms"
+	langtools "github.com/tmc/langchaingo/tools"
 )
 
 type fakeFeedPhone struct {
@@ -560,7 +561,7 @@ func TestFeedPublishDerivesTimesFromTheMatter(t *testing.T) {
 			time.Date(2026, 12, 23, 20, 0, 0, 0, zone), time.Date(2026, 12, 24, 18, 0, 0, 0, zone)},
 	} {
 		work := &feedAgentRun{now: now, location: zone, material: &feedMaterial{}, existing: []feed.Item{delivered}}
-		tc.args.Title, tc.args.Body, tc.args.Sources = "T", "B", []feedSourceArg{{Type: feed.SourceWeather}}
+		tc.args.Title, tc.args.Body, tc.args.Sources = "T", "B", []feedSourceArg{{Type: feed.SourceMemory}}
 		if got := work.publish(tc.args); !strings.HasPrefix(got, "Staged") {
 			t.Errorf("%s: %s", tc.name, got)
 			continue
@@ -591,7 +592,9 @@ func TestFeedPublishLimitsDiscoveries(t *testing.T) {
 		return feedAgentAction{Title: "Show", Body: "B", Kind: feed.KindDiscovery, Priority: feed.PriorityHigh, DedupeKey: key, Sources: web, ExpiresAt: "2026-12-31T22:00:00+08:00"}
 	}
 	run := func(open bool, existing ...feed.Item) *feedAgentRun {
-		return &feedAgentRun{now: now, location: zone, material: &feedMaterial{DiscoveryOpen: open}, existing: existing}
+		work := &feedAgentRun{now: now, location: zone, material: &feedMaterial{DiscoveryOpen: open}, existing: existing}
+		work.pages.add(web[0].Ref)
+		return work
 	}
 	if got := run(false).publish(find("show")); !strings.HasPrefix(got, "Rejected") {
 		t.Fatalf("discovery accepted in a review without one: %s", got)
@@ -638,4 +641,90 @@ func TestFeedPublishLimitsDiscoveries(t *testing.T) {
 	if got := work.publish(update); !strings.HasPrefix(got, "Staged") || work.staged[0].Kind != feed.KindDiscovery || !work.staged[0].NotifyAt.IsZero() {
 		t.Fatalf("update: %s %+v", got, work.staged)
 	}
+}
+
+func TestRunFeedEvaluationAcceptsOnlyPagesItSaw(t *testing.T) {
+	publish := func(id, url string) *llms.ContentResponse {
+		return toolCallResponse(id, "feed_publish", fmt.Sprintf(`{"title":"%s","body":"B","dedupe_key":"%s","timing":"now","sources":[{"type":"web","ref":"%s"}]}`, id, id, url))
+	}
+	model := &scriptedModel{responses: []*llms.ContentResponse{
+		publish("early", "https://example.com/show?id=1&lang=zh"),
+		toolCallResponse("s1", "web_search", `{"query":"show"}`),
+		publish("found", "https://example.com/show?id=1&lang=zh"),
+		publish("slash", "https://example.com/fair/"),
+		publish("home", "https://example.com/"),
+		publish("told", "https://user.example/ticket"),
+		contentResponse("DONE"),
+	}}
+	search := memoryTool{name: "web_search", schema: objectArgsSchema(nil), call: func(context.Context, string) (string, error) {
+		return "[1] Show\nhttps://example.com/show?id=1&lang=zh\nsee (https://example.com/fair).", nil
+	}}
+	runtime := &Runtime{config: Config{ConfigDir: t.TempDir()}, models: &testModelResolver{model: model},
+		tools:       &ToolSet{tools: map[string]langtools.Tool{"web_search": search}},
+		memoryPlane: NewFilesystemMemoryPlane(t.TempDir(), DefaultMemoryExtractionConfig(), nil)}
+	runtime.initRunGate()
+	defer runtime.TaskManager().Close()
+	work := &feedAgentRun{now: time.Now(), material: &feedMaterial{
+		Conversation: []feedConversationTurn{{Role: "user", Text: "My ticket is at https://user.example/ticket"}}}}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := runtime.runFeedEvaluation(ctx, work); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, item := range work.staged {
+		got = append(got, item.Title)
+	}
+	if strings.Join(got, ",") != "found,slash,told" {
+		t.Fatalf("staged = %v, want only items citing a page this run saw", got)
+	}
+}
+
+func TestFeedInstructionsDescribeOnlySharedPhoneData(t *testing.T) {
+	mentions := func(text string) (found []string) {
+		for _, source := range feedPhoneSources {
+			if strings.Contains(text, "\n- "+source.name+": ") {
+				found = append(found, source.name)
+			}
+		}
+		return found
+	}
+	if got := mentions(feedInstructions(&feedMaterial{})); len(got) != 0 {
+		t.Fatalf("instructions without phone data describe %v", got)
+	}
+	got := mentions(feedInstructions(&feedMaterial{Phone: map[string]feedPhoneSnapshot{feed.SourceHealth: {Status: feedPhoneOK}}}))
+	if !slices.Equal(got, []string{feed.SourceHealth}) {
+		t.Fatalf("instructions describe %v, want health only", got)
+	}
+}
+
+func TestFeedCollectorKnowsWithdrawnPhoneData(t *testing.T) {
+	on, off := true, false
+	item := feed.Item{Sources: []feed.Source{{Type: feed.SourceMemory}, {Type: feed.SourceHealth}}}
+	for _, tc := range []struct {
+		name  string
+		facts CompanionFacts
+		on    *bool
+		want  bool
+	}{
+		{"shared", CompanionFacts{Known: true, ConnectedApps: []string{"health"}}, &on, false},
+		{"disconnected in the App", CompanionFacts{Known: true, ConnectedApps: []string{"calendar"}}, &on, true},
+		{"turned off for the feed", CompanionFacts{Known: true, ConnectedApps: []string{"health"}}, &off, true},
+		{"the App has not reported yet", CompanionFacts{}, &on, false},
+	} {
+		collector := feedCollector{phone: factsOnlyPhone{tc.facts}, sources: ProactiveFeedSourcesConfig{Health: tc.on}}
+		if got := collector.withdrawn(item); got != tc.want {
+			t.Errorf("%s: withdrawn = %t, want %t", tc.name, got, tc.want)
+		}
+	}
+	if (feedCollector{phone: factsOnlyPhone{CompanionFacts{Known: true}}}).withdrawn(stagedFeedItem("Trip")) {
+		t.Error("an item without phone data was withdrawn")
+	}
+}
+
+type factsOnlyPhone struct{ facts CompanionFacts }
+
+func (p factsOnlyPhone) CompanionAppFacts() CompanionFacts { return p.facts }
+func (p factsOnlyPhone) Read(context.Context, string, any, time.Duration) (map[string]any, error) {
+	return nil, errors.New("not read")
 }

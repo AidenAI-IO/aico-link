@@ -77,6 +77,8 @@ type feedPhoneSource struct {
 	// fullOnly limits the source to full evaluations; a refresh before a
 	// notification does not read it either.
 	fullOnly bool
+	// instructions tell the model what the source holds and how to use it.
+	instructions string
 	// baseline marks a source whose first known value is not new material.
 	baseline bool
 	// read returns the snapshot and a signature of its content. ok is false
@@ -85,9 +87,12 @@ type feedPhoneSource struct {
 }
 
 var feedPhoneSources = []feedPhoneSource{
-	{name: feed.SourceCalendar, enabled: ProactiveFeedSourcesConfig.CalendarOrDefault, read: readFeedCalendar},
-	{name: feed.SourceLocation, enabled: ProactiveFeedSourcesConfig.LocationOrDefault, baseline: true, read: readFeedLocation},
-	{name: feed.SourceHealth, enabled: ProactiveFeedSourcesConfig.HealthOrDefault, fullOnly: true, read: readFeedHealth},
+	{name: feed.SourceCalendar, enabled: ProactiveFeedSourcesConfig.CalendarOrDefault, read: readFeedCalendar,
+		instructions: "the events of the next 48 hours."},
+	{name: feed.SourceLocation, enabled: ProactiveFeedSourcesConfig.LocationOrDefault, baseline: true, read: readFeedLocation,
+		instructions: "the city and district the user is in."},
+	{name: feed.SourceHealth, enabled: ProactiveFeedSourcesConfig.HealthOrDefault, fullOnly: true, read: readFeedHealth,
+		instructions: "recent sleep, activity, heart rate and weight. A clear pattern is worth an item; state it without medical judgement. The title of an item that cites health is visible on the lock screen, so keep it neutral."},
 }
 
 func isFeedPhoneSource(kind string) bool {
@@ -473,6 +478,20 @@ func (c feedCollector) collectPhone(ctx context.Context, m *feedMaterial, req fe
 			m.newReasons = append(m.newReasons, source.name)
 		}
 	}
+}
+
+// withdrawn reports whether an item cites phone data the user no longer
+// shares, because they disconnected it in the App or turned it off for the
+// feed. Until the App has reported, only the toggle decides.
+func (c feedCollector) withdrawn(item feed.Item) bool {
+	if c.phone == nil {
+		return false
+	}
+	facts := c.phone.CompanionAppFacts()
+	return slices.ContainsFunc(feedPhoneSources, func(source feedPhoneSource) bool {
+		return item.HasSource(source.name) &&
+			(!source.enabled(c.sources) || facts.Known && !slices.Contains(facts.ConnectedApps, source.name))
+	})
 }
 
 // refreshPhone re-reads the sources an item cites.

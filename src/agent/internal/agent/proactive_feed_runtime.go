@@ -77,6 +77,7 @@ func (r *Runtime) StartProactiveFeed() error {
 	service.phoneWanted = func(cfg Config, full bool) bool {
 		return collector(cfg).wantsPhone(full)
 	}
+	service.withdrawn = func(cfg Config, item feed.Item) bool { return collector(cfg).withdrawn(item) }
 	service.evaluate = r.runFeedEvaluation
 	service.refresh = r.runFeedRefresh
 	if r.phoneBridge != nil {

@@ -49,6 +49,8 @@ The board reads phone data itself; the model has no phone tools. A phone source 
 - The App reports it in `connected_apps`.
 - Its toggle in `[memory_settings.proactive_feed.sources]` is on.
 
+The instructions for the model describe only the phone sources this evaluation has. When the user disconnects a source in the App or turns off its toggle, items that cite it are no longer sent: a pending notification is marked `skipped`. The items stay in the feed.
+
 When an evaluation would read a phone source and the phone is not reachable, as right after a wake-up or an Agent restart, it first waits up to 60 seconds for Wi-Fi and the App to reconnect. All phone reads share a 40-second budget. They never bring the App to the foreground. A source that cannot be read over a background route, or that fails, is marked `unavailable` for this evaluation. Raw phone data is never stored: the run state keeps only hashes, used to detect changes.
 
 The App's `connected_apps` and time zone are persisted in `<config_dir>/phone-bridge/companion.json`. After an Agent restart the feed still knows which sources the user connected, before the App reports again.
@@ -66,7 +68,7 @@ The evaluation runs as a silent recap task. It can use these board-side read too
 `feed_publish` rejects the following:
 
 - A citation of `calendar`, `location` or `health` when that source was not read in this run.
-- A `web` source without a URL.
+- A `web` source without a URL, or with a URL that did not appear in the material or the lookups of this run.
 - A discovery outside the limits below (see [Discoveries](#discoveries)).
 - A missing `dedupe_key`. Every item needs one, so that a retry of the same material updates the item instead of adding a copy.
 - A malformed time, or a matter whose notification would not come before `expires_at`.
@@ -167,6 +169,7 @@ Delivery outcomes:
 | The App is in the foreground, also when it was opened while a notification was being prepared | No system notification. The item is marked `in_app` and clients receive `feed.updated`. This counts toward the frequency. |
 | A notification route is available | `notification_send` is sent, and the item is marked `sent`. Just before sending, the feed re-reads the items: one deleted or cleared, or postponed to a later `notify_at`, is left out, and nothing is sent if the feed was disabled meanwhile. If the notification frequency was lowered meanwhile, the notification waits for the next allowed time. An evaluation that publishes during a send waits for it to finish. |
 | No route, or the send fails on the board's side | The item stays `pending`. After an MCU wake, the feed waits up to 60 seconds for Wi-Fi and the App. It retries when the bridge connects, or the App state or its background route changes, until the item expires. Items that become due later still wake the board. |
+| The item cites phone data the user no longer shares | The item is marked `skipped`. |
 | The App answers and rejects the notification | The item is marked `failed` and is not retried. |
 
 A single item is sent as its title and the first 200 characters of its body. Several items become one digest, such as "3 new updates: …" ("3 条新动态：…" for a Chinese locale). An item citing health data shows only its title, so health details never appear on a lock screen; the evaluation keeps such titles neutral, with no conditions, figures or trends. The payload carries the item ids in `feed_ids` (see [`notification_send`](phone-bridge-protocol.md#10-notification_send)).

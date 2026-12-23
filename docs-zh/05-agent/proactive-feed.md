@@ -49,6 +49,8 @@ sidebar_position: 20
 - App 在 `connected_apps` 中报告了它。
 - `[memory_settings.proactive_feed.sources]` 中对应开关已打开。
 
+给模型的说明只描述本次评估实际拥有的手机数据源。用户在 App 中断开某个数据源或关闭对应开关后，引用它的条目不再推送：待发送的通知标记为 `skipped`，条目仍保留在动态列表中。
+
 如果评估需要读取手机数据而手机暂时不可达（例如刚唤醒或 Agent 刚重启），会先最多等待 60 秒让 Wi-Fi 和 App 重新连接。所有手机读取共享 40 秒预算，且绝不会把 App 拉到前台。无法通过后台路由读取或读取失败的数据源，在本次评估中标记为 `unavailable`。原始手机数据不会落盘，运行状态里只保存用于判断变化的哈希。
 
 App 报告的 `connected_apps` 和时区会持久化到 `<config_dir>/phone-bridge/companion.json`。Agent 重启后、App 再次报告之前，主动动态仍然知道用户连接了哪些数据。
@@ -66,7 +68,7 @@ App 报告的 `connected_apps` 和时区会持久化到 `<config_dir>/phone-brid
 `feed_publish` 会拒绝以下情况：
 
 - 本次未读取 `calendar`、`location` 或 `health` 却引用了它。
-- `web` 来源没有 URL。
+- `web` 来源没有 URL，或 URL 没有出现在本次评估的素材和查询结果中。
 - 不符合限制的发现（见[发现](#发现)）。
 - 缺少 `dedupe_key`。每条动态都必须有，这样重试同一份素材时会更新原条目，而不是新增一份。
 - 时间格式错误，或算出的通知时间不早于 `expires_at`。
@@ -181,6 +183,7 @@ App 报告的 `connected_apps` 和时区会持久化到 `<config_dir>/phone-brid
 | App 在前台，包括在准备通知期间被打开 | 不发系统通知，标记 `in_app`，客户端收到 `feed.updated`，计入频率 |
 | 有通知路由 | 发送 `notification_send`，标记 `sent`；发送前会重新读取条目：已被删除、清空，或被推迟到更晚 `notify_at` 的条目不会包含在内；如果期间主动动态被关闭，则不发送；如果期间调低了通知频率，则推迟到下一个允许的时间。发送过程中发布条目的评估会等发送结束 |
 | 没有路由，或板子一侧发送失败 | 保持 `pending`。MCU 唤醒后最多等待 60 秒让 Wi-Fi 和 App 恢复；之后在 Bridge 连接、App 状态或其后台路由变化时重试，直到过期。更晚到期的条目仍会唤醒板子 |
+| 条目引用了用户不再共享的手机数据 | 标记 `skipped` |
 | App 已收到并拒绝通知 | 标记 `failed`，不再重试 |
 
 单条通知显示标题和正文前 200 字。多条合并为一条摘要，如“3 条新动态：…”（非中文语言为 "3 new updates: …"）。引用健康数据的条目只显示标题，避免健康细节出现在锁屏上；评估时这类条目的标题保持中性，不写具体状况、数字或趋势。payload 通过 `feed_ids` 携带条目 id（见 [`notification_send`](phone-bridge-protocol.md#10-notification_send)）。

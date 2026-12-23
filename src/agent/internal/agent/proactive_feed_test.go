@@ -1301,3 +1301,32 @@ func TestProactiveFeedDiscoveryShownInAnOpenedAppAfterItsHours(t *testing.T) {
 		t.Fatalf("sent = %d notification = %+v, want it shown in the App", len(h.notifier.sent), items[0].Notification)
 	}
 }
+
+func TestProactiveFeedDoesNotSendWithdrawnPhoneData(t *testing.T) {
+	for _, during := range []bool{false, true} {
+		h := newFeedHarness(t)
+		withdrawn := !during
+		h.service.withdrawn = func(_ Config, item feed.Item) bool { return withdrawn && item.HasSource(feed.SourceHealth) }
+		health := stagedFeedItem("Sleep")
+		health.Sources, health.RefreshBeforeNotify = []feed.Source{{Type: feed.SourceHealth}}, true
+		for _, item := range []feed.Item{health, stagedFeedItem("Meeting")} {
+			if _, err := h.store.Publish(item); err != nil {
+				t.Fatal(err)
+			}
+		}
+		h.service.refresh = func(_ context.Context, item feed.Item, _ map[string]feedPhoneSnapshot, _ time.Time, _ *time.Location) (feed.Item, bool, error) {
+			withdrawn = true
+			return item, false, nil
+		}
+		h.service.deliver(context.Background(), h.cfg)
+		if len(h.notifier.sent) != 1 || h.notifier.sent[0].Title != "Meeting" {
+			t.Fatalf("withdrawn during delivery = %t: sent = %+v, want only the meeting", during, h.notifier.sent)
+		}
+		items, _ := h.store.List(10, "")
+		for _, item := range items {
+			if item.Title == "Sleep" && item.Notification.Status != feed.NotifySkipped {
+				t.Fatalf("notification = %+v, want it skipped", item.Notification)
+			}
+		}
+	}
+}

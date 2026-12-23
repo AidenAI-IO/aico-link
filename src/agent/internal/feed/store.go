@@ -48,12 +48,10 @@ const (
 	SourceCalendar     = "calendar"
 	SourceLocation     = "location"
 	SourceHealth       = "health"
-	SourceWeather      = "weather"
-	SourceSchedule     = "schedule"
 	SourceWeb          = "web"
 )
 
-var sourceTypes = []string{SourceConversation, SourceMemory, SourceNotification, SourceCalendar, SourceLocation, SourceHealth, SourceWeather, SourceSchedule, SourceWeb}
+var sourceTypes = []string{SourceConversation, SourceMemory, SourceNotification, SourceCalendar, SourceLocation, SourceHealth, SourceWeb}
 
 const (
 	PriorityNormal = "normal"

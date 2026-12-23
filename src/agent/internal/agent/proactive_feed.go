@@ -65,12 +65,15 @@ type proactiveFeedService struct {
 	// phoneWanted reports whether an evaluation would read phone data, so
 	// it waits for the phone first.
 	phoneWanted func(cfg Config, full bool) bool
-	evaluate    func(context.Context, *feedAgentRun) error
-	refresh     func(context.Context, feed.Item, map[string]feedPhoneSnapshot, time.Time, *time.Location) (feed.Item, bool, error)
-	notifier    feedNotifier
-	system      feedSystemScheduler
-	routeWait   time.Duration
-	routePoll   time.Duration
+	// withdrawn reports whether an item relies on phone data the user no
+	// longer shares.
+	withdrawn func(Config, feed.Item) bool
+	evaluate  func(context.Context, *feedAgentRun) error
+	refresh   func(context.Context, feed.Item, map[string]feedPhoneSnapshot, time.Time, *time.Location) (feed.Item, bool, error)
+	notifier  feedNotifier
+	system    feedSystemScheduler
+	routeWait time.Duration
+	routePoll time.Duration
 
 	// stateMu serializes run state updates. generation changes on a clear,
 	// so an evaluation that started before it cannot commit after it.

@@ -107,7 +107,7 @@ func (s *proactiveFeedService) deliver(ctx context.Context, cfg Config) {
 		return
 	}
 	s.dispatchMu.Lock()
-	due = s.holdDiscoveriesLocked(due, location)
+	due = s.holdDiscoveriesLocked(s.skipWithdrawnLocked(s.stillPending(due), cfg), location)
 	s.dispatchMu.Unlock()
 	if len(due) == 0 {
 		return
@@ -142,9 +142,9 @@ func (s *proactiveFeedService) deliver(ctx context.Context, cfg Config) {
 		s.finishDelivery(due, feed.NotifyInApp)
 		return
 	}
-	due = s.holdDiscoveriesLocked(due, location)
+	due = s.holdDiscoveriesLocked(s.skipWithdrawnLocked(due, cfg), location)
 	if len(due) == 0 {
-		s.info("due items were deleted or postponed before their notification")
+		s.info("due items were deleted, postponed or withdrawn before their notification")
 		return
 	}
 	ids := feedItemIDs(due)
@@ -169,6 +169,27 @@ func (s *proactiveFeedService) deliver(ctx context.Context, cfg Config) {
 	default:
 		s.warn("send notification: %v", err)
 	}
+}
+
+// skipWithdrawnLocked drops the notifications of items that rely on phone data
+// the user no longer shares and returns the other items. Callers hold
+// dispatchMu.
+func (s *proactiveFeedService) skipWithdrawnLocked(due []feed.Item, cfg Config) []feed.Item {
+	if s.withdrawn == nil {
+		return due
+	}
+	var skipped, others []feed.Item
+	for _, item := range due {
+		if s.withdrawn(cfg, item) {
+			skipped = append(skipped, item)
+		} else {
+			others = append(others, item)
+		}
+	}
+	if err := s.store.SetNotification(feedItemIDs(skipped), feed.Notification{Status: feed.NotifySkipped, Reason: "the user no longer shares the phone data it relies on"}); err != nil {
+		s.warn("skip notifications: %v", err)
+	}
+	return others
 }
 
 // holdDiscoveriesLocked postpones due discoveries outside the hours in which they
