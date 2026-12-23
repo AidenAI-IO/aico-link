@@ -354,7 +354,8 @@ func (r *Runtime) applyConfig(ctx context.Context, cfg Config) error {
 	// whole dispatch, never between its check and its send.
 	releaseFeedDispatch := func() {}
 	if service := r.ProactiveFeed(); service != nil && !reflect.DeepEqual(current.ProactiveFeed, cfg.ProactiveFeed) {
-		releaseFeedDispatch = service.holdDispatch()
+		sourcesChanged := !reflect.DeepEqual(current.ProactiveFeed.Sources, cfg.ProactiveFeed.Sources)
+		releaseFeedDispatch = service.holdDispatch(sourcesChanged || !cfg.ProactiveFeed.EnabledOrDefault())
 	}
 	r.configMu.Lock()
 	r.config = cfg

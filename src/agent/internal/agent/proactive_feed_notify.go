@@ -106,10 +106,32 @@ func (s *proactiveFeedService) deliver(ctx context.Context, cfg Config) {
 		}
 		return
 	}
-	s.dispatchMu.Lock()
-	due = s.holdDiscoveriesLocked(s.skipWithdrawnLocked(s.stillPending(due), cfg), location)
-	s.dispatchMu.Unlock()
-	if len(due) == 0 {
+	held := false
+	// checkLocked keeps the items that may be sent in the current state. It
+	// runs again after every step that takes time. Callers hold dispatchMu.
+	checkLocked := func() {
+		var waiting int
+		due, waiting = s.sendableLocked(s.stillPending(due), cfg, location)
+		if waiting > 0 {
+			// The App's report starts a new delivery, so these items need no
+			// wake-up.
+			held = true
+			s.setRouteBlocked(true)
+			s.info("%d item(s) wait for the App to report what the user shares", waiting)
+		}
+	}
+	check := func() {
+		s.dispatchMu.Lock()
+		defer s.dispatchMu.Unlock()
+		cfg = s.config()
+		if !cfg.ProactiveFeed.EnabledOrDefault() {
+			due = nil
+			return
+		}
+		location = s.location(cfg)
+		checkLocked()
+	}
+	if check(); len(due) == 0 {
 		return
 	}
 	if slot, open := s.notificationSlot(cfg, location); !open {
@@ -123,7 +145,12 @@ func (s *proactiveFeedService) deliver(ctx context.Context, cfg Config) {
 		s.info("no notification route; %d item(s) stay pending", len(due))
 		return
 	}
-	s.refreshBeforeNotify(ctx, cfg, due, location)
+	// The phone may have reconnected during the wait, and a refresh of an item
+	// that cannot be sent is wasted.
+	if check(); len(due) == 0 {
+		return
+	}
+	s.refreshBeforeNotify(ctx, due)
 	// Deletions wait for a dispatch in progress, and a dispatch sends only
 	// the items still pending once the route wait and refresh are over.
 	s.dispatchMu.Lock()
@@ -142,9 +169,8 @@ func (s *proactiveFeedService) deliver(ctx context.Context, cfg Config) {
 		s.finishDelivery(due, feed.NotifyInApp)
 		return
 	}
-	due = s.holdDiscoveriesLocked(s.skipWithdrawnLocked(due, cfg), location)
-	if len(due) == 0 {
-		s.info("due items were deleted, postponed or withdrawn before their notification")
+	if checkLocked(); len(due) == 0 {
+		s.info("no due item can be sent any more")
 		return
 	}
 	ids := feedItemIDs(due)
@@ -157,7 +183,7 @@ func (s *proactiveFeedService) deliver(ctx context.Context, cfg Config) {
 	var appErr *bridgeAppError
 	refused := errors.As(err, &appErr)
 	// An answer from the App, even a refusal, came over a working route.
-	s.setRouteBlocked(err != nil && !refused)
+	s.setRouteBlocked(err != nil && !refused || held)
 	switch {
 	case err == nil:
 		s.finishDelivery(due, feed.NotifySent)
@@ -171,48 +197,37 @@ func (s *proactiveFeedService) deliver(ctx context.Context, cfg Config) {
 	}
 }
 
-// skipWithdrawnLocked drops the notifications of items that rely on phone data
-// the user no longer shares and returns the other items. Callers hold
-// dispatchMu.
-func (s *proactiveFeedService) skipWithdrawnLocked(due []feed.Item, cfg Config) []feed.Item {
-	if s.withdrawn == nil {
-		return due
-	}
-	var skipped, others []feed.Item
+// sendableLocked returns the items that may be sent now, and how many others
+// wait for the App to report whether the user still shares the phone data they
+// cite. It looks at each item once, so a report that arrives meanwhile cannot
+// slip between two checks. Items that cite withdrawn data are skipped, and a
+// discovery outside its hours is postponed. Callers hold dispatchMu.
+func (s *proactiveFeedService) sendableLocked(due []feed.Item, cfg Config, location *time.Location) (sendable []feed.Item, waiting int) {
+	discoveryAt := feed.DiscoveryTime(s.now(), location)
+	var withdrawn, early []feed.Item
 	for _, item := range due {
-		if s.withdrawn(cfg, item) {
-			skipped = append(skipped, item)
-		} else {
-			others = append(others, item)
+		sharing := feedShared
+		if s.sharing != nil {
+			sharing = s.sharing(cfg, item)
+		}
+		switch {
+		case sharing == feedWithdrawn:
+			withdrawn = append(withdrawn, item)
+		case item.Kind == feed.KindDiscovery && !discoveryAt.IsZero():
+			early = append(early, item)
+		case sharing == feedSharingUnknown:
+			waiting++
+		default:
+			sendable = append(sendable, item)
 		}
 	}
-	if err := s.store.SetNotification(feedItemIDs(skipped), feed.Notification{Status: feed.NotifySkipped, Reason: "the user no longer shares the phone data it relies on"}); err != nil {
+	if err := s.store.SetNotification(feedItemIDs(withdrawn), feed.Notification{Status: feed.NotifySkipped, Reason: "the user no longer shares the phone data it relies on"}); err != nil {
 		s.warn("skip notifications: %v", err)
 	}
-	return others
-}
-
-// holdDiscoveriesLocked postpones due discoveries outside the hours in which they
-// may notify and returns the other items. They can become due there after the
-// frequency deferred them, the phone was away or a refresh took long. Callers
-// hold dispatchMu.
-func (s *proactiveFeedService) holdDiscoveriesLocked(due []feed.Item, location *time.Location) []feed.Item {
-	at := feed.DiscoveryTime(s.now(), location)
-	if at.IsZero() {
-		return due
+	if len(early) > 0 {
+		s.deferNotifications(early, discoveryAt)
 	}
-	var held, others []feed.Item
-	for _, item := range due {
-		if item.Kind == feed.KindDiscovery {
-			held = append(held, item)
-		} else {
-			others = append(others, item)
-		}
-	}
-	if len(held) > 0 {
-		s.deferNotifications(s.stillPending(held), at)
-	}
-	return others
+	return sendable, waiting
 }
 
 // notificationSlot is the earliest time the frequency allows a notification;
@@ -283,7 +298,19 @@ func (s *proactiveFeedService) deferNotifications(due []feed.Item, slot time.Tim
 // waitForRoute reports whether the phone is reachable. With wait it gives
 // Wi-Fi and the App time to reconnect, as after a wake-up or a restart.
 func (s *proactiveFeedService) waitForRoute(ctx context.Context, wait bool) bool {
-	if s.notifier.RouteAvailable(ctx) {
+	return s.waitForPhone(ctx, wait, s.notifier.RouteAvailable)
+}
+
+// waitForPhoneData waits until the phone is reachable and the App has reported
+// what the user shares.
+func (s *proactiveFeedService) waitForPhoneData(ctx context.Context) bool {
+	return s.waitForPhone(ctx, true, func(ctx context.Context) bool {
+		return s.notifier.RouteAvailable(ctx) && (s.phoneReported == nil || s.phoneReported())
+	})
+}
+
+func (s *proactiveFeedService) waitForPhone(ctx context.Context, wait bool, ready func(context.Context) bool) bool {
+	if ready(ctx) {
 		return true
 	}
 	if !wait {
@@ -300,7 +327,7 @@ func (s *proactiveFeedService) waitForRoute(ctx context.Context, wait bool) bool
 		case <-deadline.C:
 			return false
 		case <-ticker.C:
-			if s.notifier.RouteAvailable(ctx) {
+			if ready(ctx) {
 				return true
 			}
 		}
@@ -310,15 +337,23 @@ func (s *proactiveFeedService) waitForRoute(ctx context.Context, wait bool) bool
 // refreshBeforeNotify re-checks the items that asked for it with current phone
 // data and stores what changed. A refresh that cannot finish in time leaves
 // the original content.
-func (s *proactiveFeedService) refreshBeforeNotify(ctx context.Context, cfg Config, due []feed.Item, location *time.Location) {
+func (s *proactiveFeedService) refreshBeforeNotify(ctx context.Context, due []feed.Item) {
 	if s.refresh == nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, feedRefreshBudget)
 	defer cancel()
 	for _, item := range due {
-		if item.RefreshBeforeNotify {
-			s.refreshItem(ctx, cfg, item, location)
+		if !item.RefreshBeforeNotify {
+			continue
+		}
+		// The previous item's refresh may have taken most of the budget.
+		cfg := s.config()
+		if ctx.Err() != nil || !cfg.ProactiveFeed.EnabledOrDefault() {
+			return
+		}
+		if s.sharing == nil || s.sharing(cfg, item) == feedShared {
+			s.refreshItem(ctx, cfg, item, s.location(cfg))
 		}
 	}
 }

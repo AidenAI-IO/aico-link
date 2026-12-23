@@ -370,7 +370,7 @@ export function ConversationPage(props: PageProps) {
                 title: msg('conversation.reset', '重置当前对话'),
                 body: msg(
                   'conversation.reset_confirm',
-                  '确定重置当前对话吗？对话历史会被清空，记忆会保留。',
+                  '确定重置当前对话吗？对话历史、主动动态及其待发送的通知将被清空，已保存的记忆会保留。',
                 ),
                 danger: true,
               })

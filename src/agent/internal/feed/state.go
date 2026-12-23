@@ -69,9 +69,9 @@ type RunState struct {
 	Delivery       DeliveryLog `json:"delivery,omitzero"`
 }
 
-// NextEvalAt is when the next check is due: a tick interval after the last
-// one, or an earlier requested recheck. A state that never ticked is due now,
-// and so is one whose last tick lies ahead because the clock was set back.
+// NextEvalAt is the earliest of the regular tick, recheck and daily review.
+// A state that never ticked is due now, and so is one whose last tick lies
+// ahead because the clock was set back.
 func (s RunState) NextEvalAt(now time.Time) time.Time {
 	if s.LastTickAt.IsZero() || clockSetBack(s.LastTickAt, now) {
 		return now
@@ -79,6 +79,11 @@ func (s RunState) NextEvalAt(now time.Time) time.Time {
 	next := s.LastTickAt.Add(TickInterval)
 	if !s.RecheckAt.IsZero() && s.RecheckAt.Before(next) {
 		next = s.RecheckAt
+	}
+	// A tick at or after the daily deadline already attempted the full
+	// review. If it failed or hit the cap, respect its normal retry time.
+	if daily := s.LastFullEvalAt.Add(FullInterval); daily.After(s.LastTickAt) && daily.Before(next) {
+		next = daily
 	}
 	return next
 }

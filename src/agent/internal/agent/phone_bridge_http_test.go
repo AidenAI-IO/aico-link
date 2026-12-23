@@ -805,6 +805,12 @@ func TestBackgroundRouteChangeNotifiesAvailability(t *testing.T) {
 			func(b *PhoneBridge) { b.noteHTTPPollState("ios", "", "background", "true", "") }},
 		{"poll enables the foreground service", func(b *PhoneBridge) { b.noteHTTPPollState("android", "", "background", "", "false") },
 			func(b *PhoneBridge) { b.noteHTTPPollState("android", "", "background", "", "true") }},
+		{"poll resumes after the foreground service timed out", func(b *PhoneBridge) {
+			b.noteHTTPPollState("android", "", "background", "", "true")
+			b.mu.Lock()
+			b.fgsBridgeAt = time.Now().Add(-2 * phoneBridgeBackgroundStateMaxAge)
+			b.mu.Unlock()
+		}, func(b *PhoneBridge) { b.noteHTTPPollState("android", "", "background", "", "true") }},
 		{"event enables PiP", func(b *PhoneBridge) { appState(b, `{"app_state":"background","pip_bridge_enabled":false}`) },
 			func(b *PhoneBridge) { appState(b, `{"app_state":"background","pip_bridge_enabled":true}`) }},
 	} {

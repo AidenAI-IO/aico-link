@@ -1411,7 +1411,7 @@ export const messages: Record<string, Record<string, string>> = {
       'Helps Aico tap buttons and fields on screen more accurately.',
     'conversation.reset': 'Reset current conversation',
     'conversation.reset_confirm':
-      'Reset the current conversation? Its history is cleared; memory is kept.',
+      'Reset the current conversation? This clears its history, the proactive feed and pending feed notifications. Saved memories are kept.',
     'conversation.reset_action': 'Reset',
     'conversation.reset_done': 'Current conversation reset.',
     'conversation.reset_failed': 'Reset failed.',
@@ -2745,7 +2745,8 @@ export const messages: Record<string, Record<string, string>> = {
     'conversation.ui_grounding': '自动标注可点击元素',
     'conversation.ui_grounding_help': '帮助 Aico 更准确地点击屏幕上的按钮和输入框。',
     'conversation.reset': '重置当前对话',
-    'conversation.reset_confirm': '确定重置当前对话吗？对话历史会被清空，记忆会保留。',
+    'conversation.reset_confirm':
+      '确定重置当前对话吗？对话历史、主动动态及其待发送的通知将被清空，已保存的记忆会保留。',
     'conversation.reset_action': '重置',
     'conversation.reset_done': '当前对话已重置',
     'conversation.reset_failed': '重置失败',

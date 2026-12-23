@@ -33,9 +33,11 @@ func TestCompanionFactsSurviveAgentRestart(t *testing.T) {
 		t.Fatalf("restored facts = %#v", facts)
 	}
 	// The restored facts still belong to the phone that reported them.
-	restarted.mu.Lock()
-	restarted.forgetOtherPhoneCompanionFactsLocked("phone-b")
-	restarted.mu.Unlock()
+	restarted.noteHTTPPollState("ios", "phone-a", "background", "true", "")
+	if !restarted.CompanionAppFacts().Known {
+		t.Fatal("a poll from the same phone lost its report")
+	}
+	restarted.noteHTTPPollState("ios", "phone-b", "background", "true", "")
 	restarted.WaitCompanionFactsSaved()
 	if restarted.CompanionAppFacts().Known {
 		t.Fatal("facts restored for phone-a applied to phone-b")
@@ -216,5 +218,39 @@ func TestCompanionFactsReplaceAnUnreadableFile(t *testing.T) {
 	defer restarted.queue.Stop()
 	if err := restarted.UseCompanionFactsFile(path); err != nil || !restarted.CompanionAppFacts().Known {
 		t.Fatalf("the next report did not replace the malformed file: %v", err)
+	}
+}
+
+func TestCompanionFactsAreCurrentOnlyAfterTheConnectionReports(t *testing.T) {
+	bridge := newPhoneBridgeForTest()
+	defer bridge.queue.Stop()
+	report := func() {
+		bridge.handleEnvironmentEvent(BridgeCommandResponse{ID: "phone_environment", Method: "phone_environment",
+			Data: json.RawMessage(`{"platform":"ios","connected_apps":["calendar"]}`)})
+	}
+	if bridge.CompanionAppFacts().Current {
+		t.Fatal("facts current before any report")
+	}
+	report()
+	if !bridge.CompanionAppFacts().Current {
+		t.Fatal("facts not current after a report")
+	}
+	// As HandleWebSocket does for a new connection of the same phone.
+	bridge.mu.Lock()
+	bridge.connected, bridge.environment = true, nil
+	bridge.mu.Unlock()
+	if facts := bridge.CompanionAppFacts(); !facts.Known || facts.Current {
+		t.Fatalf("facts after a reconnect = %+v, want the old list marked as not current", facts)
+	}
+	changes := make(chan struct{}, 1)
+	bridge.OnAvailabilityChange(func() { changes <- struct{}{} })
+	report()
+	if !bridge.CompanionAppFacts().Current {
+		t.Fatal("facts not current after the new connection reported")
+	}
+	select {
+	case <-changes:
+	case <-time.After(time.Second):
+		t.Fatal("the report did not retry held notifications")
 	}
 }

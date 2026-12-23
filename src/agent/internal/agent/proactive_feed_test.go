@@ -395,6 +395,28 @@ func TestProactiveFeedFailedPublishKeepsMaterialForRetry(t *testing.T) {
 	}
 }
 
+func TestProactiveFeedStateWriteFailureKeepsTheNextDeadline(t *testing.T) {
+	h := newFeedHarness(t)
+	path := filepath.Join(h.service.dir, "run-state.json")
+	// Block just the state file's atomic rename, even when running as root.
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	h.service.evaluateOnce(context.Background())
+	h.service.reschedule()
+	if got := h.system.lastSaved(); !got.Equal(h.clock.now().Add(feed.TickInterval)) {
+		t.Fatalf("next evaluation = %s, want the regular tick", got)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	// A later delivery should persist both its own state and the evaluation.
+	h.service.update(0, func(st *feed.RunState) { st.Delivery = st.Delivery.Record(h.clock.now()) })
+	if state := h.state(); state.Cursors["f"] != "c" || len(state.Delivery.Recent) != 1 {
+		t.Fatalf("state after storage recovered = %+v", state)
+	}
+}
+
 func TestProactiveFeedDismissedPublishStillCommitsProgress(t *testing.T) {
 	h := newFeedHarness(t)
 	now := h.clock.now()
@@ -484,6 +506,33 @@ func TestProactiveFeedClearDuringEvaluationDiscardsResult(t *testing.T) {
 	}
 	if state := h.state(); state.Cursors != nil || !state.LastTickAt.Equal(h.clock.now()) {
 		t.Fatalf("state = %+v, want the cleared state", state)
+	}
+}
+
+func TestProactiveFeedSourceChangeDiscardsInFlightEvaluation(t *testing.T) {
+	h := newFeedHarness(t)
+	cfg := DefaultConfig()
+	cfg.ConfigDir = t.TempDir()
+	r := &Runtime{config: cfg, proactiveFeed: h.service}
+	defer r.Close()
+	h.service.config = r.ConfigSnapshot
+	h.evaluate = func(ctx context.Context, work *feedAgentRun) error {
+		cfg.ProactiveFeed.Sources.Calendar = boolPtr(false)
+		if err := r.applyConfig(context.Background(), cfg); err != nil {
+			t.Error(err)
+			return err
+		}
+		if ctx.Err() == nil {
+			t.Error("the running evaluation was not cancelled")
+		}
+		// A completed response may race with cancellation.
+		work.staged = []feed.Item{stagedFeedItem("Old calendar event")}
+		return nil
+	}
+	h.service.maybeEvaluate()
+	h.service.wg.Wait()
+	if items, _ := h.store.List(1, ""); len(items) > 0 || !h.state().LastTickAt.IsZero() {
+		t.Fatal("the run with the old sources published or consumed the tick")
 	}
 }
 
@@ -879,6 +928,10 @@ func TestProactiveFeedWaitsForPhoneBeforeReadingIt(t *testing.T) {
 	h := newFeedHarness(t)
 	h.notifier.available = false
 	h.service.phoneWanted = func(Config, bool) bool { return true }
+	h.service.phoneReported = func() bool {
+		h.cfg.ProactiveFeed.Sources.Calendar = boolPtr(false)
+		return true
+	}
 	h.service.routePoll = time.Millisecond
 	go func() {
 		time.Sleep(20 * time.Millisecond)
@@ -887,8 +940,11 @@ func TestProactiveFeedWaitsForPhoneBeforeReadingIt(t *testing.T) {
 		h.notifier.mu.Unlock()
 	}()
 	var routeAtGather bool
-	h.service.gather = func(ctx context.Context, _ Config, _ feedCollectRequest) (*feedMaterial, error) {
+	h.service.gather = func(ctx context.Context, cfg Config, _ feedCollectRequest) (*feedMaterial, error) {
 		routeAtGather = h.notifier.RouteAvailable(ctx)
+		if cfg.ProactiveFeed.Sources.CalendarOrDefault() {
+			t.Error("collection used the calendar switch from before the wait")
+		}
 		return &feedMaterial{newReasons: []string{"conversation"}}, nil
 	}
 	h.service.evaluateOnce(context.Background())
@@ -1281,6 +1337,35 @@ func TestProactiveFeedUpdatingADiscoveryKeepsTheNextOneOpen(t *testing.T) {
 	}
 }
 
+func TestProactiveFeedValidatesDiscoveriesOutsideThePrompt(t *testing.T) {
+	h := newFeedHarness(t)
+	item := stagedFeedItem("Exhibition")
+	item.Kind = feed.KindDiscovery
+	item.Sources = []feed.Source{{Type: feed.SourceWeb, Ref: "https://example.com/show"}}
+	end := h.clock.now().Add(24 * time.Hour)
+	item.ExpiresAt = &end
+	if _, err := h.store.Publish(item); err != nil {
+		t.Fatal(err)
+	}
+	for range feedListLimit {
+		h.clock.add(time.Second)
+		if _, err := h.store.Publish(stagedFeedItem(h.clock.now().String())); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.evaluate = func(_ context.Context, work *feedAgentRun) error {
+		if slices.ContainsFunc(work.material.FeedItems, func(i feedItemSummary) bool { return i.DedupeKey == item.DedupeKey }) {
+			t.Fatal("old discovery unexpectedly included in prompt")
+		}
+		work.publish(feedAgentAction{Title: item.Title, Body: item.Body, DedupeKey: item.DedupeKey, Sources: []feedSourceArg{{Type: feed.SourceMemory}}})
+		if len(work.staged) != 0 {
+			t.Fatal("old discovery lost its required web citation and end time")
+		}
+		return nil
+	}
+	h.service.evaluateOnce(context.Background())
+}
+
 func TestProactiveFeedDiscoveryShownInAnOpenedAppAfterItsHours(t *testing.T) {
 	h := newFeedHarness(t)
 	h.clock.add(10*time.Hour - time.Second) // 19:59:59
@@ -1306,7 +1391,12 @@ func TestProactiveFeedDoesNotSendWithdrawnPhoneData(t *testing.T) {
 	for _, during := range []bool{false, true} {
 		h := newFeedHarness(t)
 		withdrawn := !during
-		h.service.withdrawn = func(_ Config, item feed.Item) bool { return withdrawn && item.HasSource(feed.SourceHealth) }
+		h.service.sharing = func(_ Config, item feed.Item) feedSharing {
+			if withdrawn && item.HasSource(feed.SourceHealth) {
+				return feedWithdrawn
+			}
+			return feedShared
+		}
 		health := stagedFeedItem("Sleep")
 		health.Sources, health.RefreshBeforeNotify = []feed.Source{{Type: feed.SourceHealth}}, true
 		for _, item := range []feed.Item{health, stagedFeedItem("Meeting")} {
@@ -1328,5 +1418,227 @@ func TestProactiveFeedDoesNotSendWithdrawnPhoneData(t *testing.T) {
 				t.Fatalf("notification = %+v, want it skipped", item.Notification)
 			}
 		}
+	}
+}
+
+func TestProactiveFeedHoldsPhoneDataUntilTheAppReports(t *testing.T) {
+	h := newFeedHarness(t)
+	now := h.clock.now()
+	h.saveState(feed.RunState{LastTickAt: now, LastFullEvalAt: now})
+	reported := false
+	h.service.sharing = func(_ Config, item feed.Item) feedSharing {
+		if !reported && item.HasSource(feed.SourceHealth) {
+			return feedSharingUnknown
+		}
+		return feedShared
+	}
+	refreshes := 0
+	h.service.refresh = func(_ context.Context, item feed.Item, _ map[string]feedPhoneSnapshot, _ time.Time, _ *time.Location) (feed.Item, bool, error) {
+		refreshes++
+		return item, false, nil
+	}
+	health := stagedFeedItem("Sleep")
+	health.Sources, health.RefreshBeforeNotify = []feed.Source{{Type: feed.SourceHealth}}, true
+	for _, item := range []feed.Item{health, stagedFeedItem("Meeting")} {
+		if _, err := h.store.Publish(item); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.service.deliver(context.Background(), h.cfg)
+	if len(h.notifier.sent) != 1 || h.notifier.sent[0].Title != "Meeting" || refreshes != 0 {
+		t.Fatalf("sent = %+v refreshes = %d, want only the meeting", h.notifier.sent, refreshes)
+	}
+	// The overdue item waits for the App, not for a wake-up in a second.
+	h.service.reschedule()
+	if got := h.system.lastSaved(); !got.Equal(now.Add(feed.TickInterval)) {
+		t.Fatalf("wake-up = %s, want the next tick", got)
+	}
+	reported = true
+	h.clock.add(3 * time.Hour)
+	h.service.deliver(context.Background(), h.cfg)
+	if len(h.notifier.sent) != 2 {
+		t.Fatalf("sent = %+v, want the held item after the report", h.notifier.sent)
+	}
+}
+
+func TestProactiveFeedPreemptedCollectionIsNotASkippedTick(t *testing.T) {
+	h := newFeedHarness(t)
+	now := h.clock.now()
+	last := now.Add(-5 * time.Hour)
+	h.saveState(feed.RunState{LastTickAt: last, LastFullEvalAt: now.Add(-time.Hour)})
+	ctx, cancel := context.WithCancelCause(context.Background())
+	// A phone read cut short leaves its source out without an error.
+	h.material = func() *feedMaterial {
+		cancel(errForegroundActive)
+		return &feedMaterial{}
+	}
+	if !h.service.evaluateOnce(ctx) {
+		t.Fatal("preemption not reported")
+	}
+	if state := h.state(); !state.LastTickAt.Equal(last) {
+		t.Fatalf("last tick = %s, want it left at %s", state.LastTickAt, last)
+	}
+}
+
+// deliveryState is what decides whether a due item may notify.
+type deliveryState struct {
+	sharing    feedSharing
+	foreground bool
+	disabled   bool
+	hour       int
+}
+
+// TestProactiveFeedDeliveryStates runs every combination of the state before
+// and after the refresh, for a reminder and a discovery that are due together
+// with another reminder.
+func TestProactiveFeedDeliveryStates(t *testing.T) {
+	var states []deliveryState
+	for _, sharing := range []feedSharing{feedShared, feedWithdrawn, feedSharingUnknown} {
+		for _, foreground := range []bool{false, true} {
+			for _, disabled := range []bool{false, true} {
+				for _, hour := range []int{15, 21} {
+					states = append(states, deliveryState{sharing, foreground, disabled, hour})
+				}
+			}
+		}
+	}
+	// decide is the status one check gives, or empty to go on.
+	decide := func(s deliveryState, kind string) string {
+		switch {
+		case s.disabled:
+			return feed.NotifyPending
+		case s.foreground:
+			return feed.NotifyInApp
+		case s.sharing == feedWithdrawn:
+			return feed.NotifySkipped
+		case s.sharing == feedSharingUnknown, kind == feed.KindDiscovery && s.hour == 21:
+			return feed.NotifyPending
+		}
+		return ""
+	}
+	for _, kind := range []string{"", feed.KindDiscovery} {
+		for _, before := range states {
+			// A disabled feed does not deliver at all; time only goes forward.
+			if before.disabled {
+				continue
+			}
+			for _, after := range states {
+				if after.hour < before.hour {
+					continue
+				}
+				h := newFeedHarness(t)
+				h.saveState(feed.RunState{LastTickAt: h.clock.now(), LastFullEvalAt: h.clock.now()})
+				current := before
+				apply := func(s deliveryState) {
+					current = s
+					h.clock.mu.Lock()
+					h.clock.at = time.Date(2026, 12, 21, s.hour, 0, 0, 0, time.UTC)
+					h.clock.mu.Unlock()
+					h.cfg.ProactiveFeed.Enabled = boolPtr(!s.disabled)
+					h.notifier.mu.Lock()
+					h.notifier.status = PhoneBridgeStatus{}
+					if s.foreground {
+						h.notifier.status = PhoneBridgeStatus{Connected: true, AppState: "active"}
+					}
+					h.notifier.mu.Unlock()
+				}
+				subject, other := stagedFeedItem("Subject"), stagedFeedItem("Other")
+				subject.Kind, subject.Sources = kind, []feed.Source{{Type: feed.SourceCalendar}}
+				other.RefreshBeforeNotify = true
+				for _, item := range []feed.Item{subject, other} {
+					if _, err := h.store.Publish(item); err != nil {
+						t.Fatal(err)
+					}
+				}
+				h.service.sharing = func(_ Config, item feed.Item) feedSharing {
+					if item.HasSource(feed.SourceCalendar) {
+						return current.sharing
+					}
+					return feedShared
+				}
+				h.service.refresh = func(_ context.Context, item feed.Item, _ map[string]feedPhoneSnapshot, _ time.Time, _ *time.Location) (feed.Item, bool, error) {
+					apply(after)
+					return item, false, nil
+				}
+				apply(before)
+				h.service.deliver(context.Background(), h.cfg)
+
+				want := decide(before, kind)
+				if want == "" {
+					want = decide(after, kind)
+				}
+				if want == "" {
+					want = feed.NotifySent
+				}
+				items, _ := h.store.List(10, "")
+				got := ""
+				for _, item := range items {
+					if item.Title == "Subject" {
+						got = item.Notification.Status
+					}
+				}
+				if got != want {
+					t.Errorf("kind %q, %+v then %+v: %s, want %s", kind, before, after, got, want)
+				}
+				if current.disabled {
+					continue
+				}
+				// An item left pending must not wake the board at once.
+				h.service.reschedule()
+				if at := h.system.lastSaved(); got == feed.NotifyPending && at.Before(h.clock.now().Add(time.Minute)) && !at.Equal(h.state().NextEvalAt(h.clock.now())) {
+					t.Errorf("kind %q, %+v then %+v: wakes at %s", kind, before, after, at)
+				}
+			}
+		}
+	}
+}
+
+func TestProactiveFeedWithdrawalDuringTheChecksIsNotSent(t *testing.T) {
+	h := newFeedHarness(t)
+	answers := []feedSharing{feedShared, feedShared, feedSharingUnknown, feedWithdrawn}
+	h.service.sharing = func(Config, feed.Item) feedSharing {
+		answer := answers[0]
+		if len(answers) > 1 {
+			answers = answers[1:]
+		}
+		return answer
+	}
+	if _, err := h.store.Publish(stagedFeedItem("Sleep")); err != nil {
+		t.Fatal(err)
+	}
+	h.service.deliver(context.Background(), h.cfg)
+	if len(h.notifier.sent) != 0 {
+		t.Fatalf("sent = %+v although the App reported the withdrawal", h.notifier.sent)
+	}
+}
+
+func TestProactiveFeedHeldItemDoesNotKeepWakingTheBoard(t *testing.T) {
+	h := newFeedHarness(t)
+	now := h.clock.now()
+	h.saveState(feed.RunState{LastTickAt: now, LastFullEvalAt: now, Delivery: feed.DeliveryLog{Recent: []time.Time{now.Add(-3 * time.Hour)}}})
+	sharing := feedShared
+	h.service.sharing = func(_ Config, item feed.Item) feedSharing {
+		if item.HasSource(feed.SourceHealth) {
+			return sharing
+		}
+		return feedShared
+	}
+	health, meeting := stagedFeedItem("Sleep"), stagedFeedItem("Meeting")
+	health.Sources, meeting.RefreshBeforeNotify = []feed.Source{{Type: feed.SourceHealth}}, true
+	for _, item := range []feed.Item{health, meeting} {
+		if _, err := h.store.Publish(item); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The phone reconnects and the frequency is lowered during the refresh.
+	h.service.refresh = func(_ context.Context, item feed.Item, _ map[string]feedPhoneSnapshot, _ time.Time, _ *time.Location) (feed.Item, bool, error) {
+		sharing = feedSharingUnknown
+		h.cfg.ProactiveFeed.NotificationFrequency = string(feed.FrequencyLow)
+		return item, false, nil
+	}
+	h.service.deliver(context.Background(), h.cfg)
+	h.service.reschedule()
+	if got := h.system.lastSaved(); len(h.notifier.sent) != 0 || !got.Equal(now.Add(feed.TickInterval)) {
+		t.Fatalf("sent = %d wake-up = %s, want none before the next tick", len(h.notifier.sent), got)
 	}
 }

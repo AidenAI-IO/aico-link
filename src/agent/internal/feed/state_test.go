@@ -17,6 +17,8 @@ func TestRunStateNextEvalAt(t *testing.T) {
 		{"earlier recheck wins", RunState{LastTickAt: now.Add(-time.Hour), RecheckAt: now.Add(time.Hour)}, now.Add(time.Hour)},
 		{"later recheck loses", RunState{LastTickAt: now.Add(-3 * time.Hour), RecheckAt: now.Add(2 * time.Hour)}, now.Add(time.Hour)},
 		{"overdue tick", RunState{LastTickAt: now.Add(-5 * time.Hour)}, now.Add(-time.Hour)},
+		{"late recheck keeps daily deadline", RunState{LastTickAt: now, LastFullEvalAt: now.Add(-23 * time.Hour)}, now.Add(time.Hour)},
+		{"capped daily review waits for retry", RunState{LastTickAt: now, LastFullEvalAt: now.Add(-FullInterval), RecheckAt: now.Add(MinRecheck)}, now.Add(MinRecheck)},
 		{"tick ahead of a clock set back is due now", RunState{LastTickAt: now.Add(48 * time.Hour)}, now},
 	}
 	for _, tc := range cases {

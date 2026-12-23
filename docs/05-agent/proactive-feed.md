@@ -21,6 +21,8 @@ Only one evaluation runs at a time. If a foreground run or a Realtime voice sess
 
 An evaluation commits only when the model ends with `DONE`. A run that is not confirmed publishes nothing. If the same material fails definitively three times in a row, that material is dropped. A definitive failure or a drop also uses up a due recheck, so the next try waits for the next regular check. An outage does not count as a failure; it schedules a recheck in 30 minutes. If an item fails to be stored for a reason other than a deleted `dedupe_key`, the items stored so far stay, the material is not marked as evaluated, and a recheck runs in 30 minutes.
 
+If the Agent cannot save evaluation progress, it keeps the progress and next deadline in memory until the next successful write. A restart before then restores the last saved state.
+
 The next check is armed in two ways:
 
 - While the board is awake, a timer runs. It is capped at 5 minutes so that a wall-clock jump is noticed.
@@ -49,9 +51,9 @@ The board reads phone data itself; the model has no phone tools. A phone source 
 - The App reports it in `connected_apps`.
 - Its toggle in `[memory_settings.proactive_feed.sources]` is on.
 
-The instructions for the model describe only the phone sources this evaluation has. When the user disconnects a source in the App or turns off its toggle, items that cite it are no longer sent: a pending notification is marked `skipped`. The items stay in the feed.
+The instructions for the model describe only the phone sources this evaluation has. When the user disconnects a source in the App or turns off its toggle, items that cite it stay in the feed. The board skips system notifications for those items. If the App is already in the foreground when delivery is due, it displays the feed as usual and the item counts as `in_app`.
 
-When an evaluation would read a phone source and the phone is not reachable, as right after a wake-up or an Agent restart, it first waits up to 60 seconds for Wi-Fi and the App to reconnect. All phone reads share a 40-second budget. They never bring the App to the foreground. A source that cannot be read over a background route, or that fails, is marked `unavailable` for this evaluation. Raw phone data is never stored: the run state keeps only hashes, used to detect changes.
+When an evaluation would read a phone source and the phone is not reachable, as right after a wake-up or an Agent restart, it first waits up to 60 seconds for Wi-Fi and the App to reconnect and for the App to report `connected_apps`. Without that report, no phone source is read. All phone reads share a 40-second budget. They never bring the App to the foreground. A source that cannot be read over a background route, or that fails, is marked `unavailable` for this evaluation. Raw phone data is never stored: the run state keeps only hashes, used to detect changes.
 
 The App's `connected_apps` and time zone are persisted in `<config_dir>/phone-bridge/companion.json`. After an Agent restart the feed still knows which sources the user connected, before the App reports again.
 
@@ -170,6 +172,7 @@ Delivery outcomes:
 | A notification route is available | `notification_send` is sent, and the item is marked `sent`. Just before sending, the feed re-reads the items: one deleted or cleared, or postponed to a later `notify_at`, is left out, and nothing is sent if the feed was disabled meanwhile. If the notification frequency was lowered meanwhile, the notification waits for the next allowed time. An evaluation that publishes during a send waits for it to finish. |
 | No route, or the send fails on the board's side | The item stays `pending`. After an MCU wake, the feed waits up to 60 seconds for Wi-Fi and the App. It retries when the bridge connects, or the App state or its background route changes, until the item expires. Items that become due later still wake the board. |
 | The item cites phone data the user no longer shares | The item is marked `skipped`. |
+| The item cites phone data, and the App has not reported `connected_apps` yet, or not since it reconnected | The item stays `pending` until the report arrives. Other items are sent. |
 | The App answers and rejects the notification | The item is marked `failed` and is not retried. |
 
 A single item is sent as its title and the first 200 characters of its body. Several items become one digest, such as "3 new updates: …" ("3 条新动态：…" for a Chinese locale). An item citing health data shows only its title, so health details never appear on a lock screen; the evaluation keeps such titles neutral, with no conditions, figures or trends. The payload carries the item ids in `feed_ids` (see [`notification_send`](phone-bridge-protocol.md#10-notification_send)).
@@ -211,7 +214,7 @@ location = false
 health = false
 ```
 
-Setting `enabled = false` stops evaluations and wake-ups, and keeps existing items. Changes apply without a restart.
+Setting `enabled = false` stops evaluations and wake-ups, and keeps existing items. Changes apply without a restart. Changing a phone source switch cancels an evaluation in progress and restarts it with the new settings while the feed is enabled.
 
 In Config Web, Memory settings show these controls:
 

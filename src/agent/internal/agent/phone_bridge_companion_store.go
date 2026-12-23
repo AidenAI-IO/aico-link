@@ -220,7 +220,8 @@ func (pb *PhoneBridge) WaitCompanionFactsSaved() {
 	}
 }
 
-// OnAvailabilityChange registers a callback for when the App connects, or its
+// OnAvailabilityChange registers a callback for when the App connects or first
+// reports what the user shares on a connection, or its
 // foreground state or background route changes, the moments a deferred notification may become
 // deliverable. The callback runs on its own goroutine.
 func (pb *PhoneBridge) OnAvailabilityChange(fn func()) {
@@ -252,7 +253,9 @@ func (pb *PhoneBridge) setPipBridgeLocked(enabled bool) {
 // setFgsBridgeLocked records whether the App's Android foreground service
 // takes commands in the background. Callers hold pb.mu.
 func (pb *PhoneBridge) setFgsBridgeLocked(enabled bool, now time.Time) {
-	if pb.fgsBridgeEnabled != enabled {
+	// A poll after the last one expired restores the route even when the
+	// service stayed enabled throughout the disconnect.
+	if pb.fgsBridgeEnabled != enabled || (enabled && now.Sub(pb.fgsBridgeAt) > phoneBridgeBackgroundStateMaxAge) {
 		pb.notifyAvailabilityChangeLocked()
 	}
 	pb.fgsBridgeEnabled, pb.fgsBridgeSeen, pb.fgsBridgeAt = enabled, true, now

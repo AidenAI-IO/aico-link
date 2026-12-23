@@ -261,6 +261,7 @@ func (pb *PhoneBridge) noteHTTPPollState(platform, phoneID, appState, pipBridgeE
 		pb.platform = platform
 	}
 	if phoneID != "" || !pb.connected {
+		pb.forgetOtherPhoneCompanionFactsLocked(phoneID)
 		pb.phoneID = phoneID
 	}
 	if appStateOK {

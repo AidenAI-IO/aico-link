@@ -77,11 +77,12 @@ func (r *Runtime) StartProactiveFeed() error {
 	service.phoneWanted = func(cfg Config, full bool) bool {
 		return collector(cfg).wantsPhone(full)
 	}
-	service.withdrawn = func(cfg Config, item feed.Item) bool { return collector(cfg).withdrawn(item) }
+	service.sharing = func(cfg Config, item feed.Item) feedSharing { return collector(cfg).sharing(item) }
 	service.evaluate = r.runFeedEvaluation
 	service.refresh = r.runFeedRefresh
 	if r.phoneBridge != nil {
 		service.notifier = bridgeFeedNotifier{bridge: r.phoneBridge}
+		service.phoneReported = func() bool { return r.phoneBridge.CompanionAppFacts().Current }
 	}
 	if r.routines != nil {
 		service.system = r.routines

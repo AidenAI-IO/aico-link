@@ -25,10 +25,12 @@ type fakeFeedPhone struct {
 	data  map[string]map[string]any
 	fail  map[string]error
 	calls []string
+	// unreported: the App has not reported since it reconnected.
+	unreported bool
 }
 
 func (f *fakeFeedPhone) CompanionAppFacts() CompanionFacts {
-	return CompanionFacts{Known: true, ConnectedApps: f.apps}
+	return CompanionFacts{Known: true, Current: !f.unreported, ConnectedApps: f.apps}
 }
 
 func (f *fakeFeedPhone) Read(_ context.Context, command string, _ any, _ time.Duration) (map[string]any, error) {
@@ -698,27 +700,44 @@ func TestFeedInstructionsDescribeOnlySharedPhoneData(t *testing.T) {
 	}
 }
 
-func TestFeedCollectorKnowsWithdrawnPhoneData(t *testing.T) {
+func TestFeedCollectorChecksWhatTheUserShares(t *testing.T) {
 	on, off := true, false
 	item := feed.Item{Sources: []feed.Source{{Type: feed.SourceMemory}, {Type: feed.SourceHealth}}}
 	for _, tc := range []struct {
 		name  string
 		facts CompanionFacts
 		on    *bool
-		want  bool
+		want  feedSharing
 	}{
-		{"shared", CompanionFacts{Known: true, ConnectedApps: []string{"health"}}, &on, false},
-		{"disconnected in the App", CompanionFacts{Known: true, ConnectedApps: []string{"calendar"}}, &on, true},
-		{"turned off for the feed", CompanionFacts{Known: true, ConnectedApps: []string{"health"}}, &off, true},
-		{"the App has not reported yet", CompanionFacts{}, &on, false},
+		{"shared", CompanionFacts{Known: true, Current: true, ConnectedApps: []string{"health"}}, &on, feedShared},
+		{"disconnected in the App", CompanionFacts{Known: true, Current: true, ConnectedApps: []string{"calendar"}}, &on, feedWithdrawn},
+		{"turned off for the feed", CompanionFacts{}, &off, feedWithdrawn},
+		{"never reported", CompanionFacts{}, &on, feedSharingUnknown},
+		{"list from before a reconnect", CompanionFacts{Known: true, ConnectedApps: []string{"health"}}, &on, feedSharingUnknown},
 	} {
 		collector := feedCollector{phone: factsOnlyPhone{tc.facts}, sources: ProactiveFeedSourcesConfig{Health: tc.on}}
-		if got := collector.withdrawn(item); got != tc.want {
-			t.Errorf("%s: withdrawn = %t, want %t", tc.name, got, tc.want)
+		if got := collector.sharing(item); got != tc.want {
+			t.Errorf("%s: sharing = %v, want %v", tc.name, got, tc.want)
 		}
 	}
-	if (feedCollector{phone: factsOnlyPhone{CompanionFacts{Known: true}}}).withdrawn(stagedFeedItem("Trip")) {
-		t.Error("an item without phone data was withdrawn")
+	if got := (feedCollector{phone: factsOnlyPhone{}}).sharing(stagedFeedItem("Trip")); got != feedShared {
+		t.Errorf("an item without phone data: sharing = %v", got)
+	}
+}
+
+func TestFeedPagesMatchTheWholeURL(t *testing.T) {
+	var pages feedPages
+	pages.add("[Mercury](https://en.example/wiki/Mercury_(planet)), see (https://example.com/fair).")
+	for ref, want := range map[string]bool{
+		"https://en.example/wiki/Mercury_(planet)":  true,
+		"https://en.example/wiki/Mercury_(element)": false,
+		"https://example.com/fair/":                 true,
+		"javascript:x//https://example.com/fair":    false,
+		"https://example.com/fair and more":         false,
+	} {
+		if got := pages.seen(ref); got != want {
+			t.Errorf("seen(%q) = %t, want %t", ref, got, want)
+		}
 	}
 }
 
@@ -727,4 +746,15 @@ type factsOnlyPhone struct{ facts CompanionFacts }
 func (p factsOnlyPhone) CompanionAppFacts() CompanionFacts { return p.facts }
 func (p factsOnlyPhone) Read(context.Context, string, any, time.Duration) (map[string]any, error) {
 	return nil, errors.New("not read")
+}
+
+func TestFeedCollectorReadsNothingFromAnOutdatedList(t *testing.T) {
+	phone := &fakeFeedPhone{apps: []string{"calendar"}, unreported: true}
+	collector := feedCollector{phone: phone, location: time.UTC}
+	if !collector.wantsPhone(false) {
+		t.Fatal("the evaluation does not wait for the report")
+	}
+	if _, err := collector.collect(context.Background(), feedRequest(time.Now())); err != nil || len(phone.calls) != 0 {
+		t.Fatalf("calls = %v, %v, want none before the App reports", phone.calls, err)
+	}
 }

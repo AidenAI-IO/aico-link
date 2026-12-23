@@ -65,9 +65,12 @@ type proactiveFeedService struct {
 	// phoneWanted reports whether an evaluation would read phone data, so
 	// it waits for the phone first.
 	phoneWanted func(cfg Config, full bool) bool
-	// withdrawn reports whether an item relies on phone data the user no
-	// longer shares.
-	withdrawn func(Config, feed.Item) bool
+	// phoneReported reports whether the App has said on this connection what
+	// the user shares.
+	phoneReported func() bool
+	// sharing reports whether the user still shares the phone data an item
+	// cites.
+	sharing   func(Config, feed.Item) feedSharing
 	evaluate  func(context.Context, *feedAgentRun) error
 	refresh   func(context.Context, feed.Item, map[string]feedPhoneSnapshot, time.Time, *time.Location) (feed.Item, bool, error)
 	notifier  feedNotifier
@@ -75,10 +78,11 @@ type proactiveFeedService struct {
 	routeWait time.Duration
 	routePoll time.Duration
 
-	// stateMu serializes run state updates. generation changes on a clear,
-	// so an evaluation that started before it cannot commit after it.
+	// stateMu serializes run state updates. A clear or a change to phone
+	// access invalidates the generation of any evaluation in progress.
 	stateMu    sync.Mutex
 	generation uint64
+	unsaved    *feed.RunState
 
 	// dispatchMu orders a notification dispatch with deletions, so an item
 	// the user deleted or cleared is never sent afterwards.
@@ -297,25 +301,30 @@ func (s *proactiveFeedService) evaluateOnce(ctx context.Context) bool {
 	if full {
 		trigger = feedTriggerDaily
 	}
-	if s.notifier != nil && s.phoneWanted != nil && s.phoneWanted(cfg, full) && !s.waitForRoute(ctx, true) {
+	if s.notifier != nil && s.phoneWanted != nil && s.phoneWanted(cfg, full) && !s.waitForPhoneData(ctx) {
 		if foregroundPreempted(ctx) {
 			return true
 		}
 		s.info("phone not reachable; evaluating without phone data")
 	}
+	// The user may have changed the source switches while the phone was away.
+	cfg = s.config()
+	if !cfg.ProactiveFeed.EnabledOrDefault() || ctx.Err() != nil {
+		return foregroundPreempted(ctx)
+	}
 	material, err := s.gather(ctx, cfg, feedCollectRequest{
 		now: now, full: full, trigger: trigger, previous: state.Progress,
 	})
+	// A phone read cut short leaves its source out without an error, so
+	// material collected under a cancelled context is not used.
+	if ctx.Err() != nil {
+		return foregroundPreempted(ctx)
+	}
 	if err != nil {
-		if foregroundPreempted(ctx) {
-			return true
-		}
-		if ctx.Err() == nil {
-			s.warn("collect material: %v", err)
-			s.update(generation, func(st *feed.RunState) {
-				st.LastTickAt, st.RecheckAt = now, now.Add(feed.MinRecheck)
-			})
-		}
+		s.warn("collect material: %v", err)
+		s.update(generation, func(st *feed.RunState) {
+			st.LastTickAt, st.RecheckAt = now, now.Add(feed.MinRecheck)
+		})
 		return false
 	}
 	if !material.hasNew() && !recheck && !full {
@@ -336,8 +345,10 @@ func (s *proactiveFeedService) evaluateOnce(ctx context.Context) bool {
 		})
 		return false
 	}
-	existing, _ := s.store.List(feedListLimit, "")
-	material.FeedItems = summarizeFeedItems(existing)
+	// Updates must respect the kind and delivery history of every live key,
+	// even when only the newest items fit in the model's input.
+	existing, _ := s.store.List(feed.MaxItems, "")
+	material.FeedItems = summarizeFeedItems(existing[:min(len(existing), feedListLimit)])
 	material.Dismissed = summarizeDismissals(s.store.Dismissed())
 	material.DiscoveryOpen = full && state.DiscoveryOpen(now)
 	work := &feedAgentRun{now: now, location: s.location(cfg), runID: uuid.NewString(), trigger: trigger, material: material, existing: existing}
@@ -399,10 +410,7 @@ func (s *proactiveFeedService) commitEvaluation(generation uint64, now time.Time
 		// An update keeps the creation time and is not another discovery.
 		discovered = discovered || (stored.Kind == feed.KindDiscovery && stored.CreatedAt.Equal(stored.UpdatedAt))
 	}
-	state, err := feed.LoadState(s.dir)
-	if err != nil {
-		s.warn("load run state: %v", err)
-	}
+	state := s.loadStateLocked()
 	if discovered {
 		state.LastDiscoveryAt = now
 	}
@@ -411,9 +419,7 @@ func (s *proactiveFeedService) commitEvaluation(generation uint64, now time.Time
 		// done. Items already stored update in place by their dedupe key.
 		state.LastTickAt = now
 		state.RecheckAt = now.Add(feed.MinRecheck)
-		if err := feed.SaveState(s.dir, state); err != nil {
-			s.warn("save run state: %v", err)
-		}
+		s.saveStateLocked(state)
 		s.warn("evaluation kept for retry: published=%d failed=%d", published, failed)
 		return
 	}
@@ -439,9 +445,7 @@ func (s *proactiveFeedService) commitEvaluation(generation uint64, now time.Time
 		}
 	}
 	state.Failures, state.FailedMaterial = 0, ""
-	if err := feed.SaveState(s.dir, state); err != nil {
-		s.warn("save run state: %v", err)
-	}
+	s.saveStateLocked(state)
 	s.info("evaluation finished: published=%d recheck=%s", published, formatOptionalTime(state.RecheckAt))
 }
 
@@ -460,11 +464,30 @@ func (s *proactiveFeedService) state() feed.RunState {
 func (s *proactiveFeedService) snapshot() (uint64, feed.RunState) {
 	s.stateMu.Lock()
 	defer s.stateMu.Unlock()
+	return s.generation, s.loadStateLocked()
+}
+
+func (s *proactiveFeedService) loadStateLocked() feed.RunState {
+	if s.unsaved != nil {
+		return *s.unsaved
+	}
 	state, err := feed.LoadState(s.dir)
 	if err != nil {
 		s.warn("load run state: %v", err)
 	}
-	return s.generation, state
+	return state
+}
+
+// Keep the next deadline and progress in memory if the disk is full. Otherwise
+// the wake-up at the end of the run would immediately repeat the same work.
+func (s *proactiveFeedService) saveStateLocked(state feed.RunState) error {
+	if err := feed.SaveState(s.dir, state); err != nil {
+		s.unsaved = &state
+		s.warn("save run state: %v", err)
+		return err
+	}
+	s.unsaved = nil
+	return nil
 }
 
 // update applies fn to the saved run state unless the feed was cleared since
@@ -479,21 +502,16 @@ func (s *proactiveFeedService) update(generation uint64, fn func(*feed.RunState)
 }
 
 func (s *proactiveFeedService) updateLocked(fn func(*feed.RunState)) {
-	state, err := feed.LoadState(s.dir)
-	if err != nil {
-		s.warn("load run state: %v", err)
-	}
+	state := s.loadStateLocked()
 	fn(&state)
-	if err := feed.SaveState(s.dir, state); err != nil {
-		s.warn("save run state: %v", err)
-	}
+	s.saveStateLocked(state)
 }
 
 // Clear removes every item and the evaluation progress and cancels a running
 // evaluation. The next regular check is a tick interval away.
 func (s *proactiveFeedService) Clear() error {
 	err := s.replaceFeed(func() error {
-		return errors.Join(s.store.Clear(), feed.SaveState(s.dir, feed.RunState{LastTickAt: s.now()}))
+		return errors.Join(s.store.Clear(), s.saveStateLocked(feed.RunState{LastTickAt: s.now()}))
 	})
 	s.mu.Lock()
 	// Only the loop changes the wake-up: a cancel here could hit one it just
@@ -557,9 +575,22 @@ func (s *proactiveFeedService) Reconfigure() {
 // holdDispatch blocks notification dispatch until the returned release is
 // called. A configuration write holds it, so a dispatch never checks the
 // configuration and then sends after a disable was written.
-func (s *proactiveFeedService) holdDispatch() (release func()) {
+func (s *proactiveFeedService) holdDispatch(discardEvaluation bool) (release func()) {
 	s.dispatchMu.Lock()
-	return s.dispatchMu.Unlock
+	return func() {
+		if discardEvaluation {
+			// Leave the tick due so it can restart with the new sources.
+			s.stateMu.Lock()
+			s.generation++
+			s.stateMu.Unlock()
+			s.mu.Lock()
+			if s.evalCancel != nil {
+				s.evalCancel()
+			}
+			s.mu.Unlock()
+		}
+		s.dispatchMu.Unlock()
+	}
 }
 
 func (s *proactiveFeedService) location(cfg Config) *time.Location {

@@ -458,6 +458,10 @@ func (c feedCollector) wantsPhone(full bool) bool {
 
 // collectPhone reads the available phone sources within one shared budget.
 func (c feedCollector) collectPhone(ctx context.Context, m *feedMaterial, req feedCollectRequest, location *time.Location) {
+	// A list from before a reconnect may name sources the user disconnected.
+	if c.phone == nil || !c.phone.CompanionAppFacts().Current {
+		return
+	}
 	ctx, cancel := context.WithTimeout(ctx, feedPhoneBudget)
 	defer cancel()
 	for _, source := range c.phoneSources() {
@@ -480,18 +484,38 @@ func (c feedCollector) collectPhone(ctx context.Context, m *feedMaterial, req fe
 	}
 }
 
-// withdrawn reports whether an item cites phone data the user no longer
-// shares, because they disconnected it in the App or turned it off for the
-// feed. Until the App has reported, only the toggle decides.
-func (c feedCollector) withdrawn(item feed.Item) bool {
+// feedSharing is whether the user shares the phone data an item cites.
+type feedSharing int
+
+const (
+	feedShared feedSharing = iota
+	// feedWithdrawn: the user disconnected a source in the App or turned it
+	// off for the feed.
+	feedWithdrawn
+	// feedSharingUnknown: the App has not reported yet what is connected.
+	feedSharingUnknown
+)
+
+func (c feedCollector) sharing(item feed.Item) feedSharing {
 	if c.phone == nil {
-		return false
+		return feedShared
 	}
 	facts := c.phone.CompanionAppFacts()
-	return slices.ContainsFunc(feedPhoneSources, func(source feedPhoneSource) bool {
-		return item.HasSource(source.name) &&
-			(!source.enabled(c.sources) || facts.Known && !slices.Contains(facts.ConnectedApps, source.name))
-	})
+	result := feedShared
+	for _, source := range feedPhoneSources {
+		if !item.HasSource(source.name) {
+			continue
+		}
+		switch {
+		case !source.enabled(c.sources):
+			return feedWithdrawn
+		case !facts.Current:
+			result = feedSharingUnknown
+		case !slices.Contains(facts.ConnectedApps, source.name):
+			return feedWithdrawn
+		}
+	}
+	return result
 }
 
 // refreshPhone re-reads the sources an item cites.

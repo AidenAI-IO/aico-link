@@ -239,7 +239,7 @@ var feedTools = recapTools[feedAgentRun, feedAgentAction]{
 
 func (w *feedAgentRun) list(feedAgentAction) string {
 	encoded, _ := json.Marshal(map[string]any{
-		"items":  summarizeFeedItems(w.existing),
+		"items":  w.material.FeedItems,
 		"staged": summarizeFeedItems(w.staged),
 	})
 	return string(encoded)
@@ -437,15 +437,34 @@ type feedPages struct {
 	urls map[string]bool
 }
 
-var feedURLPattern = regexp.MustCompile("https?://[^\\s\"'<>()\\[\\]{}`\\\\，。；、（）《》「」]+")
+var feedURLPattern = regexp.MustCompile("https?://[^\\s\"'<>\\[\\]{}`\\\\，。；、（）《》「」]+")
 
 func feedURLs(text string) []string {
 	// JSON results escape the ampersands of a URL.
 	urls := feedURLPattern.FindAllString(strings.ReplaceAll(text, `\u0026`, "&"), -1)
 	for i, url := range urls {
-		urls[i] = strings.TrimRight(url, "/.,;:!?")
+		urls[i] = trimFeedURL(url[:closedLength(url)])
 	}
 	return urls
+}
+
+func trimFeedURL(url string) string { return strings.TrimRight(url, "/.,;:!?") }
+
+// closedLength is the length of a URL up to a parenthesis that closes one
+// opened before it, as around a link in the text. A URL can have its own pairs.
+func closedLength(url string) int {
+	depth := 0
+	for i, r := range url {
+		switch r {
+		case '(':
+			depth++
+		case ')':
+			if depth--; depth < 0 {
+				return i
+			}
+		}
+	}
+	return len(url)
 }
 
 func (p *feedPages) add(text string) {
@@ -463,7 +482,8 @@ func (p *feedPages) seen(ref string) bool {
 	urls := feedURLs(ref)
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return len(urls) == 1 && p.urls[urls[0]]
+	// The whole ref is the URL, not text that contains one.
+	return len(urls) == 1 && urls[0] == trimFeedURL(strings.TrimSpace(ref)) && p.urls[urls[0]]
 }
 
 type feedPageTool struct {

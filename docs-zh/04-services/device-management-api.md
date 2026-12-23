@@ -25,7 +25,7 @@ Agent 则读取 Config Web 的存储状态镜像，用于查找归档。Config W
 | 配置 | `PUT /api/config/backup` | 校验、原子恢复并应用一个分组 TOML 备份 |
 | 配置 | `POST /api/config/reset` | 持久化板端恢复出厂请求并重启；旧版确认值仍执行有限的 Agent 配置重置 |
 | 记忆 | `POST /api/memory/reset` | 清除对话历史和持久化记忆，然后重启 Agent；在主机上独立启动的本地 Agent 不会重启，而是开始新会话（`agent_restart_scheduled: false`） |
-| 对话 | `POST /api/conversation/reset` | 只清除当前对话历史；保留记忆，Agent 继续运行 |
+| 对话 | `POST /api/conversation/reset` | 清除当前对话历史、主动动态、待发送的动态通知、动态删除记录和评估进度。已保存的记忆会保留，Agent 继续运行。 |
 | 模型 | `GET /api/models?provider=...&record=...&locale=...` | 使用选中的已保存提供商记录列出模型。`provider=openrouter&output_modalities=decisions` 会从 OpenRouter 的公开目录获取原生 Decisions 模型 |
 | 模型 | `POST /api/models?locale=...` | 使用未保存的设置列出模型。通过 JSON 发送 `provider`、可选的 `api_key`、可选的已保存 `record` 和 Ollama 可选的 `base_url` |
 | STT 测试 | `POST /api/config-test/stt/start` | 使用提交的未保存设置开始一次麦克风录音测试 |

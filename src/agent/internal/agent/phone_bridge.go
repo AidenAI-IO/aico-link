@@ -548,6 +548,10 @@ func (pb *PhoneBridge) handleEnvironmentEvent(resp BridgeCommandResponse) bool {
 	if strings.TrimSpace(env.Platform) == "" {
 		env.Platform = pb.platform
 	}
+	if pb.environment == nil {
+		// Notifications that cite phone data wait for this report.
+		pb.notifyAvailabilityChangeLocked()
+	}
 	pb.environment = &env
 	pb.environmentAt = time.Now()
 	pb.rememberCompanionFactsLocked(env)
@@ -1232,7 +1236,10 @@ func clonePhoneEnvironment(env PhoneEnvironment) PhoneEnvironment {
 // phone, kept across disconnects.
 type CompanionFacts struct {
 	// Known is false until an environment report arrives.
-	Known         bool
+	Known bool
+	// Current is false while a new connection has not reported yet, so the
+	// list may lack what the user changed since the last one.
+	Current       bool
 	ConnectedApps []string
 	TimeZone      string
 }
@@ -1285,6 +1292,7 @@ func (pb *PhoneBridge) CompanionAppFacts() CompanionFacts {
 	pb.mu.Lock()
 	defer pb.mu.Unlock()
 	facts := pb.companionFacts
+	facts.Current = facts.Known && (!pb.connected || pb.environment != nil)
 	facts.ConnectedApps = append([]string(nil), facts.ConnectedApps...)
 	return facts
 }
