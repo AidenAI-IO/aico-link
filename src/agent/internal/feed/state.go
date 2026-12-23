@@ -11,15 +11,12 @@ import (
 
 const stateFile = "run-state.json"
 
-// Evaluation cadence. A regular check runs every TickInterval; the model may
-// ask for an earlier one between MinRecheck and MaxRecheck away; at least one
-// evaluation every FullInterval includes the daily sources and runs even
-// without new material.
+// The board schedules regular and daily reviews. A failed or incomplete
+// review can also require a follow-up before the next regular check.
 const (
-	TickInterval = 4 * time.Hour
-	FullInterval = 24 * time.Hour
-	MinRecheck   = 30 * time.Minute
-	MaxRecheck   = 4 * time.Hour
+	TickInterval  = 4 * time.Hour
+	FullInterval  = 24 * time.Hour
+	FollowUpDelay = 30 * time.Minute
 )
 
 // maxClockSkew is how far ahead of the clock a recorded time may be before it
@@ -57,7 +54,7 @@ type RunState struct {
 	LastFullEvalAt time.Time `json:"last_full_eval_at,omitzero"`
 	// LastDiscoveryAt is the last evaluation that published a discovery.
 	LastDiscoveryAt time.Time `json:"last_discovery_at,omitzero"`
-	// RecheckAt is an earlier evaluation the model asked for.
+	// RecheckAt is the next automatic retry or follow-up for excess material.
 	RecheckAt time.Time `json:"recheck_at,omitzero"`
 	// Failures counts consecutive definitive failures of the material named
 	// by FailedMaterial. Different material starts a new count.
@@ -101,21 +98,9 @@ func (s RunState) DiscoveryOpen(now time.Time) bool {
 	return !s.LastDiscoveryAt.After(s.LastFullEvalAt) || clockSetBack(s.LastDiscoveryAt, now)
 }
 
-// RecheckDue reports whether a recheck the model asked for has come.
+// RecheckDue reports whether an automatic retry or follow-up is due.
 func (s RunState) RecheckDue(now time.Time) bool {
 	return !s.RecheckAt.IsZero() && !now.Before(s.RecheckAt)
-}
-
-// ClampRecheck keeps a requested recheck between MinRecheck and MaxRecheck
-// from now.
-func ClampRecheck(at, now time.Time) time.Time {
-	if earliest := now.Add(MinRecheck); at.Before(earliest) {
-		return earliest
-	}
-	if latest := now.Add(MaxRecheck); at.After(latest) {
-		return latest
-	}
-	return at
 }
 
 func LoadState(dir string) (RunState, error) {

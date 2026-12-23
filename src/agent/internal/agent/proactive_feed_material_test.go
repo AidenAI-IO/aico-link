@@ -10,10 +10,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"aico-agent/internal/agent/contextmanager"
 	"aico-agent/internal/agent/messages"
+	"aico-agent/internal/agenttask"
 	"aico-agent/internal/feed"
 	"aico-agent/internal/routines"
 
@@ -473,29 +475,17 @@ func TestFeedAgentPublishValidation(t *testing.T) {
 	if got := work.publish(feedAgentAction{Title: "One too many", Body: "x", DedupeKey: "over", Sources: memory}); !strings.HasPrefix(got, "Rejected") {
 		t.Fatalf("item over the cap accepted: %s", got)
 	}
-	if !work.nextRecheck().Equal(now.Add(feed.MinRecheck)) {
-		t.Fatalf("recheck after the cap = %s, want a follow-up review in %s", work.nextRecheck(), feed.MinRecheck)
-	}
-	work.requestRecheck(feedAgentAction{At: now.Add(3 * time.Hour).Format(time.RFC3339)})
-	if !work.nextRecheck().Equal(now.Add(feed.MinRecheck)) {
-		t.Fatalf("a later feed_recheck postponed the cap follow-up to %s", work.nextRecheck())
+	if !work.capped {
+		t.Fatal("the rejected item did not mark the review for follow-up")
 	}
 	if got := work.publish(feedAgentAction{Title: "Item b v2", Body: "y", DedupeKey: "b", Sources: memory}); !strings.HasPrefix(got, "Replaced") || work.staged[1].Title != "Item b v2" {
 		t.Fatalf("dedupe replace: %s %+v", got, work.staged)
-	}
-	if got := work.requestRecheck(feedAgentAction{At: now.Add(3*time.Hour + 30*time.Minute).Format(time.RFC3339)}); !work.recheck.Equal(now.Add(3*time.Hour)) || !strings.Contains(got, now.Add(3*time.Hour).Format(time.RFC3339)) {
-		t.Fatalf("a later request replaced the earlier recheck: %s", got)
-	}
-	work.recheck, work.followUp = time.Time{}, time.Time{}
-	if got := work.requestRecheck(feedAgentAction{At: now.Add(5 * time.Minute).Format(time.RFC3339)}); !strings.Contains(got, now.Add(feed.MinRecheck).Format(time.RFC3339)) {
-		t.Fatalf("recheck not clamped: %s", got)
 	}
 }
 
 func TestRunFeedEvaluationStagesItemsUntilDone(t *testing.T) {
 	model := &scriptedModel{responses: []*llms.ContentResponse{
 		toolCallResponse("p1", "feed_publish", `{"title":"Tue 12/22 trip to Tokyo","body":"Flight CA925 at 09:40.","dedupe_key":"trip:tokyo","sources":[{"type":"memory","ref":"trip"}]}`),
-		toolCallResponse("r1", "feed_recheck", `{"at":"2026-12-21T12:00:00Z"}`),
 		contentResponse("DONE"),
 	}}
 	runtime := &Runtime{config: Config{ConfigDir: t.TempDir()}, models: &testModelResolver{model: model},
@@ -509,9 +499,67 @@ func TestRunFeedEvaluationStagesItemsUntilDone(t *testing.T) {
 	if err := runtime.runFeedEvaluation(ctx, work); err != nil {
 		t.Fatal(err)
 	}
-	if len(work.staged) != 1 || work.staged[0].DedupeKey != "trip:tokyo" || !work.recheck.Equal(now.Add(3*time.Hour)) {
-		t.Fatalf("staged = %+v recheck = %s", work.staged, work.recheck)
+	if len(work.staged) != 1 || work.staged[0].DedupeKey != "trip:tokyo" {
+		t.Fatalf("staged = %+v", work.staged)
 	}
+}
+
+func TestProactiveFeedChecksChangesOnScheduleDuringForegroundWork(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}})
+		model := &scriptedModel{responses: []*llms.ContentResponse{
+			contentResponse("I will check the concert time."),
+			contentResponse("DONE"),
+		}}
+		r := newRuntimeWithDeps(cfg, &testModelResolver{model: model}, NewMemoryManager(""),
+			&ToolSet{tools: map[string]langtools.Tool{}}, NewSkillIndex())
+		defer r.Close()
+		start := time.Now()
+		if err := feed.SaveState(proactiveFeedDir(cfg), feed.RunState{LastTickAt: start, LastFullEvalAt: start}); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.StartProactiveFeed(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.Run(context.Background(), RunRequest{Input: "When is the concert?"}); err != nil {
+			t.Fatal(err)
+		}
+		docs := r.memoryDocStore()
+		if _, err := docs.AddEntry("user.md", "Prefers jazz", "test", "test"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := docs.AddEntry("now.md", "Concert plans", "test", "test"); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(feed.TickInterval - time.Second)
+		synctest.Wait()
+		s := r.ProactiveFeed()
+		if state := s.state(); !state.LastTickAt.Equal(start) || model.callCount != 1 {
+			t.Fatalf("a write triggered an extra check: state = %+v calls = %d", state, model.callCount)
+		}
+
+		// Realtime holds this signal for the entire session. A foreground
+		// turn starting during the scheduled recap must also leave it running.
+		r.MemoryTaskStarted()
+		defer r.MemoryTaskFinished()
+		r.TaskManager().SetLifecycleObserver(func(task agenttask.Task, phase string) {
+			if task.Kind == agenttask.KindRecap && phase == "running" {
+				r.MemoryTaskStarted()
+				r.Preempt()
+				r.MemoryTaskFinished()
+			}
+		})
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if state := s.state(); !state.LastEvalAt.Equal(time.Now()) || model.callCount != 2 {
+			t.Fatalf("scheduled evaluation: state = %+v calls = %d", state, model.callCount)
+		}
+		for _, text := range []string{"When is the concert?", "Prefers jazz", "Concert plans"} {
+			if !runtimeModelCallContains(model.messages[1], text) {
+				t.Errorf("scheduled evaluation missed %q", text)
+			}
+		}
+	})
 }
 
 func TestRunFeedRefreshShowsTheWholeBody(t *testing.T) {

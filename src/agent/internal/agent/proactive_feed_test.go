@@ -145,7 +145,6 @@ func newFeedHarness(t *testing.T) *feedHarness {
 	service := newProactiveFeedService(dir, store)
 	service.now = clock.now
 	service.config = func() Config { return h.cfg }
-	service.gate = &foregroundGate{}
 	service.gather = func(context.Context, Config, feedCollectRequest) (*feedMaterial, error) {
 		m := h.material()
 		if m.progress.Cursors == nil {
@@ -189,9 +188,7 @@ func TestProactiveFeedSkipsTickWithoutNewMaterial(t *testing.T) {
 	now := h.clock.now()
 	h.saveState(feed.RunState{LastTickAt: now.Add(-5 * time.Hour), LastFullEvalAt: now.Add(-time.Hour)})
 	h.material = func() *feedMaterial { return &feedMaterial{} }
-	if h.service.evaluateOnce(context.Background()) {
-		t.Fatal("reported preemption")
-	}
+	h.service.evaluateOnce(context.Background())
 	if h.evals != 0 {
 		t.Fatalf("model called %d times without new material", h.evals)
 	}
@@ -220,14 +217,12 @@ func TestProactiveFeedFullEvaluationRunsWithoutNewMaterial(t *testing.T) {
 	}
 }
 
-func TestProactiveFeedCommitsStagedItemsAndRecheck(t *testing.T) {
+func TestProactiveFeedCommitsStagedItemsAndResumesRegularChecks(t *testing.T) {
 	h := newFeedHarness(t)
 	now := h.clock.now()
 	h.saveState(feed.RunState{LastTickAt: now.Add(-5 * time.Hour), LastFullEvalAt: now.Add(-time.Hour), Failures: 2, FailedMaterial: "old"})
-	recheck := now.Add(time.Hour)
 	h.evaluate = func(_ context.Context, work *feedAgentRun) error {
 		work.staged = []feed.Item{stagedFeedItem("Trip"), stagedFeedItem("Parcel")}
-		work.recheck = recheck
 		return nil
 	}
 	h.service.evaluateOnce(context.Background())
@@ -239,11 +234,11 @@ func TestProactiveFeedCommitsStagedItemsAndRecheck(t *testing.T) {
 		t.Fatalf("item provenance = %q/%q", items[0].Trigger, items[0].RunID)
 	}
 	state := h.state()
-	if !state.RecheckAt.Equal(recheck) || state.Failures != 0 || state.FailedMaterial != "" || state.Cursors["f"] != "c" {
+	if !state.RecheckAt.IsZero() || state.Failures != 0 || state.FailedMaterial != "" || state.Cursors["f"] != "c" {
 		t.Fatalf("state = %+v", state)
 	}
-	if !state.NextEvalAt(now).Equal(recheck) {
-		t.Fatalf("next evaluation = %s, want recheck %s", state.NextEvalAt(now), recheck)
+	if !state.NextEvalAt(now).Equal(now.Add(feed.TickInterval)) {
+		t.Fatalf("next evaluation = %s, want the regular check", state.NextEvalAt(now))
 	}
 }
 
@@ -254,12 +249,8 @@ func TestProactiveFeedTruncatedMaterialSchedulesFollowUp(t *testing.T) {
 	h.material = func() *feedMaterial {
 		return &feedMaterial{newReasons: []string{"memory"}, truncated: true}
 	}
-	h.evaluate = func(_ context.Context, work *feedAgentRun) error {
-		work.recheck = now.Add(3 * time.Hour)
-		return nil
-	}
 	h.service.evaluateOnce(context.Background())
-	if state := h.state(); !state.RecheckAt.Equal(now.Add(feed.MinRecheck)) {
+	if state := h.state(); !state.RecheckAt.Equal(now.Add(feed.FollowUpDelay)) {
 		t.Fatalf("recheck = %s, want a follow-up for the records not shown", state.RecheckAt)
 	}
 }
@@ -270,12 +261,12 @@ func TestProactiveFeedCappedRunKeepsMaterialForTheFollowUp(t *testing.T) {
 	h.saveState(feed.RunState{LastTickAt: now.Add(-5 * time.Hour), LastFullEvalAt: now.Add(-time.Hour)})
 	h.evaluate = func(_ context.Context, work *feedAgentRun) error {
 		work.staged = []feed.Item{stagedFeedItem("Trip")}
-		work.followUp = work.now.Add(feed.MinRecheck)
+		work.capped = true
 		return nil
 	}
 	h.service.evaluateOnce(context.Background())
 	state := h.state()
-	if state.Cursors != nil || !state.RecheckAt.Equal(now.Add(feed.MinRecheck)) {
+	if state.Cursors != nil || !state.RecheckAt.Equal(now.Add(feed.FollowUpDelay)) {
 		t.Fatalf("state = %+v, want the capped material kept for the follow-up", state)
 	}
 	if items, _ := h.store.List(10, ""); len(items) != 1 {
@@ -283,9 +274,9 @@ func TestProactiveFeedCappedRunKeepsMaterialForTheFollowUp(t *testing.T) {
 	}
 	// A follow-up that hits the cap again on the same material commits it,
 	// so a model that keeps overflowing cannot loop.
-	h.clock.add(feed.MinRecheck)
+	h.clock.add(feed.FollowUpDelay)
 	h.service.evaluateOnce(context.Background())
-	if state := h.state(); state.Cursors["f"] != "c" {
+	if state := h.state(); state.Cursors["f"] != "c" || !state.RecheckAt.IsZero() {
 		t.Fatalf("state after the second capped run = %+v", state)
 	}
 }
@@ -373,7 +364,6 @@ func TestProactiveFeedFailedPublishKeepsMaterialForRetry(t *testing.T) {
 		again := stagedFeedItem("Old again")
 		again.DedupeKey = "old"
 		work.staged = []feed.Item{stagedFeedItem("Trip"), stale, again}
-		work.recheck = now.Add(3 * time.Hour)
 		return nil
 	}
 	h.service.evaluateOnce(context.Background())
@@ -382,10 +372,10 @@ func TestProactiveFeedFailedPublishKeepsMaterialForRetry(t *testing.T) {
 		t.Fatalf("items = %+v, want the successful item stored", items)
 	}
 	state := h.state()
-	if state.Cursors != nil || !state.RecheckAt.Equal(now.Add(feed.MinRecheck)) {
+	if state.Cursors != nil || !state.RecheckAt.Equal(now.Add(feed.FollowUpDelay)) {
 		t.Fatalf("state = %+v, want progress kept back and a retry soon", state)
 	}
-	h.clock.add(feed.MinRecheck)
+	h.clock.add(feed.FollowUpDelay)
 	h.evaluate = func(_ context.Context, work *feedAgentRun) error {
 		work.staged = []feed.Item{stagedFeedItem("Trip")}
 		return nil
@@ -444,54 +434,42 @@ func TestProactiveFeedDismissedPublishStillCommitsProgress(t *testing.T) {
 	}
 }
 
-func TestProactiveFeedOutageRetriesSoonWithoutCountingFailure(t *testing.T) {
-	h := newFeedHarness(t)
-	now := h.clock.now()
-	h.evaluate = func(context.Context, *feedAgentRun) error { return errors.New("connection refused") }
-	h.service.evaluateOnce(context.Background())
-	state := h.state()
-	if state.Failures != 0 || !state.RecheckAt.Equal(now.Add(feed.MinRecheck)) {
-		t.Fatalf("state = %+v", state)
-	}
-}
+func TestProactiveFeedTemporaryFailureRetriesWithoutNewMaterial(t *testing.T) {
+	for _, phase := range []string{"collection", "evaluation"} {
+		t.Run(phase, func(t *testing.T) {
+			h := newFeedHarness(t)
+			now := h.clock.now()
+			h.saveState(feed.RunState{LastTickAt: now.Add(-feed.TickInterval), LastFullEvalAt: now.Add(-time.Hour)})
+			outage := errors.New("connection refused")
+			gather := h.service.gather
+			if phase == "collection" {
+				h.service.gather = func(context.Context, Config, feedCollectRequest) (*feedMaterial, error) {
+					return nil, outage
+				}
+			} else {
+				h.evaluate = func(context.Context, *feedAgentRun) error { return outage }
+			}
+			h.service.maybeEvaluate()
+			h.service.wg.Wait()
+			h.service.reschedule()
+			if state := h.state(); state.Failures != 0 || !h.system.lastSaved().Equal(now.Add(feed.FollowUpDelay)) {
+				t.Fatalf("state = %+v wake-up = %v", state, h.system.lastSaved())
+			}
 
-func TestProactiveFeedForegroundPreemptsAndRestartsEvaluation(t *testing.T) {
-	h := newFeedHarness(t)
-	gate := h.service.gate
-	started := make(chan struct{}, 2)
-	h.evaluate = func(ctx context.Context, work *feedAgentRun) error {
-		started <- struct{}{}
-		if h.evals == 1 {
-			<-ctx.Done()
-			return ctx.Err()
-		}
-		work.staged = []feed.Item{stagedFeedItem("Trip")}
-		return nil
-	}
-	done := make(chan struct{})
-	go func() {
-		h.service.runEvaluation(context.Background())
-		close(done)
-	}()
-	<-started
-	gate.begin()
-	time.Sleep(20 * time.Millisecond)
-	select {
-	case <-started:
-		t.Fatal("evaluation restarted during foreground work")
-	default:
-	}
-	gate.end()
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("evaluation did not finish after the foreground ended")
-	}
-	if h.evals != 2 || h.state().Failures != 0 {
-		t.Fatalf("evals = %d failures = %d", h.evals, h.state().Failures)
-	}
-	if items, _ := h.store.List(10, ""); len(items) != 1 {
-		t.Fatalf("items = %d", len(items))
+			h.service.gather = gather
+			h.material = func() *feedMaterial { return &feedMaterial{} }
+			var trigger string
+			h.evaluate = func(_ context.Context, work *feedAgentRun) error {
+				trigger = work.trigger
+				return nil
+			}
+			h.clock.add(feed.FollowUpDelay)
+			h.service.maybeEvaluate()
+			h.service.wg.Wait()
+			if state := h.state(); trigger != feedTriggerRecheck || !state.NextEvalAt(h.clock.now()).Equal(h.clock.now().Add(feed.TickInterval)) {
+				t.Fatalf("retry trigger = %q state = %+v", trigger, state)
+			}
+		})
 	}
 }
 
@@ -1119,7 +1097,7 @@ func TestProactiveFeedKeepsAWakeUpWhileEvaluating(t *testing.T) {
 	now := h.clock.now()
 	h.service.evaluating = true
 	h.service.reschedule()
-	if got := h.system.lastSaved(); !got.Equal(now.Add(feed.MinRecheck)) || h.system.cancels != 0 {
+	if got := h.system.lastSaved(); !got.Equal(now.Add(feed.FollowUpDelay)) || h.system.cancels != 0 {
 		t.Fatalf("wake-up = %s cancels = %d, want one kept during the evaluation", got, h.system.cancels)
 	}
 	h.clock.add(time.Minute)
@@ -1127,9 +1105,9 @@ func TestProactiveFeedKeepsAWakeUpWhileEvaluating(t *testing.T) {
 	if len(h.system.saved) != 1 {
 		t.Fatalf("wake-up saved %d times, want it left alone until it passes", len(h.system.saved))
 	}
-	h.clock.add(feed.MinRecheck)
+	h.clock.add(feed.FollowUpDelay)
 	h.service.reschedule()
-	if got := h.system.lastSaved(); !got.Equal(h.clock.now().Add(feed.MinRecheck)) {
+	if got := h.system.lastSaved(); !got.Equal(h.clock.now().Add(feed.FollowUpDelay)) {
 		t.Fatalf("wake-up = %s, want a passed one moved ahead", got)
 	}
 }
@@ -1143,11 +1121,11 @@ func TestProactiveFeedCappedFullEvaluationStaysFull(t *testing.T) {
 		return gather(ctx, cfg, req)
 	}
 	h.evaluate = func(_ context.Context, work *feedAgentRun) error {
-		work.followUp = work.now.Add(feed.MinRecheck)
+		work.capped = true
 		return nil
 	}
 	h.service.evaluateOnce(context.Background())
-	h.clock.add(feed.MinRecheck)
+	h.clock.add(feed.FollowUpDelay)
 	h.service.evaluateOnce(context.Background())
 	if len(full) != 2 || !full[1] {
 		t.Fatalf("full evaluations = %v, want the follow-up to read the daily sources again", full)
@@ -1247,7 +1225,7 @@ func TestProactiveFeedDiscoveryIsOpenOncePerDay(t *testing.T) {
 			found.Kind = feed.KindDiscovery
 			work.staged = []feed.Item{found}
 			// A capped full evaluation is followed by another full one.
-			work.followUp = work.now.Add(feed.MinRecheck)
+			work.capped = true
 		}
 		return nil
 	}
@@ -1257,7 +1235,7 @@ func TestProactiveFeedDiscoveryIsOpenOncePerDay(t *testing.T) {
 	if _, err := h.service.Delete(items[0].ID); err != nil {
 		t.Fatal(err)
 	}
-	for _, wait := range []time.Duration{feed.MinRecheck, feed.TickInterval, feed.FullInterval} {
+	for _, wait := range []time.Duration{feed.FollowUpDelay, feed.TickInterval, feed.FullInterval} {
 		h.clock.add(wait)
 		h.service.evaluateOnce(context.Background())
 	}
@@ -1479,20 +1457,18 @@ func TestProactiveFeedHoldsPhoneDataUntilTheAppReports(t *testing.T) {
 	}
 }
 
-func TestProactiveFeedPreemptedCollectionIsNotASkippedTick(t *testing.T) {
+func TestProactiveFeedCancelledCollectionIsNotASkippedTick(t *testing.T) {
 	h := newFeedHarness(t)
 	now := h.clock.now()
 	last := now.Add(-5 * time.Hour)
 	h.saveState(feed.RunState{LastTickAt: last, LastFullEvalAt: now.Add(-time.Hour)})
-	ctx, cancel := context.WithCancelCause(context.Background())
+	ctx, cancel := context.WithCancel(context.Background())
 	// A phone read cut short leaves its source out without an error.
 	h.material = func() *feedMaterial {
-		cancel(errForegroundActive)
+		cancel()
 		return &feedMaterial{}
 	}
-	if !h.service.evaluateOnce(ctx) {
-		t.Fatal("preemption not reported")
-	}
+	h.service.evaluateOnce(ctx)
 	if state := h.state(); !state.LastTickAt.Equal(last) {
 		t.Fatalf("last tick = %s, want it left at %s", state.LastTickAt, last)
 	}

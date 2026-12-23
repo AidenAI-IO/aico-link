@@ -58,7 +58,6 @@ Writing:
 Publishing:
 - Give timing, happens_at, prepare_days and lead_minutes as they are; the notification time follows from them.
 - Cite every source the item relies on, web pages by the exact URL you were given. The weather and the schedules need no source.
-- Call feed_recheck when something may change before the next regular review.
 
 Stop when the work is done.`
 
@@ -146,21 +145,9 @@ type feedAgentRun struct {
 	material *feedMaterial
 	existing []feed.Item
 	staged   []feed.Item
-	// recheck is the review time the model asked for; followUp is the
-	// review scheduled when the item cap rejected the rest, which a later
-	// feed_recheck must not postpone.
-	recheck  time.Time
-	followUp time.Time
+	capped   bool // the item limit rejected at least one new matter
 	wording  relativeDateCheck
 	pages    feedPages
-}
-
-// nextRecheck is the earlier of the requested review and the cap follow-up.
-func (w *feedAgentRun) nextRecheck() time.Time {
-	if w.followUp.IsZero() || (!w.recheck.IsZero() && w.recheck.Before(w.followUp)) {
-		return w.recheck
-	}
-	return w.followUp
 }
 
 type feedSourceArg struct {
@@ -189,8 +176,6 @@ type feedAgentAction struct {
 	LeadMinutes         int             `json:"lead_minutes"`
 	ExpiresAt           string          `json:"expires_at"`
 	RefreshBeforeNotify bool            `json:"refresh_before_notify"`
-	At                  string          `json:"at"`
-	Reason              string          `json:"reason"`
 }
 
 var feedTools = recapTools[feedAgentRun, feedAgentAction]{
@@ -226,14 +211,6 @@ var feedTools = recapTools[feedAgentRun, feedAgentAction]{
 			"refresh_before_notify": boolArgSchema("Re-check the content just before notifying, when it depends on something that may change, such as the weather."),
 		}, "title", "body", "dedupe_key", "sources", "timing"),
 		apply: (*feedAgentRun).publish,
-	},
-	"feed_recheck": {
-		description: "Ask for the next review at a given time, between 30 minutes and 4 hours from now.",
-		schema: objectArgsSchema(map[string]any{
-			"at":     stringArgSchema("RFC3339 time.", "2026-12-23T18:00:00+08:00"),
-			"reason": stringArgSchema("Why.", "Event at 19:00 may change"),
-		}, "at"),
-		apply: (*feedAgentRun).requestRecheck,
 	},
 }
 
@@ -296,10 +273,8 @@ func (w *feedAgentRun) publish(args feedAgentAction) string {
 		return fmt.Sprintf("Replaced staged item %d of %d.", index+1, feedMaxItemsPerRun)
 	}
 	if len(w.staged) >= feedMaxItemsPerRun {
-		// The rest is picked up by a follow-up review instead of waiting for
-		// the next regular one.
-		w.followUp = w.now.Add(feed.MinRecheck)
-		return fmt.Sprintf("Rejected: a review publishes at most %d items. A follow-up review runs in %s for the rest; finish now.", feedMaxItemsPerRun, feed.MinRecheck)
+		w.capped = true
+		return fmt.Sprintf("Rejected: a review publishes at most %d items. Finish this review now.", feedMaxItemsPerRun)
 	}
 	w.staged = append(w.staged, item)
 	return fmt.Sprintf("Staged item %d of %d.", len(w.staged), feedMaxItemsPerRun)
@@ -403,18 +378,6 @@ func (c *relativeDateCheck) check(key, title, body string) string {
 	}
 	c.warned[key] = true
 	return fmt.Sprintf("Rejected: %q will be wrong when the item is read later. Name the weekday and date instead. If the word is part of a name, call again unchanged.", word)
-}
-
-func (w *feedAgentRun) requestRecheck(args feedAgentAction) string {
-	at, err := time.Parse(time.RFC3339, strings.TrimSpace(args.At))
-	if err != nil {
-		return "Rejected: at must be RFC3339 with a time zone."
-	}
-	// Several matters may each ask for a review; the earliest one counts.
-	if at := feed.ClampRecheck(at, w.now); w.recheck.IsZero() || at.Before(w.recheck) {
-		w.recheck = at
-	}
-	return "Next review at " + w.recheck.In(at.Location()).Format(time.RFC3339) + "."
 }
 
 // feedRegisteredTools returns the read tools this runtime has registered.

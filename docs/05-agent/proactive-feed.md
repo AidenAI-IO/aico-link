@@ -10,23 +10,22 @@ The implementation is in `internal/feed` (the store, the notification frequency 
 
 ## When an evaluation runs
 
-Evaluation runs on a schedule. It does not depend on the idle memory worker.
+The board schedules evaluations independently of idle memory maintenance, which still pauses during user interaction. A foreground task or Realtime voice session can start or continue while the feed runs. Only one feed evaluation runs at a time. Disabling the feed, changing phone source switches or clearing the feed still cancels a running evaluation.
 
-- A regular check runs every 4 hours.
-- During an evaluation the model may ask for an earlier recheck with `feed_recheck`. The recheck is kept between 30 minutes and 4 hours from now. A follow-up the evaluation scheduled itself, for items over the cap or records over the limit, is not postponed by a later `feed_recheck`. When the model asks more than once, the earliest time counts.
-- A **full evaluation** is due 24 hours after the last completed one. Intermediate checks do not move this deadline. A full evaluation calls the model even without new material and reads health data if the user shares it with the feed.
-- A regular check calls the model only when there is new material or a recheck is due. Otherwise it records the check and waits for the next one.
+- **Regular check.** The board checks for new material 4 hours after the last check. If nothing has changed, it records progress and skips the model.
+- **Automatic retry or follow-up.** The board schedules a check 30 minutes later if collection fails, a temporary error interrupts evaluation, some items fail to save, or an item or record limit leaves work unfinished. A due follow-up can run the model even without new material.
+- **Full evaluation.** The first check on a fresh installation is a full evaluation. The next is due 24 hours after the last completed full evaluation. Intermediate checks leave that deadline unchanged. A full evaluation calls the model even without new material and includes health data if shared.
 
-Only one evaluation runs at a time. If a foreground run or a Realtime voice session is active, the evaluation waits for it to end. If foreground work starts during an evaluation, the evaluation is cancelled, waits, and starts again. This cancellation does not count as a failure.
+Saving a conversation message or editing `user.md` or `now.md` leaves the schedule unchanged. At the next check the Agent compares the conversation cursor and document contents with the last saved progress. For example, after a 10:00 check, a conversation at 10:15 and a memory update at 10:30 are reviewed together at 14:00 unless a full evaluation or automatic follow-up is due sooner. A notification due at 11:00 can still be refreshed and sent at 11:00.
 
-An evaluation commits only when the model ends with `DONE`. A run that is not confirmed publishes nothing. If the same material fails definitively three times in a row, that material is dropped. A definitive failure or a drop also uses up a due recheck, so the next try waits for the next regular check. An outage does not count as a failure; it schedules a recheck in 30 minutes. If an item fails to be stored for a reason other than a deleted `dedupe_key`, the items stored so far stay, the material is not marked as evaluated, and a recheck runs in 30 minutes.
+The board publishes items only after the model finishes with `DONE`. After three consecutive definitive failures on the same material, the next check drops it. A definitive failure or a drop consumes a due follow-up. An outage leaves the failure count unchanged. If saving an item fails for a reason other than a deleted `dedupe_key`, the board keeps the items already saved and retries with the previous progress.
 
 If the Agent cannot read a required conversation revision, it keeps the previous cursor and retries collection in 30 minutes. If it cannot save evaluation progress, it keeps the progress and next deadline in memory until the next successful write. A restart before then restores the last saved state.
 
-The next check is armed in two ways:
+The board uses two timers to wake for the next check.
 
 - While the board is awake, a timer runs. It is capped at 5 minutes so that a wall-clock jump is noticed.
-- While the board sleeps, the hidden `feed` system routine sets the MCU wakeup countdown (see [Schedules and Routines](schedules-and-routines.md#system-routines)). While an evaluation runs or waits, a wake-up 30 minutes ahead is kept in case the board is suspended before it finishes.
+- While the board sleeps, the hidden `feed` system routine sets the MCU wakeup countdown (see [Schedules and Routines](schedules-and-routines.md#system-routines)). While an evaluation runs, a wake-up 30 minutes ahead is kept in case the board is suspended before it finishes.
 
 After waking, every step re-checks against the wall clock. If the last check is more than 5 minutes ahead of the current time, a check is due immediately. If the last full evaluation is more than 5 minutes ahead, the next check runs a full evaluation.
 
@@ -61,15 +60,14 @@ The board sends reduced phone snapshots to the configured model. The feed's run 
 
 ## Evaluation tools
 
-The evaluation runs as a silent recap task. It can use these board-side read tools when they are registered: `recall_memory`, `recall_session_chunks`, `web_search`, `web_scraper`, `weather`. It also has three feed tools:
+The evaluation runs as a silent recap task. It can use `recall_memory`, `recall_session_chunks`, `web_search`, `web_scraper` and `weather` when registered. The model has two feed tools. The board determines the next check time.
 
 | Tool | Effect |
 | --- | --- |
 | `feed_list` | Lists the 20 newest live items and the items staged in this run |
 | `feed_publish` | Stages up to 10 items per evaluation. Reusing a `dedupe_key` updates the matching item. |
-| `feed_recheck` | Requests the next evaluation, clamped to 30 minutes–4 hours |
 
-If the model tries to stage an eleventh distinct item, the board rejects it and schedules a follow-up in 30 minutes. After `DONE`, the board saves the staged items and keeps the material for that follow-up. If the original evaluation was a full evaluation, the follow-up is also a full evaluation. If the same material exceeds the cap again, the board marks it as evaluated.
+If the model tries to stage an eleventh distinct item, the board rejects it and schedules a follow-up in 30 minutes. After `DONE`, the board saves the staged items and keeps the material for that follow-up. If the original evaluation was a full evaluation, the follow-up is also a full evaluation. If the same material exceeds the cap again, the board marks it as evaluated and stops scheduling follow-ups for that item limit.
 
 `feed_publish` also rejects the following inputs.
 
@@ -141,7 +139,7 @@ An evaluation may run up to 24 model iterations within 5 minutes.
 }
 ```
 
-`kind` is `discovery` for a [discovery](#discoveries) and is omitted for other items. `trigger` is one of the following: `scheduled`, `recheck` or `daily` (a full evaluation).
+`kind` is `discovery` for a [discovery](#discoveries) and is omitted for other items. The `trigger` field is `scheduled` for a regular check, `recheck` for an automatic retry or follow-up, or `daily` for a full evaluation.
 
 The board stores items in `<config_dir>/feed/items.json` and evaluation progress in `<config_dir>/feed/run-state.json`. The feed keeps up to 200 items. Expiration depends on the time fields the model provides.
 

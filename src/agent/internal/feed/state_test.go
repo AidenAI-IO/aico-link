@@ -18,7 +18,7 @@ func TestRunStateNextEvalAt(t *testing.T) {
 		{"later recheck loses", RunState{LastTickAt: now.Add(-3 * time.Hour), RecheckAt: now.Add(2 * time.Hour)}, now.Add(time.Hour)},
 		{"overdue tick", RunState{LastTickAt: now.Add(-5 * time.Hour)}, now.Add(-time.Hour)},
 		{"late recheck keeps daily deadline", RunState{LastTickAt: now, LastFullEvalAt: now.Add(-23 * time.Hour)}, now.Add(time.Hour)},
-		{"capped daily review waits for retry", RunState{LastTickAt: now, LastFullEvalAt: now.Add(-FullInterval), RecheckAt: now.Add(MinRecheck)}, now.Add(MinRecheck)},
+		{"capped daily review waits for retry", RunState{LastTickAt: now, LastFullEvalAt: now.Add(-FullInterval), RecheckAt: now.Add(FollowUpDelay)}, now.Add(FollowUpDelay)},
 		{"tick ahead of a clock set back is due now", RunState{LastTickAt: now.Add(48 * time.Hour)}, now},
 	}
 	for _, tc := range cases {
@@ -53,19 +53,6 @@ func TestRunStateRecheckDue(t *testing.T) {
 	}
 	if !(RunState{RecheckAt: now}).RecheckDue(now) {
 		t.Fatal("recheck not due at its time")
-	}
-}
-
-func TestClampRecheck(t *testing.T) {
-	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
-	for _, tc := range []struct{ in, want time.Time }{
-		{now.Add(time.Minute), now.Add(MinRecheck)},
-		{now.Add(2 * time.Hour), now.Add(2 * time.Hour)},
-		{now.Add(10 * time.Hour), now.Add(MaxRecheck)},
-	} {
-		if got := ClampRecheck(tc.in, now); !got.Equal(tc.want) {
-			t.Fatalf("ClampRecheck(%s) = %s, want %s", tc.in, got, tc.want)
-		}
 	}
 }
 

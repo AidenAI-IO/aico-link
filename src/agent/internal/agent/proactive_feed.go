@@ -59,7 +59,6 @@ type proactiveFeedService struct {
 	config func() Config
 	now    func() time.Time
 	logger *Logger
-	gate   *foregroundGate
 	// gather collects one evaluation's material; phoneFor re-reads the
 	// phone data an item cites before its notification.
 	gather   func(context.Context, Config, feedCollectRequest) (*feedMaterial, error)
@@ -221,7 +220,7 @@ func (s *proactiveFeedService) reschedule() {
 	next := state.NextEvalAt(now)
 	if s.evaluating {
 		if !s.evalWakeAt.After(now) {
-			s.evalWakeAt = now.Add(feed.MinRecheck)
+			s.evalWakeAt = now.Add(feed.FollowUpDelay)
 		}
 		next = s.evalWakeAt
 	}
@@ -268,7 +267,7 @@ func (s *proactiveFeedService) maybeEvaluate() {
 	go func() {
 		defer s.wg.Done()
 		defer cancel()
-		s.runEvaluation(ctx)
+		s.evaluateOnce(ctx)
 		s.mu.Lock()
 		s.evaluating, s.evalCancel, s.evalWakeAt = false, nil, time.Time{}
 		s.mu.Unlock()
@@ -276,30 +275,8 @@ func (s *proactiveFeedService) maybeEvaluate() {
 	}()
 }
 
-// runEvaluation waits until no foreground work is active. Foreground work
-// that begins during the evaluation cancels it; it then waits and starts
-// again, without counting a failure.
-func (s *proactiveFeedService) runEvaluation(ctx context.Context) {
-	for {
-		runCtx, release := ctx, func() {}
-		if s.gate != nil {
-			var err error
-			runCtx, release, err = s.gate.background(ctx)
-			if err != nil {
-				return
-			}
-		}
-		preempted := s.evaluateOnce(runCtx)
-		release()
-		if !preempted || ctx.Err() != nil {
-			return
-		}
-		s.info("evaluation preempted by foreground work; waiting")
-	}
-}
-
-// evaluateOnce reports whether foreground work preempted the evaluation.
-func (s *proactiveFeedService) evaluateOnce(ctx context.Context) bool {
+// evaluateOnce runs independently of foreground work and live voice.
+func (s *proactiveFeedService) evaluateOnce(ctx context.Context) {
 	generation, state := s.snapshot()
 	now := s.now()
 	cfg := s.config()
@@ -312,15 +289,15 @@ func (s *proactiveFeedService) evaluateOnce(ctx context.Context) bool {
 		trigger = feedTriggerDaily
 	}
 	if s.notifier != nil && s.phoneWanted != nil && s.phoneWanted(cfg, full) && !s.waitForPhoneData(ctx) {
-		if foregroundPreempted(ctx) {
-			return true
+		if ctx.Err() != nil {
+			return
 		}
 		s.info("phone not reachable; evaluating without phone data")
 	}
 	// The user may have changed the source switches while the phone was away.
 	cfg = s.config()
 	if !cfg.ProactiveFeed.EnabledOrDefault() || ctx.Err() != nil {
-		return foregroundPreempted(ctx)
+		return
 	}
 	material, err := s.gather(ctx, cfg, feedCollectRequest{
 		now: now, full: full, trigger: trigger, previous: state.Progress,
@@ -328,14 +305,14 @@ func (s *proactiveFeedService) evaluateOnce(ctx context.Context) bool {
 	// A phone read cut short leaves its source out without an error, so
 	// material collected under a cancelled context is not used.
 	if ctx.Err() != nil {
-		return foregroundPreempted(ctx)
+		return
 	}
 	if err != nil {
 		s.warn("collect material: %v", err)
 		s.update(generation, func(st *feed.RunState) {
-			st.LastTickAt, st.RecheckAt = now, now.Add(feed.MinRecheck)
+			st.LastTickAt, st.RecheckAt = now, now.Add(feed.FollowUpDelay)
 		})
-		return false
+		return
 	}
 	if !material.hasNew() && !recheck && !full {
 		s.info("tick skipped: no new material")
@@ -343,7 +320,7 @@ func (s *proactiveFeedService) evaluateOnce(ctx context.Context) bool {
 			st.Progress = material.progress
 			st.LastTickAt = now
 		})
-		return false
+		return
 	}
 	key := material.key()
 	if state.FailedMaterial == key && state.Failures >= feedMaxFailures {
@@ -353,7 +330,7 @@ func (s *proactiveFeedService) evaluateOnce(ctx context.Context) bool {
 			st.LastTickAt, st.Failures, st.FailedMaterial = now, 0, ""
 			st.RecheckAt = time.Time{}
 		})
-		return false
+		return
 	}
 	// Updates must respect the kind and delivery history of every live key,
 	// even when only the newest items fit in the model's input.
@@ -364,18 +341,15 @@ func (s *proactiveFeedService) evaluateOnce(ctx context.Context) bool {
 	work := &feedAgentRun{now: now, location: s.location(cfg), runID: uuid.NewString(), trigger: trigger, material: material, existing: existing}
 	s.info("evaluation started: trigger=%s new=%v", trigger, material.newReasons)
 	if err := s.evaluate(ctx, work); err != nil {
-		if foregroundPreempted(ctx) {
-			return true
-		}
 		if ctx.Err() != nil {
-			return false
+			return
 		}
 		definitive := memoryTaskFailedDefinitively(err)
 		s.warn("evaluation failed (definitive=%t): %v", definitive, err)
 		s.update(generation, func(st *feed.RunState) {
 			st.LastTickAt = now
 			if !definitive {
-				st.RecheckAt = now.Add(feed.MinRecheck)
+				st.RecheckAt = now.Add(feed.FollowUpDelay)
 				return
 			}
 			// A due recheck is consumed, or it would retry at once; the next
@@ -386,10 +360,11 @@ func (s *proactiveFeedService) evaluateOnce(ctx context.Context) bool {
 			}
 			st.Failures++
 		})
-		return false
+		return
 	}
-	s.commitEvaluation(generation, now, full, material, work)
-	return false
+	if ctx.Err() == nil {
+		s.commitEvaluation(generation, now, full, material, work)
+	}
 }
 
 // commitEvaluation publishes the staged items and advances the progress, unless
@@ -429,13 +404,13 @@ func (s *proactiveFeedService) commitEvaluation(generation uint64, now time.Time
 		// The material is evaluated again soon instead of being marked as
 		// done. Items already stored update in place by their dedupe key.
 		state.LastTickAt = now
-		state.RecheckAt = now.Add(feed.MinRecheck)
+		state.RecheckAt = now.Add(feed.FollowUpDelay)
 		s.saveStateLocked(state)
 		s.warn("evaluation kept for retry: published=%d failed=%d", published, failed)
 		return
 	}
 	key := material.key()
-	if !work.followUp.IsZero() && state.CappedMaterial != key {
+	if work.capped && state.CappedMaterial != key {
 		// The cap rejected part of the work; the follow-up sees the same
 		// material again, with the items stored so far in the feed. A full
 		// evaluation stays due, so the follow-up reads the daily sources too.
@@ -448,12 +423,9 @@ func (s *proactiveFeedService) commitEvaluation(generation uint64, now time.Time
 		}
 	}
 	state.LastTickAt, state.LastEvalAt = now, now
-	state.RecheckAt = work.nextRecheck()
-	if material.truncated {
-		// New records over the limit were left for a follow-up review.
-		if followUp := now.Add(feed.MinRecheck); state.RecheckAt.IsZero() || followUp.Before(state.RecheckAt) {
-			state.RecheckAt = followUp
-		}
+	state.RecheckAt = time.Time{}
+	if state.CappedMaterial != "" || material.truncated {
+		state.RecheckAt = now.Add(feed.FollowUpDelay)
 	}
 	state.Failures, state.FailedMaterial = 0, ""
 	s.saveStateLocked(state)

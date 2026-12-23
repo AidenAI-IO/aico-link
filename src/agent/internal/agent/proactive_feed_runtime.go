@@ -43,7 +43,6 @@ func (r *Runtime) StartProactiveFeed() error {
 	service := newProactiveFeedService(dir, store)
 	service.config = r.ConfigSnapshot
 	service.logger = r.logger
-	service.gate = plane.Foreground()
 	temporary := NewLongTermMemoryStore(filepath.Join(plane.memoryDir, "temporary"), WithLifecycleDir(filepath.Join(plane.memoryDir, "lifecycle")))
 	collector := func(cfg Config) feedCollector {
 		// Material comes from the conversation the user speaks in, as for
