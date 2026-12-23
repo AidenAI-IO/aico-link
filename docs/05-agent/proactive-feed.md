@@ -14,7 +14,7 @@ Evaluation runs on a schedule. It does not depend on the idle memory worker.
 
 - A regular check runs every 4 hours.
 - During an evaluation the model may ask for an earlier recheck with `feed_recheck`. The recheck is kept between 30 minutes and 4 hours from now. A follow-up the evaluation scheduled itself, for items over the cap or records over the limit, is not postponed by a later `feed_recheck`. When the model asks more than once, the earliest time counts.
-- At least once every 24 hours a **full evaluation** runs. It also reads health data, and it calls the model even when there is no new material.
+- A **full evaluation** is due 24 hours after the last completed one. Intermediate checks do not move this deadline. A full evaluation calls the model even without new material and reads health data if the user shares it with the feed.
 - A regular check calls the model only when there is new material or a recheck is due. Otherwise it records the check and waits for the next one.
 
 Only one evaluation runs at a time. If a foreground run or a Realtime voice session is active, the evaluation waits for it to end. If foreground work starts during an evaluation, the evaluation is cancelled, waits, and starts again. This cancellation does not count as a failure.
@@ -28,7 +28,7 @@ The next check is armed in two ways:
 - While the board is awake, a timer runs. It is capped at 5 minutes so that a wall-clock jump is noticed.
 - While the board sleeps, the hidden `feed` system routine sets the MCU wakeup countdown (see [Schedules and Routines](schedules-and-routines.md#system-routines)). While an evaluation runs or waits, a wake-up 30 minutes ahead is kept in case the board is suspended before it finishes.
 
-After waking, every step re-checks against the wall clock. If the clock was set back and the last check or full evaluation now lies in the future, it is due at once.
+After waking, every step re-checks against the wall clock. If the last check is more than 5 minutes ahead of the current time, a check is due immediately. If the last full evaluation is more than 5 minutes ahead, the next check runs a full evaluation.
 
 ## Material
 
@@ -40,7 +40,7 @@ Each evaluation sees the following:
 | `user.md`, `now.md` | Full text | When either changed |
 | Saved memories | Records added or revised since the last evaluation, at most 30. Records over the limit stay new and are shown by a follow-up evaluation 30 minutes later. | Yes |
 | Notification facts | Facts written by [Notification Memory](notification-context-memory.md) that are new, or that expire within 48 hours. At most 30, new facts first; the same follow-up applies. | When new or revised |
-| Calendar | Events in the next 48 hours (`calendar_query`), reduced to id, title, start, end, all-day and location | When the events changed |
+| Calendar | Up to 30 events in the next 48 hours (`calendar_query`), reduced to id, title, start, end, all-day and location | When the events changed |
 | Location | A coarse fix (`location_get`), reduced to city and district | When the city changed |
 | Health | Full evaluation only: 7 days of daily sleep, steps, workouts and resting heart rate, plus the latest weight and its 30-day change (`health_query`, two calls) | Never |
 | Schedules | The user's reminders and scheduled tasks still to run, at most 20, with their real times. They show what is really set, whatever the assistant said in the conversation. | Never |
@@ -51,11 +51,13 @@ The board reads phone data itself; the model has no phone tools. A phone source 
 - The App reports it in `connected_apps`.
 - Its toggle in `[memory_settings.proactive_feed.sources]` is on.
 
-The instructions for the model describe only the phone sources this evaluation has. When the user disconnects a source in the App or turns off its toggle, items that cite it stay in the feed. The board skips system notifications for those items. If the App is already in the foreground when delivery is due, it displays the feed as usual and the item counts as `in_app`.
+The instructions for the model describe only the phone sources this evaluation has. When the user disconnects a source in the App or turns off its toggle, items that cite it stay in the feed. The board skips system notifications for those items. If the App is already in the foreground when delivery is due, it displays the feed as usual and the board marks the item `in_app`.
 
-When an evaluation would read a phone source and the phone is not reachable, as right after a wake-up or an Agent restart, it first waits up to 60 seconds for Wi-Fi and the App to reconnect and for the App to report `connected_apps`. Without that report, no phone source is read. All phone reads share a 40-second budget. They never bring the App to the foreground. A source that cannot be read over a background route, or that fails, is marked `unavailable` for this evaluation. Raw phone data is never stored: the run state keeps only hashes, used to detect changes.
+When an evaluation needs phone data, the board can wait up to 60 seconds for the phone and its source report. The App's last reported `connected_apps` and time zone survive an Agent restart in `<config_dir>/phone-bridge/companion.json`. A background route can use that report while the WebSocket is disconnected. After a WebSocket reconnect, the board waits for a fresh report before reading phone data. If none arrives in time, the evaluation continues without phone data.
 
-The App's `connected_apps` and time zone are persisted in `<config_dir>/phone-bridge/companion.json`. After an Agent restart the feed still knows which sources the user connected, before the App reports again.
+Phone reads share a 40-second budget and never bring the App to the foreground. A failed read marks that source `unavailable` for this evaluation.
+
+The board sends reduced phone snapshots to the configured model. The feed's run state stores only hashes of those snapshots to detect changes. Saved items can contain details from the snapshots and references to their sources. With [`log_raw_http`](configuration.md#advanced_settingslog) enabled (the default), model request logs can also contain the snapshots.
 
 ## Evaluation tools
 
@@ -63,11 +65,13 @@ The evaluation runs as a silent recap task. It can use these board-side read too
 
 | Tool | Effect |
 | --- | --- |
-| `feed_list` | Lists live items and the items staged in this run |
-| `feed_publish` | Stages an item. An item with an existing `dedupe_key` replaces it. Zero items is normal. A run stages at most 10 items, as a guard against a runaway model; an item over the cap is rejected and a follow-up evaluation is scheduled 30 minutes later for the rest. The capped run stores its items but leaves the material unevaluated, so the follow-up sees it again; a capped full evaluation is followed by another full one, so the follow-up also reads health data. A second capped run on the same material commits it. |
+| `feed_list` | Lists the 20 newest live items and the items staged in this run |
+| `feed_publish` | Stages up to 10 items per evaluation. Reusing a `dedupe_key` updates the matching item. |
 | `feed_recheck` | Requests the next evaluation, clamped to 30 minutes–4 hours |
 
-`feed_publish` rejects the following:
+If the model tries to stage an eleventh distinct item, the board rejects it and schedules a follow-up in 30 minutes. After `DONE`, the board saves the staged items and keeps the material for that follow-up. If the original evaluation was a full evaluation, the follow-up is also a full evaluation. If the same material exceeds the cap again, the board marks it as evaluated.
+
+`feed_publish` also rejects the following inputs.
 
 - A citation of `calendar`, `location` or `health` when that source was not read in this run.
 - A `web` source without a URL, or with a URL that did not appear in the material or the lookups of this run.
@@ -80,12 +84,16 @@ The evaluation runs as a silent recap task. It can use these board-side read too
 
 ### What the evaluation publishes
 
-- **Calendar events and dated plans.** Every event in the calendar snapshot, and every dated plan in memory (trip, appointment, meeting, deadline), gets an item unless the feed already has one or the user deleted it.
-- **One item per matter.** Two matters that affect each other, such as two plans at the same time, share one item.
-- **Reminders that are set.** A matter that only needed a reminder, and has one at the right time, gets no item. A reminder set for another time than the user asked for gets an item that names both times.
-- **Other material.** Items from conversation, notifications and health data are published only when they save the user real work or keep them from missing something.
+An evaluation can publish zero to ten items. Coverage of individual events depends on the model. Its instructions guide which items to propose.
 
-The model prepares each item before writing it. It recalls what the user said about the matter. For a task or procedure, it searches the web for what it involves: steps, documents, where or how to do it, the deadline. When the user goes out or travels, it checks the weather. It takes facts from the result pages, not from the summary a search engine generates, and opens the page when a snippet does not settle a fact the user will act on. For a task or procedure, the item states the cost, the time it takes, the deadline or latest day to start, the place and what to bring, as far as they were found. When nothing is announced yet, the item may say how it went in earlier years, naming the year; having found nothing is not published. If a lookup fails, it falls back on well-established general knowledge and leaves out uncertain specifics such as amounts, dates or local rules. The body leads with when, where and the main action, because a notification shows only its start. Filler without a concrete fact is not allowed. Details the user needs to act, such as pickup codes, booking numbers, amounts and addresses, are copied exactly from the source. Items name the weekday and date instead of relative days such as "tomorrow", because a notification can arrive later than planned.
+- Cover calendar events and dated plans such as trips, appointments and deadlines. Update an existing item when needed and respect dismissals.
+- Combine related matters, such as two plans that overlap.
+- Check the user's actual reminders. Skip a reminder that already meets the user's request. If the times disagree, show both times.
+- Use other material only when it can save the user work or help them avoid missing something.
+
+Before writing, the model is asked to recall the user's plans, look up missing details and check the weather for outings. It should verify facts the user will act on against the source page. For a procedure, useful details include steps, documents, cost, duration, location and the latest date to start. If only earlier information is available, it should name the year. If a lookup fails, it should omit uncertain figures, dates and local rules.
+
+The writing instructions ask the model to lead with the time, place and action, preserve details such as pickup codes and booking numbers, and use dates and weekdays because delivery may be delayed.
 
 The model gives the facts of the matter: its kind (`timing`: `event`, `deadline` or `now`), when it happens (`happens_at`, a time or only a date), how many days the user needs to prepare (`prepare_days`), and how long before it the user has to act (`lead_minutes`). The board derives the notification time from them:
 
@@ -93,11 +101,11 @@ The model gives the facts of the matter: its kind (`timing`: `event`, `deadline`
 | --- | --- |
 | `now`, such as a conflict to resolve, or no `happens_at` | Now |
 | Needs days of preparation | 20:00 on the day the preparation starts |
-| A deadline, or an all-day matter | 20:00 the evening before. If that has passed, 08:00 on the day, unless the item was already delivered |
+| A deadline, or an all-day matter | 20:00 the evening before. If that time has passed and the item has yet to be delivered, use 08:00 on the day for all-day items and deadlines after 08:00 |
 | An event before noon | 20:00 the evening before |
 | An event later in the day | 2 hours before, or `lead_minutes` when that is longer |
 
-A time that has passed means now. Without `expires_at`, a deadline with a time expires then, and any other item at the end of that day.
+A new item whose planned notification time has passed is due immediately. The [notification rules](#notifications) determine when it can be sent.
 
 ### Discoveries
 
@@ -135,13 +143,13 @@ An evaluation may run up to 24 model iterations within 5 minutes.
 
 `kind` is `discovery` for a [discovery](#discoveries) and is omitted for other items. `trigger` is one of the following: `scheduled`, `recheck` or `daily` (a full evaluation).
 
-Items are stored in `<config_dir>/feed/items.json`, and the evaluation progress in `<config_dir>/feed/run-state.json`. These retention limits are code constants, not settings:
+The board stores items in `<config_dir>/feed/items.json` and evaluation progress in `<config_dir>/feed/run-state.json`. The feed keeps up to 200 items. Expiration depends on the time fields the model provides.
 
-- An item is removed when it expires.
-- An item without `expires_at` is removed 30 days after its last update.
+- An explicit `expires_at` takes precedence.
+- With only `happens_at`, a deadline with a specific time expires at that time. Other items expire at the end of the specified day in the device time zone.
+- With neither field, the feed retains the item for 30 days after its last update.
 
-Reads apply these limits too, so an item past them is not served even while the feed is disabled and no prune runs.
-- The feed keeps at most 200 items.
+Reads exclude expired items immediately, even when the feed is disabled. The next cleanup removes them from storage.
 
 When the user deletes an item, or clears the feed, the feed remembers each deleted item (its `dedupe_key` and title) until the item would have expired, or for 30 days when it had no `expires_at`. At most 50 are kept. Evaluations see them as `dismissed_items` and are told not to publish the same matter again, and `feed_publish` rejects a deleted `dedupe_key`.
 
@@ -149,10 +157,7 @@ Clearing the conversation history (`/api/clear`) clears the feed, the deleted-it
 
 ## Notifications
 
-Every item is queued for a notification; the delivery outcomes below decide whether the phone shows one. `notify_at` is derived from the matter (see [What the evaluation publishes](#what-the-evaluation-publishes)):
-
-- It cannot be earlier than publication, and it must be before `expires_at`.
-- Without it, the item is notified right away.
+The board [calculates `notify_at`](#what-the-evaluation-publishes) for each new item. The item is due at publication or later, always before `expires_at` when set. The delivery rules below determine whether the phone shows a notification. Updating an item already marked `sent` or `in_app` only queues another notification if the new time is still in the future and later than the previous delivery.
 
 Notification frequency limits how often the phone is notified:
 
@@ -168,23 +173,20 @@ Delivery outcomes:
 
 | Situation | Result |
 | --- | --- |
-| The App is in the foreground, also when it was opened while a notification was being prepared | No system notification. The item is marked `in_app` and clients receive `feed.updated`. This counts toward the frequency. |
+| The App is in the foreground, also when it was opened while a notification was being prepared | No system notification. The item is marked `in_app` and clients receive `feed.updated`. This counts toward the frequency unless the batch contains only discoveries. |
 | A notification route is available | `notification_send` is sent, and the item is marked `sent`. Just before sending, the feed re-reads the items: one deleted or cleared, or postponed to a later `notify_at`, is left out, and nothing is sent if the feed was disabled meanwhile. If the notification frequency was lowered meanwhile, the notification waits for the next allowed time. An evaluation that publishes during a send waits for it to finish. |
-| No route, or the send fails on the board's side | The item stays `pending`. After an MCU wake, the feed waits up to 60 seconds for Wi-Fi and the App. It retries when the bridge connects, or the App state or its background route changes, until the item expires. Items that become due later still wake the board. |
+| No route, or the send fails on the board's side | The item stays `pending`. After an MCU wake, the feed waits up to 60 seconds for Wi-Fi and the App. It retries when the bridge connects, or the App state or its background route changes, until the item expires. The board still schedules a wake-up for items due later. |
 | The item cites phone data the user no longer shares | The item is marked `skipped`. |
 | The item cites phone data, and the App has not reported `connected_apps` yet, or not since it reconnected | The item stays `pending` until the report arrives. Other items are sent. |
 | The App answers and rejects the notification | The item is marked `failed` and is not retried. |
 
-A single item is sent as its title and the first 200 characters of its body. Several items become one digest, such as "3 new updates: …" ("3 条新动态：…" for a Chinese locale). An item citing health data shows only its title, so health details never appear on a lock screen; the evaluation keeps such titles neutral, with no conditions, figures or trends. The payload carries the item ids in `feed_ids` (see [`notification_send`](phone-bridge-protocol.md#10-notification_send)).
+A single item is sent as its title and the first 200 characters of its body. Several items become one digest, such as "3 new updates: …" ("3 条新动态：…" for a Chinese locale). For an item citing health data, the board includes only the item's title. The model is instructed to keep the title neutral. The board does not check the title for sensitive details. The payload carries the item ids in `feed_ids` (see [`notification_send`](phone-bridge-protocol.md#10-notification_send)).
 
-When an item has `refresh_before_notify`, a single-item refresh runs before sending:
+Before sending, the board refreshes items marked `refresh_before_notify` one at a time. **All refreshes in the same batch share 2 minutes.** Once that time runs out, the board uses the stored content for any items still awaiting refresh.
 
-- It re-reads the calendar and location the item cites.
-- It may revise the title and body. If an evaluation updated the item meanwhile, the revision is discarded and the newer version is sent.
-- It is limited to 2 minutes.
-- It retries an outage for up to 60 seconds.
-
-If the refresh fails, the original content is sent.
+- Each refresh re-reads the calendar and location sources the item cites and may revise its title and body.
+- If an evaluation updates the item during the refresh, the board discards the revision and uses the newer version.
+- A network outage can trigger retries for up to 60 seconds within the shared budget. If a refresh fails, the board uses the stored content.
 
 The feed has no quiet-hours setting; it relies on the phone's Do Not Disturb.
 
@@ -228,6 +230,6 @@ On a PC agent, only the switch and the clear button are available.
 ## Companion App requirements
 
 - A feed page that lists the items through the HTTP API and reloads on `feed.updated`.
-- `notification_send` accepting `feed_ids`, and opening the item when the notification is tapped.
+- Support for `feed_ids` in `notification_send`. Tapping a single-item notification opens the item. Tapping a digest opens the feed.
 - The phone's Do Not Disturb applied to these notifications.
 - `connected_apps` reported again soon after the user connects or disconnects data.

@@ -870,7 +870,7 @@ health = false
 | `sources.location` | `false` | 读取当前城市和区县 |
 | `sources.health` | `false` | 在完整评估中读取每日健康摘要 |
 
-只有配套 App 也在 `connected_apps` 中报告的数据源才会被读取；Config Web 只为这些数据源显示开关。PC 本地模式只提供 `enabled`。
+只有配套 App 也在 `connected_apps` 中报告的数据源才会被读取。Config Web 只为这些数据源显示开关。PC 本地模式下，Config Web 提供 `enabled` 开关和清空主动动态的按钮。
 
 ## `[memory_settings.notification]`
 

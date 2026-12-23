@@ -1212,7 +1212,7 @@ health = false
 | `sources.location` | `false` | Read the current city and district |
 | `sources.health` | `false` | Read a daily health summary in the full evaluation |
 
-A source is read only when the companion App also reports it in `connected_apps`. Config Web shows source toggles only for those sources. A PC agent offers only `enabled`.
+A source is read only when the companion App also reports it in `connected_apps`. Config Web shows toggles only for those sources. On a PC agent, Config Web offers the `enabled` switch and a button to clear the feed.
 
 ## `[memory_settings.notification]`
 
