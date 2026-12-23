@@ -2,6 +2,7 @@
 #include "cJSON/cJSON.h"
 #include "uds_client.h"
 #include <errno.h>
+#include <memory>
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
@@ -59,27 +60,22 @@ static bool json_bool(cJSON* object, const char* key) {
     return item && item->type == cJSON_True;
 }
 
+using JsonRoot = std::unique_ptr<cJSON, decltype(&cJSON_Delete)>;
+
+static JsonRoot parse_response_root(const UdsMessage& response) {
+    return JsonRoot(cJSON_Parse(response.header_json.c_str()), cJSON_Delete);
+}
+
 static FrameServiceStatus response_status(cJSON* root) {
+    if (!root) {
+        return FrameServiceStatus::TRANSPORT_ERROR;
+    }
     std::string status_text = json_string(root, "status");
     FrameServiceStatus status = FrameServiceStatus::INTERNAL_ERROR;
     if (!frame_service_status_from_string(status_text.c_str(), &status)) {
         return FrameServiceStatus::INTERNAL_ERROR;
     }
     return status;
-}
-
-static FrameServiceStatus parse_response_root(const UdsMessage& response,
-                                               cJSON** root_out,
-                                               FrameServiceStatus* status_out) {
-    cJSON* root = cJSON_Parse(response.header_json.c_str());
-    if (!root) {
-        return FrameServiceStatus::TRANSPORT_ERROR;
-    }
-
-    FrameServiceStatus status = response_status(root);
-    *root_out = root;
-    *status_out = status;
-    return FrameServiceStatus::OK;
 }
 
 static void parse_frame_metadata(cJSON* frame_json, FrameMetadata* metadata) {
@@ -174,15 +170,16 @@ FrameServiceStatus FrameVideoStream::read_frame(FrameResult* out, const std::fun
     if (fd_ < 0) return FrameServiceStatus::TRANSPORT_ERROR;
     UdsMessage response;
     FrameServiceStatus status = read_uds_message(fd_, &response, keep_reading);
-    cJSON* root = nullptr;
-    if (status == FrameServiceStatus::OK) {
-        FrameServiceStatus parsed = parse_response_root(response, &root, &status);
-        if (parsed != FrameServiceStatus::OK) status = parsed;
+    if (status != FrameServiceStatus::OK) {
+        close();
+        return status;
     }
+    JsonRoot root = parse_response_root(response);
+    status = response_status(root.get());
     if (status == FrameServiceStatus::OK) {
-        cJSON* frame_json = cJSON_GetObjectItem(root, "frame");
+        cJSON* frame_json = cJSON_GetObjectItem(root.get(), "frame");
         FrameResult frame;
-        if (json_string(root, "method") != "video_stream" ||
+        if (json_string(root.get(), "method") != "video_stream" ||
             !frame_json || frame_json->type != cJSON_Object) {
             status = FrameServiceStatus::TRANSPORT_ERROR;
         } else {
@@ -195,7 +192,6 @@ FrameServiceStatus FrameVideoStream::read_frame(FrameResult* out, const std::fun
             }
         }
     }
-    cJSON_Delete(root);
     if (status != FrameServiceStatus::OK) close();
     return status;
 }
@@ -215,13 +211,10 @@ FrameServiceStatus FrameServiceClient::health(HealthResult* out) {
         return transport;
     }
 
-    cJSON* root = nullptr;
-    FrameServiceStatus status = FrameServiceStatus::INTERNAL_ERROR;
-    FrameServiceStatus parsed = parse_response_root(response, &root, &status);
-    if (parsed != FrameServiceStatus::OK) {
-        return parsed;
-    }
+    JsonRoot header = parse_response_root(response);
+    const FrameServiceStatus status = response_status(header.get());
     if (status == FrameServiceStatus::OK) {
+        cJSON* root = header.get();
         out->state = json_string(root, "state");
         out->capture_mode = json_string(root, "capture_mode");
         out->active_video_streams = json_u32(root, "active_video_streams");
@@ -236,7 +229,6 @@ FrameServiceStatus FrameServiceClient::health(HealthResult* out) {
         out->avg_frame_serve_latency_ms = json_double(root, "avg_frame_serve_latency_ms");
         out->avg_capture_copy_latency_ms = json_double(root, "avg_capture_copy_latency_ms");
     }
-    cJSON_Delete(root);
     return status;
 }
 
@@ -250,27 +242,21 @@ static FrameServiceStatus request_single_frame(const std::string& socket_path,
         return transport;
     }
 
-    cJSON* root = nullptr;
-    FrameServiceStatus status = FrameServiceStatus::INTERNAL_ERROR;
-    FrameServiceStatus parsed = parse_response_root(response, &root, &status);
-    if (parsed != FrameServiceStatus::OK) {
-        return parsed;
+    JsonRoot root = parse_response_root(response);
+    const FrameServiceStatus status = response_status(root.get());
+    if (status != FrameServiceStatus::OK) {
+        return status;
     }
-    if (status == FrameServiceStatus::OK) {
-        cJSON* frame_json = cJSON_GetObjectItem(root, "frame");
-        if (!frame_json) {
-            cJSON_Delete(root);
-            return FrameServiceStatus::TRANSPORT_ERROR;
-        }
-        parse_frame_metadata(frame_json, &out->metadata);
-        if (!payload_matches_metadata(out->metadata, response.payload)) {
-            cJSON_Delete(root);
-            return FrameServiceStatus::TRANSPORT_ERROR;
-        }
-        out->data = std::move(response.payload);
+    cJSON* frame_json = cJSON_GetObjectItem(root.get(), "frame");
+    if (!frame_json) {
+        return FrameServiceStatus::TRANSPORT_ERROR;
     }
-    cJSON_Delete(root);
-    return status;
+    parse_frame_metadata(frame_json, &out->metadata);
+    if (!payload_matches_metadata(out->metadata, response.payload)) {
+        return FrameServiceStatus::TRANSPORT_ERROR;
+    }
+    out->data = std::move(response.payload);
+    return FrameServiceStatus::OK;
 }
 
 FrameServiceStatus FrameServiceClient::latest_frame(uint64_t since_seq,
@@ -318,15 +304,11 @@ FrameServiceStatus FrameServiceClient::list_frames(uint32_t count, FrameListResu
         return transport;
     }
 
-    cJSON* root = nullptr;
-    FrameServiceStatus status = FrameServiceStatus::INTERNAL_ERROR;
-    FrameServiceStatus parsed = parse_response_root(response, &root, &status);
-    if (parsed != FrameServiceStatus::OK) {
-        return parsed;
-    }
+    JsonRoot root = parse_response_root(response);
+    const FrameServiceStatus status = response_status(root.get());
     if (status == FrameServiceStatus::OK) {
         out->frames.clear();
-        cJSON* frames = cJSON_GetObjectItem(root, "frames");
+        cJSON* frames = cJSON_GetObjectItem(root.get(), "frames");
         if (frames && frames->type == cJSON_Array) {
             int n = cJSON_GetArraySize(frames);
             for (int i = 0; i < n; ++i) {
@@ -340,7 +322,6 @@ FrameServiceStatus FrameServiceClient::list_frames(uint32_t count, FrameListResu
             }
         }
     }
-    cJSON_Delete(root);
     return status;
 }
 
@@ -355,14 +336,8 @@ FrameServiceStatus FrameServiceClient::restart() {
         return transport;
     }
 
-    cJSON* root = nullptr;
-    FrameServiceStatus status = FrameServiceStatus::INTERNAL_ERROR;
-    FrameServiceStatus parsed = parse_response_root(response, &root, &status);
-    if (parsed != FrameServiceStatus::OK) {
-        return parsed;
-    }
-    cJSON_Delete(root);
-    return status;
+    JsonRoot root = parse_response_root(response);
+    return response_status(root.get());
 }
 
 }  // namespace aico
