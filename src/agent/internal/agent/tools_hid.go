@@ -238,7 +238,10 @@ func (t *KeyboardTextTool) Call(ctx context.Context, input string) (string, erro
 		}
 		return "ok", nil
 	}
+	return mapMNKAdapterResult(ctx, "ok", t.typeHIDText(ctx, text))
+}
 
+func (t *KeyboardTextTool) typeHIDText(ctx context.Context, text string) error {
 	typeText := func() error {
 		releaseReport := make([]byte, 8)
 		for _, ch := range text {
@@ -272,7 +275,7 @@ func (t *KeyboardTextTool) Call(ctx context.Context, input string) (string, erro
 	} else {
 		err = typeText()
 	}
-	return mapMNKAdapterResult(ctx, "ok", err)
+	return err
 }
 
 // MouseMoveTool moves the mouse to coordinates without clicking.
