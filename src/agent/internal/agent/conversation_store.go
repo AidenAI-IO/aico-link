@@ -652,11 +652,8 @@ func (s *conversationStore) observe(event stream.Event) {
 		}
 		if index, ok := s.indices[s.completed[requestID]]; ok {
 			message := s.messages[index]
-			if event.Kind == stream.EventTextFinal && strings.HasPrefix(text, message.Content) {
-				message.Content = text
-			} else {
-				message.Content += text
-			}
+			// Late text is always a chunk, even when it repeats the reply's start.
+			message.Content += text
 			s.publish(message, true)
 		} else {
 			s.appendMessageLocked(Message{Type: "assistant", RequestID: requestID, Content: text, Source: source, Timestamp: event.ReceivedAt})

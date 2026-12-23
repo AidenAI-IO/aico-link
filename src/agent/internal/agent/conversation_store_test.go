@@ -654,7 +654,7 @@ func TestRawConversationLateOutputUpdatesCompletedReply(t *testing.T) {
 	emit("two", stream.EventTextDelta, "only late", true)
 	flushConversation(t, store)
 	got := newTestConversationStore(t, path, nil).messages
-	if len(got) != 2 || got[0].ID != id || got[0].Content != "first reply!" || got[1].Content != "only late" || got[0].Status != "" || got[1].Status != "" {
+	if len(got) != 2 || got[0].ID != id || got[0].Content != "first replyfirst reply!" || got[1].Content != "only late" || got[0].Status != "" || got[1].Status != "" {
 		t.Fatalf("reloaded replies: %+v", got)
 	}
 }

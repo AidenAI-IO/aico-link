@@ -179,3 +179,14 @@ func TestRealtimeSemanticEmitterKeepsAnonymousToolIdentity(t *testing.T) {
 		}
 	}
 }
+
+func TestRealtimeSemanticEmitterLateTranscriptKeepsProviderResponse(t *testing.T) {
+	sink := &recordingRealtimeSemanticSink{}
+	e := newRealtimeSemanticEmitter(sink)
+	e.beginResponse("provider")
+	e.emitTerminal(realtimevoice.Event{Kind: realtimevoice.EventResponseDone, Status: "completed", ResponseID: "provider"}, true)
+	e.emit(realtimevoice.Event{Kind: realtimevoice.EventTranscriptDelta, Role: "assistant", Text: " ending", LateTranscript: true})
+	if len(sink.events) != 2 || sink.events[1].Kind != streamcontract.EventTextDelta || sink.events[1].ResponseID != "provider" {
+		t.Fatalf("late transcript lost its reply: %+v", sink.events)
+	}
+}

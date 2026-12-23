@@ -229,6 +229,9 @@ func (e *realtimeSemanticEmitter) emit(source realtimevoice.Event, outputEpoch .
 func (e *realtimeSemanticEmitter) emitTerminal(event realtimevoice.Event, public bool) {
 	if public && event.Kind == realtimevoice.EventResponseDone && event.Status == "completed" {
 		e.completedTurnID, e.completedResponseID = e.turnID, e.localResponseID
+		if e.completedResponseID == "" {
+			e.completedResponseID = event.ResponseID
+		}
 	}
 	e.emit(event, 0)
 }

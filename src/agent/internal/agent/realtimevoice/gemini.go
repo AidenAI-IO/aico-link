@@ -403,7 +403,8 @@ type geminiSession struct {
 	responseCompleted   bool
 	responseInterrupted bool
 	// discardOutput drops standalone output after an interrupted reply until
-	// new input, a requested response or a model turn starts the next one.
+	// new input, a requested response, a tool result or a model turn starts
+	// the next one.
 	discardOutput bool
 	earlyOutput   []Event
 	// awaitingToolResults holds the calls of the current interaction that have
@@ -491,6 +492,12 @@ func (s *geminiSession) SendToolResultWithImages(ctx context.Context, id, output
 	// Settle the call before the write: the continuation's turnComplete can
 	// arrive as soon as Gemini reads the response.
 	s.settleToolCall(id)
+	// The result starts a continuation, whose text is not late output of the
+	// reply that made the call.
+	s.responseMu.Lock()
+	s.responseCompleted = false
+	s.discardOutput = false
+	s.responseMu.Unlock()
 	functionResponse := geminiFunctionResponse(id, name, output, images)
 	if s.extendedThinking {
 		// NON_BLOCKING tools need scheduling; INTERRUPT surfaces the result immediately.
@@ -710,7 +717,7 @@ func (s *geminiSession) translate(body []byte) []Event {
 		// whose response was just cut off.
 		if content.Interrupted {
 			events = append(events, Event{Kind: EventInterruption, At: "assistant"})
-			if s.responseActive {
+			if s.responseActive || len(s.earlyOutput) > 0 {
 				s.discardOutput = true
 			}
 			s.responseActive = false
@@ -733,11 +740,9 @@ func (s *geminiSession) translate(body []byte) []Event {
 		// Gemini can send output before the last input delta. Keep collecting
 		// input until modelTurn (or turnComplete for a transcript-only reply).
 		if transcript := content.OutputTranscription; transcript != nil && transcript.Text != "" {
-			kind := EventTranscriptDelta
-			if transcript.Finished {
-				kind = EventTranscriptFinal
-			}
-			output := Event{Kind: kind, Role: "assistant", Text: transcript.Text, TextSource: "audio", Final: transcript.Finished}
+			// finished marks the last chunk; its text is not the whole reply. A
+			// final event would replace the text already streamed.
+			output := Event{Kind: EventTranscriptDelta, Role: "assistant", Text: transcript.Text, TextSource: "audio"}
 			// Standalone output after completion belongs to the previous reply
 			// until new input or a model turn establishes the next one.
 			output.LateTranscript = s.responseCompleted && content.ModelTurn == nil

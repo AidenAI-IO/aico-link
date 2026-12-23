@@ -861,7 +861,7 @@ func TestGeminiEarlyOutputPreservesUserTurn(t *testing.T) {
 		if len(events) < 6 || events[0].Role != "user" || events[1].Role != "user" ||
 			events[2].Kind != EventTranscriptFinal || events[2].Role != "user" || events[2].Text != "what time?" ||
 			events[3].Kind != EventResponseStarted || events[4].Kind != EventTranscriptDelta || events[4].Text != "ten" ||
-			events[5].Kind != EventTranscriptFinal || events[5].Text != " o'clock" {
+			events[5].Kind != EventTranscriptDelta || events[5].Text != " o'clock" {
 			t.Fatalf("boundary %s: events = %+v", boundary, events)
 		}
 	}
@@ -882,7 +882,7 @@ func TestGeminiLateOutputStaysBeforeNextReply(t *testing.T) {
 	}
 	if len(events) != 6 || !events[0].LateTranscript || !events[1].LateTranscript || events[5].LateTranscript ||
 		events[0].Kind != EventTranscriptDelta || events[0].Text != "late" ||
-		events[1].Kind != EventTranscriptFinal || events[1].Text != " ending" ||
+		events[1].Kind != EventTranscriptDelta || events[1].Text != " ending" ||
 		events[2].Role != "user" || events[3].Kind != EventTranscriptFinal || events[3].Text != "next?" ||
 		events[4].Kind != EventResponseStarted || events[5].Text != "new" {
 		t.Fatalf("unexpected transcript order: %+v", events)
@@ -900,6 +900,7 @@ func TestGeminiInterruptedReplyTailStaysOutOfNextReply(t *testing.T) {
 	)
 	for name, frames := range map[string][]string{
 		"tail before new input":       {model, cut, done, tail, input, reply, model},
+		"tail of a buffered reply":    {tail, cut, done, tail, input, reply, model},
 		"input during interruption":   {model, cut, input, done, reply, model},
 		"interrupted before any text": {cut, done, reply, model},
 	} {
@@ -915,5 +916,23 @@ func TestGeminiInterruptedReplyTailStaysOutOfNextReply(t *testing.T) {
 		if len(got) != 1 || got[0] != "new" {
 			t.Errorf("%s: assistant text = %q, want only the new reply", name, got)
 		}
+	}
+}
+
+func TestGeminiToolResultOpensContinuation(t *testing.T) {
+	s := &geminiSession{jsonWebSocketTransport: &jsonWebSocketTransport{}, extendedThinking: true, toolNames: map[string]string{}}
+	s.translate([]byte(`{"toolCall":{"functionCalls":[{"id":"call","name":"clock","args":{}}]}}`))
+	s.translate([]byte(`{"serverContent":{"turnComplete":true,"interactionStatus":"REQUIRES_ACTION"}}`))
+	// The continuation can arrive as soon as the result is written, so the state
+	// must change before the write. A canceled context skips the write itself.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_ = s.SendToolResult(ctx, "call", "12:00")
+	if events := s.translate([]byte(`{"serverContent":{"outputTranscription":{"text":"It is noon"}}}`)); len(events) != 0 {
+		t.Fatalf("continuation text joined the previous reply: %+v", events)
+	}
+	events := s.translate([]byte(`{"serverContent":{"modelTurn":{"parts":[]}}}`))
+	if len(events) != 2 || events[0].Kind != EventResponseStarted || events[1].Text != "It is noon" || events[1].LateTranscript {
+		t.Fatalf("continuation events = %+v", events)
 	}
 }
