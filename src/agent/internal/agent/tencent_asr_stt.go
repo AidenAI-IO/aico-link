@@ -255,7 +255,7 @@ func (s *TencentASRSTT) newStreamingUploaderAttempt(ctx context.Context, cfg STT
 		conn:        conn,
 		packetBytes: packetBytesForAudioFormat(cfg),
 		done:        make(chan struct{}),
-		events:      make(chan stream.TranscriptEvent, 32),
+		events:      newTranscriptEventQueue(),
 		segments:    make(map[int]string),
 		revisions:   make(map[int]uint64),
 		finalized:   make(map[int]bool),
@@ -340,20 +340,18 @@ type tencentASRStreamingUploader struct {
 	conn        *websocket.Conn
 	packetBytes int
 
-	mu           sync.Mutex
-	pending      []byte
-	done         chan struct{}
-	ended        bool
-	finished     bool
-	transcript   string
-	err          error
-	segments     map[int]string
-	revisions    map[int]uint64
-	finalized    map[int]bool
-	maxIndex     int
-	events       chan stream.TranscriptEvent
-	eventsMu     sync.Mutex
-	eventsClosed bool
+	mu         sync.Mutex
+	pending    []byte
+	done       chan struct{}
+	ended      bool
+	finished   bool
+	transcript string
+	err        error
+	segments   map[int]string
+	revisions  map[int]uint64
+	finalized  map[int]bool
+	maxIndex   int
+	events     transcriptEventQueue
 }
 
 // TranscriptEvents returns revisioned hypotheses, segment finals, and the
@@ -364,44 +362,7 @@ func (u *tencentASRStreamingUploader) TranscriptEvents() <-chan stream.Transcrip
 	if u == nil {
 		return nil
 	}
-	return u.events
-}
-
-func (u *tencentASRStreamingUploader) emitTranscript(event stream.TranscriptEvent) {
-	if u == nil || u.events == nil {
-		return
-	}
-	if err := event.Validate(); err != nil {
-		return
-	}
-	u.eventsMu.Lock()
-	defer u.eventsMu.Unlock()
-	if u.eventsClosed {
-		return
-	}
-	select {
-	case u.events <- event:
-	default:
-		// Keep the latest provider state flowing. A bounded channel prevents
-		// transcript observers from blocking the websocket reader.
-		select {
-		case <-u.events:
-		default:
-		}
-		select {
-		case u.events <- event:
-		default:
-		}
-	}
-}
-
-func (u *tencentASRStreamingUploader) closeTranscriptEvents() {
-	u.eventsMu.Lock()
-	defer u.eventsMu.Unlock()
-	if !u.eventsClosed && u.events != nil {
-		u.eventsClosed = true
-		close(u.events)
-	}
+	return u.events.ch
 }
 
 func (u *tencentASRStreamingUploader) UploadPCM(pcm []byte) error {
@@ -548,9 +509,9 @@ func (u *tencentASRStreamingUploader) handleMessage(msg tencentASRRealtimeServer
 			u.mu.Unlock()
 
 			if segmentFinal {
-				u.emitTranscript(stream.NewTranscriptSegmentFinal(segmentID, revision, text))
+				u.events.emit(stream.NewTranscriptSegmentFinal(segmentID, revision, text))
 			} else {
-				u.emitTranscript(stream.NewTranscriptHypothesis(segmentID, revision, text))
+				u.events.emit(stream.NewTranscriptHypothesis(segmentID, revision, text))
 			}
 		}
 	}
@@ -571,7 +532,7 @@ func (u *tencentASRStreamingUploader) handleMessage(msg tencentASRRealtimeServer
 			}
 			u.mu.Unlock()
 			if len(segments) > 0 {
-				u.emitTranscript(stream.NewTurnCommit(segments, transcript))
+				u.events.emit(stream.NewTurnCommit(segments, transcript))
 			}
 		}
 		u.finish(transcript, nil)
@@ -610,7 +571,7 @@ func (u *tencentASRStreamingUploader) finish(transcript string, err error) {
 	u.finished = true
 	close(u.done)
 	u.mu.Unlock()
-	u.closeTranscriptEvents()
+	u.events.close()
 }
 
 type tencentASRRequest struct {
