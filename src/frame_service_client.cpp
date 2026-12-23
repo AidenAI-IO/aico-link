@@ -240,21 +240,12 @@ FrameServiceStatus FrameServiceClient::health(HealthResult* out) {
     return status;
 }
 
-FrameServiceStatus FrameServiceClient::latest_frame(uint64_t since_seq,
-                                                    uint32_t timeout_ms,
-                                                    FrameResult* out) {
-    if (!out) {
-        return FrameServiceStatus::INTERNAL_ERROR;
-    }
-
-    char request[256];
-    snprintf(request, sizeof(request),
-             "{\"type\":\"request\",\"method\":\"latest_frame\",\"since_seq\":\"%llu\",\"timeout_ms\":%u}",
-             static_cast<unsigned long long>(since_seq), timeout_ms);
-
+static FrameServiceStatus request_single_frame(const std::string& socket_path,
+                                               const std::string& request,
+                                               uint32_t response_timeout_ms,
+                                               FrameResult* out) {
     UdsMessage response;
-    uint32_t response_timeout_ms = timeout_ms > 0 ? timeout_ms + 1000 : 5000;
-    FrameServiceStatus transport = uds_request_once(socket_path_, request, std::vector<uint8_t>(), &response, response_timeout_ms);
+    FrameServiceStatus transport = uds_request_once(socket_path, request, {}, &response, response_timeout_ms);
     if (transport != FrameServiceStatus::OK) {
         return transport;
     }
@@ -282,6 +273,22 @@ FrameServiceStatus FrameServiceClient::latest_frame(uint64_t since_seq,
     return status;
 }
 
+FrameServiceStatus FrameServiceClient::latest_frame(uint64_t since_seq,
+                                                    uint32_t timeout_ms,
+                                                    FrameResult* out) {
+    if (!out) {
+        return FrameServiceStatus::INTERNAL_ERROR;
+    }
+
+    char request[256];
+    snprintf(request, sizeof(request),
+             "{\"type\":\"request\",\"method\":\"latest_frame\",\"since_seq\":\"%llu\",\"timeout_ms\":%u}",
+             static_cast<unsigned long long>(since_seq), timeout_ms);
+
+    const uint32_t response_timeout_ms = timeout_ms > 0 ? timeout_ms + 1000 : 5000;
+    return request_single_frame(socket_path_, request, response_timeout_ms, out);
+}
+
 FrameServiceStatus FrameServiceClient::get_frame(uint64_t seq, FrameResult* out) {
     if (!out) {
         return FrameServiceStatus::INTERNAL_ERROR;
@@ -292,33 +299,7 @@ FrameServiceStatus FrameServiceClient::get_frame(uint64_t seq, FrameResult* out)
              "{\"type\":\"request\",\"method\":\"get_frame\",\"seq\":\"%llu\"}",
              static_cast<unsigned long long>(seq));
 
-    UdsMessage response;
-    FrameServiceStatus transport = uds_request_once(socket_path_, request, std::vector<uint8_t>(), &response, 5000);
-    if (transport != FrameServiceStatus::OK) {
-        return transport;
-    }
-
-    cJSON* root = nullptr;
-    FrameServiceStatus status = FrameServiceStatus::INTERNAL_ERROR;
-    FrameServiceStatus parsed = parse_response_root(response, &root, &status);
-    if (parsed != FrameServiceStatus::OK) {
-        return parsed;
-    }
-    if (status == FrameServiceStatus::OK) {
-        cJSON* frame_json = cJSON_GetObjectItem(root, "frame");
-        if (!frame_json) {
-            cJSON_Delete(root);
-            return FrameServiceStatus::TRANSPORT_ERROR;
-        }
-        parse_frame_metadata(frame_json, &out->metadata);
-        if (!payload_matches_metadata(out->metadata, response.payload)) {
-            cJSON_Delete(root);
-            return FrameServiceStatus::TRANSPORT_ERROR;
-        }
-        out->data = std::move(response.payload);
-    }
-    cJSON_Delete(root);
-    return status;
+    return request_single_frame(socket_path_, request, 5000, out);
 }
 
 FrameServiceStatus FrameServiceClient::list_frames(uint32_t count, FrameListResult* out) {
