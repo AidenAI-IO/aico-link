@@ -48,6 +48,36 @@ def parse_initial_state(raw: Any) -> dict[str, Any] | None:
     return raw
 
 
+def observation_value(observation: Any, name: str) -> Any:
+    if isinstance(observation, dict):
+        value = observation.get(name)
+    else:
+        value = getattr(observation, name, None)
+    return value() if callable(value) else value
+
+
+def _observation_int(observation: Any, name: str) -> int | None:
+    value = observation_value(observation, name)
+    return int(value) if value is not None else None
+
+
+def encode_observation_screenshot(observation: Any) -> dict[str, Any]:
+    payload = observation_value(observation, "screenshot")
+    if payload is None:
+        payload = observation_value(observation, "screenshot_bytes")
+    if isinstance(payload, str):
+        payload = payload.encode("utf-8")
+    if not isinstance(payload, bytes):
+        raise ValueError("observation does not contain screenshot bytes")
+    mime_type = observation_value(observation, "mime_type")
+    if not mime_type:
+        fmt = _infer_pixel_format(payload)
+        mime_type = f"image/{fmt}" if fmt else "application/octet-stream"
+    width = _observation_int(observation, "width") or _observation_int(observation, "screenshot_width")
+    height = _observation_int(observation, "height") or _observation_int(observation, "screenshot_height")
+    return encode_screenshot(payload, mime_type=str(mime_type), width=width, height=height)
+
+
 def encode_screenshot(
     payload: bytes,
     mime_type: str = "application/octet-stream",
