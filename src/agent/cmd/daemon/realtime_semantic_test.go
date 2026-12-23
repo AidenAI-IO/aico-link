@@ -109,6 +109,20 @@ func TestRealtimeSemanticEmitterGroupsAnonymousReplies(t *testing.T) {
 		emitter.emit(realtimevoice.Event{Kind: realtimevoice.EventTranscriptDelta, Role: "assistant", Text: text})
 		emitter.emit(realtimevoice.Event{Kind: realtimevoice.EventTranscriptDelta, Role: "assistant", Text: " result"})
 		emitter.emit(realtimevoice.Event{Kind: realtimevoice.EventResponseDone, Status: "completed"})
+		want := []streamcontract.EventKind{streamcontract.EventResponseStarted, streamcontract.EventTextDelta, streamcontract.EventTextDelta, streamcontract.EventResponseTerminal}
+		if len(sink.events) != len(want) {
+			t.Fatalf("events = %+v, want %v", sink.events, want)
+		}
+		for i, kind := range want {
+			if sink.events[i].Kind != kind {
+				t.Fatalf("event %d = %s, want %s", i, sink.events[i].Kind, kind)
+			}
+		}
+		for i, part := range []string{text, " result"} {
+			if delta, ok := sink.events[i+1].Payload.(realtimevoice.Event); !ok || delta.Text != part {
+				t.Fatalf("delta %d = %+v, want %q", i, sink.events[i+1].Payload, part)
+			}
+		}
 		id := sink.events[0].ResponseID
 		if id == "" || id == previous {
 			t.Fatalf("missing or reused response ID %q", id)

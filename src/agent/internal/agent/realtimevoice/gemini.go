@@ -401,6 +401,7 @@ type geminiSession struct {
 	responseMu          sync.Mutex
 	responseActive      bool
 	responseInterrupted bool
+	earlyOutput         []Event
 	// awaitingToolResults holds the calls of the current interaction that have
 	// no toolResponse yet. Gemini continues the interaction itself after the
 	// results, and sends one turnComplete once that continuation ends, even
@@ -414,6 +415,17 @@ type geminiSession struct {
 	// boundary is the only place a final transcript can be emitted.
 	userTranscriptMu sync.Mutex
 	userTranscript   strings.Builder
+}
+
+// startResponseLocked releases early output only after the user transcript
+// has been finalized. The caller holds responseMu.
+func (s *geminiSession) startResponseLocked(events []Event) []Event {
+	s.responseActive = true
+	s.responseInterrupted = false
+	events = append(events, Event{Kind: EventResponseStarted})
+	events = append(events, s.earlyOutput...)
+	s.earlyOutput = nil
+	return events
 }
 
 // takeUserTranscript returns the accumulated user transcript and clears it.
@@ -682,59 +694,48 @@ func (s *geminiSession) translate(body []byte) []Event {
 	if envelope.ServerContent != nil {
 		content := envelope.ServerContent
 		s.responseMu.Lock()
-		active, interrupted := s.responseActive, s.responseInterrupted
-		s.responseMu.Unlock()
 		// Interruption changes the ownership of a same-frame input transcript: it
 		// is the beginning of the new user turn, not late refinement of the turn
 		// whose response was just cut off.
 		if content.Interrupted {
 			events = append(events, Event{Kind: EventInterruption, At: "assistant"})
-			s.responseMu.Lock()
 			s.responseActive = false
 			s.responseInterrupted = true
+			s.earlyOutput = nil
 			s.awaitingToolResults = nil
-			s.responseMu.Unlock()
-			active = false
 		}
 		// Accumulate the user transcript only while no response is in flight.
 		// Gemini keeps refining a transcript after the model has already started
 		// answering, and those late frames belong to the turn that was finalized
 		// when the response began. Accumulating them would file a second, usually
 		// worse, user message for the same speech.
-		if content.InputTranscription != nil && content.InputTranscription.Text != "" && !active {
+		if content.InputTranscription != nil && content.InputTranscription.Text != "" && !s.responseActive {
 			s.appendUserTranscript(content.InputTranscription.Text)
 			events = append(events, Event{Kind: EventTranscriptDelta, Role: "user", Text: content.InputTranscription.Text, TextSource: "audio"})
 		}
-		// The user turn ends when the model starts answering it. modelTurn
-		// repeats for every audio chunk, so only the transition into a response
-		// may finalize; turnComplete covers a turn that produced no modelTurn.
-		// Output transcription can precede the first audio chunk. Bind it
-		// to the response before emitting text, but don't reopen an interrupted
-		// response for trailing transcription.
-		hasOutput := content.OutputTranscription != nil && content.OutputTranscription.Text != ""
-		startingResponse := !active && (content.ModelTurn != nil || (hasOutput && !interrupted && !content.Interrupted))
-		if startingResponse || content.TurnComplete {
-			// Emitted before EventResponseStarted below: the daemon persists in
-			// event order, so a later flush would file the user turn behind the
-			// answer it prompted.
+		// Gemini can send output before the last input delta. Keep collecting
+		// input until modelTurn (or turnComplete for a transcript-only reply).
+		if transcript := content.OutputTranscription; transcript != nil && transcript.Text != "" {
+			kind := EventTranscriptDelta
+			if transcript.Finished {
+				kind = EventTranscriptFinal
+			}
+			output := Event{Kind: kind, Role: "assistant", Text: transcript.Text, TextSource: "audio", Final: transcript.Finished}
+			if s.responseActive {
+				events = append(events, output)
+			} else if !s.responseInterrupted || content.ModelTurn != nil {
+				s.earlyOutput = append(s.earlyOutput, output)
+			}
+		}
+		if !s.responseActive && (content.ModelTurn != nil || content.TurnComplete) {
 			if final, ok := s.finalUserTranscriptEvent(); ok {
 				events = append(events, final)
 			}
-		}
-		if startingResponse {
-			events = append(events, Event{Kind: EventResponseStarted})
-			s.responseMu.Lock()
-			s.responseActive = true
-			s.responseInterrupted = false
-			s.responseMu.Unlock()
-		}
-		if hasOutput {
-			kind := EventTranscriptDelta
-			if content.OutputTranscription.Finished {
-				kind = EventTranscriptFinal
+			if content.ModelTurn != nil || len(s.earlyOutput) > 0 {
+				events = s.startResponseLocked(events)
 			}
-			events = append(events, Event{Kind: kind, Role: "assistant", Text: content.OutputTranscription.Text, TextSource: "audio", Final: content.OutputTranscription.Finished})
 		}
+		s.responseMu.Unlock()
 		if content.ModelTurn != nil {
 			for _, part := range content.ModelTurn.Parts {
 				if part.InlineData != nil && part.InlineData.Data != "" {
@@ -804,9 +805,7 @@ func (s *geminiSession) translate(body []byte) []Event {
 			if final, ok := s.finalUserTranscriptEvent(); ok {
 				events = append(events, final)
 			}
-			events = append(events, Event{Kind: EventResponseStarted})
-			s.responseActive = true
-			s.responseInterrupted = false
+			events = s.startResponseLocked(events)
 		}
 		s.responseMu.Unlock()
 		for _, call := range envelope.ToolCall.FunctionCalls {

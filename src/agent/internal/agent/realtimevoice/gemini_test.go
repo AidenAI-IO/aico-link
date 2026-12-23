@@ -841,11 +841,28 @@ func TestGeminiToolResultSchedulingOnlyForExtendedThinking(t *testing.T) {
 	}
 }
 
-func TestGeminiTranscriptBeforeModelTurnStartsOneResponse(t *testing.T) {
-	s := &geminiSession{}
-	events := s.translate([]byte(`{"serverContent":{"outputTranscription":{"text":"hello"}}}`))
-	events = append(events, s.translate([]byte(`{"serverContent":{"modelTurn":{"parts":[]},"turnComplete":true}}`))...)
-	if len(events) != 3 || events[0].Kind != EventResponseStarted || events[1].Kind != EventTranscriptDelta || events[2].Kind != EventResponseDone {
-		t.Fatalf("events = %+v", events)
+func TestGeminiEarlyOutputPreservesUserTurn(t *testing.T) {
+	for _, boundary := range []string{
+		`{"serverContent":{"modelTurn":{"parts":[]}}}`,
+		`{"serverContent":{"turnComplete":true}}`,
+		`{"toolCall":{"functionCalls":[{"id":"call","name":"clock","args":{}}]}}`,
+	} {
+		s := &geminiSession{toolNames: map[string]string{}}
+		var events []Event
+		for _, frame := range []string{
+			`{"serverContent":{"inputTranscription":{"text":"what "}}}`,
+			`{"serverContent":{"outputTranscription":{"text":"ten"}}}`,
+			`{"serverContent":{"inputTranscription":{"text":"time?"}}}`,
+			`{"serverContent":{"outputTranscription":{"text":" o'clock","finished":true}}}`,
+			boundary,
+		} {
+			events = append(events, s.translate([]byte(frame))...)
+		}
+		if len(events) < 6 || events[0].Role != "user" || events[1].Role != "user" ||
+			events[2].Kind != EventTranscriptFinal || events[2].Role != "user" || events[2].Text != "what time?" ||
+			events[3].Kind != EventResponseStarted || events[4].Kind != EventTranscriptDelta || events[4].Text != "ten" ||
+			events[5].Kind != EventTranscriptFinal || events[5].Text != " o'clock" {
+			t.Fatalf("boundary %s: events = %+v", boundary, events)
+		}
 	}
 }
