@@ -4,6 +4,7 @@ import type { PageProps, TextSpec } from '../types';
 import { businessReleaseVersion, parseOtaLog, shortVersion } from '../lib/ota';
 import { waitForReboot } from '../lib/apply';
 import { postToHost } from '../lib/host';
+import { clearExpectedRestart, expectRestart } from '../lib/expectedRestart';
 import { confirmSheet } from '../components/overlays';
 import { msg, resolve, t } from '../lib/i18n';
 import { toast } from '../components/overlays';
@@ -103,6 +104,14 @@ export function OTAPage(props: PageProps & { logOnly?: boolean }) {
   useEffect(() => {
     if (pre.current && stick.current) pre.current.scrollTop = pre.current.scrollHeight;
   }, [log, logOnly]);
+  // An update restarts the device (or its services) when it is ready, often
+  // before this page has seen the "rebooting" log line. While one runs, a lost
+  // link is expected. Not cleared on leaving the page: the update keeps going.
+  const updating = Boolean(data?.ota_update_running || rebooting);
+  useEffect(() => {
+    if (updating) expectRestart('update');
+    else if (!stale) clearExpectedRestart('update');
+  }, [updating, stale]);
   async function start() {
     if (
       !(await confirmSheet({

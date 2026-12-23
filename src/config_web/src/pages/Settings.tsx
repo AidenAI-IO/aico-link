@@ -12,6 +12,7 @@ import { IntroTile, SelectedCheck } from '../components/marks';
 import { Group, Icon, Row, Switch, Text } from '../components/ui';
 import { Loading } from '../components/Loading';
 import { confirmSheet, toast } from '../components/overlays';
+import { expectRestart } from '../lib/expectedRestart';
 export function BasicPage(props: PageProps) {
   const saver = useSettings(props, msg('ui.nav_basic', '基础设置'));
   const config = saver.config;
@@ -664,6 +665,7 @@ export function MemoryPage(props: PageProps) {
                   '/api/memory/reset',
                   { method: 'POST' },
                 );
+                if (result.agent_restart_scheduled) expectRestart('agent');
                 toast(
                   result.agent_restart_scheduled
                     ? msg('memory.reset_done', '已重置，Agent 正在重启')

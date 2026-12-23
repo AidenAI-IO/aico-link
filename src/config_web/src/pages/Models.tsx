@@ -228,16 +228,18 @@ export function ModelsPage(props: PageProps) {
         >
           <span className="ds-row__value-with-mark">
             {record && <ProviderMark type={record.type} />}
-            <Text
-              value={
-                name
-                  ? [recordLabel(name, record), saver.config.model?.model]
-                      .filter(Boolean)
-                      .join(' · ')
-                  : msg('model.not_set', '未设置')
-              }
-              className="ds-row__value"
-            />
+            {name ? (
+              // Provider over model, each on its own line: a wrapped
+              // "provider · model" kept the full width and left a gap by the mark.
+              <span className="ds-row__value-stack">
+                <Text value={recordLabel(name, record)} className="ds-row__value" />
+                {saver.config.model?.model && (
+                  <Text value={saver.config.model.model} className="ds-row__value" />
+                )}
+              </span>
+            ) : (
+              <Text value={msg('model.not_set', '未设置')} className="ds-row__value" />
+            )}
           </span>
         </Row>
       </Group>

@@ -15,6 +15,7 @@
 
 import { request } from './data';
 import { postToHost } from './host';
+import { clearExpectedRestart, expectRestart } from './expectedRestart';
 import { msg, resolve } from './i18n';
 import { confirmSheet, showProgress } from '../components/overlays';
 import type { ConfigPatch } from '../types';
@@ -28,6 +29,12 @@ const REBOOT_TIMEOUT_MS = 180000;
 /** A reboot that has not taken the device down by now did not happen, ms. */
 const REBOOT_START_TIMEOUT_MS = 45000;
 const AGENT_RESTART_TIMEOUT_MS = 60000;
+/**
+ * Each restart request answers as soon as the restart is scheduled. One that
+ * hangs must fail before the connection guard's restart window ends (see
+ * expectedRestart.ts), or its progress dialog would hide the guard for good.
+ */
+const RESTART_REQUEST_TIMEOUT_MS = 15000;
 /**
  * Without a `runtime_id` from before the restart there is nothing to compare
  * against, and a quick restart can fall between two polls. After this long an
@@ -185,23 +192,27 @@ export async function performRestart(level: string) {
   const copy = COPY[level];
   if (!copy) return true;
   postToHost({ type: 'aico_config_restart', apply: level, phase: 'started' });
+  // The page's server goes down with either restart; say so if the link drops.
+  expectRestart(level === APPLY_REBOOT ? 'reboot' : 'agent');
   const overlay = showProgress(copy.progress, copy.progressBody);
   try {
     if (level === APPLY_REBOOT) {
       const before = await probe();
-      await request('/api/device/reboot', { method: 'POST' });
+      await request('/api/device/reboot', { method: 'POST' }, RESTART_REQUEST_TIMEOUT_MS);
       await waitForReboot(before?.body.boot_id || '');
       postToHost({ type: 'aico_config_restart', apply: level, phase: 'finished' });
       window.location.reload();
       return true;
     }
     const before = await probe();
-    await request('/api/agent/restart', { method: 'POST' });
+    await request('/api/agent/restart', { method: 'POST' }, RESTART_REQUEST_TIMEOUT_MS);
     await waitForAgentRestart(before && before.ok ? before.body.runtime_id : '');
     overlay.remove();
+    clearExpectedRestart('agent');
     postToHost({ type: 'aico_config_restart', apply: level, phase: 'finished' });
     return true;
   } catch (caught) {
+    clearExpectedRestart();
     const error = apiError(caught);
     overlay.fail(
       error && error.message

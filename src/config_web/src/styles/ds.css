@@ -55,6 +55,11 @@
   color: var(--color-ink-secondary);
 }
 
+/* A note between groups lines up with the group captions, not the card edge. */
+.ds-group__note--page {
+  padding-inline: calc(var(--layout-page-margin) + var(--space-xs));
+}
+
 /* An inset notice aligned with the surrounding settings rows. */
 .ds-inline-status {
   display: flex;
@@ -1030,6 +1035,33 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-sm);
+  /*
+   * Shrink with the accessory: without this a long name kept its
+   * full width and ran past the card, clipping the name and the chevron.
+   */
+  min-width: 0;
+}
+
+.ds-row__value-with-mark > .ds-mark {
+  flex: none;
+}
+
+/*
+ * Lines stacked flush right, as wide as the longest one: provider over model.
+ * Wrapping one "provider · model" line instead kept the full available width
+ * and left a gap between the mark and the text.
+ */
+.ds-row__value-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  min-width: 0;
+  line-height: var(--font-line-body);
+}
+
+/* Each line stays one line (see .ds-row__value), cut to the stack's width. */
+.ds-row__value-stack > .ds-row__value {
+  max-width: 100%;
 }
 
 /* An unconfigured provider: listed, but visibly not yet usable. */
@@ -1345,6 +1377,15 @@
 .ds-button-pair__item {
   flex: 1;
   min-width: 0;
+  /*
+   * Half-width buttons: the full-width padding and type size wrapped labels
+   * such as "Create backup" onto two left-aligned lines on a phone. Smaller
+   * type and padding keep them on one line; the narrowest screens still wrap,
+   * centred.
+   */
+  padding-inline: var(--space-md);
+  font-size: var(--font-body-sm);
+  text-align: center;
 }
 
 /* ---- Storage ------------------------------------------------------------- */

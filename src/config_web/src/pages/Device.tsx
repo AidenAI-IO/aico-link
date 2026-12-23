@@ -8,6 +8,7 @@ import { msg, resolve, t } from '../lib/i18n';
 import { toast } from '../components/overlays';
 import { isEmbedded } from '../lib/environment';
 import { postToHost } from '../lib/host';
+import { expectRestart } from '../lib/expectedRestart';
 import { LOCAL_ITEMS } from '../app/navItems';
 import { terminalUrl } from './Advanced';
 import { ChoiceRow } from '../components/choices';
@@ -200,6 +201,7 @@ export function AdvancedPage({ model, navigate }: PageProps) {
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ confirm: 'factory-reset' }),
                       });
+                      expectRestart('reset');
                       // Tell the companion App to clear its local onboarding flag
                       // and reopen setup; a standalone browser ignores this.
                       postToHost({ type: 'aico_config_reset' });

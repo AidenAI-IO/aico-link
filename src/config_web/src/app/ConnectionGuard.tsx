@@ -4,6 +4,9 @@ import { Text } from '../components/ui';
 import { startConnectionHeartbeat } from './connectionHeartbeat';
 import { createPortal } from 'react-dom';
 import { postToHost } from '../lib/host';
+import { useExpectedRestart, type RestartKind } from '../lib/expectedRestart';
+import { useRestartProgressShown } from '../components/overlays';
+import type { TextSpec } from '../types';
 
 export type HostConnectionState = 'connected' | 'disconnected';
 
@@ -19,12 +22,51 @@ function initialState(): HostConnectionState {
 }
 const reloadDocument = () => window.location.reload();
 
+/**
+ * What the guard says. A drop the page caused itself (a restart it asked for or
+ * an update it is watching) is expected, so it says what is happening and that
+ * the page comes back on its own, instead of asking the user to reconnect.
+ */
+const COPY: Record<RestartKind | 'disconnected', { title: TextSpec; help: TextSpec }> = {
+  disconnected: {
+    title: msg('connection.disconnected_title', 'Aico Link 已断开连接'),
+    help: msg('connection.disconnected_help', '当前页面无法继续操作。请返回并重新连接 Aico Link。'),
+  },
+  reboot: {
+    title: msg('connection.rebooting_title', 'Aico Link 正在重启'),
+    help: msg(
+      'connection.rebooting_help',
+      '重启期间连接会暂时断开，恢复后页面会自动刷新，通常需要 1 分钟左右。',
+    ),
+  },
+  agent: {
+    title: msg('connection.agent_restarting_title', 'Agent 正在重启'),
+    help: msg('connection.agent_restarting_help', '连接会断开几秒，恢复后页面会自动刷新。'),
+  },
+  update: {
+    title: msg('connection.updating_title', '正在更新，Aico Link 会重启'),
+    help: msg(
+      'connection.updating_help',
+      '更新过程中设备会重启，连接暂时断开是正常的。请保持供电和 USB 连接，恢复后页面会自动刷新，通常需要 1～3 分钟。',
+    ),
+  },
+  reset: {
+    title: msg('connection.resetting_title', 'Aico Link 正在恢复出厂设置'),
+    help: msg(
+      'connection.resetting_help',
+      '设备会清除数据并重启，连接会断开。完成后请重新连接并设置。',
+    ),
+  },
+};
+
 export function ConnectionGuard({ reloadPage = reloadDocument }: { reloadPage?: () => void }) {
   const [hostState, setHostState] = useState<HostConnectionState>(initialState);
   const [transportState, setTransportState] = useState<HostConnectionState>('connected');
   const [heartbeatState, setHeartbeatState] = useState<HostConnectionState>('connected');
   const heartbeatDisconnected = useRef(false);
   const guardRef = useRef<HTMLDivElement>(null);
+  const expectedRestart = useExpectedRestart();
+  const restartProgressShown = useRestartProgressShown();
 
   useEffect(() => {
     const readState = (event: Event) => (event as CustomEvent<HostConnectionState>).detail;
@@ -63,8 +105,11 @@ export function ConnectionGuard({ reloadPage = reloadDocument }: { reloadPage?: 
     postToHost({ type: 'aico_connection_state', connected: !disconnected });
   }, [disconnected]);
 
+  // A restart's own progress dialog covers the drop; one dialog, not two.
+  const shown = disconnected && !restartProgressShown;
+
   useEffect(() => {
-    if (!disconnected || !guardRef.current) return;
+    if (!shown || !guardRef.current) return;
     const guard = guardRef.current;
     const previousFocus =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -89,9 +134,10 @@ export function ConnectionGuard({ reloadPage = reloadDocument }: { reloadPage?: 
       });
       if (previousFocus?.isConnected) previousFocus.focus();
     };
-  }, [disconnected]);
+  }, [shown]);
 
-  if (!disconnected) return null;
+  if (!shown) return null;
+  const copy = COPY[expectedRestart || 'disconnected'];
   return createPortal(
     <div
       ref={guardRef}
@@ -103,18 +149,9 @@ export function ConnectionGuard({ reloadPage = reloadDocument }: { reloadPage?: 
     >
       <div className="connection-guard__panel">
         <span id="connection-guard-title">
-          <Text
-            value={msg('connection.disconnected_title', 'Aico Link 已断开连接')}
-            className="connection-guard__title"
-          />
+          <Text value={copy.title} className="connection-guard__title" />
         </span>
-        <Text
-          value={msg(
-            'connection.disconnected_help',
-            '当前页面无法继续操作。请返回并重新连接 Aico Link。',
-          )}
-          className="connection-guard__help"
-        />
+        <Text value={copy.help} className="connection-guard__help" />
       </div>
     </div>,
     document.body,

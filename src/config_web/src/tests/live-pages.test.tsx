@@ -67,8 +67,32 @@ it.each([
     act(() =>
       value.resources.application.publish({ ...applied, state: 'failed', error: 'Rejected' }),
     );
-    expect(screen.getByText('配置尚未生效，请检查 Agent 日志')).toBeTruthy();
+    // A failed apply reads as an error, with the Agent's reason under it.
+    expect(screen.getByRole('alert').textContent).toBe('配置尚未生效，请检查 Agent 日志');
+    expect(screen.getByText('Rejected').className).toBe('ds-inline-status__detail');
     expect(screen.getByRole('button', { name: '重试应用' })).toBeTruthy();
+    act(() =>
+      value.resources.application.publish({
+        ...applied,
+        state: 'failed',
+        error:
+          'agent config reload request failed: Post "http://127.0.0.1:8080/api/internal/config/reload": dial tcp 127.0.0.1:8080: connect: connection refused',
+      }),
+    );
+    expect(screen.getByText('Agent 未运行或正在重启，暂时无法读取，请稍后重试。')).toBeTruthy();
+    expect(screen.queryByText(/dial tcp/)).toBe(null);
+    // A failed apply that still needs a reboot offers the reboot as well.
+    act(() =>
+      value.resources.application.publish({
+        ...applied,
+        state: 'failed',
+        reboot_required: true,
+        error: 'Rejected',
+      }),
+    );
+    expect(screen.getByRole('button', { name: '重试应用' })).toBeTruthy();
+    if (local || container) expect(screen.queryByRole('button', { name: '重启设备' })).toBe(null);
+    else expect(screen.getByRole('button', { name: '重启设备' })).toBeTruthy();
     act(() => value.resources.application.publish(applied));
     expect(screen.queryByRole('status')).toBe(null);
     await act(() => value.resources.application.refresh());
