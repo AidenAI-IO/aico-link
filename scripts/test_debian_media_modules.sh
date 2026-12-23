@@ -124,7 +124,7 @@ run_case() {
     test "$(wc -l <"$fixture/loaded")" -eq "$before"
 }
 
-for bridge in rk628-csi tc358743; do
+for bridge in rk628-csi tc358743 LT7911D lt7911d; do
     prepare_case "$bridge"
     write_topology "m00_b_$bridge 4-0050" ENABLED
     run_case 1
@@ -160,7 +160,7 @@ done
 prepare_case absent
 write_topology '' ''
 run_case not-ready
-grep -Fq 'neither RK628 nor TC358743 has an enabled link' "$fixture/stderr"
+grep -Fq 'no supported capture bridge has an enabled link' "$fixture/stderr"
 # A later bound callback can be finalized by rerunning the loader.
 before=$(wc -l <"$fixture/loaded")
 write_topology 'm00_b_rk628-csi 4-0050' ENABLED
@@ -171,7 +171,7 @@ test "$(wc -l <"$fixture/loaded")" -eq "$before"
 prepare_case unlinked
 write_topology 'm00_b_rk628-csi 4-0050' ''
 run_case not-ready
-grep -Fq 'neither RK628 nor TC358743 has an enabled link' "$fixture/stderr"
+grep -Fq 'no supported capture bridge has an enabled link' "$fixture/stderr"
 
 prepare_case query-failed
 write_topology 'm00_b_rk628-csi 4-0050' ENABLED
@@ -180,7 +180,7 @@ run_case not-ready
 grep -Fq 'topology query failed for' "$fixture/stderr"
 grep -Fq 'topology unavailable' "$fixture/stderr"
 grep -Fq 'HDMI bridge readiness is unknown' "$fixture/stderr"
-if grep -Fq 'neither RK628 nor TC358743 has an enabled link' "$fixture/stderr"; then
+if grep -Fq 'no supported capture bridge has an enabled link' "$fixture/stderr"; then
     echo 'FAIL: query errors must not be reported as a missing bridge' >&2
     exit 1
 fi

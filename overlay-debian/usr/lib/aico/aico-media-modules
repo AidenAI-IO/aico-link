@@ -55,7 +55,7 @@ hdmi_bridge_linked() {
         # prerequisite for pruning the unused alternative.
         if printf '%s\n' "${topology}" | awk '
             /^driver[[:space:]]+rkcif$/ { cif = 1 }
-            /^- entity [0-9]+:/ { bridge = ($0 ~ /rk628-csi|tc358743/) }
+            /^- entity [0-9]+:/ { bridge = ($0 ~ /rk628-csi|tc358743|LT7911D|lt7911d/) }
             bridge && /-> "rockchip-csi2-dphy[0-9]+":0 \[ENABLED/ { linked = 1 }
             END { exit !(cif && linked) }
         '; then
@@ -80,7 +80,7 @@ if hdmi_bridge_linked; then
 else
     bridge_status=$?
     case "${bridge_status}" in
-        1) media_log "WARN: neither RK628 nor TC358743 has an enabled link to CSI D-PHY." ;;
+        1) media_log "WARN: no supported capture bridge has an enabled link to CSI D-PHY." ;;
         2) media_log "WARN: media topology query failed; HDMI bridge readiness is unknown." ;;
         3) media_log "WARN: media-ctl is unavailable; cannot verify HDMI bridge readiness." ;;
     esac

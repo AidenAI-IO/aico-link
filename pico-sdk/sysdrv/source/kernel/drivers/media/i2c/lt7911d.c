@@ -9,9 +9,11 @@
  * V0.0X01.0X00 first version.
  * V0.0X01.0X01 add 4K30 support.
  * V0.0X01.0X02 add poll resolution change.
+ * V0.0X01.0X03 support GPIO5-gated access and measured CSI rates.
  *
  */
 
+#include <asm/unaligned.h>
 #include <linux/clk.h>
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
@@ -37,13 +39,12 @@
 #include <media/v4l2-fwnode.h>
 #include "lt7911d.h"
 
-#define DRIVER_VERSION			KERNEL_VERSION(0, 0x01, 0x02)
+#define DRIVER_VERSION			KERNEL_VERSION(0, 0x01, 0x03)
 
 static int debug;
 module_param(debug, int, 0644);
 MODULE_PARM_DESC(debug, "debug level (0-3)");
 
-#define I2C_MAX_XFER_SIZE	128
 #define POLL_INTERVAL_MS	1000
 
 #define LT7911D_LINK_FREQ	400000000
@@ -57,12 +58,7 @@ MODULE_PARM_DESC(debug, "debug level (0-3)");
 
 #define LT7911D_NAME			"LT7911D"
 
-static const s64 link_freq_menu_items[] = {
-	LT7911D_LINK_FREQ,
-};
-
 struct lt7911d_state {
-	struct v4l2_fwnode_bus_mipi_csi2 bus;
 	struct v4l2_subdev sd;
 	struct media_pad pad;
 	struct v4l2_ctrl_handler hdl;
@@ -74,7 +70,9 @@ struct lt7911d_state {
 	struct v4l2_ctrl *link_freq;
 	struct v4l2_ctrl *pixel_rate;
 	struct delayed_work delayed_work_enable_hotplug;
-	struct delayed_work delayed_work_res_change;
+	struct gpio_desc *gpio5;
+	int signal_error;
+	s64 link_hz;
 	struct v4l2_dv_timings timings;
 	struct clk *xvclk;
 	struct gpio_desc *reset_gpio;
@@ -85,15 +83,11 @@ struct lt7911d_state {
 	const char *module_facing;
 	const char *module_name;
 	const char *len_name;
-	const struct lt7911d_mode *cur_mode;
-	bool nosignal;
-	bool enable_hdcp;
-	bool is_audio_present;
+	int video_irq;
 	int plugin_irq;
 	u32 mbus_fmt_code;
 	u8 csi_lanes_in_use;
 	u32 module_index;
-	u32 audio_sampling_rate;
 };
 
 static const struct v4l2_dv_timings_cap lt7911d_timings_cap = {
@@ -102,7 +96,7 @@ static const struct v4l2_dv_timings_cap lt7911d_timings_cap = {
 	V4L2_INIT_BT_TIMINGS(1, 10000, 1, 10000, 0, 400000000,
 			V4L2_DV_BT_STD_CEA861 | V4L2_DV_BT_STD_DMT |
 			V4L2_DV_BT_STD_GTF | V4L2_DV_BT_STD_CVT,
-			V4L2_DV_BT_CAP_PROGRESSIVE | V4L2_DV_BT_CAP_INTERLACED |
+			V4L2_DV_BT_CAP_PROGRESSIVE |
 			V4L2_DV_BT_CAP_REDUCED_BLANKING |
 			V4L2_DV_BT_CAP_CUSTOM)
 };
@@ -165,147 +159,173 @@ static const struct lt7911d_mode supported_modes[] = {
 	},
 };
 
-static void lt7911d_format_change(struct v4l2_subdev *sd);
-static int lt7911d_s_ctrl_detect_tx_5v(struct v4l2_subdev *sd);
-static int lt7911d_s_dv_timings(struct v4l2_subdev *sd,
-				struct v4l2_dv_timings *timings);
-
 static inline struct lt7911d_state *to_state(struct v4l2_subdev *sd)
 {
 	return container_of(sd, struct lt7911d_state, sd);
 }
 
-static void i2c_rd(struct v4l2_subdev *sd, u16 reg, u8 *values, u32 n)
+/* GPIO5 is high only while the embedded MCU has yielded register access. */
+static int lt7911d_window_open(struct lt7911d_state *state)
 {
-	struct lt7911d_state *lt7911d = to_state(sd);
-	struct i2c_client *client = lt7911d->i2c_client;
-	int err;
-	u8 buf[2] = { 0xFF, reg >> 8};
-	u8 reg_addr = reg & 0xFF;
-	struct i2c_msg msgs[3];
+	int level;
 
-	msgs[0].addr = client->addr;
-	msgs[0].flags = 0;
-	msgs[0].len = 2;
-	msgs[0].buf = buf;
+	if (!state->gpio5)
+		return 0;
 
-	msgs[1].addr = client->addr;
-	msgs[1].flags = 0;
-	msgs[1].len = 1;
-	msgs[1].buf = &reg_addr;
-
-	msgs[2].addr = client->addr;
-	msgs[2].flags = I2C_M_RD;
-	msgs[2].len = n;
-	msgs[2].buf = values;
-
-	err = i2c_transfer(client->adapter, msgs, ARRAY_SIZE(msgs));
-	if (err != ARRAY_SIZE(msgs)) {
-		v4l2_err(sd, "%s: reading register 0x%x from 0x%x failed\n",
-				__func__, reg, client->addr);
-	}
-
-	if (!debug)
-		return;
-
-	switch (n) {
-	case 1:
-		v4l2_info(sd, "I2C read 0x%04x = 0x%02x\n",
-			reg, values[0]);
-		break;
-	case 2:
-		v4l2_info(sd, "I2C read 0x%04x = 0x%02x%02x\n",
-			reg, values[1], values[0]);
-		break;
-	case 4:
-		v4l2_info(sd, "I2C read 0x%04x = 0x%02x%02x%02x%02x\n",
-			reg, values[3], values[2], values[1], values[0]);
-		break;
-	default:
-		v4l2_info(sd, "I2C read %d bytes from address 0x%04x\n",
-			n, reg);
-	}
+	level = gpiod_get_value_cansleep(state->gpio5);
+	if (level < 0)
+		return level;
+	return level ? 0 : -EAGAIN;
 }
 
-static void i2c_wr(struct v4l2_subdev *sd, u16 reg, u8 *values, u32 n)
+static int lt7911d_write(struct lt7911d_state *state, u16 reg, u8 value)
 {
-	struct lt7911d_state *lt7911d = to_state(sd);
-	struct i2c_client *client = lt7911d->i2c_client;
-	int err, i;
-	struct i2c_msg msgs[2];
-	u8 data[I2C_MAX_XFER_SIZE];
-	u8 buf[2] = { 0xFF, reg >> 8};
+	struct i2c_client *client = state->i2c_client;
+	int ret;
 
-	if ((1 + n) > I2C_MAX_XFER_SIZE) {
-		n = I2C_MAX_XFER_SIZE - 1;
-		v4l2_warn(sd, "i2c wr reg=%04x: len=%d is too big!\n",
-			  reg, 1 + n);
+	/* Always allow the handoff back to the MCU, even after an error. */
+	if (reg != I2C_EN_REG || value != I2C_DISABLE) {
+		ret = lt7911d_window_open(state);
+		if (ret)
+			return ret;
 	}
 
-	msgs[0].addr = client->addr;
-	msgs[0].flags = 0;
-	msgs[0].len = 2;
-	msgs[0].buf = buf;
-
-	msgs[1].addr = client->addr;
-	msgs[1].flags = 0;
-	msgs[1].len = 1 + n;
-	msgs[1].buf = data;
-
-	data[0] = reg & 0xff;
-	for (i = 0; i < n; i++)
-		data[1 + i] = values[i];
-
-	err = i2c_transfer(client->adapter, msgs, ARRAY_SIZE(msgs));
-	if (err < 0) {
-		v4l2_err(sd, "%s: writing register 0x%x from 0x%x failed\n",
-				__func__, reg, client->addr);
-		return;
-	}
-
-	if (!debug)
-		return;
-
-	switch (n) {
-	case 1:
-		v4l2_info(sd, "I2C write 0x%04x = 0x%02x\n",
-				reg, data[1]);
-		break;
-	case 2:
-		v4l2_info(sd, "I2C write 0x%04x = 0x%02x%02x\n",
-				reg, data[2], data[1]);
-		break;
-	case 4:
-		v4l2_info(sd, "I2C write 0x%04x = 0x%02x%02x%02x%02x\n",
-				reg, data[4], data[3], data[2], data[1]);
-		break;
-	default:
-		v4l2_info(sd, "I2C write %d bytes from address 0x%04x\n",
-				n, reg);
-	}
+	ret = i2c_smbus_write_byte_data(client, 0xff, reg >> 8);
+	if (ret)
+		return ret;
+	return i2c_smbus_write_byte_data(client, reg & 0xff, value);
 }
 
-static u8 i2c_rd8(struct v4l2_subdev *sd, u16 reg)
+static int lt7911d_read(struct lt7911d_state *state, u16 reg, u8 *data, u8 len)
 {
-	u32 val;
+	struct i2c_client *client = state->i2c_client;
+	int ret;
 
-	i2c_rd(sd, reg, (u8 __force *)&val, 1);
-	return val;
+	ret = lt7911d_window_open(state);
+	if (ret)
+		return ret;
+	ret = i2c_smbus_write_byte_data(client, 0xff, reg >> 8);
+	if (ret)
+		return ret;
+	ret = i2c_smbus_read_i2c_block_data(client, reg & 0xff, len, data);
+	if (ret < 0)
+		return ret;
+	return ret == len ? 0 : -EIO;
 }
 
-static void i2c_wr8(struct v4l2_subdev *sd, u16 reg, u8 val)
+static int lt7911d_locked(struct lt7911d_state *state)
 {
-	i2c_wr(sd, reg, &val, 1);
+	u8 pcr, pll;
+	int ret;
+
+	ret = lt7911d_read(state, PCR_STATUS, &pcr, 1);
+	if (ret)
+		return ret;
+	if (!(pcr & HSYNC_RELEASE) || (pcr & SIGNAL_LOST))
+		return -ENOLCK;
+	ret = lt7911d_read(state, PLL_STATUS, &pll, 1);
+	if (ret)
+		return ret;
+	return (pll & PLL_LOCKS) == PLL_LOCKS ? 0 : -ENOLCK;
 }
 
-static void lt7911d_i2c_enable(struct v4l2_subdev *sd)
+static int lt7911d_measure(struct lt7911d_state *state, u8 selector, u32 *khz)
 {
-	i2c_wr8(sd, I2C_EN_REG, I2C_ENABLE);
+	u8 freq[3];
+	int ret;
+
+	ret = lt7911d_write(state, FM_CLK_SEL, selector);
+	if (ret)
+		return ret;
+	usleep_range(10000, 11000);
+	ret = lt7911d_read(state, FREQ_METER_H, freq, sizeof(freq));
+	if (ret)
+		return ret;
+
+	*khz = ((freq[0] & 0xf) << 16) | get_unaligned_be16(freq + 1);
+	return *khz ? 0 : -ENOLCK;
 }
 
-static void lt7911d_i2c_disable(struct v4l2_subdev *sd)
+static int lt7911d_read_video(struct lt7911d_state *state,
+			      struct v4l2_dv_timings *timings, u32 *link_hz,
+			      u32 *audio_hz)
 {
-	i2c_wr8(sd, I2C_EN_REG, I2C_DISABLE);
+	struct v4l2_bt_timings *bt = &timings->bt;
+	u8 data[VTOTAL_L - VS + 1], audio[4];
+	u32 khz, htotal, vtotal;
+	int ret;
+
+	ret = lt7911d_locked(state);
+	if (ret)
+		return ret;
+	ret = lt7911d_write(state, RG_MK_PRESET_SEL, SOURCE_DP_RX);
+	if (ret)
+		return ret;
+	ret = lt7911d_measure(state, AD_HALF_PIX_CLK, &khz);
+	if (ret)
+		return ret;
+	bt->pixelclock = khz * 2000;
+
+	/* D286..D29F is big endian. Horizontal counters count pixel pairs. */
+	ret = lt7911d_read(state, VS, data, sizeof(data));
+	if (ret)
+		return ret;
+	timings->type = V4L2_DV_BT_656_1120;
+	bt->interlaced = V4L2_DV_PROGRESSIVE;
+	bt->width = get_unaligned_be16(data + (HACT_H - VS)) * 2;
+	bt->height = get_unaligned_be16(data + (VACT_H - VS));
+	bt->hsync = get_unaligned_be16(data + (HS_H - VS)) * 2;
+	bt->hbackporch = get_unaligned_be16(data + (HBP_H - VS)) * 2;
+	bt->hfrontporch = get_unaligned_be16(data + (HFP_H - VS)) * 2;
+	bt->vsync = data[0];
+	bt->vbackporch = data[VBP - VS];
+	bt->vfrontporch = data[VFP - VS];
+
+	htotal = get_unaligned_be16(data + (HTOTAL_H - VS)) * 2;
+	vtotal = get_unaligned_be16(data + (VTOTAL_H - VS));
+	if (!bt->width || !bt->height || !bt->hsync || !bt->vsync ||
+	    V4L2_DV_BT_FRAME_WIDTH(bt) != htotal ||
+	    V4L2_DV_BT_FRAME_HEIGHT(bt) != vtotal ||
+	    bt->pixelclock < (u64)htotal * vtotal)
+		return -ENOLCK;
+
+	ret = lt7911d_measure(state, AD_BYTE_CLK, &khz);
+	if (ret)
+		return ret;
+	/* DDR clock lane runs at four times the measured byte clock. */
+	if (khz > 187500)
+		return -ERANGE;
+	*link_hz = khz * 4000;
+
+	ret = lt7911d_read(state, AUDIO_FS, audio, sizeof(audio));
+	if (ret)
+		return ret;
+	*audio_hz = (audio[3] & ACR_LOCK) ? audio[0] * 1000 : 0;
+	return lt7911d_locked(state);
+}
+
+static int lt7911d_sample(struct lt7911d_state *state,
+			  struct v4l2_dv_timings *timings,
+			  u32 *link_hz, u32 *audio_hz)
+{
+	u8 id[2];
+	int ret, release;
+
+	ret = lt7911d_window_open(state);
+	if (ret)
+		return ret;
+	ret = lt7911d_write(state, I2C_EN_REG, I2C_ENABLE);
+	if (!ret)
+		ret = lt7911d_read(state, CHIPID_REG, id, sizeof(id));
+	if (!ret && get_unaligned_be16(id) != LT7911D_CHIPID)
+		ret = -ENODEV;
+	if (!ret && timings)
+		ret = lt7911d_read_video(state, timings, link_hz, audio_hz);
+
+	release = lt7911d_write(state, I2C_EN_REG, I2C_DISABLE);
+	if (release)
+		release = lt7911d_write(state, I2C_EN_REG, I2C_DISABLE);
+	return release ?: ret;
 }
 
 static inline bool tx_5v_power_present(struct v4l2_subdev *sd)
@@ -332,45 +352,6 @@ static inline bool tx_5v_power_present(struct v4l2_subdev *sd)
 	return ret;
 }
 
-static inline bool no_signal(struct v4l2_subdev *sd)
-{
-	struct lt7911d_state *lt7911d = to_state(sd);
-
-	v4l2_dbg(1, debug, sd, "%s no signal:%d\n", __func__,
-			lt7911d->nosignal);
-
-	return lt7911d->nosignal;
-}
-
-static inline bool audio_present(struct v4l2_subdev *sd)
-{
-	struct lt7911d_state *lt7911d = to_state(sd);
-
-	return lt7911d->is_audio_present;
-}
-
-static int get_audio_sampling_rate(struct v4l2_subdev *sd)
-{
-	static const int code_to_rate[] = {
-		44100, 0, 48000, 32000, 22050, 384000, 24000, 352800,
-		88200, 768000, 96000, 705600, 176400, 0, 192000, 0
-	};
-
-	if (no_signal(sd))
-		return 0;
-
-	return code_to_rate[2];
-}
-
-static inline unsigned int fps_calc(const struct v4l2_bt_timings *t)
-{
-	if (!V4L2_DV_BT_FRAME_HEIGHT(t) || !V4L2_DV_BT_FRAME_WIDTH(t))
-		return 0;
-
-	return DIV_ROUND_CLOSEST((unsigned int)t->pixelclock,
-			V4L2_DV_BT_FRAME_HEIGHT(t) * V4L2_DV_BT_FRAME_WIDTH(t));
-}
-
 static bool lt7911d_rcv_supported_res(struct v4l2_subdev *sd, u32 width,
 		u32 height)
 {
@@ -392,91 +373,6 @@ static bool lt7911d_rcv_supported_res(struct v4l2_subdev *sd, u32 width,
 	}
 }
 
-static int lt7911d_get_detected_timings(struct v4l2_subdev *sd,
-				     struct v4l2_dv_timings *timings)
-{
-	struct lt7911d_state *lt7911d = to_state(sd);
-	struct v4l2_bt_timings *bt = &timings->bt;
-	u32 hact, vact, htotal, vtotal;
-	u32 hbp, hs, hfp, vbp, vs, vfp;
-	u32 pixel_clock, fps, halt_pix_clk;
-	u8 clk_h, clk_m, clk_l;
-	u8 value, val_h, val_l;
-
-	memset(timings, 0, sizeof(struct v4l2_dv_timings));
-
-	lt7911d_i2c_enable(sd);
-	i2c_wr8(sd, FM_CLK_SEL, AD_HALF_PIX_CLK);
-	mdelay(10);
-	clk_h = i2c_rd8(sd, FREQ_METER_H);
-	clk_m = i2c_rd8(sd, FREQ_METER_M);
-	clk_l = i2c_rd8(sd, FREQ_METER_L);
-	halt_pix_clk = (((clk_h & 0xf) << 16) | (clk_m << 8) | clk_l);
-	pixel_clock = halt_pix_clk * 2 * 1000;
-
-	i2c_wr8(sd, RG_MK_PRESET_SEL, SOURCE_DP_RX);
-	mdelay(10);
-	val_h = i2c_rd8(sd, HTOTAL_H);
-	val_l = i2c_rd8(sd, HTOTAL_L);
-	htotal = ((val_h << 8) | val_l) * 2;
-	val_h = i2c_rd8(sd, VTOTAL_H);
-	val_l = i2c_rd8(sd, VTOTAL_L);
-	vtotal = (val_h << 8) | val_l;
-	val_h = i2c_rd8(sd, HACT_H);
-	val_l = i2c_rd8(sd, HACT_L);
-	hact = ((val_h << 8) | val_l) * 2;
-	val_h = i2c_rd8(sd, VACT_H);
-	val_l = i2c_rd8(sd, VACT_L);
-	vact = (val_h << 8) | val_l;
-	val_h = i2c_rd8(sd, HS_H);
-	val_l = i2c_rd8(sd, HS_L);
-	hs = ((val_h << 8) | val_l) * 2;
-	value = i2c_rd8(sd, VS);
-	vs = value;
-	val_h = i2c_rd8(sd, HFP_H);
-	val_l = i2c_rd8(sd, HFP_L);
-	hfp = ((val_h << 8) | val_l) * 2;
-	value = i2c_rd8(sd, VFP);
-	vfp = value;
-	val_h = i2c_rd8(sd, HBP_H);
-	val_l = i2c_rd8(sd, HBP_L);
-	hbp = ((val_h << 8) | val_l) * 2;
-	value = i2c_rd8(sd, VBP);
-	vbp = value;
-
-	lt7911d_i2c_disable(sd);
-
-	if (!lt7911d_rcv_supported_res(sd, hact, vact)) {
-		lt7911d->nosignal = true;
-		v4l2_err(sd, "%s: rcv err res, return no signal!\n", __func__);
-		return -EINVAL;
-	}
-
-	lt7911d->nosignal = false;
-	lt7911d->is_audio_present = true;
-	timings->type = V4L2_DV_BT_656_1120;
-	bt->interlaced = V4L2_DV_PROGRESSIVE;
-	bt->width = hact;
-	bt->height = vact;
-	bt->vsync = vs;
-	bt->hsync = hs;
-	bt->pixelclock = pixel_clock;
-	bt->hfrontporch = hfp;
-	bt->vfrontporch = vfp;
-	bt->hbackporch = hbp;
-	bt->vbackporch = vbp;
-	fps = fps_calc(bt);
-
-	v4l2_info(sd, "act:%dx%d, total:%dx%d, pixclk:%d, fps:%d\n",
-			hact, vact, htotal, vtotal, pixel_clock, fps);
-	v4l2_info(sd, "hfp:%d, hs:%d, hbp:%d, vfp:%d, vs:%d, vbp:%d\n",
-			bt->hfrontporch, bt->hsync, bt->hbackporch,
-			bt->vfrontporch, bt->vsync, bt->vbackporch);
-	v4l2_info(sd, "inerlaced:%d,\n", bt->interlaced);
-
-	return 0;
-}
-
 static void lt7911d_delayed_work_enable_hotplug(struct work_struct *work)
 {
 	struct delayed_work *dwork = to_delayed_work(work);
@@ -487,103 +383,58 @@ static void lt7911d_delayed_work_enable_hotplug(struct work_struct *work)
 	v4l2_ctrl_s_ctrl(lt7911d->detect_tx_5v_ctrl, tx_5v_power_present(sd));
 }
 
-static void lt7911d_delayed_work_res_change(struct work_struct *work)
-{
-	struct delayed_work *dwork = to_delayed_work(work);
-	struct lt7911d_state *lt7911d = container_of(dwork,
-			struct lt7911d_state, delayed_work_res_change);
-	struct v4l2_subdev *sd = &lt7911d->sd;
-
-	lt7911d_format_change(sd);
-}
-
-static int lt7911d_s_ctrl_detect_tx_5v(struct v4l2_subdev *sd)
-{
-	struct lt7911d_state *lt7911d = to_state(sd);
-
-	return v4l2_ctrl_s_ctrl(lt7911d->detect_tx_5v_ctrl,
-			tx_5v_power_present(sd));
-}
-
-static int lt7911d_s_ctrl_audio_sampling_rate(struct v4l2_subdev *sd)
-{
-	struct lt7911d_state *lt7911d = to_state(sd);
-
-	return v4l2_ctrl_s_ctrl(lt7911d->audio_sampling_rate_ctrl,
-			get_audio_sampling_rate(sd));
-}
-
-static int lt7911d_s_ctrl_audio_present(struct v4l2_subdev *sd)
-{
-	struct lt7911d_state *lt7911d = to_state(sd);
-
-	return v4l2_ctrl_s_ctrl(lt7911d->audio_present_ctrl,
-			audio_present(sd));
-}
-
-static int lt7911d_update_controls(struct v4l2_subdev *sd)
-{
-	int ret = 0;
-
-	ret |= lt7911d_s_ctrl_detect_tx_5v(sd);
-	ret |= lt7911d_s_ctrl_audio_sampling_rate(sd);
-	ret |= lt7911d_s_ctrl_audio_present(sd);
-
-	return ret;
-}
-
-static inline void enable_stream(struct v4l2_subdev *sd, bool enable)
-{
-	v4l2_dbg(2, debug, sd, "%s: %sable\n",
-			__func__, enable ? "en" : "dis");
-}
-
 static void lt7911d_format_change(struct v4l2_subdev *sd)
 {
-	struct lt7911d_state *lt7911d = to_state(sd);
-	struct v4l2_dv_timings timings;
-	const struct v4l2_event lt7911d_ev_fmt = {
+	struct lt7911d_state *state = to_state(sd);
+	struct v4l2_dv_timings timings = {};
+	const struct v4l2_event event = {
 		.type = V4L2_EVENT_SOURCE_CHANGE,
 		.u.src_change.changes = V4L2_EVENT_SRC_CH_RESOLUTION,
 	};
+	u32 link_hz, audio_hz;
+	bool changed;
+	int ret;
 
-	if (lt7911d_get_detected_timings(sd, &timings)) {
-		enable_stream(sd, false);
+	mutex_lock(&state->confctl_mutex);
+	ret = lt7911d_sample(state, &timings, &link_hz, &audio_hz);
+	if (!ret && (!lt7911d_rcv_supported_res(sd, timings.bt.width,
+						timings.bt.height) ||
+		     !v4l2_valid_dv_timings(&timings, &lt7911d_timings_cap,
+					    NULL, NULL)))
+		ret = -ERANGE;
 
-		v4l2_dbg(1, debug, sd, "%s: No signal\n", __func__);
+	changed = !!ret != !!state->signal_error;
+	if (!ret) {
+		changed |= !v4l2_match_dv_timings(&state->timings, &timings,
+						   10000, false);
+		state->timings = timings;
+		WRITE_ONCE(state->link_hz, link_hz);
+		v4l2_ctrl_s_ctrl_int64(state->pixel_rate, timings.bt.pixelclock);
 	} else {
-		if (!v4l2_match_dv_timings(&lt7911d->timings, &timings, 0, false)) {
-			enable_stream(sd, false);
-			/* automatically set timing rather than set by user */
-			lt7911d_s_dv_timings(sd, &timings);
-			v4l2_print_dv_timings(sd->name,
-					"Format_change: New format: ",
-					&timings, false);
-		}
+		audio_hz = 0;
+		v4l2_ctrl_s_ctrl_int64(state->pixel_rate, 0);
+		if (ret != -ENOLCK)
+			dev_warn_ratelimited(&state->i2c_client->dev,
+					     "video sample failed: %d\n", ret);
 	}
+	state->signal_error = ret;
+	v4l2_ctrl_s_ctrl(state->audio_sampling_rate_ctrl, audio_hz);
+	v4l2_ctrl_s_ctrl(state->audio_present_ctrl, !!audio_hz);
+	if (!state->plugin_det_gpio)
+		v4l2_ctrl_s_ctrl(state->detect_tx_5v_ctrl, !ret);
+	mutex_unlock(&state->confctl_mutex);
 
-	if (sd->devnode)
-		v4l2_subdev_notify_event(sd, &lt7911d_ev_fmt);
-}
-
-static int lt7911d_isr(struct v4l2_subdev *sd, u32 status, bool *handled)
-{
-	struct lt7911d_state *lt7911d = to_state(sd);
-
-	schedule_delayed_work(&lt7911d->delayed_work_res_change, HZ / 20);
-	*handled = true;
-
-	return 0;
+	if (changed && sd->devnode)
+		v4l2_subdev_notify_event(sd, &event);
 }
 
 static irqreturn_t lt7911d_res_change_irq_handler(int irq, void *dev_id)
 {
-	struct lt7911d_state *lt7911d = dev_id;
-	bool handled;
+	struct lt7911d_state *state = dev_id;
 
-	lt7911d_isr(&lt7911d->sd, 0, &handled);
-
-	return handled ? IRQ_HANDLED : IRQ_NONE;
+	/* Start immediately in the IRQ thread. GPIO5 defaults to a 200 ms pulse. */
+	lt7911d_format_change(&state->sd);
+	return IRQ_HANDLED;
 }
 
 static irqreturn_t plugin_detect_irq_handler(int irq, void *dev_id)
@@ -629,52 +480,43 @@ static int lt7911d_subscribe_event(struct v4l2_subdev *sd, struct v4l2_fh *fh,
 
 static int lt7911d_g_input_status(struct v4l2_subdev *sd, u32 *status)
 {
-	*status = 0;
-	*status |= no_signal(sd) ? V4L2_IN_ST_NO_SIGNAL : 0;
+	struct lt7911d_state *state = to_state(sd);
 
-	v4l2_dbg(1, debug, sd, "%s: status = 0x%x\n", __func__, *status);
-
+	mutex_lock(&state->confctl_mutex);
+	*status = state->signal_error ? V4L2_IN_ST_NO_SIGNAL : 0;
+	mutex_unlock(&state->confctl_mutex);
 	return 0;
 }
 
 static int lt7911d_s_dv_timings(struct v4l2_subdev *sd,
 				 struct v4l2_dv_timings *timings)
 {
-	struct lt7911d_state *lt7911d = to_state(sd);
+	struct lt7911d_state *state = to_state(sd);
+	int ret;
 
-	if (!timings)
-		return -EINVAL;
-
-	if (debug)
-		v4l2_print_dv_timings(sd->name, "s_dv_timings: ",
-				timings, false);
-
-	if (v4l2_match_dv_timings(&lt7911d->timings, timings, 0, false)) {
-		v4l2_dbg(1, debug, sd, "%s: no change\n", __func__);
-		return 0;
-	}
-
-	if (!v4l2_valid_dv_timings(timings,
-				&lt7911d_timings_cap, NULL, NULL)) {
-		v4l2_dbg(1, debug, sd, "%s: timings out of range\n", __func__);
-		return -ERANGE;
-	}
-
-	lt7911d->timings = *timings;
-
-	enable_stream(sd, false);
-
-	return 0;
+	/* The source owns the mode. Reject a stale QUERY/SET pair. */
+	mutex_lock(&state->confctl_mutex);
+	ret = state->signal_error;
+	if (!ret && !v4l2_match_dv_timings(&state->timings, timings, 10000, false))
+		ret = -ERANGE;
+	mutex_unlock(&state->confctl_mutex);
+	return ret;
 }
 
 static int lt7911d_g_dv_timings(struct v4l2_subdev *sd,
 				struct v4l2_dv_timings *timings)
 {
-	struct lt7911d_state *lt7911d = to_state(sd);
+	struct lt7911d_state *state = to_state(sd);
+	int ret;
 
-	*timings = lt7911d->timings;
-
-	return 0;
+	mutex_lock(&state->confctl_mutex);
+	ret = state->signal_error;
+	if (ret)
+		memset(timings, 0, sizeof(*timings));
+	else
+		*timings = state->timings;
+	mutex_unlock(&state->confctl_mutex);
+	return ret;
 }
 
 static int lt7911d_enum_dv_timings(struct v4l2_subdev *sd,
@@ -685,27 +527,6 @@ static int lt7911d_enum_dv_timings(struct v4l2_subdev *sd,
 
 	return v4l2_enum_dv_timings_cap(timings,
 			&lt7911d_timings_cap, NULL, NULL);
-}
-
-static int lt7911d_query_dv_timings(struct v4l2_subdev *sd,
-				struct v4l2_dv_timings *timings)
-{
-	struct lt7911d_state *lt7911d = to_state(sd);
-
-	*timings = lt7911d->timings;
-	if (debug)
-		v4l2_print_dv_timings(sd->name,
-				"query_dv_timings: ", timings, false);
-
-	if (!v4l2_valid_dv_timings(timings, &lt7911d_timings_cap, NULL,
-				NULL)) {
-		v4l2_dbg(1, debug, sd, "%s: timings out of range\n",
-				__func__);
-
-		return -ERANGE;
-	}
-
-	return 0;
 }
 
 static int lt7911d_dv_timings_cap(struct v4l2_subdev *sd,
@@ -751,9 +572,15 @@ static int lt7911d_g_mbus_config(struct v4l2_subdev *sd,
 
 static int lt7911d_s_stream(struct v4l2_subdev *sd, int enable)
 {
-	enable_stream(sd, enable);
+	struct lt7911d_state *state = to_state(sd);
+	int ret = 0;
 
-	return 0;
+	/* Non-continuous CSI output is controlled by the bridge firmware. */
+	mutex_lock(&state->confctl_mutex);
+	if (enable)
+		ret = state->signal_error;
+	mutex_unlock(&state->confctl_mutex);
+	return ret;
 }
 
 static int lt7911d_enum_mbus_code(struct v4l2_subdev *sd,
@@ -829,78 +656,28 @@ static int lt7911d_enum_frame_interval(struct v4l2_subdev *sd,
 	return 0;
 }
 
-static int lt7911d_get_reso_dist(const struct lt7911d_mode *mode,
-				struct v4l2_mbus_framefmt *framefmt)
-{
-	return abs(mode->width - framefmt->width) +
-		abs(mode->height - framefmt->height);
-}
-
-static const struct lt7911d_mode *
-lt7911d_find_best_fit(struct v4l2_subdev_format *fmt)
-{
-	struct v4l2_mbus_framefmt *framefmt = &fmt->format;
-	int dist;
-	int cur_best_fit = 0;
-	int cur_best_fit_dist = -1;
-	unsigned int i;
-
-	for (i = 0; i < ARRAY_SIZE(supported_modes); i++) {
-		dist = lt7911d_get_reso_dist(&supported_modes[i], framefmt);
-		if (cur_best_fit_dist == -1 || dist < cur_best_fit_dist) {
-			cur_best_fit_dist = dist;
-			cur_best_fit = i;
-		}
-	}
-
-	return &supported_modes[cur_best_fit];
-}
-
 static int lt7911d_set_fmt(struct v4l2_subdev *sd,
 			struct v4l2_subdev_pad_config *cfg,
 			struct v4l2_subdev_format *format)
 {
-	struct lt7911d_state *lt7911d = to_state(sd);
-	const struct lt7911d_mode *mode;
-
-	/* is overwritten by get_fmt */
-	u32 code = format->format.code;
-	int ret = lt7911d_get_fmt(sd, cfg, format);
-
-	format->format.code = code;
-
-	if (ret)
-		return ret;
-
-	switch (code) {
-	case LT7911D_MEDIA_BUS_FMT:
-		break;
-
-	default:
+	if (format->format.code != LT7911D_MEDIA_BUS_FMT)
 		return -EINVAL;
-	}
 
-	if (format->which == V4L2_SUBDEV_FORMAT_TRY)
-		return 0;
-
-	lt7911d->mbus_fmt_code = format->format.code;
-	mode = lt7911d_find_best_fit(format);
-	lt7911d->cur_mode = mode;
-	enable_stream(sd, false);
-
-	return 0;
+	return lt7911d_get_fmt(sd, cfg, format);
 }
 
 static int lt7911d_g_frame_interval(struct v4l2_subdev *sd,
 			struct v4l2_subdev_frame_interval *fi)
 {
-	struct lt7911d_state *lt7911d = to_state(sd);
-	const struct lt7911d_mode *mode = lt7911d->cur_mode;
+	struct lt7911d_state *state = to_state(sd);
+	const struct v4l2_bt_timings *bt = &state->timings.bt;
 
-	mutex_lock(&lt7911d->confctl_mutex);
-	fi->interval = mode->max_fps;
-	mutex_unlock(&lt7911d->confctl_mutex);
-
+	mutex_lock(&state->confctl_mutex);
+	/* CIF multiplies the numerator by 1000000 in 32-bit arithmetic. */
+	fi->interval.numerator = 1000;
+	fi->interval.denominator = DIV_ROUND_CLOSEST_ULL(bt->pixelclock * 1000,
+			V4L2_DV_BT_FRAME_WIDTH(bt) * V4L2_DV_BT_FRAME_HEIGHT(bt));
+	mutex_unlock(&state->confctl_mutex);
 	return 0;
 }
 
@@ -983,7 +760,6 @@ static long lt7911d_compat_ioctl32(struct v4l2_subdev *sd,
 #endif
 
 static const struct v4l2_subdev_core_ops lt7911d_core_ops = {
-	.interrupt_service_routine = lt7911d_isr,
 	.subscribe_event = lt7911d_subscribe_event,
 	.unsubscribe_event = v4l2_event_subdev_unsubscribe,
 	.ioctl = lt7911d_ioctl,
@@ -996,7 +772,7 @@ static const struct v4l2_subdev_video_ops lt7911d_video_ops = {
 	.g_input_status = lt7911d_g_input_status,
 	.s_dv_timings = lt7911d_s_dv_timings,
 	.g_dv_timings = lt7911d_g_dv_timings,
-	.query_dv_timings = lt7911d_query_dv_timings,
+	.query_dv_timings = lt7911d_g_dv_timings,
 	.s_stream = lt7911d_s_stream,
 	.g_frame_interval = lt7911d_g_frame_interval,
 };
@@ -1050,13 +826,12 @@ static int lt7911d_init_v4l2_ctrls(struct lt7911d_state *lt7911d)
 	if (ret)
 		return ret;
 
+	lt7911d->link_hz = LT7911D_LINK_FREQ;
 	lt7911d->link_freq = v4l2_ctrl_new_int_menu(&lt7911d->hdl, NULL,
-			V4L2_CID_LINK_FREQ,
-			ARRAY_SIZE(link_freq_menu_items) - 1, 0,
-			link_freq_menu_items);
+			V4L2_CID_LINK_FREQ, 0, 0, &lt7911d->link_hz);
 	lt7911d->pixel_rate = v4l2_ctrl_new_std(&lt7911d->hdl, NULL,
 			V4L2_CID_PIXEL_RATE,
-			0, LT7911D_PIXEL_RATE, 1, LT7911D_PIXEL_RATE);
+			0, LT7911D_PIXEL_RATE, 1, 0);
 
 	lt7911d->detect_tx_5v_ctrl = v4l2_ctrl_new_std(&lt7911d->hdl,
 			NULL, V4L2_CID_DV_RX_POWER_PRESENT,
@@ -1075,14 +850,10 @@ static int lt7911d_init_v4l2_ctrls(struct lt7911d_state *lt7911d)
 		return ret;
 	}
 
-	__v4l2_ctrl_s_ctrl(lt7911d->link_freq, link_freq_menu_items[0]);
-	__v4l2_ctrl_s_ctrl_int64(lt7911d->pixel_rate, LT7911D_PIXEL_RATE);
-
-	if (lt7911d_update_controls(sd)) {
-		ret = -ENODEV;
-		v4l2_err(sd, "update v4l2 ctrls failed! ret:%d\n", ret);
-		return ret;
-	}
+	lt7911d->link_freq->flags |= V4L2_CTRL_FLAG_READ_ONLY;
+	if (lt7911d->plugin_det_gpio)
+		v4l2_ctrl_s_ctrl(lt7911d->detect_tx_5v_ctrl,
+				 tx_5v_power_present(sd));
 
 	return 0;
 }
@@ -1133,6 +904,16 @@ static int lt7911d_probe_of(struct lt7911d_state *lt7911d)
 		return ret;
 	}
 
+	lt7911d->gpio5 = devm_gpiod_get_optional(dev, "gpio5", GPIOD_IN);
+	if (IS_ERR(lt7911d->gpio5))
+		return PTR_ERR(lt7911d->gpio5);
+	if (lt7911d->gpio5) {
+		ret = gpiod_to_irq(lt7911d->gpio5);
+		if (ret <= 0)
+			return ret ?: -EINVAL;
+		lt7911d->video_irq = ret;
+	}
+
 	ep = of_graph_get_next_endpoint(dev->of_node, NULL);
 	if (!ep) {
 		dev_err(dev, "missing endpoint node\n");
@@ -1146,16 +927,16 @@ static int lt7911d_probe_of(struct lt7911d_state *lt7911d)
 	}
 
 	if (endpoint.bus_type != V4L2_MBUS_CSI2_DPHY ||
-			endpoint.bus.mipi_csi2.num_data_lanes == 0) {
+			endpoint.bus.mipi_csi2.num_data_lanes == 0 ||
+			endpoint.bus.mipi_csi2.num_data_lanes > 4) {
 		dev_err(dev, "missing CSI-2 properties in endpoint\n");
 		ret = -EINVAL;
 		goto free_endpoint;
 	}
 
-	lt7911d->xvclk = devm_clk_get(dev, "xvclk");
+	lt7911d->xvclk = devm_clk_get_optional(dev, "xvclk");
 	if (IS_ERR(lt7911d->xvclk)) {
-		dev_err(dev, "failed to get xvclk\n");
-		ret = -EINVAL;
+		ret = PTR_ERR(lt7911d->xvclk);
 		goto free_endpoint;
 	}
 
@@ -1166,12 +947,13 @@ static int lt7911d_probe_of(struct lt7911d_state *lt7911d)
 	}
 
 	lt7911d->csi_lanes_in_use = endpoint.bus.mipi_csi2.num_data_lanes;
-	lt7911d->bus = endpoint.bus.mipi_csi2;
-	lt7911d->enable_hdcp = false;
 
-	gpiod_set_value(lt7911d->power_gpio, 1);
-	usleep_range(2000, 3000);
-	gpiod_set_value(lt7911d->reset_gpio, 0);
+	if (lt7911d->power_gpio)
+		gpiod_set_value_cansleep(lt7911d->power_gpio, 1);
+	if (lt7911d->reset_gpio) {
+		usleep_range(2000, 3000);
+		gpiod_set_value_cansleep(lt7911d->reset_gpio, 0);
+	}
 
 	ret = 0;
 
@@ -1187,30 +969,6 @@ static inline int lt7911d_probe_of(struct lt7911d_state *state)
 	return -ENODEV;
 }
 #endif
-static int lt7911d_check_chip_id(struct lt7911d_state *lt7911d)
-{
-	struct device *dev = &lt7911d->i2c_client->dev;
-	struct v4l2_subdev *sd = &lt7911d->sd;
-	u8 id_h, id_l;
-	u32 chipid;
-	int ret = 0;
-
-	lt7911d_i2c_enable(sd);
-	id_l  = i2c_rd8(sd, CHIPID_REGL);
-	id_h  = i2c_rd8(sd, CHIPID_REGH);
-	lt7911d_i2c_disable(sd);
-
-	chipid = (id_h << 8) | id_l;
-	if (chipid != LT7911D_CHIPID) {
-		dev_err(dev, "chipid err, read:%#x, expect:%#x\n",
-				chipid, LT7911D_CHIPID);
-		return -EINVAL;
-	}
-	dev_info(dev, "check chipid ok, id:%#x", chipid);
-
-	return ret;
-}
-
 static int lt7911d_probe(struct i2c_client *client,
 			  const struct i2c_device_id *id)
 {
@@ -1225,13 +983,20 @@ static int lt7911d_probe(struct i2c_client *client,
 		(DRIVER_VERSION & 0xff00) >> 8,
 		DRIVER_VERSION & 0x00ff);
 
+	if (!i2c_check_functionality(client->adapter, I2C_FUNC_SMBUS_WRITE_BYTE_DATA |
+				     I2C_FUNC_SMBUS_READ_I2C_BLOCK))
+		return -EOPNOTSUPP;
+
 	lt7911d = devm_kzalloc(dev, sizeof(struct lt7911d_state), GFP_KERNEL);
 	if (!lt7911d)
 		return -ENOMEM;
 
 	sd = &lt7911d->sd;
 	lt7911d->i2c_client = client;
-	lt7911d->cur_mode = &supported_modes[0];
+	lt7911d->video_irq = client->irq;
+	/* CIF needs a valid pad layout even before the first GPIO5 edge. */
+	lt7911d->timings = (struct v4l2_dv_timings)V4L2_DV_BT_CEA_1920X1080P60;
+	lt7911d->signal_error = -ENOLCK;
 	lt7911d->mbus_fmt_code = LT7911D_MEDIA_BUS_FMT;
 
 	err = lt7911d_probe_of(lt7911d);
@@ -1240,20 +1005,20 @@ static int lt7911d_probe(struct i2c_client *client,
 		return err;
 	}
 
-	err = lt7911d_check_chip_id(lt7911d);
-	if (err < 0)
-		return err;
+	/* On GPIO5-windowed firmware even chip identification must wait. */
+	if (!lt7911d->gpio5) {
+		msleep(100);
+		err = lt7911d_sample(lt7911d, NULL, NULL, NULL);
+		if (err)
+			goto err_clock;
+	}
 
+	v4l2_i2c_subdev_init(sd, client, &lt7911d_ops);
+	sd->flags |= V4L2_SUBDEV_FL_HAS_DEVNODE | V4L2_SUBDEV_FL_HAS_EVENTS;
 	mutex_init(&lt7911d->confctl_mutex);
 	err = lt7911d_init_v4l2_ctrls(lt7911d);
 	if (err)
 		goto err_free_hdl;
-
-	client->flags |= I2C_CLIENT_SCCB;
-#ifdef CONFIG_VIDEO_V4L2_SUBDEV_API
-	v4l2_i2c_subdev_init(sd, client, &lt7911d_ops);
-	sd->flags |= V4L2_SUBDEV_FL_HAS_DEVNODE | V4L2_SUBDEV_FL_HAS_EVENTS;
-#endif
 
 #if defined(CONFIG_MEDIA_CONTROLLER)
 	lt7911d->pad.flags = MEDIA_PAD_FL_SOURCE;
@@ -1281,56 +1046,43 @@ static int lt7911d_probe(struct i2c_client *client,
 
 	INIT_DELAYED_WORK(&lt7911d->delayed_work_enable_hotplug,
 			lt7911d_delayed_work_enable_hotplug);
-	INIT_DELAYED_WORK(&lt7911d->delayed_work_res_change,
-			lt7911d_delayed_work_res_change);
+	if (lt7911d->plugin_det_gpio) {
+		lt7911d->plugin_irq = gpiod_to_irq(lt7911d->plugin_det_gpio);
+		if (lt7911d->plugin_irq < 0) {
+			err = lt7911d->plugin_irq;
+			goto err_unregister;
+		}
+		err = devm_request_threaded_irq(dev, lt7911d->plugin_irq, NULL,
+				plugin_detect_irq_handler, IRQF_TRIGGER_FALLING |
+				IRQF_TRIGGER_RISING | IRQF_ONESHOT, "lt7911d-plug",
+				lt7911d);
+		if (err)
+			goto err_unregister;
+	}
 
-	if (lt7911d->i2c_client->irq) {
-		v4l2_dbg(1, debug, sd, "cfg lt7911d irq!\n");
-		err = devm_request_threaded_irq(dev,
-				lt7911d->i2c_client->irq,
-				NULL, lt7911d_res_change_irq_handler,
+	if (lt7911d->video_irq) {
+		err = devm_request_threaded_irq(dev, lt7911d->video_irq, NULL,
+				lt7911d_res_change_irq_handler,
 				IRQF_TRIGGER_RISING | IRQF_ONESHOT,
 				"lt7911d", lt7911d);
-		if (err) {
-			v4l2_err(sd, "request irq failed! err:%d\n", err);
-			goto err_work_queues;
-		}
+		if (err)
+			goto err_plugin;
 	} else {
-		v4l2_dbg(1, debug, sd, "no irq, cfg poll!\n");
 		INIT_WORK(&lt7911d->work_i2c_poll, lt7911d_work_i2c_poll);
 		timer_setup(&lt7911d->timer, lt7911d_irq_poll_timer, 0);
-		lt7911d->timer.expires = jiffies +
-				       msecs_to_jiffies(POLL_INTERVAL_MS);
-		add_timer(&lt7911d->timer);
+		mod_timer(&lt7911d->timer, jiffies + msecs_to_jiffies(POLL_INTERVAL_MS));
 	}
 
-	lt7911d->plugin_irq = gpiod_to_irq(lt7911d->plugin_det_gpio);
-	if (lt7911d->plugin_irq < 0)
-		dev_err(dev, "failed to get plugin det irq, maybe no use\n");
-
-	err = devm_request_threaded_irq(dev, lt7911d->plugin_irq, NULL,
-			plugin_detect_irq_handler, IRQF_TRIGGER_FALLING |
-			IRQF_TRIGGER_RISING | IRQF_ONESHOT, "lt7911d",
-			lt7911d);
-	if (err)
-		dev_err(dev, "failed to register plugin det irq (%d), maybe no use\n", err);
-
-	err = v4l2_ctrl_handler_setup(sd->ctrl_handler);
-	if (err) {
-		v4l2_err(sd, "v4l2 ctrl handler setup failed! err:%d\n", err);
-		goto err_work_queues;
-	}
-
-	v4l2_info(sd, "%s found @ 0x%x (%s)\n", client->name,
-			client->addr << 1, client->adapter->name);
-
+	v4l2_info(sd, "registered at 0x%02x, irq %d\n",
+		  client->addr, lt7911d->video_irq);
 	return 0;
 
-err_work_queues:
-	if (!lt7911d->i2c_client->irq)
-		flush_work(&lt7911d->work_i2c_poll);
-	cancel_delayed_work(&lt7911d->delayed_work_enable_hotplug);
-	cancel_delayed_work(&lt7911d->delayed_work_res_change);
+err_plugin:
+	if (lt7911d->plugin_det_gpio)
+		devm_free_irq(dev, lt7911d->plugin_irq, lt7911d);
+	cancel_delayed_work_sync(&lt7911d->delayed_work_enable_hotplug);
+err_unregister:
+	v4l2_async_unregister_subdev(sd);
 err_clean_entity:
 #if defined(CONFIG_MEDIA_CONTROLLER)
 	media_entity_cleanup(&sd->entity);
@@ -1338,6 +1090,8 @@ err_clean_entity:
 err_free_hdl:
 	v4l2_ctrl_handler_free(&lt7911d->hdl);
 	mutex_destroy(&lt7911d->confctl_mutex);
+err_clock:
+	clk_disable_unprepare(lt7911d->xvclk);
 	return err;
 }
 
@@ -1346,14 +1100,16 @@ static int lt7911d_remove(struct i2c_client *client)
 	struct v4l2_subdev *sd = i2c_get_clientdata(client);
 	struct lt7911d_state *lt7911d = to_state(sd);
 
-	if (!lt7911d->i2c_client->irq) {
+	if (lt7911d->plugin_det_gpio)
+		devm_free_irq(&client->dev, lt7911d->plugin_irq, lt7911d);
+	if (lt7911d->video_irq) {
+		devm_free_irq(&client->dev, lt7911d->video_irq, lt7911d);
+	} else {
 		del_timer_sync(&lt7911d->timer);
 		flush_work(&lt7911d->work_i2c_poll);
 	}
 	cancel_delayed_work_sync(&lt7911d->delayed_work_enable_hotplug);
-	cancel_delayed_work_sync(&lt7911d->delayed_work_res_change);
 	v4l2_async_unregister_subdev(sd);
-	v4l2_device_unregister_subdev(sd);
 #if defined(CONFIG_MEDIA_CONTROLLER)
 	media_entity_cleanup(&sd->entity);
 #endif
@@ -1394,6 +1150,6 @@ static void __exit lt7911d_driver_exit(void)
 device_initcall_sync(lt7911d_driver_init);
 module_exit(lt7911d_driver_exit);
 
-MODULE_DESCRIPTION("Lontium lt7911d HDMI to CSI-2 bridge driver");
+MODULE_DESCRIPTION("Lontium lt7911d Type-C DP to CSI-2 bridge driver");
 MODULE_AUTHOR("Jianwei Fan <jianwei.fan@rock-chips.com>");
 MODULE_LICENSE("GPL v2");

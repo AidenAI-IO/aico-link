@@ -283,6 +283,15 @@ suites:
     required: true
     timeout_seconds: 60
 
+  - name: lt7911d-capture
+    class: deterministic
+    paths: [pico-sdk, tests/test_lt7911d.py, tests/lt7911d_harness.c]
+    command: python3 tests/test_lt7911d.py
+    quick: true
+    dependencies: [python3, gcc, dtc, fdtget]
+    required: true
+    timeout_seconds: 60
+
   - name: rk628-recovery
     class: deterministic
     paths: [pico-sdk, tests/test_rk628_recovery.py, tests/rk628_csi_start_harness.c, tests/rkcif_start_harness.c, tests/rk628_timing_harness.c, tests/rk628_edid_harness.c, tests/rk628_resume_harness.c, scripts/test_rk628d_driver.sh, tests/test_hdmi_mode_cli.py, overlay-debian/usr/lib/aico/aico-hdmi-mode, edid, overlay-debian/usr/share/aico/hdmi]

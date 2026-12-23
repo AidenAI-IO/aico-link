@@ -24,6 +24,12 @@ TEST_CASE("automatic capture format follows the detected bridge on each open") {
     const std::string rk628 = "m00_b_rk628-csi 4-0050";
     const std::string tc358743 = "tc358743 4-000f";
 
+    const std::string lt7911d = "m00_b_LT7911D 4-002b";
+    CHECK(aico::is_lt7911d_bridge(lt7911d));
+    CHECK(aico::is_lt7911d_bridge("lt7911d 4-002b"));
+    CHECK_FALSE(aico::is_lt7911d_bridge(rk628));
+    CHECK(frame_service_capture_mode("auto", lt7911d) == "nv16-to-nv12");
+    CHECK(frame_service_capture_mode("uyvy", lt7911d) == "uyvy");
     CHECK(frame_service_capture_mode("auto", rk628) == "nv16-to-nv12");
     CHECK(frame_service_capture_mode("auto", tc358743) == "nv12");
     CHECK(frame_service_capture_mode("auto", "") == "nv12");

@@ -4,6 +4,9 @@ sidebar_position: 3
 
 # Hardware Overview
 
+For the Luckfox Pico Zero development board with a 24-to-22-pin Type-C capture
+adapter, see [LT7911D wiring and driver setup](../03-hardware/lt7911d.md).
+
 ## Aico Link Board
 
 Aico Link runs on the integrated Aico Link SCH v1 board. No external wiring or

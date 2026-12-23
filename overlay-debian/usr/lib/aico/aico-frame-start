@@ -21,7 +21,7 @@ detect_subdev() {
         [ -r "${name_file}" ] || continue
         name=$(cat "${name_file}")
         case "${name}" in
-            *rk628-csi*|*tc358743*) echo "/dev/$(basename "$(dirname "${name_file}")")"; return 0 ;;
+            *rk628-csi*|*tc358743*|*LT7911D*|*lt7911d*) echo "/dev/$(basename "$(dirname "${name_file}")")"; return 0 ;;
         esac
     done
     return 1

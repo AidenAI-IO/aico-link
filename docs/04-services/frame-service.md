@@ -68,7 +68,7 @@ frame_service [--socket PATH] [--device PATH] [--width N] [--height N]
 | `--width N` / `--height N` | Required HDMI resolution, defaults to 1920x1080 |
 | `--pixel-format FMT` | `auto` (default), `nv16-to-nv12`, `nv12`, `nv16`, `uyvy`, or `yuyv` |
 | `--subdev PATH` | Explicit HDMI bridge subdev. The Debian service normally uses `--auto-subdev` so the bridge can appear after boot and its `/dev/v4l-subdevX` index can change. |
-| `--auto-subdev` | Rediscover `rk628-csi` or `tc358743` on every capture recovery. This is the Debian service mode and keeps the IPC endpoint alive while HDMI is absent. |
+| `--auto-subdev` | Rediscover `rk628-csi`, `tc358743` or `LT7911D` on every capture recovery. This is the Debian service mode and keeps the IPC endpoint alive while HDMI is absent. |
 | `--edid PATH` | Custom EDID hex. The Debian start helper automatically selects the 1080p30 CTA EDID for TC358743 and leaves RK628D on its 1080p60 driver EDID; an explicit path overrides this policy |
 | `--force-trigger` / `--no-force-trigger` | Enable or disable one-shot startup EDID/HPD renegotiation. The Debian start helper defaults to bridge-aware `auto`: disabled for RK628D and enabled for TC358743. Before starting capture on TC358743, the helper also holds HPD low for 2 seconds and allows 5 seconds for the HDMI source to settle on 1080p30 |
 | `--ring-size N` | Deprecated compatibility option; ignored by production on-demand capture |
@@ -86,7 +86,10 @@ export FRAME_SERVICE_SOCKET=/tmp/frame_service.sock
 ```
 
 The Debian start helper leaves `FRAME_SERVICE_SUBDEV` empty by default and
-discovers a subdevice whose sysfs name contains `rk628-csi` or `tc358743`.
+discovers a subdevice whose sysfs name contains `rk628-csi`, `tc358743`,
+`LT7911D` or `lt7911d`. On the [LT7911D adapter](../03-hardware/lt7911d.md),
+firmware manages Type-C negotiation and EDID. The service skips EDID writes
+and forced HPD triggers even with an explicit subdevice path.
 The socket reports `RUNNING` when it can accept on-demand requests, even
 before the first HDMI open. This is not proof of signal lock. Health probes
 and idle restarts never initiate capture. A failed one-shot request does not
@@ -96,8 +99,8 @@ explicit path in `/etc/aico_frame_service.conf` only when automatic discovery
 is not suitable.
 
 In `auto` mode, frame_service selects the format on each capture open after
-identifying the HDMI bridge. TC358743 and unidentified bridges retain native
-NV12 capture. On RK628, the service requests single-plane NV16 from V4L2
+identifying the capture bridge. TC358743 and unidentified bridges retain native
+NV12 capture. On RK628 and LT7911D, the service requests single-plane NV16 from V4L2
 and delivers compact NV12 over IPC. This avoids intermittent vertical chroma misalignment
 seen with persistent native NV12 capture on RV1106. The capture copy removes
 row padding and samples every other interleaved UV row directly from the

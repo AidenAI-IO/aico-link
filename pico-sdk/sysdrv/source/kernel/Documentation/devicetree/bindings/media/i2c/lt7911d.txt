@@ -2,16 +2,21 @@
 
 Required Properties:
 - compatible: should be "lontium,lt7911d".
-- clocks: reference to the 27M xvclk input clock.
-- clock-names: should be "xvclk".
-- reset-gpios: Low active reset gpio.
-- power-gpios: High active power gpio.
-- hpd-ctl-gpios: High active hpd control gpio.
-		 If inverted circuit, choose low active.
-- plugin-det-gpios: Low active plugin detect gpio.
-- interrupts: GPIO connected to the gpio5.
+- reg: 7-bit I2C address.
+- rockchip,camera-module-index, rockchip,camera-module-facing,
+  rockchip,camera-module-name and rockchip,camera-module-lens-name.
 - data-lanes: should be <1 2 3 4> for four-lane operation,
 	      or <1 2> for two-lane operation.
+
+Optional properties:
+- clocks and clock-names ("xvclk"): omit for an onboard crystal.
+- reset-gpios, power-gpios, plugin-det-gpios: only when wired to the host.
+- gpio5-gpios: active-high GPIO5 input for firmware that grants register
+  access only during a high pulse. The driver derives the rising-edge IRQ
+  from this line and defers identification until the first pulse.
+- interrupts: legacy interrupt-only wiring without GPIO level monitoring.
+  Legacy boards without either property use polling. Do not use polling
+  with firmware that requires a GPIO5 access window.
 
 Attention:
 LT7911D device address 0x2b(7bit)
@@ -33,7 +38,6 @@ Example:
 		pinctrl-0 = <&mipim1_camera1_clk>;
 		reset-gpios = <&gpio3 RK_PC6 GPIO_ACTIVE_LOW>;
 		power-gpios = <&gpio0 RK_PD6 GPIO_ACTIVE_HIGH>;
-		hpd-ctl-gpios = <&gpio3 RK_PC5 GPIO_ACTIVE_HIGH>;
 		plugin-det-gpios = <&gpio0 RK_PD6 GPIO_ACTIVE_LOW>;
 		rockchip,camera-module-index = <0>;
 		rockchip,camera-module-facing = "back";

@@ -86,7 +86,8 @@ std::string FrameCameraCaptureSource::detect_hdmi_subdev(std::string* name) {
         }
         fclose(file);
         buffer[strcspn(buffer, "\r\n")] = '\0';
-        if (!strstr(buffer, "rk628-csi") && !strstr(buffer, "tc358743")) {
+        if (!strstr(buffer, "rk628-csi") && !strstr(buffer, "tc358743") &&
+            !is_lt7911d_bridge(buffer)) {
             continue;
         }
         result = std::string("/dev/") + entry->d_name;
@@ -177,7 +178,11 @@ bool FrameCameraCaptureSource::open() {
                    bridge_sysfs_device.empty() ? "unknown"
                                                : bridge_sysfs_device.c_str());
 
-    if (bridge_name.find("tc358743") != std::string::npos) {
+    if (is_lt7911d_bridge(bridge_name)) {
+        // Type-C negotiation and EDID live in the bridge MCU firmware.
+        config_.force_trigger = false;
+        config_.allow_edid_fallback = false;
+    } else if (bridge_name.find("tc358743") != std::string::npos) {
         ++tc_open_attempts_;
         // Try HPD/EDID immediately and then at a bounded cadence.  This
         // handles a TC358743 that becomes usable only after the source is
