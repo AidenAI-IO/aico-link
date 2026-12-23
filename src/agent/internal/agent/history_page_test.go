@@ -332,21 +332,27 @@ func TestRealtimeChatStreamCancelKeepsCanceledState(t *testing.T) {
 }
 
 func TestRealtimeChatResultServesTheRequestTurn(t *testing.T) {
-	for _, path := range []string{"async", "stream"} {
-		t.Run(path, func(t *testing.T) {
+	for _, tc := range []struct {
+		path      string
+		segmented bool
+	}{{"async", false}, {"async", true}, {"stream", false}, {"stream", true}} {
+		path, segmented := tc.path, tc.segmented
+		t.Run(fmt.Sprintf("%s/segmented=%t", path, segmented), func(t *testing.T) {
 			server := newHistoryPageTestServer(t, 1)
 			server.pendingResults = map[string]*chatPendingResult{}
 			requestID := "realtime-" + path
 			server.SetRealtimeChatHandler(func(context.Context, RealtimeChatRequest) (<-chan RealtimeChatEvent, error) {
-				// The semantic stream presents the reply in two segments around a
-				// tool call before the turn completes with the whole text.
-				for _, item := range []struct {
-					kind stream.EventKind
-					text string
-				}{{stream.EventTextFinal, "realtime "}, {stream.EventToolCallReady, ""}, {stream.EventTextFinal, "answer"}} {
-					event := conversationEvent(item.kind, item.text)
-					event.TurnID, event.Origin, event.CallID = requestID, "realtimevoice", "call"
-					server.rawConversation().observe(event)
+				if segmented {
+					// The semantic stream presents the reply in two segments around a
+					// tool call before the turn completes with the whole text.
+					for _, item := range []struct {
+						kind stream.EventKind
+						text string
+					}{{stream.EventTextFinal, "realtime "}, {stream.EventToolCallReady, ""}, {stream.EventTextFinal, "answer"}} {
+						event := conversationEvent(item.kind, item.text)
+						event.TurnID, event.Origin, event.CallID = requestID, "realtimevoice", "call"
+						server.rawConversation().observe(event)
+					}
 				}
 				events := make(chan RealtimeChatEvent, 1)
 				events <- RealtimeChatEvent{Type: RealtimeChatEventDone, Response: "realtime answer"}
@@ -395,8 +401,24 @@ func TestRealtimeChatResultServesTheRequestTurn(t *testing.T) {
 					replies = append(replies, message.Content)
 				}
 			}
-			if !reflect.DeepEqual(replies, []string{"realtime ", "answer"}) {
-				t.Fatalf("conversation replies = %q, want the presented segments only", replies)
+			want := []string{"realtime answer"}
+			if segmented {
+				want = []string{"realtime ", "answer"}
+			}
+			if !reflect.DeepEqual(replies, want) {
+				t.Fatalf("conversation replies = %q, want %q", replies, want)
+			}
+			store := server.rawConversation()
+			flushConversation(t, store)
+			reloaded := newTestConversationStore(t, store.path, func(err error) { t.Error(err) })
+			var saved []string
+			for _, message := range reloaded.messages {
+				if message.Type == "assistant" {
+					saved = append(saved, message.Content)
+				}
+			}
+			if !reflect.DeepEqual(saved, want) {
+				t.Fatalf("reloaded replies = %q, want %q", saved, want)
 			}
 		})
 	}

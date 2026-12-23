@@ -87,14 +87,18 @@ type realtimeToolResult struct {
 // invalidation; this adapter only mirrors accepted events into the shared
 // semantic contract. PCM stays on the playback/audio path.
 type realtimeSemanticEmitter struct {
-	sink           streamcontract.EventSink
-	sequence       uint64
-	outputEpoch    uint64
-	responseEpoch  map[string]uint64
-	conversationID string
-	sessionEpoch   uint64
-	turnID         string
-	collaboration  *streamcontract.Collaboration
+	sink                streamcontract.EventSink
+	sequence            uint64
+	outputEpoch         uint64
+	responseEpoch       map[string]uint64
+	localResponseID     string
+	toolResponseIDs     map[string]string // local response ID by call ID
+	completedTurnID     string
+	completedResponseID string
+	conversationID      string
+	sessionEpoch        uint64
+	turnID              string
+	collaboration       *streamcontract.Collaboration
 }
 
 func newRealtimeSemanticEmitter(sink streamcontract.EventSink) *realtimeSemanticEmitter {
@@ -102,11 +106,12 @@ func newRealtimeSemanticEmitter(sink streamcontract.EventSink) *realtimeSemantic
 		return nil
 	}
 	return &realtimeSemanticEmitter{
-		sink:           sink,
-		outputEpoch:    1,
-		responseEpoch:  make(map[string]uint64),
-		conversationID: "agent",
-		sessionEpoch:   1,
+		sink:            sink,
+		outputEpoch:     1,
+		responseEpoch:   make(map[string]uint64),
+		toolResponseIDs: make(map[string]string),
+		conversationID:  "agent",
+		sessionEpoch:    1,
 	}
 }
 
@@ -114,6 +119,7 @@ func (e *realtimeSemanticEmitter) nextResponseEpoch() {
 	if e == nil {
 		return
 	}
+	e.completedTurnID, e.completedResponseID = "", ""
 	e.outputEpoch++
 	if e.outputEpoch == 0 {
 		e.outputEpoch = 1
@@ -128,8 +134,14 @@ func (e *realtimeSemanticEmitter) beginResponse(responseID string) {
 	if e == nil {
 		return
 	}
+	e.completedTurnID, e.completedResponseID = "", ""
+	e.localResponseID = ""
 	if responseID != "" {
 		e.responseEpoch[responseID] = e.outputEpoch
+	} else if e.turnID == "" {
+		// Gemini voice and task updates have neither a chat turn nor a provider
+		// ID. Correlate their deltas only in the semantic stream.
+		e.localResponseID = uuid.NewString()
 	}
 }
 
@@ -180,11 +192,48 @@ func (e *realtimeSemanticEmitter) emit(source realtimevoice.Event, outputEpoch .
 		OutputEpoch:    epoch,
 		CallID:         source.CallID,
 	}
+	if source.LateTranscript {
+		identity.TurnID, identity.ResponseID = e.completedTurnID, e.completedResponseID
+		if identity.TurnID == "" && identity.ResponseID == "" {
+			return
+		}
+	} else if id := e.toolResponseIDs[source.CallID]; source.Kind == realtimevoice.EventToolCallCancelled && identity.ResponseID == "" && id != "" {
+		identity.ResponseID = id
+		delete(e.toolResponseIDs, source.CallID)
+	} else if identity.ResponseID == "" && e.localResponseID != "" {
+		switch source.Kind {
+		case realtimevoice.EventTranscriptDelta, realtimevoice.EventTranscriptFinal:
+			if source.Role == "assistant" {
+				identity.ResponseID = e.localResponseID
+			}
+		case realtimevoice.EventToolCall:
+			// The tool can settle during a later response. Its result must keep
+			// this ID, or observers cannot pair it with the call.
+			identity.ResponseID = e.localResponseID
+			e.toolResponseIDs[source.CallID] = e.localResponseID
+		case realtimevoice.EventResponseStarted, realtimevoice.EventToolCallCancelled, realtimevoice.EventUsage, realtimevoice.EventInterruption:
+			identity.ResponseID = e.localResponseID
+		case realtimevoice.EventResponseDone, realtimevoice.EventResponseCancelled:
+			identity.ResponseID = e.localResponseID
+			e.localResponseID = ""
+		}
+	}
 	if bridged, ok := realtimevoice.BridgeEvent(identity, e.outputEpoch, source); ok {
 		e.sequence = nextSequence
 		bridged.Collaboration = e.collaboration
 		_ = e.sink.Emit(context.Background(), bridged)
 	}
+}
+
+// Only public, successful replies may receive late Gemini transcription.
+func (e *realtimeSemanticEmitter) emitTerminal(event realtimevoice.Event, public bool) {
+	if public && event.Kind == realtimevoice.EventResponseDone && event.Status == "completed" {
+		e.completedTurnID, e.completedResponseID = e.turnID, e.localResponseID
+		if e.completedResponseID == "" {
+			e.completedResponseID = event.ResponseID
+		}
+	}
+	e.emit(event, 0)
 }
 
 func (e *realtimeSemanticEmitter) emitError(err error) {
@@ -201,13 +250,18 @@ func (e *realtimeSemanticEmitter) emitToolResult(call realtimevoice.Event, turnI
 		return
 	}
 	e.sequence++
+	responseID := call.ResponseID
+	if responseID == "" {
+		responseID = e.toolResponseIDs[call.CallID]
+	}
+	delete(e.toolResponseIDs, call.CallID)
 	kind := streamcontract.EventToolCompleted
 	if isError {
 		kind = streamcontract.EventToolFailed
 	}
 	event := streamcontract.NewEvent(streamcontract.EventIdentity{
 		EventID: uuid.NewString(), Sequence: e.sequence, ConversationID: e.conversationID,
-		SessionEpoch: e.sessionEpoch, TurnID: turnID, ResponseID: call.ResponseID, CallID: call.CallID,
+		SessionEpoch: e.sessionEpoch, TurnID: turnID, ResponseID: responseID, CallID: call.CallID,
 	}, kind, map[string]string{"tool": call.Name, "arguments": call.Arguments, "output": output})
 	event.Origin = "realtimevoice"
 	event.Visibility = streamcontract.VisibilityUser
@@ -2784,6 +2838,14 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 				((event.Kind == realtimevoice.EventTranscriptDelta || event.Kind == realtimevoice.EventTranscriptFinal) && event.Role == "assistant")) {
 				continue
 			}
+			// Late text revises history only. It must not start implicit playback
+			// or enter the buffers of a newly queued chat.
+			if event.LateTranscript {
+				if semanticEmitter != nil {
+					semanticEmitter.emit(event)
+				}
+				continue
+			}
 			switch event.Kind {
 			case realtimevoice.EventReady:
 				// Providers may emit a ready frame after Open; negotiated rates
@@ -3248,7 +3310,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 					// Terminal events describe the response outcome even when the
 					// response was invalidated by a user interruption. They are
 					// lifecycle/control events, so do not attach the old output epoch.
-					semanticEmitter.emit(terminalEvent, 0)
+					semanticEmitter.emitTerminal(terminalEvent, !wasCanceled && !responseDiscarded && !responseSuppressed && activeNotificationToken == "")
 				}
 				cancelPending = false
 				stopCancelAckTimer()

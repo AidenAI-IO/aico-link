@@ -481,6 +481,24 @@ func (s *conversationStore) draft(requestID string, source string) ConversationM
 func (s *conversationStore) appendMessage(message Message) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.appendMessageLocked(message)
+}
+
+// Chat completion follows semantic delivery. Never append the aggregate reply
+// over segments already presented around a tool call.
+func (s *conversationStore) appendMissingRealtimeReply(message Message) {
+	if message.RequestID == "" || strings.TrimSpace(message.Content) == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.firstReplies[message.RequestID] == "" {
+		message.Source = "voice"
+		s.appendMessageLocked(message)
+	}
+}
+
+func (s *conversationStore) appendMessageLocked(message Message) {
 	requestID := message.RequestID
 	if requestID == "" {
 		requestID = message.EpisodeID
@@ -623,6 +641,25 @@ func (s *conversationStore) observe(event stream.Event) {
 		source = "voice"
 	}
 	text := eventString(payload, "text", "Text", "content", "Content", "reasoning_content", "ReasoningContent", "output")
+	if event.Origin == "realtimevoice" && string(payload["LateTranscript"]) == "true" &&
+		(event.Kind == stream.EventTextDelta || event.Kind == stream.EventTextFinal) {
+		// No further terminal will close a draft. Persist each revision as complete,
+		// including replies whose first text arrived after the terminal.
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if _, ignored := s.ignored[requestID]; ignored || requestID == "" || text == "" || s.active[requestID] != "" {
+			return
+		}
+		if index, ok := s.indices[s.completed[requestID]]; ok {
+			message := s.messages[index]
+			// Late text is always a chunk, even when it repeats the reply's start.
+			message.Content += text
+			s.publish(message, true)
+		} else {
+			s.appendMessageLocked(Message{Type: "assistant", RequestID: requestID, Content: text, Source: source, Timestamp: event.ReceivedAt})
+		}
+		return
+	}
 	switch event.Kind {
 	case stream.EventTextDelta, stream.EventReasoningDelta, stream.EventReasoningReset:
 		if requestID == "" {
