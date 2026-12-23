@@ -129,8 +129,9 @@ and host port; it is not explained by the descriptor fix.
 
 Configuration: `/etc/aico_frame_service.conf`
 
-The unit starts `/usr/lib/aico/aico-frame-start`, which selects the HDMI
-bridge, applies EDID and trigger policy, and executes `/usr/lib/aico/frame_service`.
+The unit starts `/usr/lib/aico/aico-frame-start`, which passes the HDMI
+settings to `/usr/lib/aico/frame_service` without programming the bridge.
+The capture worker prepares EDID before `STREAMON` and clears it after `STREAMOFF`.
 User Agent sessions and video subscriptions control continuous capture over UDS.
 
 ```bash

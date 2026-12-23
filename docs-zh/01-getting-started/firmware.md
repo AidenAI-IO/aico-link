@@ -38,7 +38,7 @@ sidebar_position: 4
 - 内核构建 Rockchip RK628 HDMI 转 CSI 的 V4L2 驱动，并禁用未贴装的 Toshiba TC358743 路径；
 - Aico Link SCH v1 的 DTS 将 RK628F 声明在 100 kHz 的 I2C4 上、地址为 `0x50`，
   使用 GPIO1_A0 作为电源使能、GPIO1_A1 作为复位、GPIO1_B1 作为中断，并配置四条连续时钟的 CSI 通道；
-- RK628F 保留驱动提供的 1080p60 EDID；
+- RK628F 驱动在启动时声明 1080p60；Frame Service 在采集期间管理 EDID，在 `STREAMOFF` 后清除 EDID；
 - USB-C 端口在启动时配置为复合 gadget：指针/触控 HID、辅助控制 HID（`hidg2`），以及 CDC ECM 网络
   （`usb0`，默认 `192.168.42.1`）；在默认的触控板模式下，键盘 HID 按需挂载；
 - 从 `overlay-debian/`、BSP 模块和库以及已安装的 `aico-business` 软件包构建 Debian 13 rootfs。

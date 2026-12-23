@@ -822,7 +822,7 @@ void FrameServiceServer::serve_capture_session(int fd) {
 }
 
 void FrameServiceServer::serve_video_stream(cJSON* request, int fd) {
-    uint32_t fps = 15, timeout_ms = 4000, quality = 80, bitrate = 4000000;
+    uint32_t fps = 15, timeout_ms = kDefaultFrameWaitMs, quality = 80, bitrate = 4000000;
     std::string format = json_string(request, "format");
     if (!cJSON_GetObjectItem(request, "format")) {
         format = "jpeg";
@@ -831,7 +831,7 @@ void FrameServiceServer::serve_video_stream(cJSON* request, int fd) {
     const bool encoded_video = format == "h264" || format == "h265";
     if ((format != "raw" && format != "jpeg" && !encoded_video) ||
         !stream_option(request, "fps", 15, 60, &fps) ||
-        !stream_option(request, "timeout_ms", 4000, 60000, &timeout_ms) ||
+        !stream_option(request, "timeout_ms", kDefaultFrameWaitMs, 60000, &timeout_ms) ||
         !stream_option(request, "quality", 80, 100, &quality) ||
         !stream_option(request, "bitrate", 4000000, 20000000, &bitrate) ||
         (encoded_video && (fps > 30 || bitrate < 128000 || json_bool(request, "crop_black")))) {
@@ -1086,7 +1086,7 @@ void FrameServiceServer::handle_request(const UdsMessage& request, int fd) {
         bool waited_for_stream = false;
         typedef std::chrono::steady_clock CaptureClock;
         const CaptureClock::time_point capture_deadline = CaptureClock::now() +
-            std::chrono::milliseconds(timeout_ms > 0 ? timeout_ms : 4000);
+            std::chrono::milliseconds(timeout_ms > 0 ? timeout_ms : kDefaultFrameWaitMs);
         {
             std::unique_lock<std::mutex> lock(mutex_);
             streaming = static_cast<bool>(active_stream_handler_);

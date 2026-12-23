@@ -22,7 +22,7 @@ sidebar_position: 4
 | --- | --- | --- |
 | Socket（开发时直接运行） | `/tmp/frame_service.sock` | `frame_service_main.cpp` 中的默认值 |
 | Socket（Debian 服务） | `/run/frame_service/frame_service.sock` | systemd 配置中的默认值 |
-| EDID | 按桥接芯片区分 | RK628D 保留驱动提供的 1080p60 EDID；TC358743 加载 `/usr/share/aico/edid/hdmi_1080p30_cta.hex` |
+| EDID | 按桥接芯片区分 | RK628 使用[选定的输入模式](../03-hardware/rk628f-adaptation.md#持久化输入模式)（默认 1080p60）；TC358743 使用 1080p30 |
 | 采集模式 | `on_demand` | 会话和视频订阅共享持续采集 |
 | 预热帧数 | `0` | STREAMON 后额外丢弃的帧数 |
 | 生产环境环形缓冲区占用 | `0` | 健康检查报告 `ring_buffer_size=0`、`ring_buffer_used=0` |
@@ -68,14 +68,14 @@ frame_service [--socket PATH] [--device PATH] [--width N] [--height N]
 | `--pixel-format FMT` | `auto`（默认）、`nv16-to-nv12`、`nv12`、`nv16`、`uyvy` 或 `yuyv` |
 | `--subdev PATH` | 显式指定 HDMI 桥接子设备。Debian 服务通常使用 `--auto-subdev`，因为桥接芯片可能在启动后才出现，且其 `/dev/v4l-subdevX` 编号可能变化。 |
 | `--auto-subdev` | 每次恢复采集时重新发现 `rk628-csi` 或 `tc358743`。这是 Debian 服务所用的模式，可在没有 HDMI 时保持 IPC 端点在线。 |
-| `--edid PATH` | 自定义 EDID hex。Debian 启动辅助脚本会自动为 TC358743 选择 1080p30 CTA EDID，并让 RK628D 使用其驱动自带的 1080p60 EDID；显式指定路径会覆盖该策略 |
-| `--force-trigger` / `--no-force-trigger` | 启用或禁用启动时一次性的 EDID/HPD 重新协商。Debian 启动辅助脚本默认使用按桥接芯片区分的 `auto`：RK628D 禁用，TC358743 启用。在 TC358743 上开始采集之前，辅助脚本还会将 HPD 拉低 2 秒，并留出 5 秒让 HDMI 信号源稳定在 1080p30 |
+| `--edid PATH` | 使用自定义 EDID hex 文件覆盖桥接芯片的默认配置 |
+| `--force-trigger` / `--no-force-trigger` | 当 RK628 已声明所选配置时，强制或跳过首次额外协商。两个选项都不会阻止在 `STREAMOFF` 后恢复 EDID。 |
 | `--ring-size N` | 已弃用的兼容选项；生产环境的按需采集会忽略它 |
 | `--fps N` | 已弃用的兼容选项；生产环境的按需采集会忽略它 |
 | `--warmup-frames N` | 开启采集后额外丢弃 N 帧，会话内无需每次截图都预热 |
 | `--allow-uniform-frames` | 预热后接受全黑或纯色帧；这是默认行为，因为它们是有效的截图 |
 | `--reject-uniform-frames` | 预热后拒绝所有像素相同的紧凑 UYVY/YUYV 帧，用于诊断 |
-| `--no-hdmi-sync` | 跳过 HDMI 同步辅助流程 |
+| `--no-hdmi-sync` | 将 EDID 和 HDMI 时序交由外部控制 |
 | `--require-exact-resolution` / `--allow-resolution-mismatch` | 要求或放宽与 `--width/--height` 的匹配；默认启用精确匹配 |
 
 也可以使用环境变量：
@@ -133,15 +133,23 @@ Web Inspector 仅轮询 Phone Bridge 状态。点击黑色卡片上的播放按�
 缩小、按 Escape、隐藏标签页或离开页面
 都会断开订阅并释放远程输入；返回时不会自动播放。独立的 `/video-preview` 页面保留自己的播放控件。
 
-RK628 曾正常锁定后，恢复采集前若间隔 30 ms 的两次采样均无锁定、无实测宽高且时钟计数为零，
+Frame Service 启动时不写入 EDID，桥接芯片驱动可能已声明启动时的默认配置。
+在 `STREAMON` 前，采集线程获取视频设备锁、准备 EDID 并等待时序锁定，不会在每次探测时重写 EDID。
+在 `STREAMOFF` 后，线程会在同一子设备上清除 EDID（pad 0，零个块）。
+如果启动采集失败或在协商期间不再需要采集，线程也会清除 EDID。
+如果清除失败，即使已无客户端，线程也会保留视频设备锁并重试清理，完成后才能重新打开设备。
+服务退出时的重试次数有限。
+持续采集期间，会话和视频订阅共用一次协商结果。
+
+RK628 曾正常锁定后，恢复采集时在重新协商后若间隔 30 ms 的两次采样均无锁定、无实测宽高且时钟计数为零，
 则跳过可能阻塞的 `STREAMON` 并进入常规恢复流程。诊断不可用或部分锁定不会阻止恢复。
 这并非内核 ioctl 超时机制。
 
 对于每个 `latest_frame` 请求：
 
-1. 首次请求时同步 HDMI、打开 `/dev/video0`、映射缓冲区并开始采集。后续请求将已映射的缓冲区重新入队，并调用 `VIDIOC_STREAMON`。
+1. 服务准备 EDID 并同步 HDMI。分辨率不变时复用已映射的缓冲区，然后调用 `VIDIOC_STREAMON`。
 2. 摄像头层丢弃初始过渡帧。
-3. 服务复制一帧并再次调用 `VIDIOC_STREAMOFF`。
+3. 服务复制一帧，调用 `VIDIOC_STREAMOFF` 并清除 EDID。
 4. 服务按需裁剪、编码并发送帧。黑屏或纯色页面也是有效帧。
 
 这样可以避免长时间空闲后拿到旧的已完成缓冲区，并消除之前的排空循环所造成的持续 VI/DDR 流量。
@@ -178,8 +186,8 @@ Frame Service 重启后 Agent 会重新连接。
 原始像素响应和软件回退仍可按需生成紧凑 NV12。
 
 RK628 持续采集超时时，服务会立即作废上一帧。已有有效基线的 DMA 路径会在等待 120 ms 时记录
-`stream_gap`，在 500 ms 超时后执行 STREAMOFF，并通过 `stream_rearm` 记录信号检查结果。
-若重新锁定且时序一致，服务尝试复用原映射恢复一次，视频订阅在帧超时前可保持连接。
+`stream_gap`，在 500 ms 超时后执行 STREAMOFF，在清除 EDID 之前通过 `stream_rearm` 记录信号检查结果。
+若重新锁定且时序一致，服务尝试重新协商并恢复一次，视频订阅在帧超时前可保持连接。
 模式改变、缺少诊断数据或恢复失败时，服务完整重开设备，视频订阅收到 `SERVICE_RECOVERING` 后需重连。
 采集会话期间，要求新帧的截图可在原超时限制内等待恢复。`health.active_video_streams` 和
 `health.active_capture_sessions` 分别显示视频订阅数和采集会话数。
@@ -254,11 +262,11 @@ Frame Service 在首次成功获取媒体资源时按需初始化进程级 Rocki
 Debian 上的 `aico-frame.service` 会将其重启，订阅端需重新连接。空闲时 `frame_age_ms`
 很大是正常现象，不会单独触发重启。
 
-按需模式去掉了保留的生产环境帧副本以及持续的帧出队/复制工作。它有意保留视频 fd 和四个驱动 MMAP 缓冲区的分配，
-这样每次截图时无需对 HDMI 进行完整的 EDID/timing 重新初始化。HDMI 桥接芯片本身也保持配置状态。因此：
+按需模式去掉了保留的生产环境帧副本以及持续的帧出队/复制工作。空闲时保留视频 fd 和四个驱动 MMAP 缓冲区，
+但会撤下 EDID。因此：
 
 - 用户态环形缓冲区内存和持续的内存带宽占用应当下降；
-- 单次截图的延迟包括数据流重启和所请求的裁剪、编码工作；
+- 单次截图的延迟包括 HDMI 重新协商、数据流重启和所请求的裁剪、编码工作；
 - 持续采集避免了每次请求重启数据流，但会在整个会话期间占用内存和带宽；
 - 整板功耗的节省取决于当前使用的 RK628D/TC358743 和 VI 驱动在 `VIDIOC_STREAMOFF` 之后是否关闭时钟，必须在硬件上实测。
 

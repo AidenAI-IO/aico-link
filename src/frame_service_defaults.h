@@ -8,6 +8,8 @@ namespace aico {
 
 static const size_t kDefaultFrameServiceRingSize = 3;
 static const double kDefaultFrameServiceFps = 3.0;
+// Restoring EDID and locking a 1080p60 RK628 input can take over six seconds.
+static const uint32_t kDefaultFrameWaitMs = 10000;
 static const uint32_t kDefaultScreenshotMaxEdge = 960;
 static const int kDefaultScreenshotJpegQuality = 20;
 

@@ -285,7 +285,7 @@ FrameServiceStatus FrameServiceClient::latest_frame(uint64_t since_seq,
              "{\"type\":\"request\",\"method\":\"latest_frame\",\"since_seq\":\"%llu\",\"timeout_ms\":%u}",
              static_cast<unsigned long long>(since_seq), timeout_ms);
 
-    const uint32_t response_timeout_ms = timeout_ms > 0 ? timeout_ms + 1000 : 5000;
+    const uint32_t response_timeout_ms = (timeout_ms > 0 ? timeout_ms : kDefaultFrameWaitMs) + 1000;
     return request_single_frame(socket_path_, request, response_timeout_ms, out);
 }
 
