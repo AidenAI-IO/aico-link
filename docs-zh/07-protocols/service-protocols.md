@@ -51,11 +51,13 @@ sidebar_position: 2
 `ring_buffer_used: 0`。非持续采集时，`latest_frame` 请求串行执行，每次采集新帧并分配新序号。
 持续采集时默认返回最新帧，传入 `since_seq` 则等待更新的帧。设置 `fresh: true` 时，帧序号必须同时
 大于 `since_seq` 和请求时的最新序号；如果驱动提供时间戳，还要求采集时间不早于请求时间。默认为 `false`。
+`latest_frame` 的 `timeout_ms` 省略或为零时，默认等待 10 秒，包含 HDMI 重新协商时间。
 
 `{"type":"request","method":"capture_session"}` 被接受后只返回一次 `OK`，不返回帧，也不保证采集已就绪。
 保持该连接，使用其他 socket 请求截图，断开连接即可释放会话。会话和视频订阅共享采集线程，
 健康检查分别报告 `active_capture_sessions` 和 `active_video_streams`。两者都结束后，线程释放最新帧并暂停采集。
-视频订阅最多八个。RK628 在相同时序下恢复时可保留连接，完整重开设备或服务停止则返回
+视频订阅最多八个。`video_stream` 的 `timeout_ms` 默认为 10000，取值范围为 1–60000 毫秒，
+不计入为限制帧率而主动等待的时间。RK628 在相同时序下恢复时可保留连接，完整重开设备或服务停止则返回
 `SERVICE_RECOVERING`；等待帧超时返回 `TIMEOUT`。
 
 `render_grounding` 接受 `width`、`height` 和 `rect_count`（1–2048）。载荷以指定数量的

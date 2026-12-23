@@ -80,7 +80,7 @@ public:
     bool resume_failure = false;
     std::atomic<bool> timestamp_repeats{false};
 
-    bool open() override {
+    bool open(const WaitForSignal&) override {
         std::lock_guard<std::mutex> lock(mutex_);
         ++open_count;
         if (open_failures_remaining > 0) {
@@ -104,7 +104,7 @@ public:
         return rearm_timeout && pause();
     }
 
-    bool resume() override {
+    bool resume(const WaitForSignal&) override {
         std::lock_guard<std::mutex> lock(mutex_);
         ++resume_count;
         if (resume_failure) {

@@ -19,7 +19,7 @@ const frameServiceReadyProbeTimeout = 500 * time.Millisecond
 
 // frameServiceCaptureTimeout bounds one latest_frame round trip: connect,
 // request, the service's own capture wait, JPEG encode and payload transfer.
-// It has to outlast the service-side bound (request_timeout_ms, 4s by default)
+// It has to outlast the service-side bound (request_timeout_ms, 10s by default)
 // by enough to cover encode and transfer, or a capture that the service
 // completes normally still surfaces to the caller as
 // "read prefix: ... i/o timeout". The first capture after a board boot was

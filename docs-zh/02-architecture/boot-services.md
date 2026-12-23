@@ -105,8 +105,8 @@ device`）是更底层的控制传输失败。
 
 配置：`/etc/aico_frame_service.conf`
 
-该单元启动 `/usr/lib/aico/aico-frame-start`，它会选择 HDMI 桥接芯片，应用 EDID 和触发策略，
-然后执行 `/usr/lib/aico/frame_service`。User Agent 会话和视频订阅通过 UDS 控制持续采集。
+该单元启动 `/usr/lib/aico/aico-frame-start`，它会将 HDMI 配置传给 `/usr/lib/aico/frame_service`，不会写入桥接芯片。
+采集线程在 `STREAMON` 前准备 EDID，在 `STREAMOFF` 后清除 EDID。User Agent 会话和视频订阅通过 UDS 控制持续采集。
 
 ```bash
 systemctl start aico-frame.service

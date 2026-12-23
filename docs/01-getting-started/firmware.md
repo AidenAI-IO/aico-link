@@ -49,7 +49,7 @@ This project's firmware is built on `pico-sdk` and includes the following custom
   unpopulated Toshiba TC358743 path;
 - The Aico Link SCH v1 DTS declares RK628F on 100 kHz I2C4 at `0x50`, with
   GPIO1_A0 power enable, GPIO1_A1 reset, GPIO1_B1 interrupt, and four continuous-clock CSI lanes;
-- RK628F keeps its driver-provided 1080p60 EDID;
+- The RK628F driver advertises 1080p60 at boot; Frame Service manages EDID during capture and clears it after `STREAMOFF`;
 - USB-C port is configured as a composite gadget on boot: pointer/touch HID,
   auxiliary control HID (`hidg2`), and CDC ECM networking (`usb0`, default
   `192.168.42.1`); in the default touchpad mode the keyboard HID attaches on

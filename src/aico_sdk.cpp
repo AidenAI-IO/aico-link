@@ -1,5 +1,6 @@
 #include "aico_sdk.h"
 #include "aico_log.h"
+#include "camera_hdmi.h"
 #include "frame_layout.h"
 #include "rockit_system.h"
 
@@ -195,8 +196,8 @@ static uint32_t frame_size_bytes(const char* pixel_format, uint32_t width, uint3
     return width * height * 2;
 }
 
-static bool timings_match_request(const CameraConfig& config,
-                                  const struct v4l2_dv_timings& timings) {
+bool timings_match_request(const CameraConfig& config,
+                           const struct v4l2_dv_timings& timings) {
     if (!config.require_exact_resolution) {
         return true;
     }
@@ -400,7 +401,13 @@ static int push_edid_with_v4l2ctl(const CameraConfig& config,
     return 0;
 }
 
-static int push_edid(int subdev_fd, const CameraConfig& config) {
+bool clear_edid(int subdev_fd, const char* subdev_device) {
+    struct v4l2_edid edid = {};
+    return traced_xioctl(subdev_fd, VIDIOC_SUBDEV_S_EDID, &edid,
+                         "subdev_clear_edid", subdev_device) == 0;
+}
+
+int push_edid(int subdev_fd, const CameraConfig& config) {
     struct v4l2_edid edid;
     uint8_t* heap_edid = nullptr;
     const uint8_t* data = kDefaultHdmiEdid1080p30;
@@ -446,9 +453,9 @@ static int push_edid(int subdev_fd, const CameraConfig& config) {
     return 0;
 }
 
-static int query_and_set_timings(int subdev_fd,
-                                 const char* subdev_device,
-                                 struct v4l2_dv_timings* timings) {
+int query_and_set_timings(int subdev_fd,
+                          const char* subdev_device,
+                          struct v4l2_dv_timings* timings) {
     memset(timings, 0, sizeof(*timings));
 
     if (traced_xioctl(subdev_fd, VIDIOC_SUBDEV_QUERY_DV_TIMINGS, timings,

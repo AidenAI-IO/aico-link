@@ -22,7 +22,7 @@ Allowing multiple processes to directly open `/dev/video0` can lead to resource 
 | --- | --- | --- |
 | Socket (development direct run) | `/tmp/frame_service.sock` | Default value in `frame_service_main.cpp` |
 | Socket (Debian service) | `/run/frame_service/frame_service.sock` | Default value in systemd configuration |
-| EDID | Bridge-aware | RK628D keeps its driver-provided 1080p60 EDID; TC358743 loads `/usr/share/aico/edid/hdmi_1080p30_cta.hex` |
+| EDID | Bridge-aware | RK628 uses the [selected input mode](../03-hardware/rk628f-adaptation.md#persistent-input-mode) (default 1080p60); TC358743 uses 1080p30 |
 | Capture mode | `on_demand` | Sessions and video subscribers share continuous capture |
 | Warm-up frames | `0` | Additional frames to discard after STREAMON |
 | Production ring usage | `0` | Health reports `ring_buffer_size=0`, `ring_buffer_used=0` |
@@ -69,14 +69,14 @@ frame_service [--socket PATH] [--device PATH] [--width N] [--height N]
 | `--pixel-format FMT` | `auto` (default), `nv16-to-nv12`, `nv12`, `nv16`, `uyvy`, or `yuyv` |
 | `--subdev PATH` | Explicit HDMI bridge subdev. The Debian service normally uses `--auto-subdev` so the bridge can appear after boot and its `/dev/v4l-subdevX` index can change. |
 | `--auto-subdev` | Rediscover `rk628-csi` or `tc358743` on every capture recovery. This is the Debian service mode and keeps the IPC endpoint alive while HDMI is absent. |
-| `--edid PATH` | Custom EDID hex. The Debian start helper automatically selects the 1080p30 CTA EDID for TC358743 and leaves RK628D on its 1080p60 driver EDID; an explicit path overrides this policy |
-| `--force-trigger` / `--no-force-trigger` | Enable or disable one-shot startup EDID/HPD renegotiation. The Debian start helper defaults to bridge-aware `auto`: disabled for RK628D and enabled for TC358743. Before starting capture on TC358743, the helper also holds HPD low for 2 seconds and allows 5 seconds for the HDMI source to settle on 1080p30 |
+| `--edid PATH` | Override the bridge's default profile with a custom EDID hex file |
+| `--force-trigger` / `--no-force-trigger` | Force or skip an extra initial renegotiation when RK628 already advertises the selected profile. Neither option prevents restoring EDID after `STREAMOFF`. |
 | `--ring-size N` | Deprecated compatibility option; ignored by production on-demand capture |
 | `--fps N` | Deprecated compatibility option; ignored by production on-demand capture |
 | `--warmup-frames N` | Discard N additional frames after starting capture, not before every screenshot in a session |
 | `--allow-uniform-frames` | Accept black or single-colour frames after warm-up; this is the default because they are valid screenshots |
 | `--reject-uniform-frames` | Reject all-same packed UYVY/YUYV frames after warm-up for diagnostics |
-| `--no-hdmi-sync` | Skip HDMI sync helper flow |
+| `--no-hdmi-sync` | Leave EDID and HDMI timings under external control |
 | `--require-exact-resolution` / `--allow-resolution-mismatch` | Require or relax matching `--width/--height`; exact matching is enabled by default |
 
 Environment variables can also be used:
@@ -156,16 +156,24 @@ Shrink, Escape, hiding the tab or leaving the page closes the
 subscription and releases remote input. Returning does not restart playback.
 The standalone `/video-preview` page has its own playback controls.
 
-On resume after a known good RK628 input, two snapshots 30 ms apart with
+Frame Service does not write EDID at startup. The bridge driver may already
+advertise a boot profile. Before `STREAMON`, the worker acquires the video
+device lock, prepares EDID and waits for timing lock without rewriting EDID
+on each probe. After `STREAMOFF` it clears EDID on the same subdevice (pad 0,
+zero blocks). It also clears EDID if startup fails or demand ends during
+negotiation. Sessions and video subscribers share one negotiation while
+capture stays active.
+
+On resume after renegotiating a known good RK628 input, two snapshots 30 ms apart with
 no locks, measured dimensions or clock skip the potentially blocking
 `STREAMON` and enter normal recovery. Missing diagnostics or partially
 locked inputs do not block resume. This is not a kernel ioctl timeout.
 
 For each `latest_frame` request:
 
-1. The first request synchronizes HDMI, opens `/dev/video0`, maps buffers and starts capture. Subsequent requests requeue the mapped buffers and call `VIDIOC_STREAMON`.
+1. The service prepares EDID and synchronizes HDMI. It reuses mapped buffers when the resolution is unchanged and calls `VIDIOC_STREAMON`.
 2. The camera layer discards its initial transitional frame.
-3. The service copies one frame and calls `VIDIOC_STREAMOFF` again.
+3. The service copies one frame, calls `VIDIOC_STREAMOFF` and clears EDID.
 4. The service optionally crops/encodes the frame and sends it. A black screen or single-colour page is valid.
 
 This avoids old completed buffers after a long idle interval and removes the
@@ -274,8 +282,8 @@ subscriptions are accepted. Closing a subscription connection releases it.
 After the last video subscriber and User Agent session exit, the latest raw
 frame is released and capture returns to STREAMOFF. During an established
 RK628 stream, a read timeout invalidates the last frame. After STREAMOFF,
-if the receiver has regained lock with matching timings, the worker tries one
-resume using the existing mappings. Video clients can stay connected within
+the worker checks the receiver timing before clearing EDID. If the timing
+matches, it tries one renegotiation and resume. Video clients can stay connected within
 their frame timeout. A changed mode, unavailable diagnostics or failed retry
 requires a full reopen. Full recovery terminates video subscriptions with
 `SERVICE_RECOVERING`; clients reconnect after recovery. Fresh screenshot
@@ -604,12 +612,11 @@ exits unsuccessfully without joining the blocked worker. On Debian,
 `frame_age_ms` alone is normal when idle and never triggers a restart.
 
 Without sessions or video subscribers, on-demand mode removes retained production frame
-copies and continuous frame dequeue/copy work. It intentionally keeps the video fd and four driver MMAP
-buffers allocated so HDMI does not need full EDID/timing reinitialization on
-every screenshot. The HDMI bridge itself also remains configured. Therefore:
+copies and continuous frame dequeue/copy work. It keeps the video fd and four
+driver MMAP buffers allocated, but withdraws EDID while idle. Therefore:
 
 - userspace ring-buffer memory and continuous memory bandwidth should drop;
-- standalone screenshot latency includes stream restart and requested crop/encode work;
+- standalone screenshot latency includes HDMI renegotiation, stream restart and requested crop/encode work;
 - continuous capture avoids per-request restarts but uses memory and bandwidth throughout the session;
 - total board power savings depend on whether the active RK628D/TC358743 and VI drivers gate clocks after `VIDIOC_STREAMOFF` and must be measured on hardware.
 
