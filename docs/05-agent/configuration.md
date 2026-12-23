@@ -600,6 +600,11 @@ one endpoint, and `[model_settings.model]` references it by putting the name in 
 field. This lets several providers stay configured at once
 so switching is a one-line change instead of a re-entry of keys.
 
+For [OpenRouter app attribution](https://openrouter.ai/docs/app-attribution),
+the agent automatically sends `X-OpenRouter-Title: Aico Link` and
+`HTTP-Referer: https://aico.link` on OpenRouter requests, including decisions
+and speech. No extra configuration is required.
+
 | Field       | Description                                                                                        |
 | ----------- | -------------------------------------------------------------------------------------------------- |
 | `type`      | Required provider type: `openai`, `anthropic`, `openrouter`, `kimi`, `kimi-cn`, `volcengine`, `deepseek`, `gemini`, `ollama`, `fake`   |

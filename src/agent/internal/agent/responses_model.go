@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"aico-agent/internal/agent/messages"
+	"aico-agent/internal/openrouterapp"
 	"aico-agent/internal/providerretry"
 
 	"github.com/tmc/langchaingo/llms"
@@ -520,6 +521,9 @@ func (m *responsesModel) generateContentWithInput(ctx context.Context, input []r
 			}
 			req.Header.Set("x-session-id", sid)
 		}
+	}
+	if m.dialect == responsesDialectOpenRouter {
+		openrouterapp.SetHeaders(req.Header)
 	}
 	if m.routerMetadata {
 		req.Header.Set("X-OpenRouter-Metadata", "enabled")
