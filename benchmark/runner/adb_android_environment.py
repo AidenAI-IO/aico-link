@@ -24,12 +24,15 @@ from pathlib import Path
 from typing import Any
 
 try:
-    from benchmark.runner.environment import LOG_TAIL_BYTES, append_log, now_iso, tail_text, wait_for_http_health
+    from benchmark.runner.environment import (
+        LOG_TAIL_BYTES, append_log, now_iso, start_local_bridge_process, tail_text, wait_for_http_health,
+    )
 except ImportError:
-    from runner.environment import LOG_TAIL_BYTES, append_log, now_iso, tail_text, wait_for_http_health
+    from runner.environment import (
+        LOG_TAIL_BYTES, append_log, now_iso, start_local_bridge_process, tail_text, wait_for_http_health,
+    )
 
 
-BENCHMARK_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_ADB_SERIAL = "127.0.0.1:6555"
 DEFAULT_ADB_BRIDGE_READY_TIMEOUT_SEC = 30
 ADB_ENV_MANIFEST_NAME = "adb_android.json"
@@ -123,21 +126,7 @@ def start_adb_bridge_process(
     ]
     if unicode_input_method:
         command += ["--unicode-input-method", unicode_input_method]
-    append_log(log_path, "$ " + " ".join(command))
-    popen_kwargs: dict[str, Any] = {}
-    if os.name == "posix":
-        popen_kwargs["start_new_session"] = True
-    log_file = log_path.open("ab")
-    try:
-        return subprocess.Popen(
-            command,
-            cwd=str(cwd or BENCHMARK_ROOT),
-            stdout=log_file,
-            stderr=subprocess.STDOUT,
-            **popen_kwargs,
-        )
-    finally:
-        log_file.close()
+    return start_local_bridge_process(command, log_path, cwd=cwd)
 
 
 def terminate_pid(pid: int, *, wait_sec: float = 5.0) -> None:
