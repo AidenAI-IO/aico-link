@@ -15,7 +15,13 @@ from concurrent.futures import TimeoutError as FutureTimeoutError
 from http.server import BaseHTTPRequestHandler
 from typing import Any
 
-from mobile_tool_validation import MAX_SWIPE_HOLD_MS, MAX_SWIPE_STEPS, swipe_timing_options, unknown_tool_fields
+from mobile_tool_validation import (
+    MAX_SWIPE_HOLD_MS,
+    MAX_SWIPE_STEPS,
+    directional_swipe_end,
+    swipe_timing_options,
+    unknown_tool_fields,
+)
 
 from .actions import action_to_dict, build_action
 from .episode import (
@@ -903,16 +909,7 @@ def _resolve_swipe(
     if has_end:
         end = _normalized_point_arg(tool_input, field="end", x_key="end_x", y_key="end_y")
     else:
-        if not direction:
-            raise ValueError("end or direction is required for swipe")
-        if direction not in {"up", "down", "left", "right"}:
-            raise ValueError(f"unsupported swipe direction: {direction!r}; use up, down, left, or right")
-        travel = _distance_to_edge(start, direction)
-        if duration_ms is not None:
-            travel = speed * duration_ms / 1000
-        end = _direction_end(start, direction, travel)
-        if not 0 <= end["x"] <= 1000 or not 0 <= end["y"] <= 1000:
-            raise ValueError("speed and duration_ms move the swipe past the screen edge")
+        end = directional_swipe_end(start, direction, speed, duration_ms)
 
     distance = math.hypot(end["x"] - start["x"], end["y"] - start["y"])
     if distance == 0:
@@ -957,27 +954,6 @@ def _swipe_speed_arg(value: Any) -> float:
     if not math.isfinite(speed) or speed <= 0:
         raise ValueError("speed must be a positive finite number")
     return speed
-
-
-def _distance_to_edge(start: dict[str, float], direction: str) -> float:
-    return {
-        "up": start["y"],
-        "down": 1000 - start["y"],
-        "left": start["x"],
-        "right": 1000 - start["x"],
-    }[direction]
-
-
-def _direction_end(start: dict[str, float], direction: str, travel: float) -> dict[str, float]:
-    end = dict(start)
-    axis, sign = {
-        "up": ("y", -1),
-        "down": ("y", 1),
-        "left": ("x", -1),
-        "right": ("x", 1),
-    }[direction]
-    end[axis] += sign * travel
-    return end
 
 
 def _point_arg(
