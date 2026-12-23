@@ -43,11 +43,13 @@ from ci.run_case import (
     mixed_mobilegym_run, run_case,
 )
 from runner.adb_pool import AndroidPool, android_serials, prepare_bridge_device
-from runner.agent_slot import POOL_ENV, SUBNETS_ENV, agent_pool
+from runner.agent_slot import ISOLATED_SLOTS_ENV, POOL_ENV, START_DIR_ENV, SUBNETS_ENV, agent_pool
 from runner.android_phone_bridge import BridgeStartupError
 from runner.environment import mobilegym_bridge_bind_host
+from runner.worker_slots import claim_slot
 
 DEFAULT_MAX_PARALLEL = 2
+MAX_ISOLATED_SLOTS = 16
 LOG_TAIL_LINES = 40
 # Set to "0" by the workflow when the shared Aico App install failed.
 AIDENBRIDGE_READY_ENV = "AIDENBRIDGE_READY"
@@ -197,16 +199,16 @@ def _planned_attempts(case: SuiteCase, repeats: str) -> int | None:
         return None
 
 
-def _case_queue(cases: list[SuiteCase], repeats: str) -> collections.deque[SuiteCase]:
-    """Rank phone cases by demand and isolated cases by sequential batches."""
+def _case_queue(cases: list[SuiteCase], repeats: str, pool_size: int = 0) -> collections.deque[SuiteCase]:
+    """Rank pooled cases by demand and standalone isolated cases by sequential batches."""
     planned = []
     for case in cases:
         attempts = _planned_attempts(case, repeats)
         if attempts is not None:
             # Even an entirely skipped suite needs a worker to record results.
-            case = dc.replace(case, max_concurrency=min(case.max_concurrency, max(1, attempts)))
+            case = dc.replace(case, max_concurrency=min(pool_size or case.max_concurrency, max(1, attempts)))
         work = attempts or 0
-        if case.environment == "isolated":
+        if case.environment == "isolated" and not pool_size:
             work = (work + case.max_concurrency - 1) // case.max_concurrency
         planned.append((work, case))
     planned.sort(key=lambda item: -item[0])
@@ -307,7 +309,7 @@ def run_cases(
             emit(f"WARN    Cannot reserve phone networks ({exc}), using Docker automatic pools")
     # --max-agents budgets automatically allocated bridges. Only phones with
     # an explicit, checked subnet can bypass that budget.
-    agent_limit = sum(case.max_concurrency for case in phone_cases + isolated)
+    agent_limit = capacity + (MAX_ISOLATED_SLOTS if reuse else sum(c.max_concurrency for c in isolated))
     if max_agents is not None:
         hardware = 0 if subnets else adb_count
         hardware += max((case.max_concurrency for case in device_cases
@@ -318,14 +320,12 @@ def run_cases(
         emit(f"agent budget: {agent_limit} automatic networks for container cases, "
              f"{hardware} for hardware, {len(subnets)} dedicated phone networks")
     repeats = environment.get("BENCHMARK_REPEATS", "").strip()
-    pending_phones = _case_queue(phone_cases, repeats)
-    independent = _case_queue(isolated, repeats)
-
     adb_environment = dict(environment)
     phone_environment = dict(environment)
+    isolated_environment = dict(environment)
     adb_environment[SUBNETS_ENV] = " ".join(subnets[:adb_count])
     phone_environment[SUBNETS_ENV] = " ".join(subnets[adb_count:])
-    case_environments = {"adb": adb_environment, "mobilegym": phone_environment}
+    case_environments = {"adb": adb_environment, "mobilegym": phone_environment, "isolated": isolated_environment}
     # Every per-task ADB server binds to the same host gateway. Resolve
     # it before the Compose burst so a Docker timeout cannot quarantine a
     # healthy emulator. Only the ADB suites depend on this lookup.
@@ -488,15 +488,19 @@ def run_cases(
             ))
         return outcome
 
-    workers = max(1, min(max_parallel, len(pending_phones) + len(independent)))
+    workers = max(1, min(max_parallel, len(phone_cases) + len(isolated)))
+    isolated_slots = min(MAX_ISOLATED_SLOTS, agent_limit) if reuse and isolated else 0
+    independent = _case_queue(isolated, repeats, isolated_slots)
     if not subnets:
         capacity = min(capacity, agent_limit)
-        # Under address pressure leave room for an independent case instead
-        # of blocking the entire isolated queue behind the phone pool.
-        if reuse and isolated and capacity and agent_limit > 1:
-            capacity = min(capacity, agent_limit - min(agent_limit // 2, max(c.max_concurrency for c in isolated)))
+        # When address space is tight, leave up to half for isolated work.
+        if isolated_slots:
+            demand = min(isolated_slots, sum(case.max_concurrency for case in independent))
+            capacity = min(capacity, agent_limit - min(agent_limit // 2, demand))
+    shared_phones = capacity > 0 and (reuse or (workers > 1 and len(phone_cases) > 1))
+    pending_phones = _case_queue(phone_cases, repeats, capacity if shared_phones else 0)
     pool = None
-    if capacity and (reuse or (workers > 1 and len(pending_phones) > 1)):
+    if shared_phones:
         # Even a late group of large cases cannot use more than this many phones.
         limits = sorted((case.max_concurrency for case in pending_phones), reverse=True)
         pool = SharedPhones(
@@ -504,21 +508,29 @@ def run_cases(
             BENCHMARK_ROOT / "runs" / "cli-services" / f"mobilegym-{run_id_prefix}-pool" / "mobilegym-env.log",
         )
 
-    # If the first cases can already fill the pool, use the remaining
-    # startup workers for independent work while the phones warm up.
+    # In the automatic-network fallback, reserve only the slots that
+    # overlap the retained phone networks. Let the last phone case return
+    # them to already running isolated suites.
+    reserved = 0
+    if isolated_slots and pool and not subnets:
+        reserved = max(0, isolated_slots + pool.count - agent_limit)
+
+    # Give both pools a chance to start. If the phones need the only
+    # network, run all phone cases before queuing any isolated waiters.
     first_wave = []
-    demand = 0
-    while pending_phones and len(first_wave) < workers and demand < capacity:
-        case = pending_phones.popleft()
-        demand += case.max_concurrency
-        first_wave.append(case)
-    if capacity:
+    if capacity and independent and (not isolated_slots or reserved < isolated_slots):
+        demand = 0
+        while pending_phones and len(first_wave) < workers and (len(first_wave) < workers - 1 or demand < capacity):
+            case = pending_phones.popleft()
+            demand += case.max_concurrency
+            first_wave.append(case)
         while independent and len(first_wave) < workers:
             first_wave.append(independent.popleft())
 
     emit(
         f"fan-out: {len(cases)} case(s), up to {workers} container case(s) at a time, "
-        f"{len(devices)} Android device(s), {capacity} MobileGym phone(s)"
+        f"{len(devices)} Android device(s), {capacity} MobileGym phone(s), "
+        f"{isolated_slots} shared isolated slot(s)"
     )
     outcomes: list[CaseOutcome] = []
     job_pool = environment.get("BENCHMARK_ADB_POOL_DIR")
@@ -528,6 +540,17 @@ def run_cases(
     ) as device_executor, concurrent.futures.ThreadPoolExecutor(
         max_workers=workers, thread_name_prefix="bench-ci"
     ) as container_executor:
+        if reuse:
+            start_dir = batch.enter_context(tempfile.TemporaryDirectory(prefix="benchmark-agent-start-"))
+            for case_environment in case_environments.values():
+                case_environment[START_DIR_ENV] = start_dir
+        if isolated_slots:
+            isolated_environment[POOL_ENV] = batch.enter_context(agent_pool(run_id_prefix))
+            isolated_environment[ISOLATED_SLOTS_ENV] = str(isolated_slots)
+            # ExitStack unwinds in reverse order, so mobile networks are
+            # removed before these slots become claimable.
+            for _ in range(reserved):
+                resources.enter_context(claim_slot(Path(isolated_environment[POOL_ENV]), isolated_slots))
         if reuse and any(case.environment == "adb" for case in device_cases):
             adb_environment[POOL_ENV] = batch.enter_context(agent_pool(run_id_prefix))
         if pool:
@@ -554,24 +577,22 @@ def run_cases(
         phone_cases_left = len(phone_cases)
         while pending or running:
             while pending and len(running) < workers:
-                # All phone cases share the same pool. Workers waiting for a
-                # phone have not started an Agent and use no Compose network.
-                phones = sum(item.max_concurrency for item in running.values() if item.environment == "mobilegym")
-                isolated_used = sum(item.max_concurrency for item in running.values() if item.environment == "isolated")
-                # Stopped containers retain their Compose networks until
-                # the last phone case exits. Reserve those subnets as well.
-                reserved = pool.count if reuse and pool and phone_cases_left else 0
-                available = agent_limit - isolated_used
-                if not subnets:
-                    available -= reserved or min(capacity, phones)
-                for case in pending:
-                    required = case.max_concurrency
-                    if case.environment == "mobilegym":
-                        required = 0 if reserved else min(required, max(0, capacity - phones))
-                    if required <= available:
-                        break
+                # With reuse, task leases enforce both pool budgets. A
+                # standalone Compose run still needs case-level admission.
+                if reuse:
+                    case = pending[0]
                 else:
-                    break
+                    phones = sum(item.max_concurrency for item in running.values() if item.environment == "mobilegym")
+                    used = sum(item.max_concurrency for item in running.values() if item.environment == "isolated")
+                    available = agent_limit - used - min(capacity, phones)
+                    for case in pending:
+                        required = case.max_concurrency
+                        if case.environment == "mobilegym":
+                            required = min(required, max(0, capacity - phones))
+                        if required <= available:
+                            break
+                    else:
+                        break
                 pending.remove(case)
                 running[container_executor.submit(execute_and_publish, case)] = case
             done, _ = concurrent.futures.wait(running, return_when=concurrent.futures.FIRST_COMPLETED)

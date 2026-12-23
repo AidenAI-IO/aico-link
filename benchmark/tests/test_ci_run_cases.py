@@ -83,6 +83,73 @@ def test_isolated_queue_prioritizes_sequential_batches_and_preserves_ties(monkey
     assert started == ["serial", "parallel", "repeat"]
 
 
+def test_pooled_cases_can_fill_the_pool_without_reserving_it(monkeypatch, tmp_path):
+    from runner.agent_slot import ISOLATED_SLOTS_ENV, POOL_ENV, START_DIR_ENV
+
+    suite = tmp_path / "suites" / "work.json"
+    suite.parent.mkdir()
+    suite.write_text(json.dumps({"tasks": [{"id": str(i)} for i in range(4)]}))
+    cases = tuple(SuiteCase(id=name, suite="suites/work.json", environment=kind)
+                  for name, kind in [("one", "isolated"), ("two", "isolated"),
+                                     ("app", "mobilegym"), ("touch", "mobilegym")])
+    together = threading.Barrier(len(cases), timeout=5)
+    allocations = {}
+
+    def run(case, *, environment, shared_phones, **kwargs):
+        allocations[case.id] = (Path(environment[POOL_ENV]), Path(environment[START_DIR_ENV]))
+        if shared_phones:
+            assert case.max_concurrency == shared_phones.count == 3
+            assert ISOLATED_SLOTS_ENV not in environment
+        else:
+            assert case.max_concurrency == int(environment[ISOLATED_SLOTS_ENV]) == 2
+        together.wait()
+        return 0
+
+    monkeypatch.setattr(run_cases_module, "BENCHMARK_ROOT", tmp_path)
+    monkeypatch.setattr(run_cases_module, "_phone_subnets", lambda cidr, count: ["reserved"] * count)
+    monkeypatch.setattr(run_cases_module, "run_case", run)
+    outcomes = run_cases_module.run_cases(
+        cases, run_id_prefix="test", max_agents=2, max_parallel=4, environment={
+            "BENCHMARK_CI_REUSE_AGENTS": "1", "BENCHMARK_MOBILEGYM_CAPACITY": "3",
+            "BENCHMARK_CI_PHONE_SUBNET": "10.253.240.0/24",
+        },
+    )
+    assert all(outcome.ok for outcome in outcomes)
+    assert allocations["one"] == allocations["two"]
+    assert allocations["app"] == allocations["touch"]
+    assert allocations["one"][0] != allocations["app"][0]
+    assert allocations["one"][1] == allocations["app"][1]
+    assert not any(path.exists() for paths in allocations.values() for path in paths)
+
+
+def test_cold_start_limit_does_not_block_restarts(monkeypatch, tmp_path):
+    from runner import agent_slot
+    from runner.worker_slots import claim_slot
+
+    gate = tmp_path / "starts"
+    gate.mkdir()
+    config = tmp_path / "base"
+    config.mkdir()
+    monkeypatch.setenv(agent_slot.START_DIR_ENV, str(gate))
+    monkeypatch.setattr(agent_slot, "MAX_COLD_STARTS", 1)
+    monkeypatch.setattr(agent_slot.AgentSlot, "_launch", lambda slot, *args: slot.container or "new")
+
+    def start(key):
+        slot = agent_slot.AgentSlot(str(tmp_path), key, None)
+        return slot.start(tmp_path / "daemon.log", image="agent", config_dir=config,
+                          log_path=tmp_path / "runner.log", environment_bridge_mode=False)
+
+    warm = agent_slot.AgentSlot(str(tmp_path), "warm", None)
+    warm.path.mkdir()
+    warm.ready.write_text("previous")
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        with claim_slot(gate, 1):
+            cold = workers.submit(start, "cold")
+            assert workers.submit(start, "warm").result(timeout=3) == "previous"
+            assert not cold.done()
+        assert cold.result(timeout=3) == "new"
+
+
 def test_agent_network_budget_backfills_a_gap_and_releases_capacity(monkeypatch, tmp_path):
     monkeypatch.setattr(run_cases_module, "mobilegym_bridge_bind_host", lambda: "172.17.0.1")
     cases = (
@@ -157,39 +224,42 @@ def test_phone_and_isolated_cases_can_start_together_on_a_busy_host(monkeypatch,
 
 
 def test_retained_phone_networks_are_removed_before_readmission(monkeypatch, tmp_path):
+    import fcntl
     from runner import agent_slot
+    from runner.worker_slots import worker_slot
 
     cases = (
         SuiteCase(id="large", suite="large.json", environment="mobilegym", max_concurrency=2),
         _case("last", "mobilegym"),
         SuiteCase(id="wide", suite="wide.json", environment="isolated", max_concurrency=2),
-        _case("narrow", "isolated"),
     )
-    narrow_running = threading.Event()
+    occupied = threading.Event()
     removed = []
 
     def run(case, *, environment, **kwargs):
-        if case.id == "wide":
-            assert agent_slot.POOL_ENV not in environment
-            assert removed == ["phone-project"]
-        elif case.id == "narrow":
-            # The large case has finished, but its idle phone still needs
-            # a network. Only the one-network case fits beside the last phone.
-            assert not removed
-            narrow_running.set()
+        directory = Path(environment[agent_slot.POOL_ENV])
+        if case.id == "large":
+            (directory / "phone-project").mkdir()
+        elif case.id == "last":
+            assert occupied.wait(5)
         else:
-            directory = Path(environment[agent_slot.POOL_ENV])
-            if case.id == "large":
-                (directory / "phone-project").mkdir()
-            else:
-                assert narrow_running.wait(5)
+            # Only one network fits alongside the phones. The same suite
+            # may acquire a second slot as soon as the pool is removed.
+            count = int(environment[agent_slot.ISOLATED_SLOTS_ENV])
+            with worker_slot(directory, count):
+                for index in range(count):
+                    with (directory / str(index)).open("a") as slot, pytest.raises(BlockingIOError):
+                        fcntl.flock(slot, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                occupied.set()
+                with worker_slot(directory, count):
+                    assert removed == ["phone-project"]
         return 0
 
     monkeypatch.setattr(run_cases_module, "BENCHMARK_ROOT", tmp_path)
     monkeypatch.setattr(run_cases_module, "run_case", run)
     monkeypatch.setattr(agent_slot.webui, "stop_daemon_project", lambda name, **kw: removed.append(name))
     outcomes = run_cases_module.run_cases(
-        cases, run_id_prefix="test", max_parallel=2, max_agents=3,
+        cases, run_id_prefix="test", max_parallel=3, max_agents=3,
         environment={"BENCHMARK_MOBILEGYM_CAPACITY": "2", "BENCHMARK_CI_REUSE_AGENTS": "1"},
     )
     assert all(outcome.ok for outcome in outcomes)
@@ -243,14 +313,14 @@ def test_run_cases_starts_mobilegym_together_without_prepopulating_run_dirs(
 
 
 def test_task_can_borrow_a_phone_before_the_other_case_finishes(tmp_path):
-    from runner.mobilegym_slots import phone_slot
+    from runner.worker_slots import worker_slot
 
     released = []
     waiting = threading.Event()
     acquired = threading.Event()
 
     def lease(task):
-        return phone_slot(tmp_path, 2, task, released.append)
+        return worker_slot(tmp_path, 2, task, released.append)
 
     def borrower():
         waiting.set()
@@ -270,27 +340,27 @@ def test_task_can_borrow_a_phone_before_the_other_case_finishes(tmp_path):
 
 
 def test_crashed_worker_releases_its_phone_before_reuse(tmp_path):
-    from runner.mobilegym_slots import phone_slot
+    from runner.worker_slots import worker_slot
 
     # A killed runner cannot execute its finally blocks.
     code = """
-from runner.mobilegym_slots import phone_slot
+from runner.worker_slots import worker_slot
 import os, sys
 from pathlib import Path
-with phone_slot(Path(sys.argv[1]), 1, 'abandoned', print):
+with worker_slot(Path(sys.argv[1]), 1, 'abandoned', print):
     os._exit(42)
 """
     result = subprocess.run([sys.executable, "-B", "-c", code, str(tmp_path)],
                             cwd=run_case_module.BENCHMARK_ROOT, timeout=10)
     assert result.returncode == 42
     released = []
-    with phone_slot(tmp_path, 1, "next", released.append):
+    with worker_slot(tmp_path, 1, "next", released.append):
         assert released == ["abandoned"]
     assert released == ["abandoned", "next"]
 
 
 def test_failed_route_cleanup_is_retried_before_a_different_case_can_start(tmp_path):
-    from runner.mobilegym_slots import phone_slot
+    from runner.worker_slots import worker_slot
     from runner.reset import ResetError
 
     attempts = []
@@ -300,13 +370,13 @@ def test_failed_route_cleanup_is_retried_before_a_different_case_can_start(tmp_p
         if route == "old" and len(attempts) <= 2:
             raise ResetError("bridge unavailable")
 
-    with phone_slot(tmp_path, 2, "old", release):
+    with worker_slot(tmp_path, 2, "old", release):
         pass
-    with phone_slot(tmp_path, 2, "other", release):
+    with worker_slot(tmp_path, 2, "other", release):
         # The old marker survived both failures, and only the other slot is in use.
         assert (tmp_path / "0").read_text() == "old"
         assert (tmp_path / "1").read_text() == "other"
-    with phone_slot(tmp_path, 1, "new", release):
+    with worker_slot(tmp_path, 1, "new", release):
         assert attempts == ["old", "old", "other", "old"]
     assert attempts[-1] == "new" and not (tmp_path / "0").read_text()
 
@@ -326,7 +396,7 @@ def test_mobilegym_starts_larger_cases_first_and_keeps_other_workers_busy(monkey
         phone("small", 1, 3), phone("medium", 4, 3), _case("other", "isolated"),
         phone("large", 8, 3), phone("next", 6, 4),
     )
-    # Even when the three largest cases request ten phones but share nine,
+    # Even when every large case can use all of its runnable attempts,
     # the last network must remain available to the isolated case.
     first_wave = threading.Barrier(4)
     allocations = {}
@@ -345,7 +415,7 @@ def test_mobilegym_starts_larger_cases_first_and_keeps_other_workers_busy(monkey
         cases, run_id_prefix="test", max_parallel=4, max_agents=capacity + 1,
         environment={"BENCHMARK_MOBILEGYM_CAPACITY": str(capacity)},
     )
-    assert allocations == {"large": 3, "next": 4, "medium": 3, "small": 1, "other": 1}
+    assert allocations == {"large": 8, "next": 6, "medium": 4, "small": 1, "other": 1}
     assert [outcome.case_id for outcome in outcomes] == [case.id for case in cases]
 
 

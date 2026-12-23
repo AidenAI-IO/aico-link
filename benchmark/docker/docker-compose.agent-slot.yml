@@ -1,4 +1,4 @@
-# Applied only to a CI phone slot. Docker discards the process tree and
+# Applied only to a reusable CI slot. Docker discards the process tree and
 # all writable mounts at stop, including files left by shell tools.
 services:
   daemon:

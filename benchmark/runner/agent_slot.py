@@ -1,4 +1,4 @@
-"""Job-scoped Docker containers, used only under an exclusive phone lease."""
+"""Job-scoped Docker containers, used only under an exclusive worker lease."""
 
 from __future__ import annotations
 
@@ -9,14 +9,18 @@ import shutil
 import subprocess
 import tempfile
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 from runner import webui
+from runner.worker_slots import claim_slot
 
 
 POOL_ENV = "BENCHMARK_AGENT_POOL_DIR"
 SUBNETS_ENV = "BENCHMARK_AGENT_SUBNETS"
+ISOLATED_SLOTS_ENV = "BENCHMARK_ISOLATED_SLOTS"
+START_DIR_ENV = "BENCHMARK_AGENT_START_DIR"
+MAX_COLD_STARTS = 6
 
 
 @contextmanager
@@ -71,18 +75,31 @@ class AgentSlot:
         shutil.copytree(config_dir, config)
         env = webui.daemon_compose_env(image=image, **settings)
         task_env = {key: env.get(key, "") for key in (
-            "ENVIRONMENT_BRIDGE_ENDPOINT", "AICO_BENCHMARK_TASK_ID", "AICO_DEVICE_TYPE",
+            "AICO_ENVIRONMENT_BRIDGE_MODE", "AICO_BENCHMARK_TASK_ID", "AICO_DEVICE_TYPE",
             "AICO_BENCHMARK_LOCAL_PHONE_BRIDGE", "AICO_BENCHMARK_REALTIME_TEXT",
             "AICO_BENCHMARK_MOCK_TOOLS", "NO_PROXY", "no_proxy",
         )}
+        # A headless attempt can follow a mock on this same container.
+        # Explicitly clear any endpoint inherited from the runner.
+        task_env["ENVIRONMENT_BRIDGE_ENDPOINT"] = settings.get("environment_bridge_endpoint", "")
         task_env["HTTPS_PROXY"] = env["AICO_BENCHMARK_REALTIME_HTTPS_PROXY"]
         (config / ".slot-env.json").write_text(json.dumps(task_env), encoding="utf-8")
 
+        # Creating networks in a burst also stalls unrelated Docker calls.
+        # Only cold starts compete for permits across the three pools.
+        start_dir = os.getenv(START_DIR_ENV)
+        queued = time.monotonic()
+        permit = claim_slot(Path(start_dir), MAX_COLD_STARTS) if start_dir and not self.container else nullcontext()
+        with permit as acquired:
+            if acquired:
+                webui.append_log(log_path, f"cold_start_wait={time.monotonic() - queued:.3f}s")
+            return self._launch(image, config, daemon_log, log_path, started)
+
+    def _launch(self, image: str, config: Path, daemon_log: Path, log_path: Path, started: float) -> int:
         reused = bool(self.container)
         if not reused:
-            env = webui.daemon_compose_env(
-                image=image, host_port=0, config_dir=config, environment_bridge_mode=True,
-            )
+            env = webui.daemon_compose_env(image=image, host_port=0, config_dir=config)
+            env["ENVIRONMENT_BRIDGE_ENDPOINT"] = ""
             override = webui.BENCHMARK_DOCKER_DIR / "docker-compose.agent-slot.yml"
             command = webui.daemon_compose_command("-f", str(override), project=self.project)
             if self.subnet:

@@ -642,25 +642,27 @@ runner 在每个写入任务前后（包括失败时）只删除这些 fixture�
 `BENCHMARK_CI_MAX_PARALLEL` 限制同时运行的 isolated 和 MobileGym 用例数量，其中 MobileGym 用例优先调度。
 调度器按可执行任务的尝试次数排序，优先启动工作量大的 MobileGym 用例。
 并行运行的 MobileGym 用例共享一个 Bridge。每个任务独占一台手机，直到其 Agent 停止且任务路由释放。
-随后其他正在运行的用例即可使用这台手机。并发度受各用例的 `max_concurrency` 和 Bridge 实际租到的手机总数限制。
-各用例分别生成报告并独立计算超时。最后一个 MobileGym 用例结束后，Bridge 归还所有手机。
+随后其他正在运行的用例即可使用这台手机。各用例分别生成报告并独立计算超时。最后一个 MobileGym 用例结束后，Bridge 归还所有手机。
 仅运行 MobileGym 的作业会在构建守护进程镜像前检查容量。混合作业中，如果容量检查失败，
 MobileGym 用例会标记为环境失败，整批结果显示未完成，其他用例仍会运行。
 门禁重试中如果包含 MobileGym 任务，工作流会再次检查容量。
 
-默认情况下，Benchmark CI 为每台 ADB 模拟器和每个 MobileGym 槽位保留一个已停止的 Agent 容器及其独立网络。
-每次尝试都启动新的进程树，使用新的控制令牌、任务路由、只读配置和单独的日志。容器根文件系统只读。
-容器停止时，Docker 会丢弃临时文件、用户主目录和工作目录中的内容。worker 确认容器已停止且日志采集结束后，
-才允许下一个任务复用容器。手机重置与任务环境检查照常执行。将仓库变量 `BENCHMARK_CI_REUSE_AGENTS` 设为
-`0` 可恢复每次尝试单独创建 Compose 项目的方式。独立 CLI 和 WebUI 的行为不变。
+默认情况下，CI 在三个独立的池中跨套件调度任务。一个运行中的套件可以使用所属池的全部空位，
+直到没有可运行的任务为止。目录中的 `max_concurrency` 仍适用于未使用共享池的用例。
+ADB 使用通过健康检查的模拟器，MobileGym 使用 Bridge 实际租到的手机，isolated 用例共享最多 16 个 Agent 槽位。
+工作流同时运行的 isolated 和 MobileGym 套件进程合计最多 16 个。每个池优先启动任务较多的用例。
+每个进程同时只排队申请一个空位，拿到后即可继续申请。报告仍按矩阵顺序排列。
 
-每个 worker 的 `runner.log` 用 `reused` 区分首次启动和后续复用。`start_elapsed` 记录从为槽位准备配置到
-容器端口发布的时间。`setup_elapsed` 包含这段时间，以及准备 worker 配置、等待 Agent 就绪和检查时钟的时间。
-停止耗时单独记录。
+每个槽位保留一个已停止的 Agent 容器及其独立网络。每次尝试都会启动新的进程树，使用新的控制令牌、只读配置和单独的日志。
+脚本任务各自启动 Mock 服务器，分别使用独立的授权 URL、测试数据和调用历史。
+容器根文件系统只读。容器停止时，Docker 会丢弃临时文件、用户主目录和工作目录中的内容。
+worker 确认容器已停止且日志采集结束后，才允许下一个任务复用容器。手机重置与任务环境检查照常执行。
+将仓库变量 `BENCHMARK_CI_REUSE_AGENTS` 设为 `0` 可恢复每次尝试单独创建 Compose 项目，并按用例调度 isolated 任务。
+独立 CLI 和 WebUI 的行为不变。
 
-CI 最多同时运行 16 个 isolated 和 MobileGym 用例。runner 优先启动预计需要更多串行批次的 isolated 用例。
-批次数按选中任务的执行次数除以 worker 并发数向上取整，批次数相同则保留矩阵顺序。
-如果剩余的 Agent 网络数量不足以启动下一个用例，较小的用例可以先运行。报告仍按矩阵顺序排列。
+三个池合计最多同时新建六个容器，重启已有容器不受此限制。每个 worker 的 `runner.log` 用 `reused` 标记复用。
+`start_elapsed` 记录从为槽位准备配置到容器端口发布的时间，包含首次启动时可能产生的排队时间 `cold_start_wait`。
+`setup_elapsed` 还包含准备 worker 配置、等待 Agent 就绪和检查时钟的时间。停止耗时单独记录。
 
 每个 Agent 使用独立的 Compose 网络。工作流在这台 runner 上将 `BENCHMARK_CI_PHONE_SUBNET` 设为
 `10.253.240.0/24`。启用容器复用后，runner 会先检查主机路由与 Docker 网络，再为每台 ADB 模拟器和每个

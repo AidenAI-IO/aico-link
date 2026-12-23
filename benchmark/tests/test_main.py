@@ -2219,7 +2219,11 @@ def test_run_rejects_unfiltered_mixed_mock_and_real_tasks(tmp_path, capsys):
     assert "cannot mix mock_environment tasks with real-environment tasks" in capsys.readouterr().err
 
 
-def test_auto_agent_setup_resolves_mock_platform_per_task(monkeypatch, tmp_path):
+@pytest.mark.parametrize("pooled", [False, True])
+def test_auto_agent_setup_resolves_mock_platform_per_task(monkeypatch, tmp_path, pooled):
+    import httpx
+    from runner import agent_slot
+
     suite_path = tmp_path / "mock-suite.json"
     suite_path.write_text(
         json.dumps(
@@ -2245,6 +2249,30 @@ def test_auto_agent_setup_resolves_mock_platform_per_task(monkeypatch, tmp_path)
         encoding="utf-8",
     )
     daemon_platforms = {}
+    endpoints = {}
+    together = threading.Barrier(2, timeout=5)
+
+    def start_slot(slot, daemon_log, **kwargs):
+        task_id = kwargs["benchmark_task_id"].rsplit(":", 1)[-1]
+        daemon_platforms[task_id] = kwargs["device_type"]
+        endpoints[task_id] = kwargs["environment_bridge_endpoint"]
+        # Both servers must be live, even though each reports concurrency one.
+        together.wait()
+        url = endpoints[task_id].replace("host.docker.internal", "127.0.0.1")
+        with httpx.Client(trust_env=False) as client:
+            assert client.get(url + "/api/state").json()["data"]["platform"] == task_id
+            other = next(value for key, value in endpoints.items() if key != task_id)
+            wrong_path = urllib.parse.urlparse(other).path
+            assert client.get(urllib.parse.urljoin(url, wrong_path + "/api/state")).status_code == 404
+        return 18081
+
+    if pooled:
+        pool = tmp_path / "pool"
+        pool.mkdir()
+        monkeypatch.setenv(agent_slot.POOL_ENV, str(pool))
+        monkeypatch.setenv(agent_slot.ISOLATED_SLOTS_ENV, "2")
+        monkeypatch.setattr(agent_slot.AgentSlot, "start", start_slot)
+        monkeypatch.setattr(agent_slot.AgentSlot, "stop", lambda slot: None)
 
     class FakeClient:
         def __init__(self, base_url, benchmark_token=""):
@@ -2305,7 +2333,7 @@ def test_auto_agent_setup_resolves_mock_platform_per_task(monkeypatch, tmp_path)
             "mixed-run",
             "--auto-agent-setup",
             "--max-concurrency",
-            "1",
+            "2" if pooled else "1",
             "--no-judge",
         ]
     )
@@ -2318,6 +2346,10 @@ def test_auto_agent_setup_resolves_mock_platform_per_task(monkeypatch, tmp_path)
         )
     )
     assert manifest["target_platform"] == "mixed"
+    if pooled:
+        assert len(set(endpoints.values())) == 2
+        assert manifest["totals"]["passed"] == 2
+        assert all(urllib.parse.urlparse(url).path not in json.dumps(manifest) for url in endpoints.values())
 
 
 def test_mock_task_platform_uses_task_override(tmp_path):
