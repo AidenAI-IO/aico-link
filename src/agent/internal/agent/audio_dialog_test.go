@@ -200,14 +200,7 @@ func TestAudioDialogStartRecordingRetriesUntilAudioServiceAvailable(t *testing.T
 		recordingStartRetryInterval = oldInterval
 	})
 
-	socketDir, err := os.MkdirTemp("/tmp", "aico-audio-dialog-*")
-	if err != nil {
-		t.Fatalf("create temp socket dir: %v", err)
-	}
-	t.Cleanup(func() {
-		os.RemoveAll(socketDir)
-	})
-	socketPath := filepath.Join(socketDir, "audio.sock")
+	socketPath := testSocketPath(t)
 	ready := make(chan struct{})
 	go serveDelayedStartRecording(t, socketPath, ready)
 
