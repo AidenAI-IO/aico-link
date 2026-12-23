@@ -252,13 +252,13 @@ func (s *TencentASRSTT) newStreamingUploaderAttempt(ctx context.Context, cfg STT
 	}
 
 	uploader := &tencentASRStreamingUploader{
-		conn:        conn,
-		packetBytes: packetBytesForAudioFormat(cfg),
-		done:        make(chan struct{}),
-		events:      newTranscriptEventQueue(),
-		segments:    make(map[int]string),
-		revisions:   make(map[int]uint64),
-		finalized:   make(map[int]bool),
+		conn:      conn,
+		packets:   sttPCMPacketBuffer{packetBytes: packetBytesForAudioFormat(cfg)},
+		done:      make(chan struct{}),
+		events:    newTranscriptEventQueue(),
+		segments:  make(map[int]string),
+		revisions: make(map[int]uint64),
+		finalized: make(map[int]bool),
 	}
 
 	_ = conn.SetReadDeadline(time.Now().Add(tencentRealtimeASRConnTimeout))
@@ -337,11 +337,10 @@ func packetBytesForAudioFormat(cfg STTStreamConfig) int {
 }
 
 type tencentASRStreamingUploader struct {
-	conn        *websocket.Conn
-	packetBytes int
+	conn *websocket.Conn
 
 	mu         sync.Mutex
-	pending    []byte
+	packets    sttPCMPacketBuffer
 	done       chan struct{}
 	ended      bool
 	finished   bool
@@ -375,18 +374,11 @@ func (u *tencentASRStreamingUploader) UploadPCM(pcm []byte) error {
 		u.mu.Unlock()
 		return fmt.Errorf("stream already finalized")
 	}
-	if u.packetBytes <= 0 {
-		u.mu.Unlock()
-		return fmt.Errorf("invalid packet size: audio format produces zero-byte packets (bit_width must be >= 8)")
-	}
-	u.pending = append(u.pending, pcm...)
-	chunks := make([][]byte, 0)
-	for len(u.pending) >= u.packetBytes {
-		chunk := append([]byte(nil), u.pending[:u.packetBytes]...)
-		u.pending = u.pending[u.packetBytes:]
-		chunks = append(chunks, chunk)
-	}
+	chunks, err := u.packets.append(pcm)
 	u.mu.Unlock()
+	if err != nil {
+		return err
+	}
 
 	for _, chunk := range chunks {
 		if err := u.conn.WriteMessage(websocket.BinaryMessage, chunk); err != nil {
@@ -408,8 +400,7 @@ func (u *tencentASRStreamingUploader) Finalize() (string, error) {
 	if !u.ended {
 		u.ended = true
 	}
-	pending := append([]byte(nil), u.pending...)
-	u.pending = nil
+	pending := u.packets.drain()
 	u.mu.Unlock()
 
 	if len(pending) > 0 {
