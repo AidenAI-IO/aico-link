@@ -23,7 +23,7 @@ from .episode import (
     NoBridgeEnvAvailableError,
     StaleEpisodeError,
 )
-from .protocol import encode_screenshot
+from .protocol import encode_observation_screenshot, observation_value
 from .remote import RemotePhone
 
 
@@ -778,7 +778,7 @@ class ToolsAPIHandler:
                     return {"output": str(exc), "is_error": True}
                 screenshot = None
                 if self.capture:
-                    screenshot = _encode_observation_screenshot(await _maybe_await(env.get_observation()))
+                    screenshot = encode_observation_screenshot(await _maybe_await(env.get_observation()))
                 state.log_action(
                     tool_name=tool_name, tool_input=tool_input,
                     mobilegym_action={"type": "input"},
@@ -823,10 +823,10 @@ class ToolsAPIHandler:
 
             screenshot = None
             if self.capture:
-                observation = _observation_value(step_result, "observation")
+                observation = observation_value(step_result, "observation")
                 if observation is None:
                     observation = await _maybe_await(env.get_observation())
-                screenshot = _encode_observation_screenshot(observation)
+                screenshot = encode_observation_screenshot(observation)
             state.log_action(
                 tool_name=tool_name,
                 tool_input=tool_input,
@@ -859,7 +859,7 @@ class ToolsAPIHandler:
             if not self.capture:
                 return {"is_error": False}
             observation = await _maybe_await(env.get_observation())
-            screenshot = _encode_observation_screenshot(observation)
+            screenshot = encode_observation_screenshot(observation)
             output_data = {
                 "action_output": "ok",
                 "data": screenshot["data"],
@@ -886,20 +886,6 @@ async def _maybe_await(value: Any) -> Any:
     if asyncio.iscoroutine(value):
         return await value
     return value
-
-
-def _encode_observation_screenshot(observation: Any) -> dict[str, Any]:
-    payload = _observation_value(observation, "screenshot")
-    if payload is None:
-        payload = _observation_value(observation, "screenshot_bytes")
-    if isinstance(payload, str):
-        payload = payload.encode("utf-8")
-    if not isinstance(payload, bytes):
-        raise ValueError("observation does not contain screenshot bytes")
-    mime_type = _observation_value(observation, "mime_type") or _infer_screenshot_mime_type(payload)
-    width = _observation_int(observation, "width") or _observation_int(observation, "screenshot_width")
-    height = _observation_int(observation, "height") or _observation_int(observation, "screenshot_height")
-    return encode_screenshot(payload, mime_type=str(mime_type), width=width, height=height)
 
 
 def _resolve_swipe(
@@ -1141,28 +1127,3 @@ def _mobilegym_quick_action_catalog() -> list[dict[str, str]]:
 def _mobilegym_reserved_quick_action(action: str, platform: str, reason: str) -> dict[str, Any]:
     output = {"ok": False, "action": action, "platform": platform, "status": "reserved", "reason": reason}
     return {"output": json.dumps(output), "is_error": False}
-
-
-def _infer_screenshot_mime_type(payload: bytes) -> str:
-    if payload.startswith(b"\x89PNG\r\n\x1a\n"):
-        return "image/png"
-    if payload.startswith(b"\xff\xd8"):
-        return "image/jpeg"
-    return "application/octet-stream"
-
-
-def _observation_int(observation: Any, name: str) -> int | None:
-    value = _observation_value(observation, name)
-    if value is None:
-        return None
-    return int(value)
-
-
-def _observation_value(observation: Any, name: str) -> Any:
-    if isinstance(observation, dict):
-        value = observation.get(name)
-    else:
-        value = getattr(observation, name, None)
-    if callable(value):
-        return value()
-    return value

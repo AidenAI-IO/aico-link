@@ -37,8 +37,9 @@ from .protocol import (
     bridge_error,
     bridge_ok,
     encode_image_as_format,
+    encode_observation_screenshot,
     encode_provider_frame,
-    encode_screenshot,
+    observation_value,
     parse_initial_state,
 )
 from .relay_websocket import ServerWebSocket, WebSocketClosed, WebSocketProtocolError, accept_key
@@ -416,7 +417,7 @@ def _handler_for(bridge: BridgeServer):
             async def get_screenshot(env: Any) -> dict[str, Any]:
                 state.require_active(str(payload.get("episode_id", "")))
                 observation = await _maybe_await(env.get_observation())
-                return _encode_observation_screenshot(observation)
+                return encode_observation_screenshot(observation)
 
             result = bridge.submit_to_state(state, state.run_env(get_screenshot))
             self._send_json(200, result)
@@ -453,7 +454,7 @@ def _handler_for(bridge: BridgeServer):
                     image = await env.capture_png()
                 else:
                     observation = await _maybe_await(env.get_observation())
-                    screenshot = _encode_observation_screenshot(observation)
+                    screenshot = encode_observation_screenshot(observation)
                     image = base64.b64decode(screenshot["data"])
                     width, height = screenshot["width"], screenshot["height"]
                     current_format = screenshot["format"]
@@ -518,10 +519,10 @@ def _handler_for(bridge: BridgeServer):
                 started = time.monotonic()
                 step_result = await _maybe_await(env.step(action))
                 duration_ms = int((time.monotonic() - started) * 1000)
-                observation = _observation_value(step_result, "observation")
+                observation = observation_value(step_result, "observation")
                 if observation is None:
                     observation = await _maybe_await(env.get_observation())
-                screenshot = _encode_observation_screenshot(observation)
+                screenshot = encode_observation_screenshot(observation)
                 log_entry = state.log_action(
                     tool_name=name,
                     tool_input=tool_input,
@@ -694,45 +695,6 @@ def _concurrent_payload(bridge: BridgeServer) -> dict[str, Any]:
 async def _maybe_await(value: Any) -> Any:
     if asyncio.iscoroutine(value):
         return await value
-    return value
-
-
-def _encode_observation_screenshot(observation: Any) -> dict[str, Any]:
-    payload = _observation_value(observation, "screenshot")
-    if payload is None:
-        payload = _observation_value(observation, "screenshot_bytes")
-    if isinstance(payload, str):
-        payload = payload.encode("utf-8")
-    if not isinstance(payload, bytes):
-        raise ValueError("observation does not contain screenshot bytes")
-    mime_type = _observation_value(observation, "mime_type") or _infer_screenshot_mime_type(payload)
-    width = _observation_int(observation, "width") or _observation_int(observation, "screenshot_width")
-    height = _observation_int(observation, "height") or _observation_int(observation, "screenshot_height")
-    return encode_screenshot(payload, mime_type=str(mime_type), width=width, height=height)
-
-
-def _infer_screenshot_mime_type(payload: bytes) -> str:
-    if payload.startswith(b"\x89PNG\r\n\x1a\n"):
-        return "image/png"
-    if payload.startswith(b"\xff\xd8"):
-        return "image/jpeg"
-    return "application/octet-stream"
-
-
-def _observation_int(observation: Any, name: str) -> int | None:
-    value = _observation_value(observation, name)
-    if value is None:
-        return None
-    return int(value)
-
-
-def _observation_value(observation: Any, name: str) -> Any:
-    if isinstance(observation, dict):
-        value = observation.get(name)
-    else:
-        value = getattr(observation, name, None)
-    if callable(value):
-        return value()
     return value
 
 
