@@ -193,36 +193,18 @@ type frameResponse struct {
 }
 
 type frameHealthResponse struct {
-	Status                  string  `json:"status"`
-	State                   string  `json:"state"`
-	CaptureMode             string  `json:"capture_mode"`
-	ActiveCaptureSessions   uint32  `json:"active_capture_sessions"`
-	LatestSeq               uint64  `json:"latest_seq"`
-	FrameAgeMs              uint64  `json:"frame_age_ms"`
-	RingBufferSize          uint32  `json:"ring_buffer_size"`
-	RingBufferUsed          uint32  `json:"ring_buffer_used"`
-	ConsecutiveFailures     uint32  `json:"consecutive_failures"`
-	LastError               string  `json:"last_error"`
-	LastRecoveryTs          uint64  `json:"last_recovery_ts"`
-	AvgFrameServeLatencyMs  float64 `json:"avg_frame_serve_latency_ms"`
-	AvgCaptureCopyLatencyMs float64 `json:"avg_capture_copy_latency_ms"`
+	Status string `json:"status"`
+	HealthResult
 }
 
 func (r *frameHealthResponse) UnmarshalJSON(data []byte) error {
 	var raw struct {
-		Status                  string          `json:"status"`
-		State                   string          `json:"state"`
-		CaptureMode             string          `json:"capture_mode"`
-		ActiveCaptureSessions   uint32          `json:"active_capture_sessions"`
-		LatestSeq               json.RawMessage `json:"latest_seq"`
-		FrameAgeMs              json.RawMessage `json:"frame_age_ms"`
-		RingBufferSize          uint32          `json:"ring_buffer_size"`
-		RingBufferUsed          uint32          `json:"ring_buffer_used"`
-		ConsecutiveFailures     uint32          `json:"consecutive_failures"`
-		LastError               string          `json:"last_error"`
-		LastRecoveryTs          json.RawMessage `json:"last_recovery_ts"`
-		AvgFrameServeLatencyMs  float64         `json:"avg_frame_serve_latency_ms"`
-		AvgCaptureCopyLatencyMs float64         `json:"avg_capture_copy_latency_ms"`
+		Status string `json:"status"`
+		HealthResult
+		// Override only the fields that can arrive as either strings or numbers.
+		LatestSeq      json.RawMessage `json:"latest_seq"`
+		FrameAgeMs     json.RawMessage `json:"frame_age_ms"`
+		LastRecoveryTs json.RawMessage `json:"last_recovery_ts"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
@@ -239,21 +221,10 @@ func (r *frameHealthResponse) UnmarshalJSON(data []byte) error {
 	if err != nil {
 		return fmt.Errorf("last_recovery_ts: %w", err)
 	}
-	*r = frameHealthResponse{
-		Status:                  raw.Status,
-		State:                   raw.State,
-		CaptureMode:             raw.CaptureMode,
-		ActiveCaptureSessions:   raw.ActiveCaptureSessions,
-		LatestSeq:               latestSeq,
-		FrameAgeMs:              frameAgeMs,
-		RingBufferSize:          raw.RingBufferSize,
-		RingBufferUsed:          raw.RingBufferUsed,
-		ConsecutiveFailures:     raw.ConsecutiveFailures,
-		LastError:               raw.LastError,
-		LastRecoveryTs:          lastRecoveryTs,
-		AvgFrameServeLatencyMs:  raw.AvgFrameServeLatencyMs,
-		AvgCaptureCopyLatencyMs: raw.AvgCaptureCopyLatencyMs,
-	}
+	raw.HealthResult.LatestSeq = latestSeq
+	raw.HealthResult.FrameAgeMs = frameAgeMs
+	raw.HealthResult.LastRecoveryTs = lastRecoveryTs
+	*r = frameHealthResponse{Status: raw.Status, HealthResult: raw.HealthResult}
 	return nil
 }
 
@@ -379,20 +350,7 @@ func (c *FrameService) healthContext(ctx context.Context, timeout time.Duration)
 		return nil, fmt.Errorf("frame service health failed: %s", resp.Status)
 	}
 
-	return &HealthResult{
-		State:                   resp.State,
-		CaptureMode:             resp.CaptureMode,
-		ActiveCaptureSessions:   resp.ActiveCaptureSessions,
-		LatestSeq:               resp.LatestSeq,
-		FrameAgeMs:              resp.FrameAgeMs,
-		RingBufferSize:          resp.RingBufferSize,
-		RingBufferUsed:          resp.RingBufferUsed,
-		ConsecutiveFailures:     resp.ConsecutiveFailures,
-		LastError:               resp.LastError,
-		LastRecoveryTs:          resp.LastRecoveryTs,
-		AvgFrameServeLatencyMs:  resp.AvgFrameServeLatencyMs,
-		AvgCaptureCopyLatencyMs: resp.AvgCaptureCopyLatencyMs,
-	}, nil
+	return &resp.HealthResult, nil
 }
 
 // WaitUntilReady covers the short service-restart window where the Unix
