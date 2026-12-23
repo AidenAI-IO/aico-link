@@ -20,18 +20,32 @@ readonly MODULE_DIR=${SDK_DIR}/output/out/sysdrv_out/kernel_drv_ko
 readonly DUMPIMAGE=${SDK_DIR}/sysdrv/source/uboot/u-boot/tools/dumpimage
 readonly KERNEL_IMAGE=${SDK_DIR}/sysdrv/source/objs_kernel/arch/arm/boot/zImage
 readonly KERNEL_CONFIG=${SDK_DIR}/sysdrv/source/objs_kernel/.config
-readonly BSP_DTB=${SDK_DIR}/output/out/sysdrv_out/board_uclibc_rv1106/rv1106g-aico-custom.dtb
-readonly EXPECTED_MODEL='Aico Link SCH v1'
-readonly -a EXPECTED_SERIAL_CONTRACTS=(
-    '0:/serial@ff4a0000:okay'
-    '1:/serial@ff4b0000:disabled'
-    '2:/serial@ff4c0000:disabled'
-    '3:/serial@ff4d0000:disabled'
-    '4:/serial@ff4e0000:disabled'
-    '5:/serial@ff4f0000:okay'
-)
+if [ "${DEBIAN_SYSTEM_BOARD:-aico}" = pico-zero-lt7911d ]; then
+    readonly EXPECTED_MODEL='Luckfox Pico Zero with LT7911D Type-C capture'
+    readonly -a EXPECTED_SERIAL_CONTRACTS=(
+        '0:/serial@ff4a0000:disabled'
+        '1:/serial@ff4b0000:okay'
+        '2:/serial@ff4c0000:disabled'
+        '3:/serial@ff4d0000:disabled'
+        '4:/serial@ff4e0000:disabled'
+        '5:/serial@ff4f0000:disabled'
+    )
+else
+    readonly EXPECTED_MODEL='Aico Link SCH v1'
+    readonly -a EXPECTED_SERIAL_CONTRACTS=(
+        '0:/serial@ff4a0000:okay'
+        '1:/serial@ff4b0000:disabled'
+        '2:/serial@ff4c0000:disabled'
+        '3:/serial@ff4d0000:disabled'
+        '4:/serial@ff4e0000:disabled'
+        '5:/serial@ff4f0000:okay'
+    )
+fi
 # shellcheck source=../ota_partition_layout.sh
 source "${REPO_ROOT}/scripts/ota_partition_layout.sh"
+board_dts=$(aico_load_board_config && printf '%s' "${RK_KERNEL_DTS}")
+readonly BSP_DTB_RELATIVE="output/out/sysdrv_out/board_uclibc_rv1106/${board_dts%.dts}.dtb"
+readonly BSP_DTB="${SDK_DIR}/${BSP_DTB_RELATIVE}"
 PARTITION_LAYOUT=$(aico_board_partition_layout)
 readonly PARTITION_LAYOUT
 readonly MISC_METADATA_HEX=00414230010000000f00010000000000000000000000000000000000671e21a4
@@ -122,10 +136,15 @@ audit_boot() {
         cmp "${kernel}" "${KERNEL_IMAGE}"
         bootargs=$(fdtget -t s "${fdt}" /chosen bootargs)
         model=$(fdtget -t s "${fdt}" / model)
-        bash "${SCRIPT_DIR}/audit-poweroff-dtb.sh" "${fdt}" \
-            >>"${OUTPUT_DIR}/bsp-boot-fit-audit.txt"
-        bash "${SCRIPT_DIR}/audit-tf-dtb.sh" "${fdt}" \
-            >>"${OUTPUT_DIR}/bsp-boot-fit-audit.txt"
+        if [ "${DEBIAN_SYSTEM_BOARD:-aico}" = pico-zero-lt7911d ]; then
+            bash "${SCRIPT_DIR}/audit-lt7911d-dtb.sh" "${fdt}" \
+                >>"${OUTPUT_DIR}/bsp-boot-fit-audit.txt"
+        else
+            bash "${SCRIPT_DIR}/audit-poweroff-dtb.sh" "${fdt}" \
+                >>"${OUTPUT_DIR}/bsp-boot-fit-audit.txt"
+            bash "${SCRIPT_DIR}/audit-tf-dtb.sh" "${fdt}" \
+                >>"${OUTPUT_DIR}/bsp-boot-fit-audit.txt"
+        fi
         fiq_status=$(fdtget -t s "${fdt}" /fiq-debugger status)
         fiq_serial_id=$(fdtget -t u "${fdt}" /fiq-debugger rockchip,serial-id)
         [ "${model}" = "${EXPECTED_MODEL}" ] \
@@ -222,7 +241,7 @@ write_hashes() {
             output/image/boot_a.img \
             output/image/boot_b.img \
             output/image/download.bin \
-            output/out/sysdrv_out/board_uclibc_rv1106/rv1106g-aico-custom.dtb \
+            "${BSP_DTB_RELATIVE}" \
             sysdrv/source/objs_kernel/arch/arm/boot/zImage \
             sysdrv/source/objs_kernel/.config
         find output/out/sysdrv_out/kernel_drv_ko -type f -print0 \
@@ -235,6 +254,7 @@ write_hashes() {
             scripts/debian-system/build.sh \
             scripts/debian-system/audit-bsp.sh \
             scripts/debian-system/audit-tf-dtb.sh \
+            scripts/debian-system/audit-lt7911d-dtb.sh \
             scripts/debian-system/canonicalize-bsp.py \
             scripts/debian-system/BoardConfig-EMMC-Debian13-RV1106_Luckfox_Pico_Zero-IPC.mk \
             scripts/debian-system/debian-system.config

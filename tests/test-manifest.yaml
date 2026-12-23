@@ -285,10 +285,10 @@ suites:
 
   - name: lt7911d-capture
     class: deterministic
-    paths: [pico-sdk, tests/test_lt7911d.py, tests/lt7911d_harness.c]
+    paths: [pico-sdk, scripts/debian-system, tests/test_lt7911d.py, tests/lt7911d_harness.c]
     command: python3 tests/test_lt7911d.py
     quick: true
-    dependencies: [python3, gcc, dtc, fdtget]
+    dependencies: [bash, python3, gcc, dtc, fdtget, fdtput]
     required: true
     timeout_seconds: 60
 

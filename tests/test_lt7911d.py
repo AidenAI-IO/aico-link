@@ -11,38 +11,39 @@ DTS = KERNEL / "arch/arm/boot/dts"
 DRIVER = KERNEL / "drivers/media/i2c"
 
 
+def board_config(board):
+    config = ROOT / "scripts/debian-system/BoardConfig-EMMC-Debian13-RV1106_Luckfox_Pico_Zero-IPC.mk"
+    return subprocess.check_output([
+        "bash", "-ec", 'DEBIAN_SYSTEM_BOARD=$1; source "$2"; echo "$RK_KERNEL_DTS $RK_KERNEL_DEFCONFIG_FRAGMENT"',
+        "_", board, config,
+    ], text=True).split()
+
+
 def check_board(tmp):
+    default, *production = board_config("")
+    assert default == "rv1106g-aico-custom.dts" and "aico-rk628.config" in production
+    target, *fragments = board_config("pico-zero-lt7911d")
+    assert "luckfox-lt7911d.config" in fragments and "aico-rk628.config" not in fragments
+    assert "CONFIG_VIDEO_LT7911D=y" in (
+        KERNEL / "arch/arm/configs/luckfox-lt7911d.config"
+    ).read_text().splitlines()
     source = tmp / "board.dts"
     blob = tmp / "board.dtb"
     subprocess.run([
         "gcc", "-E", "-nostdinc", "-undef", "-D__DTS__", "-x", "assembler-with-cpp",
         "-I", KERNEL / "include", "-I", DTS,
-        DTS / "rv1106g-luckfox-pico-zero-lt7911d.dts", "-o", source,
+        DTS / target, "-o", source,
     ], check=True)
     subprocess.run(["dtc", "-q", "-I", "dts", "-O", "dtb", "-o", blob, source], check=True)
 
-    def get(node, prop, kind="u"):
-        return subprocess.check_output(
-            ["fdtget", "-t", kind, blob, node, prop], text=True
-        ).strip()
-
-    bus = "/i2c@ff470000"
-    bridge = bus + "/lt7911d@2b"
-    assert get(bus, "status", "s") == "okay"
-    assert get(bus, "clock-frequency") == "100000"
-    assert get(bridge, "compatible", "s") == "lontium,lt7911d"
-    assert get(bridge, "reg") == "43"
-    gpio3 = get("/pinctrl/gpio@ff550000", "phandle")
-    assert get(bridge, "gpio5-gpios") == f"{gpio3} 21 0"
+    audit = ["bash", ROOT / "scripts/debian-system/audit-lt7911d-dtb.sh", blob]
+    subprocess.run(audit, check=True)
+    bridge = "/i2c@ff470000/lt7911d@2b"
     props = subprocess.check_output(["fdtget", "-p", blob, bridge], text=True)
-    assert "reset-gpios" not in props and "clocks" not in props
-    children = subprocess.check_output(["fdtget", "-l", blob, bus], text=True)
-    assert "rk628" not in children and "tc358743" not in children
-    tx = bridge + "/port/endpoint"
-    rx = "/csi2-dphy0/ports/port@0/endpoint@0"
-    assert get(tx, "data-lanes") == get(rx, "data-lanes") == "1 2 3 4"
-    assert get(tx, "remote-endpoint") == get(rx, "phandle")
-    assert get(rx, "remote-endpoint") == get(tx, "phandle")
+    assert "clocks" not in props
+    subprocess.run(["fdtput", blob, bridge, "reset-gpios", "1", "21", "1"], check=True)
+    rejected = subprocess.run(audit, text=True, capture_output=True)
+    assert rejected.returncode and "reset output" in rejected.stderr
 
 
 def check_sampling(tmp):

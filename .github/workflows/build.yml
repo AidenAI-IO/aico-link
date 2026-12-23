@@ -11,6 +11,10 @@ name: Debian Build (reusable)
 on:
   workflow_call:
     inputs:
+      board:
+        description: Target board for artifact-only builds
+        type: string
+        default: aico
       dry_run:
         description: 'Preflight only: check the runner, secrets and toolchain, then stop before the firmware build'
         type: boolean
@@ -277,6 +281,7 @@ jobs:
       id: meta
       env:
         GITHUB_REF_NAME: ${{ github.ref_name }}
+        TARGET_BOARD: ${{ inputs.board }}
       shell: bash
       run: |
         set -euo pipefail
@@ -288,6 +293,11 @@ jobs:
         if [ "$GITHUB_REF_NAME" = "main" ]; then
           channel="debian-stable"
         else
+          channel="debian-dev-${branch}"
+        fi
+
+        if [ "$TARGET_BOARD" = pico-zero-lt7911d ]; then
+          branch="pico-zero-lt7911d-${branch}"
           channel="debian-dev-${branch}"
         fi
 
@@ -343,6 +353,7 @@ jobs:
       id: firmware
       if: ${{ !inputs.dry_run && inputs.release_plan_artifact == '' }}
       env:
+        DEBIAN_SYSTEM_BOARD: ${{ inputs.board }}
         RK_JOBS: ${{ steps.meta.outputs.rk_jobs }}
         # The rootfs container validates this candidate against the mirror's
         # signed InRelease before using it. Existing proxies take precedence.

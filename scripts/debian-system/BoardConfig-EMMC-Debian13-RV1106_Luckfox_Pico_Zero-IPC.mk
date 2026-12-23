@@ -10,7 +10,6 @@ export RK_BOOTARGS_CMA_SIZE="100M"
 # Keep the established wlan0/usb0 names. The isolated SDK patch appends this
 # value to both slot-specific FIT bootargs.
 export RK_KERNEL_CMDLINE_EXTRA=net.ifnames$'\x3d'0
-export RK_KERNEL_DTS=rv1106g-aico-custom.dts
 
 export RK_BOOT_MEDIUM=emmc
 export RK_UBOOT_DEFCONFIG_FRAGMENT="rk-emmc.config rv1106-ab.config aico-rv1106-rockusb.config"
@@ -32,7 +31,20 @@ export RK_TOOLCHAIN_CROSS=arm-rockchip830-linux-uclibcgnueabihf
 export RK_MISC=wipe_all-misc.img
 export RK_UBOOT_DEFCONFIG=luckfox_rv1106_uboot_defconfig
 export RK_KERNEL_DEFCONFIG=luckfox_rv1106_linux_defconfig
-export RK_KERNEL_DEFCONFIG_FRAGMENT="aico-zram.config rv1106-bt.config rv1106-sdiowifi.config aico-rk628.config debian-system.config rv1106-pm.config"
+case "${DEBIAN_SYSTEM_BOARD:-aico}" in
+    aico)
+        export RK_KERNEL_DTS=rv1106g-aico-custom.dts
+        export RK_KERNEL_DEFCONFIG_FRAGMENT="aico-zram.config rv1106-bt.config rv1106-sdiowifi.config aico-rk628.config debian-system.config rv1106-pm.config"
+        ;;
+    pico-zero-lt7911d)
+        export RK_KERNEL_DTS=rv1106g-luckfox-pico-zero-lt7911d.dts
+        export RK_KERNEL_DEFCONFIG_FRAGMENT="aico-zram.config rv1106-bt.config rv1106-sdiowifi.config luckfox-lt7911d.config debian-system.config rv1106-pm.config"
+        ;;
+    *)
+        echo "Unknown Debian board: ${DEBIAN_SYSTEM_BOARD}" >&2
+        return 1
+        ;;
+esac
 
 export RK_CAMERA_SENSOR_IQFILES=""
 export RK_ENABLE_ADBD=n

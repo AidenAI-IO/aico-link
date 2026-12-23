@@ -474,8 +474,13 @@ audit_boot() {
         "${dumpimage}" -i "${boot}" -T flat_dt -p 0 -o "${fdt}" unused \
             >>"${OUTPUT_DIR}/boot-fit-audit.txt"
         bootargs=$(fdtget -t s "${fdt}" /chosen bootargs)
-        bash "${REPO_ROOT}/scripts/debian-system/audit-tf-dtb.sh" "${fdt}" \
-            >>"${OUTPUT_DIR}/boot-fit-audit.txt"
+        if [ "${DEBIAN_SYSTEM_BOARD:-aico}" = pico-zero-lt7911d ]; then
+            bash "${REPO_ROOT}/scripts/debian-system/audit-lt7911d-dtb.sh" "${fdt}" \
+                >>"${OUTPUT_DIR}/boot-fit-audit.txt"
+        else
+            bash "${REPO_ROOT}/scripts/debian-system/audit-tf-dtb.sh" "${fdt}" \
+                >>"${OUTPUT_DIR}/boot-fit-audit.txt"
+        fi
         grep -qw "root=PARTLABEL=${root_label}" <<<"${bootargs}" \
             || fail "${boot} has the wrong root PARTLABEL"
         grep -qw "aico.slot_suffix=${suffix}" <<<"${bootargs}" \

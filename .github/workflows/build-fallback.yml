@@ -3,6 +3,11 @@ name: Debian Build (artifacts only / aico-builder)
 on:
   workflow_dispatch:
     inputs:
+      board:
+        description: Target board for the factory and A/B images
+        type: choice
+        options: [aico, pico-zero-lt7911d]
+        default: aico
       dry_run:
         description: 'Preflight only: check the runner, secrets and toolchain, then stop before the firmware build'
         type: boolean
@@ -15,5 +20,6 @@ jobs:
   build:
     uses: ./.github/workflows/build.yml
     with:
+      board: ${{ inputs.board }}
       dry_run: ${{ inputs.dry_run }}
     secrets: inherit

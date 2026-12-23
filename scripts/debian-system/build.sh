@@ -30,6 +30,7 @@ usage() {
 Usage: scripts/debian-system/build.sh [all|builder|rootfs|bsp|images|config|audit|factory-test]
 
 Environment:
+  DEBIAN_SYSTEM_BOARD            aico (default) or pico-zero-lt7911d.
   DEBIAN_SYSTEM_OUTPUT_DIR       Output directory (default: output/debian-system).
   DEBIAN_SYSTEM_SDK_DIR          Luckfox BSP SDK build tree (default: repository
                                  pico-sdk directory; built in place).
@@ -180,6 +181,7 @@ run_rootfs_container() {
         -e "SOURCE_DATE_EPOCH=${BUILD_EPOCH}" \
         -e "DEBIAN_SYSTEM_BUILD_IMAGE_ID=${image_id}" \
         -e "PICO_SDK_COMMIT=${sdk_commit}" \
+        -e "DEBIAN_SYSTEM_BOARD=${DEBIAN_SYSTEM_BOARD:-aico}" \
         -e "AICO_PLATFORM_CONTRACT=${AICO_PLATFORM_CONTRACT:-}" \
         -e "AICO_RELEASE_CHANNEL=${AICO_RELEASE_CHANNEL:-}" \
         -e "AICO_PLATFORM_BASE=${AICO_PLATFORM_BASE:-}" \
@@ -229,6 +231,7 @@ run_bsp() {
     docker run --rm \
         -u "$(id -u):$(id -g)" \
         -e "RK_JOBS=${JOBS}" \
+        -e "DEBIAN_SYSTEM_BOARD=${DEBIAN_SYSTEM_BOARD:-aico}" \
         -e "SOURCE_DATE_EPOCH=${BUILD_EPOCH}" \
         -e "KBUILD_BUILD_TIMESTAMP=${build_timestamp}" \
         -e KBUILD_BUILD_USER=aico \
@@ -259,6 +262,11 @@ run_bsp() {
 
     local kernel_config=${SDK_DIR}/sysdrv/source/objs_kernel/.config
     local env_text=${SDK_DIR}/output/image/.env.txt
+    local bridge=CONFIG_VIDEO_RK628_CSI unused=CONFIG_VIDEO_LT7911D
+    if [ "${DEBIAN_SYSTEM_BOARD:-aico}" = pico-zero-lt7911d ]; then
+        bridge=CONFIG_VIDEO_LT7911D
+        unused=CONFIG_VIDEO_RK628_CSI
+    fi
     local symbol
     for symbol in \
         CONFIG_DEVTMPFS CONFIG_DEVTMPFS_MOUNT CONFIG_TMPFS \
@@ -272,13 +280,13 @@ run_bsp() {
         CONFIG_BT_RFCOMM_TTY CONFIG_BT_LE CONFIG_BT_HCIUART \
         CONFIG_BT_HCIUART_H4 CONFIG_CRYPTO_ECDH CONFIG_CRYPTO_CMAC \
         CONFIG_MEDIA_CONTROLLER CONFIG_VIDEO_V4L2_SUBDEV_API \
-        CONFIG_VIDEO_RK628_CSI; do
+        "${bridge}"; do
         grep -qx "${symbol}=y" "${kernel_config}" || {
             echo "Required production kernel setting is not enabled: ${symbol}" >&2
             exit 1
         }
     done
-    for symbol in CONFIG_VIDEO_TC358743 CONFIG_VIDEO_TC358743_CEC; do
+    for symbol in "${unused}" CONFIG_VIDEO_TC358743 CONFIG_VIDEO_TC358743_CEC; do
         kernel_setting_is_disabled "${kernel_config}" "${symbol}" || {
             echo "Production kernel setting must remain disabled: ${symbol}" >&2
             exit 1
