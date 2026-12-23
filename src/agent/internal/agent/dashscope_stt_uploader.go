@@ -114,25 +114,26 @@ func (u *dashScopeUploader) UploadPCM(pcm []byte) error {
 	u.mu.Unlock()
 
 	for _, chunk := range chunks {
-		msg := dashScopeMessage{
-			EventID: u.nextEventID(),
-			Type:    "input_audio_buffer.append",
-			Audio:   base64.StdEncoding.EncodeToString(chunk),
-		}
-		data, err := json.Marshal(msg)
-		if err != nil {
-			u.finish("", fmt.Errorf("marshal audio append: %w", err))
-			return u.readErr()
-		}
-		u.writeMu.Lock()
-		err = u.conn.WriteMessage(websocket.TextMessage, data)
-		u.writeMu.Unlock()
-		if err != nil {
+		if err := u.writeAudioChunk(chunk); err != nil {
 			u.finish("", fmt.Errorf("write audio chunk: %w", err))
 			return u.readErr()
 		}
 	}
 	return nil
+}
+
+func (u *dashScopeUploader) writeAudioChunk(pcm []byte) error {
+	data, err := json.Marshal(dashScopeMessage{
+		EventID: u.nextEventID(),
+		Type:    "input_audio_buffer.append",
+		Audio:   base64.StdEncoding.EncodeToString(pcm),
+	})
+	if err != nil {
+		return fmt.Errorf("marshal audio append: %w", err)
+	}
+	u.writeMu.Lock()
+	defer u.writeMu.Unlock()
+	return u.conn.WriteMessage(websocket.TextMessage, data)
 }
 
 func (u *dashScopeUploader) Finalize() (string, error) {
@@ -151,16 +152,7 @@ func (u *dashScopeUploader) Finalize() (string, error) {
 
 	// Send remaining audio.
 	if len(pending) > 0 {
-		msg := dashScopeMessage{
-			EventID: u.nextEventID(),
-			Type:    "input_audio_buffer.append",
-			Audio:   base64.StdEncoding.EncodeToString(pending),
-		}
-		data, _ := json.Marshal(msg)
-		u.writeMu.Lock()
-		err := u.conn.WriteMessage(websocket.TextMessage, data)
-		u.writeMu.Unlock()
-		if err != nil {
+		if err := u.writeAudioChunk(pending); err != nil {
 			u.finish("", fmt.Errorf("write final audio chunk: %w", err))
 			return u.readResult()
 		}
