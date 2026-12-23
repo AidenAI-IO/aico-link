@@ -1,10 +1,10 @@
 #include "doctest.h"
 #include "audio_service_client.h"
 #include "audio_service_protocol.h"
+#include "temp_socket_path.h"
 #include "uds_server.h"
 #include "uds_message.h"
 #include <string>
-#include <unistd.h>
 
 using aico::AicoServiceStatus;
 using aico::AudioServiceClient;
@@ -13,23 +13,9 @@ using aico::UdsMessage;
 using aico::write_uds_message;
 using aico::audio_response_json;
 using aico::audio_json_u64;
+using test_support::TempSocketPath;
 
 namespace {
-
-struct TempSocketPath {
-    std::string path;
-
-    TempSocketPath() {
-        char tmpl[] = "/tmp/aico_audio_client_XXXXXX";
-        int fd = ::mkstemp(tmpl);
-        REQUIRE(fd >= 0);
-        ::close(fd);
-        ::unlink(tmpl);
-        path = tmpl;
-    }
-
-    ~TempSocketPath() { ::unlink(path.c_str()); }
-};
 
 // Minimal stub server: responds to a single request with a fixed JSON reply.
 struct StubServer {
