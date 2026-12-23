@@ -481,6 +481,24 @@ func (s *conversationStore) draft(requestID string, source string) ConversationM
 func (s *conversationStore) appendMessage(message Message) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.appendMessageLocked(message)
+}
+
+// Chat completion follows semantic delivery. Never append the aggregate reply
+// over segments already presented around a tool call.
+func (s *conversationStore) appendMissingRealtimeReply(message Message) {
+	if message.RequestID == "" || strings.TrimSpace(message.Content) == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.firstReplies[message.RequestID] == "" {
+		message.Source = "voice"
+		s.appendMessageLocked(message)
+	}
+}
+
+func (s *conversationStore) appendMessageLocked(message Message) {
 	requestID := message.RequestID
 	if requestID == "" {
 		requestID = message.EpisodeID

@@ -87,14 +87,15 @@ type realtimeToolResult struct {
 // invalidation; this adapter only mirrors accepted events into the shared
 // semantic contract. PCM stays on the playback/audio path.
 type realtimeSemanticEmitter struct {
-	sink           streamcontract.EventSink
-	sequence       uint64
-	outputEpoch    uint64
-	responseEpoch  map[string]uint64
-	conversationID string
-	sessionEpoch   uint64
-	turnID         string
-	collaboration  *streamcontract.Collaboration
+	sink            streamcontract.EventSink
+	sequence        uint64
+	outputEpoch     uint64
+	responseEpoch   map[string]uint64
+	localResponseID string
+	conversationID  string
+	sessionEpoch    uint64
+	turnID          string
+	collaboration   *streamcontract.Collaboration
 }
 
 func newRealtimeSemanticEmitter(sink streamcontract.EventSink) *realtimeSemanticEmitter {
@@ -128,8 +129,13 @@ func (e *realtimeSemanticEmitter) beginResponse(responseID string) {
 	if e == nil {
 		return
 	}
+	e.localResponseID = ""
 	if responseID != "" {
 		e.responseEpoch[responseID] = e.outputEpoch
+	} else if e.turnID == "" {
+		// Gemini voice and task updates have neither a chat turn nor a provider
+		// ID. Correlate their deltas only in the semantic stream.
+		e.localResponseID = uuid.NewString()
 	}
 }
 
@@ -179,6 +185,19 @@ func (e *realtimeSemanticEmitter) emit(source realtimevoice.Event, outputEpoch .
 		ItemID:         source.ItemID,
 		OutputEpoch:    epoch,
 		CallID:         source.CallID,
+	}
+	if identity.ResponseID == "" && e.localResponseID != "" {
+		switch source.Kind {
+		case realtimevoice.EventTranscriptDelta, realtimevoice.EventTranscriptFinal:
+			if source.Role == "assistant" {
+				identity.ResponseID = e.localResponseID
+			}
+		case realtimevoice.EventResponseStarted, realtimevoice.EventToolCall, realtimevoice.EventToolCallCancelled, realtimevoice.EventUsage, realtimevoice.EventInterruption:
+			identity.ResponseID = e.localResponseID
+		case realtimevoice.EventResponseDone, realtimevoice.EventResponseCancelled:
+			identity.ResponseID = e.localResponseID
+			e.localResponseID = ""
+		}
 	}
 	if bridged, ok := realtimevoice.BridgeEvent(identity, e.outputEpoch, source); ok {
 		e.sequence = nextSequence

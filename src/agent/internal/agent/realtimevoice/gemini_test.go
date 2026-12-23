@@ -840,3 +840,12 @@ func TestGeminiToolResultSchedulingOnlyForExtendedThinking(t *testing.T) {
 		}
 	}
 }
+
+func TestGeminiTranscriptBeforeModelTurnStartsOneResponse(t *testing.T) {
+	s := &geminiSession{}
+	events := s.translate([]byte(`{"serverContent":{"outputTranscription":{"text":"hello"}}}`))
+	events = append(events, s.translate([]byte(`{"serverContent":{"modelTurn":{"parts":[]},"turnComplete":true}}`))...)
+	if len(events) != 3 || events[0].Kind != EventResponseStarted || events[1].Kind != EventTranscriptDelta || events[2].Kind != EventResponseDone {
+		t.Fatalf("events = %+v", events)
+	}
+}

@@ -98,3 +98,27 @@ func TestRealtimeSemanticEmitterIncludesLocalToolResults(t *testing.T) {
 		t.Fatalf("execution error reported as success: %+v", sink.events[2])
 	}
 }
+
+func TestRealtimeSemanticEmitterGroupsAnonymousReplies(t *testing.T) {
+	sink := &recordingRealtimeSemanticSink{}
+	emitter := newRealtimeSemanticEmitter(sink)
+	var previous string
+	for _, text := range []string{"first", "second"} {
+		emitter.beginResponse("")
+		emitter.emit(realtimevoice.Event{Kind: realtimevoice.EventResponseStarted})
+		emitter.emit(realtimevoice.Event{Kind: realtimevoice.EventTranscriptDelta, Role: "assistant", Text: text})
+		emitter.emit(realtimevoice.Event{Kind: realtimevoice.EventTranscriptDelta, Role: "assistant", Text: " result"})
+		emitter.emit(realtimevoice.Event{Kind: realtimevoice.EventResponseDone, Status: "completed"})
+		id := sink.events[0].ResponseID
+		if id == "" || id == previous {
+			t.Fatalf("missing or reused response ID %q", id)
+		}
+		for _, event := range sink.events {
+			if event.ResponseID != id || event.TurnID != "" {
+				t.Fatalf("unexpected identity: %+v", event)
+			}
+		}
+		previous = id
+		sink.events = nil
+	}
+}

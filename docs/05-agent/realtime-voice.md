@@ -120,6 +120,11 @@ does not emit Aico speech boundary events, so the daemon uses a local energy
 gate only to prevent background task updates from entering while the user is
 speaking. It does not replace Gemini's server-side turn detector.
 
+For replies without a chat request or provider response ID, the daemon assigns
+a local response ID so conversation history can group and save transcript
+deltas even without a final transcript. Chat completion fills in a missing
+reply only if the stream recorded no assistant segment for that request.
+
 User final transcripts are appended to the realtime user context as soon as
 they arrive. Assistant text/transcripts are persisted only for a completed,
 non-suppressed response. Tool calls are executed by the background-capable

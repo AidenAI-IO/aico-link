@@ -682,7 +682,7 @@ func (s *geminiSession) translate(body []byte) []Event {
 	if envelope.ServerContent != nil {
 		content := envelope.ServerContent
 		s.responseMu.Lock()
-		active := s.responseActive
+		active, interrupted := s.responseActive, s.responseInterrupted
 		s.responseMu.Unlock()
 		// Interruption changes the ownership of a same-frame input transcript: it
 		// is the beginning of the new user turn, not late refinement of the turn
@@ -708,7 +708,11 @@ func (s *geminiSession) translate(body []byte) []Event {
 		// The user turn ends when the model starts answering it. modelTurn
 		// repeats for every audio chunk, so only the transition into a response
 		// may finalize; turnComplete covers a turn that produced no modelTurn.
-		startingResponse := content.ModelTurn != nil && !active
+		// Output transcription can precede the first audio chunk. Bind it
+		// to the response before emitting text, but don't reopen an interrupted
+		// response for trailing transcription.
+		hasOutput := content.OutputTranscription != nil && content.OutputTranscription.Text != ""
+		startingResponse := !active && (content.ModelTurn != nil || (hasOutput && !interrupted && !content.Interrupted))
 		if startingResponse || content.TurnComplete {
 			// Emitted before EventResponseStarted below: the daemon persists in
 			// event order, so a later flush would file the user turn behind the
@@ -724,7 +728,7 @@ func (s *geminiSession) translate(body []byte) []Event {
 			s.responseInterrupted = false
 			s.responseMu.Unlock()
 		}
-		if content.OutputTranscription != nil && content.OutputTranscription.Text != "" {
+		if hasOutput {
 			kind := EventTranscriptDelta
 			if content.OutputTranscription.Finished {
 				kind = EventTranscriptFinal
