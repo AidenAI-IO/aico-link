@@ -1,6 +1,7 @@
 """Input rules shared by the MobileGym, ADB Android and VPhone tools APIs."""
 
 import json
+import math
 from typing import Any
 
 
@@ -50,6 +51,51 @@ def decode_tool_input(request_body: dict[str, Any]) -> str:
 def unknown_tool_fields(tool_name: str, tool_input: dict[str, Any]) -> list[str]:
     allowed = _ALLOWED_FIELDS.get(tool_name)
     return [] if allowed is None else sorted(set(tool_input) - allowed)
+
+
+def _coordinate(value: Any, name: str, nonfinite_error: str) -> float:
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{name} must be a number") from exc
+    if not math.isfinite(parsed):
+        raise ValueError(f"{name} {nonfinite_error}")
+    return parsed
+
+
+def normalized_point_arg(
+    tool_input: dict[str, Any],
+    *,
+    field: str = "point",
+    x_key: str = "x",
+    y_key: str = "y",
+    nonfinite_error: str = "must be a finite number",
+) -> dict[str, float]:
+    """Read a normalized point from an object, a pair, or separate coordinates."""
+    point = tool_input.get(field)
+    if isinstance(point, dict):
+        unknown = sorted(set(point) - {"x", "y"})
+        if unknown:
+            raise ValueError(f"unknown {field} fields: {unknown!r}")
+        if "x" not in point or "y" not in point:
+            raise ValueError(f"{field}.x and {field}.y are required")
+        x, y = point["x"], point["y"]
+        x_key, y_key = f"{field}.x", f"{field}.y"
+    elif isinstance(point, (list, tuple)):
+        if len(point) != 2:
+            raise ValueError(f"{field} must contain [x, y]")
+        x, y = point
+        x_key, y_key = f"{field}[0]", f"{field}[1]"
+    elif x_key in tool_input and y_key in tool_input:
+        x, y = tool_input[x_key], tool_input[y_key]
+    else:
+        raise ValueError(f"{field} is required")
+
+    x = _coordinate(x, x_key, nonfinite_error)
+    y = _coordinate(y, y_key, nonfinite_error)
+    if not 0 <= x <= 1000 or not 0 <= y <= 1000:
+        raise ValueError("coordinates must use the normalized 0-1000 scale")
+    return {"x": x, "y": y}
 
 
 def directional_swipe_end(

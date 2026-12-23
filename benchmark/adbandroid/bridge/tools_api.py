@@ -24,6 +24,7 @@ from mobile_tool_validation import (
     MAX_SWIPE_STEPS,
     decode_tool_input,
     directional_swipe_end,
+    normalized_point_arg as _normalized_point_arg,
     swipe_timing_options,
     unknown_tool_fields,
 )
@@ -1036,61 +1037,11 @@ def _duration_ms_arg(value: Any, default: int, *, minimum: int = 1) -> int:
     return max(minimum, min(MAX_ACTION_DURATION_MS, parsed))
 
 
-def _point_arg(
-    tool_input: dict[str, Any],
-    *,
-    field: str = "point",
-    x_key: str = "x",
-    y_key: str = "y",
-) -> dict[str, float]:
-    point = tool_input.get(field)
-    if isinstance(point, dict):
-        unknown = sorted(set(point) - {"x", "y"})
-        if unknown:
-            raise ValueError(f"unknown {field} fields: {unknown!r}")
-        if "x" not in point or "y" not in point:
-            raise ValueError(f"{field}.x and {field}.y are required")
-        return {"x": _finite_float(point["x"], f"{field}.x"), "y": _finite_float(point["y"], f"{field}.y")}
-    if isinstance(point, (list, tuple)):
-        if len(point) != 2:
-            raise ValueError(f"{field} must contain [x, y]")
-        return {"x": _finite_float(point[0], f"{field}[0]"), "y": _finite_float(point[1], f"{field}[1]")}
-
-    if x_key in tool_input and y_key in tool_input:
-        return {"x": _finite_float(tool_input[x_key], x_key), "y": _finite_float(tool_input[y_key], y_key)}
-
-    raise ValueError(f"{field} is required")
-
-
-def _normalized_point_arg(
-    tool_input: dict[str, Any],
-    *,
-    field: str = "point",
-    x_key: str = "x",
-    y_key: str = "y",
-) -> dict[str, float]:
-    """Return a strictly validated normalized 0-1000 point."""
-    point = _point_arg(tool_input, field=field, x_key=x_key, y_key=y_key)
-    if not 0.0 <= point["x"] <= 1000.0 or not 0.0 <= point["y"] <= 1000.0:
-        raise ValueError("coordinates must use the normalized 0-1000 scale")
-    return point
-
-
 def _to_pixels(point: dict[str, float], width: int, height: int) -> tuple[int, int]:
     """Convert a normalized 0-1000 point to device pixel coordinates."""
     x = min(width - 1, max(0, round(point["x"] / 1000.0 * width)))
     y = min(height - 1, max(0, round(point["y"] / 1000.0 * height)))
     return int(x), int(y)
-
-
-def _finite_float(value: Any, name: str) -> float:
-    try:
-        parsed = float(value)
-    except (TypeError, ValueError) as exc:
-        raise ValueError(f"{name} must be a number") from exc
-    if math.isnan(parsed) or math.isinf(parsed):
-        raise ValueError(f"{name} must be a finite number")
-    return parsed
 
 
 def _verify_adb_text_entry(
