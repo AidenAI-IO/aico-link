@@ -159,3 +159,23 @@ func TestRealtimeSemanticEmitterLateTranscriptUsesCompletedIdentity(t *testing.T
 		}
 	}
 }
+
+func TestRealtimeSemanticEmitterKeepsAnonymousToolIdentity(t *testing.T) {
+	for _, cancelled := range []bool{false, true} {
+		sink := &recordingRealtimeSemanticSink{}
+		emitter := newRealtimeSemanticEmitter(sink)
+		call := realtimevoice.Event{Kind: realtimevoice.EventToolCall, CallID: "call", Name: "clock", Arguments: "{}"}
+		emitter.beginResponse("")
+		emitter.emit(call)
+		// The tool can settle after its reply ended and another one started.
+		emitter.beginResponse("")
+		if cancelled {
+			emitter.emit(realtimevoice.Event{Kind: realtimevoice.EventToolCallCancelled, CallID: "call"})
+		} else {
+			emitter.emitToolResult(call, "", "12:00", false)
+		}
+		if len(sink.events) != 2 || sink.events[0].ResponseID == "" || sink.events[1].ResponseID != sink.events[0].ResponseID {
+			t.Fatalf("cancelled=%t: tool result lost its call: %+v", cancelled, sink.events)
+		}
+	}
+}

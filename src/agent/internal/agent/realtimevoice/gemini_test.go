@@ -888,3 +888,32 @@ func TestGeminiLateOutputStaysBeforeNextReply(t *testing.T) {
 		t.Fatalf("unexpected transcript order: %+v", events)
 	}
 }
+
+func TestGeminiInterruptedReplyTailStaysOutOfNextReply(t *testing.T) {
+	const (
+		model = `{"serverContent":{"modelTurn":{"parts":[]}}}`
+		done  = `{"serverContent":{"turnComplete":true}}`
+		cut   = `{"serverContent":{"interrupted":true}}`
+		input = `{"serverContent":{"inputTranscription":{"text":"next?"}}}`
+		tail  = `{"serverContent":{"outputTranscription":{"text":"tail"}}}`
+		reply = `{"serverContent":{"outputTranscription":{"text":"new"}}}`
+	)
+	for name, frames := range map[string][]string{
+		"tail before new input":       {model, cut, done, tail, input, reply, model},
+		"input during interruption":   {model, cut, input, done, reply, model},
+		"interrupted before any text": {cut, done, reply, model},
+	} {
+		s := &geminiSession{}
+		var got []string
+		for _, frame := range frames {
+			for _, event := range s.translate([]byte(frame)) {
+				if event.Role == "assistant" {
+					got = append(got, event.Text)
+				}
+			}
+		}
+		if len(got) != 1 || got[0] != "new" {
+			t.Errorf("%s: assistant text = %q, want only the new reply", name, got)
+		}
+	}
+}

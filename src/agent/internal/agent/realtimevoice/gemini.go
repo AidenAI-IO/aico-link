@@ -402,7 +402,10 @@ type geminiSession struct {
 	responseActive      bool
 	responseCompleted   bool
 	responseInterrupted bool
-	earlyOutput         []Event
+	// discardOutput drops standalone output after an interrupted reply until
+	// new input, a requested response or a model turn starts the next one.
+	discardOutput bool
+	earlyOutput   []Event
 	// awaitingToolResults holds the calls of the current interaction that have
 	// no toolResponse yet. Gemini continues the interaction itself after the
 	// results, and sends one turnComplete once that continuation ends, even
@@ -424,6 +427,7 @@ func (s *geminiSession) startResponseLocked(events []Event) []Event {
 	s.responseActive = true
 	s.responseCompleted = false
 	s.responseInterrupted = false
+	s.discardOutput = false
 	events = append(events, Event{Kind: EventResponseStarted})
 	events = append(events, s.earlyOutput...)
 	s.earlyOutput = nil
@@ -548,6 +552,7 @@ func (s *geminiSession) CreateResponse(ctx context.Context) error {
 	// Text chats and task updates have no input transcription to open the turn.
 	s.responseMu.Lock()
 	s.responseCompleted = false
+	s.discardOutput = false
 	s.responseMu.Unlock()
 	return s.writeJSON(ctx, map[string]any{"clientContent": map[string]any{"turnComplete": true}})
 }
@@ -705,6 +710,9 @@ func (s *geminiSession) translate(body []byte) []Event {
 		// whose response was just cut off.
 		if content.Interrupted {
 			events = append(events, Event{Kind: EventInterruption, At: "assistant"})
+			if s.responseActive {
+				s.discardOutput = true
+			}
 			s.responseActive = false
 			s.responseInterrupted = true
 			s.responseCompleted = false
@@ -718,6 +726,7 @@ func (s *geminiSession) translate(body []byte) []Event {
 		// worse, user message for the same speech.
 		if content.InputTranscription != nil && content.InputTranscription.Text != "" && !s.responseActive {
 			s.responseCompleted = false
+			s.discardOutput = false
 			s.appendUserTranscript(content.InputTranscription.Text)
 			events = append(events, Event{Kind: EventTranscriptDelta, Role: "user", Text: content.InputTranscription.Text, TextSource: "audio"})
 		}
@@ -734,7 +743,7 @@ func (s *geminiSession) translate(body []byte) []Event {
 			output.LateTranscript = s.responseCompleted && content.ModelTurn == nil
 			if s.responseActive || output.LateTranscript {
 				events = append(events, output)
-			} else if !s.responseInterrupted || content.ModelTurn != nil {
+			} else if (!s.responseInterrupted && !s.discardOutput) || content.ModelTurn != nil {
 				s.earlyOutput = append(s.earlyOutput, output)
 			}
 		}

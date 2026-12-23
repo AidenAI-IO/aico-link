@@ -92,6 +92,7 @@ type realtimeSemanticEmitter struct {
 	outputEpoch         uint64
 	responseEpoch       map[string]uint64
 	localResponseID     string
+	toolResponseIDs     map[string]string // local response ID by call ID
 	completedTurnID     string
 	completedResponseID string
 	conversationID      string
@@ -105,11 +106,12 @@ func newRealtimeSemanticEmitter(sink streamcontract.EventSink) *realtimeSemantic
 		return nil
 	}
 	return &realtimeSemanticEmitter{
-		sink:           sink,
-		outputEpoch:    1,
-		responseEpoch:  make(map[string]uint64),
-		conversationID: "agent",
-		sessionEpoch:   1,
+		sink:            sink,
+		outputEpoch:     1,
+		responseEpoch:   make(map[string]uint64),
+		toolResponseIDs: make(map[string]string),
+		conversationID:  "agent",
+		sessionEpoch:    1,
 	}
 }
 
@@ -195,13 +197,21 @@ func (e *realtimeSemanticEmitter) emit(source realtimevoice.Event, outputEpoch .
 		if identity.TurnID == "" && identity.ResponseID == "" {
 			return
 		}
+	} else if id := e.toolResponseIDs[source.CallID]; source.Kind == realtimevoice.EventToolCallCancelled && identity.ResponseID == "" && id != "" {
+		identity.ResponseID = id
+		delete(e.toolResponseIDs, source.CallID)
 	} else if identity.ResponseID == "" && e.localResponseID != "" {
 		switch source.Kind {
 		case realtimevoice.EventTranscriptDelta, realtimevoice.EventTranscriptFinal:
 			if source.Role == "assistant" {
 				identity.ResponseID = e.localResponseID
 			}
-		case realtimevoice.EventResponseStarted, realtimevoice.EventToolCall, realtimevoice.EventToolCallCancelled, realtimevoice.EventUsage, realtimevoice.EventInterruption:
+		case realtimevoice.EventToolCall:
+			// The tool can settle during a later response. Its result must keep
+			// this ID, or observers cannot pair it with the call.
+			identity.ResponseID = e.localResponseID
+			e.toolResponseIDs[source.CallID] = e.localResponseID
+		case realtimevoice.EventResponseStarted, realtimevoice.EventToolCallCancelled, realtimevoice.EventUsage, realtimevoice.EventInterruption:
 			identity.ResponseID = e.localResponseID
 		case realtimevoice.EventResponseDone, realtimevoice.EventResponseCancelled:
 			identity.ResponseID = e.localResponseID
@@ -237,13 +247,18 @@ func (e *realtimeSemanticEmitter) emitToolResult(call realtimevoice.Event, turnI
 		return
 	}
 	e.sequence++
+	responseID := call.ResponseID
+	if responseID == "" {
+		responseID = e.toolResponseIDs[call.CallID]
+	}
+	delete(e.toolResponseIDs, call.CallID)
 	kind := streamcontract.EventToolCompleted
 	if isError {
 		kind = streamcontract.EventToolFailed
 	}
 	event := streamcontract.NewEvent(streamcontract.EventIdentity{
 		EventID: uuid.NewString(), Sequence: e.sequence, ConversationID: e.conversationID,
-		SessionEpoch: e.sessionEpoch, TurnID: turnID, ResponseID: call.ResponseID, CallID: call.CallID,
+		SessionEpoch: e.sessionEpoch, TurnID: turnID, ResponseID: responseID, CallID: call.CallID,
 	}, kind, map[string]string{"tool": call.Name, "arguments": call.Arguments, "output": output})
 	event.Origin = "realtimevoice"
 	event.Visibility = streamcontract.VisibilityUser
