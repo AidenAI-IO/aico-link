@@ -5,7 +5,6 @@ import (
 	"aico-agent/internal/agent/screenprovider"
 	"aico-agent/internal/logging"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -84,9 +83,10 @@ func (t *WaitStableScreenTool) cropBlack() bool {
 }
 
 type waitStableScreenResult struct {
-	OK        bool  `json:"ok"`
-	Stable    bool  `json:"stable"`
-	ElapsedMs int64 `json:"elapsed_ms"`
+	OK        bool   `json:"ok"`
+	Stable    bool   `json:"stable"`
+	ElapsedMs int64  `json:"elapsed_ms"`
+	Reason    string `json:"reason,omitempty"`
 	// FramesDiffered reports any frame-to-frame change during the wait. It is
 	// not the post-action screen_changed before/after signal.
 	FramesDiffered *bool `json:"frames_differed,omitempty"`
@@ -104,6 +104,7 @@ type waitStableScreenObservationResult struct {
 	OK           bool   `json:"ok"`
 	Stable       bool   `json:"stable"`
 	ElapsedMs    int64  `json:"elapsed_ms"`
+	Reason       string `json:"reason,omitempty"`
 	ScreenStable *bool  `json:"screen_stable,omitempty"`
 	StableWaitMs *int64 `json:"stable_wait_ms,omitempty"`
 	// FramesDiffered and IgnoredMotionBlocks are described on
@@ -142,7 +143,7 @@ func (t *WaitStableScreenTool) Description() string {
 			`Consecutive frames are compared on a grid of screen blocks; a block changes when its mean brightness moves more than diff_threshold. The screen is stable when no more than 1%% of blocks change for stable_ms. Small areas that keep moving in every frame (video, carousel, clock) are ignored after a few frames and reported as ignored_motion_blocks; large changes such as a page transition are always waited out. `+
 			`Returns {"ok":true,"stable":true/false,"elapsed_ms":N,"frames_differed":true/false,...} and provides the screenshot as a visual observation. `+
 			`frames_differed reports whether any frame-to-frame change was observed during this wait window; it is not a before/after action-success signal. Inspect the returned screenshot to judge the preceding action. `+
-			`stable=false means the wait timed out while the screen was still changing; that is not an error and the screenshot is still captured as a best-effort observation.`,
+			`stable=false means stability was not confirmed before timeout. If no fresh frames could be compared, reason="capture_unavailable" and frames_differed is omitted. The screenshot is still captured as a best-effort observation.`,
 		resolved.TimeoutMs,
 		resolved.StableMs,
 		resolved.DiffThreshold,
@@ -155,8 +156,22 @@ func (t *WaitStableScreenTool) ArgsSchema() map[string]any {
 	})
 }
 
+// Scope local HDMI demand to the operation, including its final observation.
+// HTTP and ADB providers do not need an HDMI lease.
+func beginStabilityCapture(ctx context.Context, provider screenprovider.Provider, warm bool) func() {
+	if local, ok := provider.(*screenprovider.Fallback); ok {
+		return local.BeginStabilityCapture(ctx, warm)
+	}
+	return func() {}
+}
+
 func (t *WaitStableScreenTool) Call(ctx context.Context, input string) (string, error) {
-	result, err := t.wait(ctx, input)
+	timeout, err := parseStableTimeout(input)
+	if err != nil {
+		return toolErrorResultf(ctx, CodeToolExecutionFailed, "%v", err), nil
+	}
+	defer beginStabilityCapture(ctx, t.client, timeout == nil)()
+	result, err := t.poll(ctx, timeout)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return "", err
@@ -179,6 +194,7 @@ func (t *WaitStableScreenTool) Call(ctx context.Context, input string) (string, 
 		OK:                  result.OK,
 		Stable:              result.Stable,
 		ElapsedMs:           result.ElapsedMs,
+		Reason:              result.Reason,
 		ScreenStable:        &stable,
 		StableWaitMs:        &elapsed,
 		FramesDiffered:      result.FramesDiffered,
@@ -198,83 +214,8 @@ func (t *WaitStableScreenTool) captureScreenshot(ctx context.Context) (screensho
 	if err != nil {
 		return screenshotResult{}, err
 	}
-	if meta.Stale {
-		return screenshotResult{}, fmt.Errorf("frame service: STALE_FRAME")
-	}
-	if meta.PixelFormat != "jpeg" {
-		return screenshotResult{}, fmt.Errorf("screen capture returned an unsupported frame")
-	}
-	if touchscreenRCADebugEnabledCached() {
-		touchscreenRCALogf("wait_stable.captureScreenshot frame meta=%s capture_backend=%q mapping_before={%s}", formatTouchscreenRCAMetadata(meta), captureInfo.Backend, t.screen.Format())
-	}
-	active := screen.ScreenActiveArea{}
-	sourceWidth := int(meta.Width)
-	sourceHeight := int(meta.Height)
-	alreadyCropped := false
-	if fullWidth, fullHeight, sourceActive, ok := frameMetadataSourceActiveArea(meta); ok {
-		sourceWidth = fullWidth
-		sourceHeight = fullHeight
-		active = sourceActive
-		alreadyCropped = true
-	} else if cropBlack {
-		active = detectScreenshotActiveAreaForScreen(t.screen, jpegData, int(meta.Width), int(meta.Height))
-	} else {
-		active = screen.ScreenActiveArea{X: 0, Y: 0, Width: sourceWidth, Height: sourceHeight, Valid: true}
-	}
-	if touchscreenRCADebugEnabledCached() {
-		touchscreenRCALogf(
-			"wait_stable.captureScreenshot resolved active_area source=%dx%d active=%s already_cropped=%v jpeg_dimensions=%dx%d mapping_before_update={%s}",
-			sourceWidth,
-			sourceHeight,
-			active.Format(),
-			alreadyCropped,
-			meta.Width,
-			meta.Height,
-			t.screen.Format(),
-		)
-	}
-	if t.screen != nil {
-		t.screen.UpdateActiveArea(sourceWidth, sourceHeight, active)
-	}
-	displayWidth := int(meta.Width)
-	displayHeight := int(meta.Height)
-	displayData := jpegData
-	if cropBlack && !alreadyCropped && active.Valid && (active.X != 0 || active.Y != 0 || active.Width != displayWidth || active.Height != displayHeight) {
-		croppedData, croppedWidth, croppedHeight, err := cropJPEGToActiveArea(jpegData, active, screenshotJPEGQuality)
-		if err != nil {
-			return screenshotResult{}, fmt.Errorf("crop screenshot to active area: %w", err)
-		}
-		displayWidth = croppedWidth
-		displayHeight = croppedHeight
-		displayData = croppedData
-	}
-	if t.screen != nil {
-		t.screen.UpdateScreenshot(displayData, displayWidth, displayHeight)
-	}
-	result := screenshotResult{
-		Width:        displayWidth,
-		Height:       displayHeight,
-		SourceWidth:  sourceWidth,
-		SourceHeight: sourceHeight,
-		ActiveArea:   &active,
-		ActiveWidth:  active.Width,
-		ActiveHeight: active.Height,
-		Format:       "jpeg",
-		Size:         len(displayData),
-		Data:         base64.StdEncoding.EncodeToString(displayData),
-	}
-	applyScreenCaptureInfo(&result, captureInfo)
-	if touchscreenRCADebugEnabledCached() {
-		touchscreenRCALogf(
-			"wait_stable.captureScreenshot result display=%dx%d size=%d capture_backend=%q mapping_after={%s}",
-			displayWidth,
-			displayHeight,
-			len(displayData),
-			result.CaptureBackend,
-			t.screen.Format(),
-		)
-	}
-	return result, nil
+	result, _, err := shot.prepareScreenshot(meta, jpegData, captureInfo, cropBlack, "wait_stable.captureScreenshot")
+	return result, err
 }
 
 func (t *WaitStableScreenTool) captureWaitFrame(ctx context.Context) (*frameMetadata, []byte, screenCaptureInfo, error) {
@@ -294,23 +235,34 @@ func (t *WaitStableScreenTool) captureWaitFrame(ctx context.Context) (*frameMeta
 	return t.client.LatestFrameWithFormat("jpeg", screenshotJPEGQuality, t.cropBlack(), hint)
 }
 
-func (t *WaitStableScreenTool) wait(ctx context.Context, input string) (waitStableScreenResult, error) {
+func parseStableTimeout(input string) (*int, error) {
 	var args struct {
 		TimeoutMs *int `json:"timeout_ms"`
 	}
 	if trimmed := strings.TrimSpace(input); trimmed != "" {
 		if err := json.Unmarshal([]byte(input), &args); err != nil {
-			return waitStableScreenResult{}, fmt.Errorf("invalid input: %w", err)
+			return nil, fmt.Errorf("invalid input: %w", err)
 		}
 	}
+	if args.TimeoutMs != nil && (*args.TimeoutMs < 1 || *args.TimeoutMs > 30000) {
+		return nil, fmt.Errorf("timeout_ms must be 1–30000")
+	}
+	return args.TimeoutMs, nil
+}
 
+func (t *WaitStableScreenTool) wait(ctx context.Context, input string) (waitStableScreenResult, error) {
+	timeout, err := parseStableTimeout(input)
+	if err != nil {
+		return waitStableScreenResult{}, err
+	}
+	return t.poll(ctx, timeout)
+}
+
+func (t *WaitStableScreenTool) poll(ctx context.Context, override *int) (waitStableScreenResult, error) {
 	resolvedDefaults := t.defaults.Resolved()
 	timeoutMs := resolvedDefaults.TimeoutMs
-	if args.TimeoutMs != nil {
-		if *args.TimeoutMs < 1 || *args.TimeoutMs > 30000 {
-			return waitStableScreenResult{}, fmt.Errorf("timeout_ms must be 1–30000")
-		}
-		timeoutMs = *args.TimeoutMs
+	if override != nil {
+		timeoutMs = *override
 	}
 	timeout := time.Duration(timeoutMs) * time.Millisecond
 	stableFor := time.Duration(resolvedDefaults.StableMs) * time.Millisecond
@@ -343,11 +295,16 @@ func (t *WaitStableScreenTool) wait(ctx context.Context, input string) (waitStab
 
 	finish := func(stable bool) waitStableScreenResult {
 		result := waitStableScreenResult{
-			OK:             true,
-			Stable:         stable,
-			ElapsedMs:      time.Since(start).Milliseconds(),
-			FramesDiffered: waitStableBoolPtr(framesDiffered),
-			LastDiff:       lastDiff,
+			OK:        true,
+			Stable:    stable,
+			ElapsedMs: time.Since(start).Milliseconds(),
+			LastDiff:  lastDiff,
+		}
+		if lastDiff == nil {
+			// HDMI negotiation can consume the entire polling budget.
+			result.Reason = "capture_unavailable"
+		} else {
+			result.FramesDiffered = waitStableBoolPtr(framesDiffered)
 		}
 		if stable {
 			result.IgnoredMotionBlocks = last.ignored

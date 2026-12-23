@@ -489,6 +489,8 @@ parse_failure_limit = 3
 
 可选的具名提供商配置。每个小节保存一个端点的凭据，`[model_settings.model]` 通过在其 `provider` 字段中填写该名称来引用它。这样可以同时配置多个提供商，切换只需修改一行，而不必重新输入密钥。
 
+为支持 [OpenRouter 应用归因](https://openrouter.ai/docs/app-attribution)，Agent 会在发往 OpenRouter 的请求（包括决策和语音请求）中自动添加 `X-OpenRouter-Title: Aico Link` 和 `HTTP-Referer: https://aico.link` 请求头，无需额外配置。
+
 | 字段 | 说明 |
 | --- | --- |
 | `type`      | 必填的提供商类型：`openai`、`anthropic`、`openrouter`、`kimi`、`kimi-cn`、`volcengine`、`deepseek`、`gemini`、`ollama`、`fake` |

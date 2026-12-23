@@ -53,6 +53,28 @@ func (c *Fallback) LatestFrame() (*FrameMetadata, []byte, CaptureInfo, error) {
 	})
 }
 
+// BeginStabilityCapture keeps HDMI up across the samples and final screenshot.
+// When requested, let a cold receiver lock before the short motion window.
+// Older services and ADB must still work if session admission fails.
+func (c *Fallback) BeginStabilityCapture(ctx context.Context, warm bool) func() {
+	service, ok := c.primary.(*FrameService)
+	if !ok || c.shouldPreferFallback() {
+		return func() {}
+	}
+	admit, cancel := context.WithTimeout(ctx, frameServiceReadyProbeTimeout)
+	conn := service.openCapture(admit)
+	cancel()
+	if conn == nil {
+		return func() {}
+	}
+	if warm {
+		ready, cancel := context.WithTimeout(ctx, 10*time.Second)
+		_, _, _ = service.stabilityFrame(ready, LumaGrid{Columns: 1, Rows: 1, Step: 16})
+		cancel()
+	}
+	return func() { _ = conn.Close() }
+}
+
 // StabilityFrameContext uses the same source selection and freshness checks as a
 // screenshot. ADB and older Frame Services can still return a full image.
 func (c *Fallback) StabilityFrameContext(ctx context.Context, grid LumaGrid) (*FrameMetadata, []byte, CaptureInfo, error) {

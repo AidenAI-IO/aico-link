@@ -78,6 +78,9 @@ def test_task_routing_and_mnk(bridge):
     assert request(bridge, "/api/setup", {}, headers=owner)[0] == 200
     assert request(bridge, "/api/providers/mnk", {"operation": "click", "click": {"x": 100, "y": 200}}, headers=owner)[0] == 200
     assert request(bridge, "/api/providers/screenshot", {}, headers={"benchmark-task-id": "two"})[0] == 429
+    legacy = {"x-benchmark-task-id": "two"}
+    assert request(bridge, "/api/providers/screenshot", {}, headers=legacy)[0] == 429
+    assert request(bridge, "/api/providers/screenshot", {}, headers={**legacy, **owner})[0] == 200
     assert request(bridge, "/api/release", {}, headers=owner)[1]["data"]["released"] is True
 
 

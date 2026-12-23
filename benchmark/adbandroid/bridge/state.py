@@ -18,8 +18,12 @@ import time
 import uuid
 from typing import Any
 
+from bridge_task_headers import (
+    BENCHMARK_TASK_ID_HEADER as BENCHMARK_TASK_ID_HEADER,
+    benchmark_task_id_from_headers as benchmark_task_id_from_headers,
+)
 
-BENCHMARK_TASK_ID_HEADER = "benchmark-task-id"
+
 ACTION_LOG_LIMIT = 200
 DEFAULT_TASK_LEASE_TTL_SEC = 30 * 60
 
@@ -30,19 +34,6 @@ class MissingBenchmarkTaskIDError(ValueError):
 
 class NoBridgeEnvAvailableError(RuntimeError):
     pass
-
-
-def benchmark_task_id_from_headers(headers: Any) -> str:
-    if headers is None:
-        return ""
-    for name in (BENCHMARK_TASK_ID_HEADER, "x-benchmark-task-id"):
-        try:
-            value = headers.get(name)
-        except AttributeError:
-            value = None
-        if value:
-            return str(value).strip()
-    return ""
 
 
 @dc.dataclass

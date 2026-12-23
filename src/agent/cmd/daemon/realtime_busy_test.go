@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"aico-agent/internal/agent"
@@ -21,6 +22,7 @@ import (
 	"aico-agent/internal/agent/contextmanager"
 	"aico-agent/internal/agent/messages"
 	"aico-agent/internal/agent/realtimevoice"
+	"aico-agent/internal/agent/tts"
 	"aico-agent/internal/agenttask"
 	streamcontract "aico-agent/internal/stream"
 )
@@ -204,19 +206,77 @@ func startBusyTestSessionWithCapabilities(t *testing.T, timeout time.Duration, b
 
 func startBusyTestSessionWithRouter(t *testing.T, timeout time.Duration, blockCreate bool, interruptErr *error, ackTimeout time.Duration, capabilities realtimevoice.Capabilities, router *delegationTestModel, bridges ...*realtimeChatBridge) (*busyTestSession, *realtimeChatBridge, <-chan error) {
 	t.Helper()
+	return busySessionSetup{
+		blockCreate: blockCreate, interruptErr: interruptErr, ackTimeout: ackTimeout,
+		capabilities: capabilities, router: router,
+	}.start(t, timeout, bridges...)
+}
+
+type busySessionSetup struct {
+	blockCreate  bool
+	interruptErr *error
+	ackTimeout   time.Duration
+	capabilities realtimevoice.Capabilities
+	router       *delegationTestModel
+	audio        *watchdogAudio
+}
+
+// Socket reads prevent synctest's clock from advancing. Keep microphone traffic
+// and provider audio in the real session loop, but use in-memory endpoints.
+type watchdogAudio struct {
+	started chan struct{}
+	stopped chan struct{}
+}
+
+func (*watchdogAudio) Route() agent.RealtimeAudioRoute          { return agent.RealtimeAudioRouteDevice }
+func (a *watchdogAudio) Recording() agent.AudioRecordingBackend { return a }
+func (*watchdogAudio) Playback() tts.AudioServiceBackend        { return &silentRealtimePlayback{} }
+func (*watchdogAudio) Close(string)                             {}
+func (a *watchdogAudio) StartRecording(agent.AudioFormat) (*agent.RecordStartResult, error) {
+	close(a.started)
+	return &agent.RecordStartResult{SessionID: 1}, nil
+}
+func (a *watchdogAudio) ReadRecordChunk(uint64, uint32) (*agent.AudioChunkResult, error) {
+	select {
+	case <-a.stopped:
+		return &agent.AudioChunkResult{EndOfStream: true}, nil
+	case <-time.After(5 * time.Millisecond):
+		return &agent.AudioChunkResult{PCM: make([]byte, 320)}, nil
+	}
+}
+func (a *watchdogAudio) StopRecording(uint64) error {
+	close(a.stopped)
+	return nil
+}
+
+func watchdogSession() busySessionSetup {
+	return busySessionSetup{
+		audio:        &watchdogAudio{started: make(chan struct{}), stopped: make(chan struct{})},
+		capabilities: realtimevoice.Capabilities{EmitsSpeechEvents: true},
+	}
+}
+
+func (setup busySessionSetup) start(t *testing.T, timeout time.Duration, bridges ...*realtimeChatBridge) (*busyTestSession, *realtimeChatBridge, <-chan error) {
+	t.Helper()
 	s := &busyTestSession{events: make(chan realtimevoice.Event, 32), created: make(chan struct{}, 32), closed: make(chan struct{}), toolResults: make(chan struct{}, 32)}
-	s.blockCreate = blockCreate
-	s.capabilities = capabilities
+	s.blockCreate = setup.blockCreate
+	s.capabilities = setup.capabilities
 	s.interrupted = make(chan struct{}, 8)
 	var raw realtimevoice.Session = s
-	if interruptErr != nil {
-		raw = &busyInterruptSession{busyTestSession: s, interruptErr: *interruptErr, ackTimeout: ackTimeout}
+	if setup.interruptErr != nil {
+		raw = &busyInterruptSession{busyTestSession: s, interruptErr: *setup.interruptErr, ackTimeout: setup.ackTimeout}
 	}
 	registry := realtimevoice.NewProviderRegistry()
 	registry.Register("gemini", func(realtimevoice.ProviderConfig) realtimevoice.Provider { return busyTestProvider{raw} })
 	busyTestConfigDir = t.TempDir()
 	cfg := agent.Config{ConfigDir: busyTestConfigDir, Locale: "zh-CN", VoiceModel: agent.VoiceModelConfig{Provider: "gemini"},
-		Audio: agent.AudioConfig{Backend: "audio_service", Socket: busyTestAudio(t), SampleRate: 16000, Channels: 1, BitWidth: 16}}
+		Audio: agent.AudioConfig{Backend: "audio_service", SampleRate: 16000, Channels: 1, BitWidth: 16}}
+	var voice *agent.RealtimeVoiceSession
+	if setup.audio == nil {
+		cfg.Audio.Socket = busyTestAudio(t)
+	} else {
+		voice = agent.NewRealtimeVoiceSession(setup.audio)
+	}
 	bridge := newRealtimeChatBridge()
 	if len(bridges) > 0 {
 		bridge = bridges[0]
@@ -225,22 +285,35 @@ func startBusyTestSessionWithRouter(t *testing.T, timeout time.Duration, blockCr
 	done := make(chan error, 1)
 	sink := busyTestSemanticSink
 	var runtime *agent.Runtime
-	if router != nil {
-		runtime = agent.NewRuntimeWithDeps(cfg, router, nil, nil, agent.NewSkillIndex())
+	if setup.router != nil {
+		runtime = agent.NewRuntimeWithDeps(cfg, setup.router, nil, nil, agent.NewSkillIndex())
 		t.Cleanup(func() { runtime.Close() })
 	}
 	tasks := busyTestTasks
 	go func() {
-		done <- runRealtimeSessionWithRegistryAndSink(cfg, signals, runtime, tasks, registry, sink, timeout, nil, bridge)
+		done <- runRealtimeSessionWithRegistryAndSink(cfg, signals, runtime, tasks, registry, sink, timeout, voice, bridge)
 	}()
 	t.Cleanup(func() {
 		signals <- os.Interrupt
 		select {
 		case <-s.closed:
+			// The test owns the provider stream. End it after the last send
+			// so the managed session's event forwarder can exit.
+			close(s.events)
 		case <-time.After(2 * time.Second):
 			t.Error("session did not close")
 		}
 	})
+	if setup.audio != nil {
+		// Let the wakeup cue finish before tests synchronize on provider events.
+		select {
+		case <-setup.audio.started:
+		case err := <-done:
+			t.Fatalf("session startup: %v", err)
+		case <-time.After(2 * time.Second):
+			t.Fatal("recording did not start")
+		}
+	}
 	return s, bridge, done
 }
 
@@ -283,24 +356,16 @@ func TestRealtimeBusyCancelClosesUninterruptibleSession(t *testing.T) {
 }
 
 func TestRealtimeBusyNoOutputTimesOutDespiteMicTraffic(t *testing.T) {
-	s, bridge, done := startBusyTestSession(t, 100*time.Millisecond)
-	events, err := bridge.Handle(context.Background(), agent.RealtimeChatRequest{RequestID: "stalled", Message: "hello"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-s.created:
-	case err := <-done:
-		t.Fatalf("session startup: %v", err)
-	case <-time.After(2 * time.Second):
-		t.Fatal("response not requested")
-	}
-	requireBusyTimeout(t, events)
-	select {
-	case <-s.closed:
-	case <-time.After(time.Second):
-		t.Fatal("timed-out session not closed")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		s, bridge, done := watchdogSession().start(t, 100*time.Millisecond)
+		events := busyTestRequest(t, s, bridge, done, "stalled")
+		requireBusyTimeout(t, events)
+		select {
+		case <-s.closed:
+		case <-time.After(time.Second):
+			t.Fatal("timed-out session not closed")
+		}
+	})
 }
 
 func TestRealtimeBusyCancelDuringCreateClosesSession(t *testing.T) {
@@ -370,104 +435,87 @@ func requireBusyEvent(t *testing.T, events <-chan agent.RealtimeChatEvent, kind 
 }
 
 func TestRealtimeBusyStreamingRenewsDeadlineAndCompletionDisarmsIt(t *testing.T) {
-	s, bridge, done := startBusyTestSession(t, 250*time.Millisecond)
-	events := busyTestRequest(t, s, bridge, done, "streaming")
-	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted, ResponseID: "r1"}
-	// Total response time exceeds the timeout, but each real delta renews it.
-	for range 5 {
-		time.Sleep(80 * time.Millisecond)
-		s.events <- realtimevoice.Event{Kind: realtimevoice.EventTranscriptDelta, Role: "assistant", TextSource: "text", Text: "word", ResponseID: "r1"}
-		requireBusyEvent(t, events, agent.RealtimeChatEventDelta)
-	}
-	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseDone, ResponseID: "r1", Status: "completed"}
-	requireBusyEvent(t, events, agent.RealtimeChatEventDone)
-	select {
-	case err := <-done:
-		t.Fatalf("idle conversation closed after completion: %v", err)
-	case <-time.After(350 * time.Millisecond):
-	}
-	next := busyTestRequest(t, s, bridge, done, "next-turn")
-	// Late output from the retired response must not complete the new request.
-	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseDone, ResponseID: "r1", Status: "completed"}
-	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted, ResponseID: "r2"}
-	requireBusyTimeout(t, next)
+	synctest.Test(t, func(t *testing.T) {
+		s, bridge, done := watchdogSession().start(t, 250*time.Millisecond)
+		events := busyTestRequest(t, s, bridge, done, "streaming")
+		s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted, ResponseID: "r1"}
+		// Total response time exceeds the timeout, but each real delta renews it.
+		for range 5 {
+			time.Sleep(80 * time.Millisecond)
+			s.events <- realtimevoice.Event{Kind: realtimevoice.EventTranscriptDelta, Role: "assistant", TextSource: "text", Text: "word", ResponseID: "r1"}
+			requireBusyEvent(t, events, agent.RealtimeChatEventDelta)
+		}
+		s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseDone, ResponseID: "r1", Status: "completed"}
+		requireBusyEvent(t, events, agent.RealtimeChatEventDone)
+		select {
+		case err := <-done:
+			t.Fatalf("idle conversation closed after completion: %v", err)
+		case <-time.After(350 * time.Millisecond):
+		}
+		next := busyTestRequest(t, s, bridge, done, "next-turn")
+		// Late output from the retired response must not complete the new request.
+		s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseDone, ResponseID: "r1", Status: "completed"}
+		s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted, ResponseID: "r2"}
+		requireBusyTimeout(t, next)
+	})
 }
 
 func TestRealtimeBusyNoiseDoesNotKeepStalledResponseAlive(t *testing.T) {
-	s, bridge, done := startBusyTestSession(t, 150*time.Millisecond)
-	events := busyTestRequest(t, s, bridge, done, "noise")
-	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted, ResponseID: "current"}
-	stop := make(chan struct{})
-	defer close(stop)
-	go func() {
-		ticker := time.NewTicker(10 * time.Millisecond)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-stop:
-				return
-			case <-s.closed:
-				return
-			case <-ticker.C:
-				for _, event := range []realtimevoice.Event{
-					{Kind: realtimevoice.EventReady},
-					{Kind: realtimevoice.EventUsage},
-					{Kind: realtimevoice.EventTranscriptDelta, Role: "user", Text: "mic"},
-					{Kind: realtimevoice.EventAudio, ResponseID: "stale", PCM: []byte{0, 0}},
-					{Kind: realtimevoice.EventTranscriptDelta, Role: "assistant", ResponseID: "current", Text: ""},
-				} {
-					select {
-					case s.events <- event:
-					case <-stop:
-						return
-					case <-s.closed:
-						return
-					}
-				}
-			}
+	synctest.Test(t, func(t *testing.T) {
+		const timeout = 150 * time.Millisecond
+		s, bridge, done := watchdogSession().start(t, timeout)
+		events := busyTestRequest(t, s, bridge, done, "noise")
+		s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted, ResponseID: "current"}
+		start := time.Now()
+		time.Sleep(timeout / 2)
+		s.events <- realtimevoice.Event{Kind: realtimevoice.EventReady}
+		s.events <- realtimevoice.Event{Kind: realtimevoice.EventUsage}
+		s.events <- realtimevoice.Event{Kind: realtimevoice.EventTranscriptDelta, Role: "user", Text: "mic"}
+		s.events <- realtimevoice.Event{Kind: realtimevoice.EventAudio, ResponseID: "stale", PCM: []byte{0, 0}}
+		s.events <- realtimevoice.Event{Kind: realtimevoice.EventTranscriptDelta, Role: "assistant", ResponseID: "current", Text: ""}
+		requireBusyTimeout(t, events)
+		if elapsed := time.Since(start); elapsed != timeout {
+			t.Fatalf("timeout after %v, want original deadline %v", elapsed, timeout)
 		}
-	}()
-	requireBusyTimeout(t, events)
+	})
 }
 
 func TestRealtimeBusyAudioAndToolProgressRenewDeadline(t *testing.T) {
-	s, bridge, done := startBusyTestSession(t, 300*time.Millisecond)
-	events := busyTestRequest(t, s, bridge, done, "audio-tool")
-	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted, ResponseID: "r"}
-	time.Sleep(180 * time.Millisecond)
-	s.events <- realtimevoice.Event{Kind: realtimevoice.EventAudio, ResponseID: "r", PCM: make([]byte, 320)}
-	time.Sleep(180 * time.Millisecond)
-	s.events <- realtimevoice.Event{Kind: realtimevoice.EventToolCall, ResponseID: "r", CallID: "tool", Name: "unknown_tool", Arguments: "{}"}
-	select {
-	case <-s.toolResults:
-	case err := <-done:
-		t.Fatalf("session exited before tool result: %v", err)
-	case <-time.After(time.Second):
-		t.Fatal("tool result not sent")
-	}
-	time.Sleep(180 * time.Millisecond)
-	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseDone, ResponseID: "r", Status: "completed"}
-	requireBusyEvent(t, events, agent.RealtimeChatEventDone)
+	synctest.Test(t, func(t *testing.T) {
+		s, bridge, done := watchdogSession().start(t, 300*time.Millisecond)
+		events := busyTestRequest(t, s, bridge, done, "audio-tool")
+		s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted, ResponseID: "r"}
+		// Each gap fits the idle budget, but skipping either renewal must time out.
+		time.Sleep(180 * time.Millisecond)
+		s.events <- realtimevoice.Event{Kind: realtimevoice.EventAudio, ResponseID: "r", PCM: make([]byte, 320)}
+		time.Sleep(180 * time.Millisecond)
+		s.events <- realtimevoice.Event{Kind: realtimevoice.EventToolCall, ResponseID: "r", CallID: "tool", Name: "unknown_tool", Arguments: "{}"}
+		select {
+		case <-s.toolResults:
+		case err := <-done:
+			t.Fatalf("session exited before tool result: %v", err)
+		case <-time.After(time.Second):
+			t.Fatal("tool result not sent")
+		}
+		time.Sleep(180 * time.Millisecond)
+		s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseDone, ResponseID: "r", Status: "completed"}
+		requireBusyEvent(t, events, agent.RealtimeChatEventDone)
+	})
 }
 
 func TestRealtimeBusySpeechStoppedReleasesAdmission(t *testing.T) {
-	s, bridge, done := startBusyTestSession(t, 100*time.Millisecond)
-	events := busyTestRequest(t, s, bridge, done, "setup")
-	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseDone, Status: "completed"}
-	requireBusyEvent(t, events, agent.RealtimeChatEventDone)
-	s.events <- realtimevoice.Event{Kind: realtimevoice.EventSpeechStarted}
-	s.events <- realtimevoice.Event{Kind: realtimevoice.EventSpeechStopped}
-	// The tool result acknowledges processing of all preceding provider events.
-	// Queue the next chat only after the stop has reached the daemon loop.
-	s.events <- realtimevoice.Event{Kind: realtimevoice.EventToolCall, CallID: "stop-barrier", Name: "unknown_tool", Arguments: "{}"}
-	select {
-	case <-s.toolResults:
-	case <-time.After(time.Second):
-		t.Fatal("speech stop processing was not acknowledged")
-	}
-	next := busyTestRequest(t, s, bridge, done, "after-speech-stopped")
-	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseDone, Status: "completed"}
-	requireBusyEvent(t, next, agent.RealtimeChatEventDone)
+	synctest.Test(t, func(t *testing.T) {
+		s, bridge, done := watchdogSession().start(t, 100*time.Millisecond)
+		events := busyTestRequest(t, s, bridge, done, "setup")
+		s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseDone, Status: "completed"}
+		requireBusyEvent(t, events, agent.RealtimeChatEventDone)
+		s.events <- realtimevoice.Event{Kind: realtimevoice.EventSpeechStarted}
+		s.events <- realtimevoice.Event{Kind: realtimevoice.EventSpeechStopped}
+		synctest.Wait() // Process the speech stop before admitting the next chat.
+		next := busyTestRequest(t, s, bridge, done, "after-speech-stopped")
+		s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseDone, Status: "completed"}
+		requireBusyEvent(t, next, agent.RealtimeChatEventDone)
+	})
 }
 
 func TestRealtimeFunctionEndAfterFarewell(t *testing.T) {
@@ -664,59 +712,47 @@ func TestRealtimeBusyCancelFailureClosesSession(t *testing.T) {
 	}
 }
 
-func TestRealtimeBusyCancelMissingAckUsesProviderTimeout(t *testing.T) {
-	var interruptErr error
-	s, bridge, done := startBusyTestSessionConfigured(t, time.Second, false, &interruptErr, 100*time.Millisecond, false)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	bridge.Handle(ctx, agent.RealtimeChatRequest{RequestID: "no-ack", Message: "hello"})
-	select {
-	case <-s.created:
-	case <-time.After(time.Second):
-		t.Fatal("no request")
-	}
-	cancel()
-	select {
-	case <-s.interrupted:
-	case <-time.After(time.Second):
-		t.Fatal("no cancel")
-	}
-	select {
-	case err := <-done:
-		if err == nil || !strings.Contains(err.Error(), "acknowledgement timed out") {
-			t.Fatalf("exit=%v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("missing acknowledgement never timed out")
-	}
-}
-
-func TestRealtimeBusyCancelMissingAckUsesWatchdogWithoutProviderTimeout(t *testing.T) {
-	var interruptErr error
-	s, bridge, done := startBusyTestSessionConfigured(t, 100*time.Millisecond, false, &interruptErr, 0, false)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	if _, err := bridge.Handle(ctx, agent.RealtimeChatRequest{RequestID: "no-provider-timeout", Message: "hello"}); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-s.created:
-	case <-time.After(time.Second):
-		t.Fatal("no request")
-	}
-	cancel()
-	select {
-	case <-s.interrupted:
-	case <-time.After(time.Second):
-		t.Fatal("no cancel")
-	}
-	select {
-	case err := <-done:
-		if err == nil || !strings.Contains(err.Error(), "no progress") {
-			t.Fatalf("exit=%v, want watchdog timeout", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("terminal-pending cancellation disarmed watchdog")
+func TestRealtimeBusyCancelMissingAck(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		ackTimeout time.Duration
+		wantError  string
+	}{
+		{"provider timeout", 100 * time.Millisecond, "acknowledgement timed out"},
+		{"watchdog fallback", 0, "no progress"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				setup := watchdogSession()
+				setup.interruptErr = new(error)
+				setup.ackTimeout = tc.ackTimeout
+				s, bridge, done := setup.start(t, time.Second)
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				if _, err := bridge.Handle(ctx, agent.RealtimeChatRequest{RequestID: "no-ack", Message: "hello"}); err != nil {
+					t.Fatal(err)
+				}
+				select {
+				case <-s.created:
+				case <-time.After(time.Second):
+					t.Fatal("no request")
+				}
+				cancel()
+				select {
+				case <-s.interrupted:
+				case <-time.After(time.Second):
+					t.Fatal("no cancel")
+				}
+				select {
+				case err := <-done:
+					if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+						t.Fatalf("exit=%v, want %s", err, tc.wantError)
+					}
+				case <-time.After(2 * time.Second):
+					t.Fatal("missing acknowledgement never timed out")
+				}
+			})
+		})
 	}
 }
 
@@ -737,10 +773,12 @@ func drainBusyEvents(t *testing.T, events <-chan agent.RealtimeChatEvent) {
 }
 
 func TestRealtimeBusyInterruptedBeforeStartStillTimesOut(t *testing.T) {
-	s, bridge, done := startBusyTestSession(t, 100*time.Millisecond)
-	events := busyTestRequest(t, s, bridge, done, "pre-start-interrupt")
-	s.events <- realtimevoice.Event{Kind: realtimevoice.EventInterruption}
-	requireBusyTimeout(t, events)
+	synctest.Test(t, func(t *testing.T) {
+		s, bridge, done := watchdogSession().start(t, 100*time.Millisecond)
+		events := busyTestRequest(t, s, bridge, done, "pre-start-interrupt")
+		s.events <- realtimevoice.Event{Kind: realtimevoice.EventInterruption}
+		requireBusyTimeout(t, events)
+	})
 }
 
 func TestRealtimeRequestedInterruptionRemainsBusyWithoutChat(t *testing.T) {
@@ -1127,63 +1165,51 @@ func TestRealtimeRejectedChatRetriesAfterSupersededAutomaticReply(t *testing.T) 
 }
 
 func TestRealtimeCancelRejectedChatWhileSupersededReplyEnds(t *testing.T) {
-	var interruptErr error
-	s, bridge, done := startBusyTestSessionWithCapabilities(t, 5*time.Second, false, &interruptErr, 100*time.Millisecond,
-		realtimevoice.Capabilities{EmitsSpeechEvents: true, SpeechStopExpectsResponse: true})
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	events, err := bridge.Handle(ctx, agent.RealtimeChatRequest{RequestID: "cancel-me", Message: "hello"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-s.created:
-	case <-time.After(time.Second):
-		t.Fatal("chat response not requested")
-	}
-	s.events <- realtimevoice.Event{Kind: realtimevoice.EventSpeechStarted}
-	s.events <- realtimevoice.Event{Kind: realtimevoice.EventSpeechStopped}
-	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted, ResponseID: "automatic"}
-	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseRejected, ResponseID: "automatic"}
-	// A tool-result write acknowledges the preceding events in the daemon loop.
-	s.events <- realtimevoice.Event{Kind: realtimevoice.EventToolCall, ResponseID: "barrier-response", CallID: "barrier", Name: "unknown_tool", Arguments: "{}"}
-	select {
-	case <-s.toolResults:
-	case <-time.After(time.Second):
-		t.Fatal("refusal was not processed")
-	}
-	// Speech start interrupts the pending chat and the superseded start
-	// triggers a second cancel. Both happened before cancellation of the chat.
-	for range 2 {
+	synctest.Test(t, func(t *testing.T) {
+		setup := watchdogSession()
+		setup.interruptErr = new(error)
+		setup.ackTimeout = 100 * time.Millisecond
+		setup.capabilities.SpeechStopExpectsResponse = true
+		s, bridge, done := setup.start(t, 5*time.Second)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		events, err := bridge.Handle(ctx, agent.RealtimeChatRequest{RequestID: "cancel-me", Message: "hello"})
+		if err != nil {
+			t.Fatal(err)
+		}
 		select {
-		case <-s.interrupted:
+		case <-s.created:
 		case <-time.After(time.Second):
-			t.Fatal("missing provider interrupt")
+			t.Fatal("chat response not requested")
 		}
-	}
-	cancel()
-	select {
-	case event, ok := <-events:
-		if ok {
-			t.Fatalf("canceled chat received an event: %+v", event)
+		s.events <- realtimevoice.Event{Kind: realtimevoice.EventSpeechStarted}
+		s.events <- realtimevoice.Event{Kind: realtimevoice.EventSpeechStopped}
+		s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted, ResponseID: "automatic"}
+		s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseRejected, ResponseID: "automatic"}
+		synctest.Wait()
+		// Speech start interrupts the pending chat and the superseded start
+		// triggers a second cancel. Both happened before cancellation of the chat.
+		if got := len(s.interrupted); got != 2 {
+			t.Fatalf("provider interrupts before cancellation = %d, want 2", got)
 		}
-	case <-time.After(time.Second):
-		t.Fatal("canceled chat was not closed")
-	}
-	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseCancelled, ResponseID: "automatic"}
-	s.events <- realtimevoice.Event{Kind: realtimevoice.EventToolCall, ResponseID: "barrier-response", CallID: "terminal-barrier", Name: "unknown_tool", Arguments: "{}"}
-	select {
-	case <-s.toolResults:
-	case <-s.interrupted:
-		t.Fatal("canceling a refused chat sent another provider interrupt")
-	case err := <-done:
-		t.Fatalf("session ended: %v", err)
-	case <-time.After(time.Second):
-		t.Fatal("superseded terminal did not reopen admission")
-	}
-	next := busyTestRequest(t, s, bridge, done, "next-chat")
-	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseDone, Status: "completed"}
-	requireBusyEvent(t, next, agent.RealtimeChatEventDone)
+		cancel()
+		select {
+		case event, ok := <-events:
+			if ok {
+				t.Fatalf("canceled chat received an event: %+v", event)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("canceled chat was not closed")
+		}
+		s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseCancelled, ResponseID: "automatic"}
+		synctest.Wait()
+		if len(s.interrupted) != 2 {
+			t.Fatal("canceling a refused chat sent another provider interrupt")
+		}
+		next := busyTestRequest(t, s, bridge, done, "next-chat")
+		s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseDone, Status: "completed"}
+		requireBusyEvent(t, next, agent.RealtimeChatEventDone)
+	})
 }
 
 // Cancelling the chat whose request was refused drops the retry: nothing is
@@ -1299,26 +1325,26 @@ func TestRealtimeSupersededRequestedResponseIsCancelled(t *testing.T) {
 // Clients reload history on it, so it is published only once the response
 // ends and the reply is saved, followed by the terminal event.
 func TestRealtimeReplyFinalWaitsForTheSavedReply(t *testing.T) {
-	sink := &lockedSemanticSink{}
-	busyTestSemanticSink = sink
-	t.Cleanup(func() { busyTestSemanticSink = nil })
-	s, _, _ := startBusyTestSession(t, time.Second)
+	synctest.Test(t, func(t *testing.T) {
+		sink := &lockedSemanticSink{}
+		busyTestSemanticSink = sink
+		t.Cleanup(func() { busyTestSemanticSink = nil })
+		s, _, _ := watchdogSession().start(t, time.Second)
 
-	s.events <- realtimevoice.Event{Kind: realtimevoice.EventSpeechStarted, ItemID: "speech"}
-	s.events <- realtimevoice.Event{Kind: realtimevoice.EventSpeechStopped, ItemID: "speech"}
-	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted, ResponseID: "reply"}
-	s.events <- realtimevoice.Event{Kind: realtimevoice.EventTranscriptDelta, ResponseID: "reply", Role: "assistant", Text: "it is sunny"}
-	s.events <- realtimevoice.Event{Kind: realtimevoice.EventTranscriptFinal, ResponseID: "reply", Role: "assistant", Text: "it is sunny"}
-	time.Sleep(150 * time.Millisecond)
-	for _, event := range sink.snapshot() {
-		if event.Kind == streamcontract.EventTextFinal && event.ResponseID == "reply" {
-			t.Fatal("final transcript published while the reply was still playing")
+		s.events <- realtimevoice.Event{Kind: realtimevoice.EventSpeechStarted, ItemID: "speech"}
+		s.events <- realtimevoice.Event{Kind: realtimevoice.EventSpeechStopped, ItemID: "speech"}
+		s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted, ResponseID: "reply"}
+		s.events <- realtimevoice.Event{Kind: realtimevoice.EventTranscriptDelta, ResponseID: "reply", Role: "assistant", Text: "it is sunny"}
+		s.events <- realtimevoice.Event{Kind: realtimevoice.EventTranscriptFinal, ResponseID: "reply", Role: "assistant", Text: "it is sunny"}
+		synctest.Wait()
+		for _, event := range sink.snapshot() {
+			if event.Kind == streamcontract.EventTextFinal && event.ResponseID == "reply" {
+				t.Fatal("final transcript published while the reply was still playing")
+			}
 		}
-	}
 
-	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseDone, ResponseID: "reply", Status: "completed"}
-	deadline := time.Now().Add(2 * time.Second)
-	for {
+		s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseDone, ResponseID: "reply", Status: "completed"}
+		synctest.Wait()
 		finalAt, terminalAt := -1, -1
 		for i, event := range sink.snapshot() {
 			if event.ResponseID != "reply" {
@@ -1331,17 +1357,10 @@ func TestRealtimeReplyFinalWaitsForTheSavedReply(t *testing.T) {
 				terminalAt = i
 			}
 		}
-		if finalAt >= 0 && terminalAt >= 0 {
-			if finalAt > terminalAt {
-				t.Fatal("final transcript published after the terminal event")
-			}
-			return
+		if finalAt < 0 || terminalAt < 0 || finalAt > terminalAt {
+			t.Fatalf("final=%d terminal=%d, want final transcript before terminal event", finalAt, terminalAt)
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("final=%d terminal=%d, want both after the response ended", finalAt, terminalAt)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	})
 }
 
 func TestRealtimeDisplayOnlyASRDoesNotCancelResponse(t *testing.T) {

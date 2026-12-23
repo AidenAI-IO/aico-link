@@ -736,10 +736,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/diagnostics/incident-log", s.handleServiceIncidentLog)
 	mux.HandleFunc("/api/storage/cleanup", s.handleStorageCleanup)
 
-	// Debug workspace. Live frames come from POST /api/providers/screenshot.
+	// Debug workspace.
 	mux.HandleFunc("/debug", s.handleDebug)
 	mux.HandleFunc("/api/debug/utg", s.handleDebugUTG)
 	mux.HandleFunc("/api/debug/microphone", s.handleDebugMicrophone)
+	mux.HandleFunc("/api/debug/coordinate/screenshot", s.handleCoordinateDebugScreenshot)
 	mux.HandleFunc("/api/debug/coordinate/tap", s.handleCoordinateDebugTap)
 	mux.HandleFunc("/api/coordinate-debug/tap", s.handleCoordinateDebugTap) // compatibility
 	mux.HandleFunc("/api/coordinate-debug/video", s.handleCoordinateDebugVideo)
@@ -768,7 +769,7 @@ func (s *Server) Handler() http.Handler {
 		// /mcp is intentionally omitted: long support_bundle/device_status calls must
 		// not hold configOperations for the whole request. Runtime tool paths take
 		// the lock inside mcpServerBackend.CallRuntimeTool / DescribeRuntimeTool.
-		if s.runtime != nil && (strings.HasPrefix(r.URL.Path, "/api/tools/") || strings.HasPrefix(r.URL.Path, "/api/device-cli/") || r.URL.Path == "/api/providers/mnk" || r.URL.Path == "/api/providers/screenshot" || r.URL.Path == "/api/coordinate-debug/control" || r.URL.Path == "/api/coordinate-debug/tap" || r.URL.Path == "/api/debug/coordinate/tap") {
+		if s.runtime != nil && (strings.HasPrefix(r.URL.Path, "/api/tools/") || strings.HasPrefix(r.URL.Path, "/api/device-cli/") || r.URL.Path == "/api/providers/mnk" || r.URL.Path == "/api/providers/screenshot" || r.URL.Path == "/api/coordinate-debug/control" || r.URL.Path == "/api/coordinate-debug/tap" || strings.HasPrefix(r.URL.Path, "/api/debug/coordinate/")) {
 			s.runtime.configOperations.RLock()
 			defer s.runtime.configOperations.RUnlock()
 		}

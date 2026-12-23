@@ -7,6 +7,7 @@
 #include "frame_service_client.h"
 #include "frame_service_server.h"
 #include "cJSON/cJSON.h"
+#include "temp_socket_path.h"
 #include "uds_client.h"
 #include <atomic>
 #include <chrono>
@@ -26,23 +27,9 @@ using aico::FrameServiceClient;
 using aico::FrameServiceServer;
 using aico::FrameServiceStatus;
 using aico::HealthResult;
+using test_support::TempSocketPath;
 
 namespace {
-
-struct TempSocketPath {
-    std::string path;
-
-    TempSocketPath() {
-        char tmpl[] = "/tmp/aico_frame_server_XXXXXX";
-        int fd = ::mkstemp(tmpl);
-        REQUIRE(fd >= 0);
-        ::close(fd);
-        ::unlink(tmpl);
-        path = tmpl;
-    }
-
-    ~TempSocketPath() { ::unlink(path.c_str()); }
-};
 
 FrameMetadata metadata(uint32_t width, uint32_t height, const char* format, uint64_t ts) {
     FrameMetadata meta;

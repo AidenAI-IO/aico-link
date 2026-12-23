@@ -36,24 +36,13 @@ static bool parse_non_negative_int(const char* text, int* out) {
     return true;
 }
 
-static bool parse_positive_u32(const char* text, uint32_t* out) {
+static bool parse_u32(const char* text, uint32_t minimum, uint32_t* out) {
     if (!text || !out) return false;
     errno = 0;
     char* end = nullptr;
     unsigned long value = strtoul(text, &end, 10);
     if (errno != 0 || !end || *end != '\0') return false;
-    if (value == 0 || value > 0xFFFFFFFFUL) return false;
-    *out = static_cast<uint32_t>(value);
-    return true;
-}
-
-static bool parse_u32(const char* text, uint32_t* out) {
-    if (!text || !out) return false;
-    errno = 0;
-    char* end = nullptr;
-    unsigned long value = strtoul(text, &end, 10);
-    if (errno != 0 || !end || *end != '\0') return false;
-    if (value > 0xFFFFFFFFUL) return false;
+    if (value < minimum || value > UINT32_MAX) return false;
     *out = static_cast<uint32_t>(value);
     return true;
 }
@@ -205,7 +194,6 @@ static int cmd_play_stream(aico::AudioServiceClient& client, const aico::AudioFo
 int main(int argc, char** argv) {
     std::string socket_path = default_socket();
     int seconds = 3;
-    aico::AudioFormat play_fmt;
 
     int i = 1;
     // Parse global --socket option.
@@ -232,7 +220,7 @@ int main(int argc, char** argv) {
         bool have_volume = false;
         for (; i < argc; ++i) {
             if (strcmp(argv[i], "--volume") == 0 && i + 1 < argc) {
-                if (!parse_u32(argv[i + 1], &volume)) {
+                if (!parse_u32(argv[i + 1], 0, &volume)) {
                     fprintf(stderr, "invalid --volume value: %s\n", argv[i + 1]);
                     return 2;
                 }
@@ -261,25 +249,22 @@ int main(int argc, char** argv) {
     }
 
     if (cmd == "play-stream") {
-        for (; i < argc; ++i) {
-            if (strcmp(argv[i], "--rate") == 0 && i + 1 < argc) {
-                if (!parse_positive_u32(argv[i + 1], &play_fmt.sample_rate)) {
-                    fprintf(stderr, "invalid --rate value: %s\n", argv[i + 1]);
-                    return 2;
-                }
-                ++i;
-            } else if (strcmp(argv[i], "--ch") == 0 && i + 1 < argc) {
-                if (!parse_positive_u32(argv[i + 1], &play_fmt.channels)) {
-                    fprintf(stderr, "invalid --ch value: %s\n", argv[i + 1]);
-                    return 2;
-                }
-                ++i;
-            } else if (strcmp(argv[i], "--bits") == 0 && i + 1 < argc) {
-                if (!parse_positive_u32(argv[i + 1], &play_fmt.bit_width)) {
-                    fprintf(stderr, "invalid --bits value: %s\n", argv[i + 1]);
-                    return 2;
-                }
-                ++i;
+        aico::AudioFormat play_fmt;
+        for (; i + 1 < argc; ++i) {
+            const char* option = argv[i];
+            uint32_t* field = nullptr;
+            if (strcmp(option, "--rate") == 0) {
+                field = &play_fmt.sample_rate;
+            } else if (strcmp(option, "--ch") == 0) {
+                field = &play_fmt.channels;
+            } else if (strcmp(option, "--bits") == 0) {
+                field = &play_fmt.bit_width;
+            } else {
+                continue;
+            }
+            if (!parse_u32(argv[++i], 1, field)) {
+                fprintf(stderr, "invalid %s value: %s\n", option, argv[i]);
+                return 2;
             }
         }
         return cmd_play_stream(client, play_fmt);

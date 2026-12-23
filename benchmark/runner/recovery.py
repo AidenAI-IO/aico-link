@@ -38,7 +38,7 @@ def recover_agent_after_timeout(
 def wait_for_agent_ready(
     client: AgentClient,
     timeout_sec: int = 120,
-    poll_sec: int = 3,
+    poll_sec: float = 3,
 ) -> bool:
     deadline = time.monotonic() + max(0, timeout_sec)
     while True:

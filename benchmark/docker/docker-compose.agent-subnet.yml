@@ -1,0 +1,6 @@
+# Each leased phone gets a separate bridge outside Docker's automatic pools.
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${BENCHMARK_AGENT_SUBNET:?missing phone slot subnet}

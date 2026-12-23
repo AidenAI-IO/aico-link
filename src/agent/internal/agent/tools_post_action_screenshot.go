@@ -218,6 +218,10 @@ func (t *postActionScreenshotTool) Call(ctx context.Context, input string) (stri
 		checkOrientation = seenWidth > 0 && seenHeight > 0
 	}
 	if !turnPending && (!deferObservation || checkOrientation) {
+		if waiter, ok := t.waitStable.(*WaitStableScreenTool); ok && !deferObservation {
+			// The baseline itself waits for lock. Keep it through the final frame.
+			defer beginStabilityCapture(ctx, waiter.client, false)()
+		}
 		var baselineOutput string
 		var plain []byte
 		baselineCtx := ctx

@@ -5,22 +5,11 @@ import threading
 import time
 from typing import Any
 
+from bridge_task_headers import benchmark_task_id_from_headers as benchmark_task_id_from_headers
+
 
 class NoBridgeEnvAvailableError(RuntimeError):
     pass
-
-
-def benchmark_task_id_from_headers(headers: Any) -> str:
-    if headers is None:
-        return ""
-    for name in ("benchmark-task-id", "x-benchmark-task-id"):
-        try:
-            value = headers.get(name)
-        except AttributeError:
-            value = None
-        if value:
-            return str(value).strip()
-    return ""
 
 
 @dc.dataclass

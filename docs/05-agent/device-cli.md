@@ -42,6 +42,10 @@ A shell that only observes the screen (`look` or plain `wait`) skips this check.
 `wait --change` has its own polling budget and does not add a second stability wait at shell exit.
 The separate 50 ms pause after a successful `tap` still paces chained input.
 
+On local boards, the Agent can wait up to 10 seconds for HDMI lock before
+starting the stability window. For `type --at` it does so before tapping,
+so HDMI negotiation does not consume the one-second focus wait.
+
 The backend Agent [loop guard](configuration.md#conversation_settingstermination_policy)
 checks for a visible effect once per shell. It compares the unmarked final
 screenshot with the first action's existing baseline, falling back to the
