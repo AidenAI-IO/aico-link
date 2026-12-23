@@ -1,6 +1,7 @@
 #include "doctest.h"
 #include "frame_ipc.h"
 #include "frame_service_client.h"
+#include "temp_socket_path.h"
 #include "uds_server.h"
 #include <atomic>
 #include <chrono>
@@ -19,23 +20,9 @@ using aico::FrameResult;
 using aico::FrameServiceClient;
 using aico::FrameServiceStatus;
 using aico::HealthResult;
+using test_support::TempSocketPath;
 
 namespace {
-
-struct TempSocketPath {
-    std::string path;
-
-    TempSocketPath() {
-        char tmpl[] = "/tmp/aico_frame_client_XXXXXX";
-        int fd = ::mkstemp(tmpl);
-        REQUIRE(fd >= 0);
-        ::close(fd);
-        ::unlink(tmpl);
-        path = tmpl;
-    }
-
-    ~TempSocketPath() { ::unlink(path.c_str()); }
-};
 
 struct SingleReplyServer {
     TempSocketPath path;

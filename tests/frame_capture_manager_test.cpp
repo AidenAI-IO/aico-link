@@ -3,6 +3,7 @@
 #include "frame_capture_manager.h"
 #include "frame_service_client.h"
 #include "frame_service_server.h"
+#include "temp_socket_path.h"
 #include "uds_client.h"
 #include <cerrno>
 #include <chrono>
@@ -22,6 +23,7 @@ using aico::FrameServiceClient;
 using aico::FrameServiceServer;
 using aico::FrameServiceStatus;
 using aico::HealthResult;
+using test_support::TempSocketPath;
 
 namespace aico {
 void reset_jpeg_encoder_stub();
@@ -33,19 +35,6 @@ uint32_t jpeg_encoder_stub_last_warmup_height();
 }
 
 namespace {
-
-struct TempSocketPath {
-    std::string path;
-    TempSocketPath() {
-        char tmpl[] = "/tmp/aico_frame_capture_XXXXXX";
-        int fd = ::mkstemp(tmpl);
-        REQUIRE(fd >= 0);
-        ::close(fd);
-        ::unlink(tmpl);
-        path = tmpl;
-    }
-    ~TempSocketPath() { ::unlink(path.c_str()); }
-};
 
 FrameMetadata metadata(uint64_t ts) {
     FrameMetadata meta;
