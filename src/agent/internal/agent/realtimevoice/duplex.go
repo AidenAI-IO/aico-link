@@ -254,6 +254,8 @@ func forwardDuplexTurns(label string, timeline *liveTranscript, events <-chan Ev
 						if e.TextSource == "text" {
 							outputSource = "text"
 						}
+					} else if e.textSeparator != "" {
+						e.Text = e.textSeparator + e.Text
 					}
 					outputEnd = e.AudioEndMS
 					output.WriteString(e.Text)

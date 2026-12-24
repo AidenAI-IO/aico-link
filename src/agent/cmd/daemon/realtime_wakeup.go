@@ -1569,6 +1569,9 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 	// microphone or speaker and asks the provider for text replies.
 	textOnly := cfg.Benchmark.RealtimeText || voice.Route() == agent.RealtimeAudioRouteText
 	sessionConfig, toolExecutor := realtimeSessionSetup(cfg, runtime, tasks, textOnly)
+	// Only an engine with Worker access may receive task results or private
+	// takeover answers, even when a caller passes a manager on reconnect.
+	tasks = toolExecutor.tasks
 	var input *agent.SkydiveInput
 	if cfg.InputModeOrDefault() == "skydive" && sessionConfig.ScreenVideo && runtime != nil {
 		input = runtime.NewSkydiveInput(ctx)
@@ -1999,10 +2002,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 	toolTracker := newRealtimeToolTracker()
 	var taskBatch realtimeTaskBatch
 	defer taskBatch.close()
-	delivery := newRealtimeTaskEvents(tasks)
-	if chatBridge != nil && chatBridge.delivery != nil {
-		delivery = chatBridge.delivery
-	}
+	delivery := toolExecutor.taskDelivery(chatBridge)
 	deliveryChanged := delivery.initialSignal()
 	var deliveryRetry <-chan time.Time
 	if deliveryChanged != nil {

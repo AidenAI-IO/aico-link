@@ -121,7 +121,7 @@ export function VoicePage(props: PageProps) {
   const account = saver.config.model_providers?.[main]?.type === 'openai-codex' ? main : '';
   const login = useCodexStatus(props.model, mode === 'skydive' ? account : '');
   const ready =
-    mode === 'skydive' ? login.data?.connected : hasModePrerequisites(saver.config, mode);
+    mode === 'skydive' ? login.data?.skydive_eligible : hasModePrerequisites(saver.config, mode);
   async function applyMode() {
     if (applyingRef.current || saver.busy || !ready || !preview) return;
     applyingRef.current = true;
@@ -214,7 +214,9 @@ export function VoicePage(props: PageProps) {
             description={
               ready
                 ? msg('model.codex_connected', '已登录 ChatGPT')
-                : msg('voice.skydive_login', '请选择 GPT 订阅作为主模型提供商并登录 ChatGPT。')
+                : login.data?.connected
+                  ? msg('voice.skydive_subscription', 'Skydive 需要付费 ChatGPT 订阅。')
+                  : msg('voice.skydive_login', '请选择 GPT 订阅作为主模型提供商并登录 ChatGPT。')
             }
             loading={login.loading}
             chevron

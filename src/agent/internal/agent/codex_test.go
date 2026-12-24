@@ -74,6 +74,10 @@ type = "` + provider + `"
 				t.Fatal(err)
 			}
 		}
+		connected, eligible := CodexLoginStatus(path, "personal")
+		if connected != (plan != "") || eligible != (plan == "plus") {
+			t.Fatalf("plan %q: connected=%t eligible=%t", plan, connected, eligible)
+		}
 		resp, err := client.Post(realtimevoice.SkydiveEndpoint, "application/json", nil)
 		if plan != "plus" {
 			if err == nil || posts != 0 {

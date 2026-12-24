@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -234,6 +235,46 @@ func TestSkydiveVideoOrientationRespectsWorker(t *testing.T) {
 	s.ObserveFrame(&frame)
 	if p.TouchpadTurn() != mnk.TouchpadUpright {
 		t.Fatal("portrait video with black bars kept the landscape turn")
+	}
+}
+
+type skydiveRecovery struct {
+	mnk.LivePointerProvider
+	duringRecovery func()
+}
+
+func (p skydiveRecovery) PointerCancel(context.Context) error {
+	p.duringRecovery()
+	return nil
+}
+
+func TestSkydiveRechecksFrameAfterPointerRecovery(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		want error
+	}{
+		{`{"type":"computer.hold","button":"left","x":100,"y":200}`, realtimevoice.ErrSkydiveFrame},
+		{`{"type":"computer.drag","from":{"x":100,"y":200}}`, realtimevoice.ErrSkydiveGeometry},
+	} {
+		provider := mnk.NewMockProvider()
+		r := &Runtime{tools: &ToolSet{mnkProvider: provider}}
+		s := r.NewSkydiveInput(t.Context())
+		frame := screenprovider.FrameMetadata{Width: 501, Height: 1001, ActiveWidth: 501, ActiveHeight: 1001}
+		s.ObserveFrame(&frame)
+		r.pointerRecovery.pointer = skydiveRecovery{duringRecovery: func() {
+			frame.Stale = tc.want == realtimevoice.ErrSkydiveFrame
+			frame.ActiveWidth--
+			s.ObserveFrame(&frame)
+		}}
+		if err := s.Execute(skydiveCommand(t, tc.body)); !errors.Is(err, tc.want) {
+			t.Fatalf("%s: got %v, want %v", tc.body, err, tc.want)
+		}
+		release, _, _ := r.devicePermission.tryAcquire("worker")
+		if release == nil || len(provider.PointerEvents()) != 0 {
+			t.Fatal("invalidated frame authorized a press or retained the device")
+		}
+		release()
+		s.Close()
 	}
 }
 

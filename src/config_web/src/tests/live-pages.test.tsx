@@ -380,7 +380,8 @@ describe('live React views', () => {
       const send = vi.fn(async (path: string, options?: RequestInit) => {
         if (path === '/api/models/openai-codex/login') {
           const body = JSON.parse(String(options?.body));
-          return { connected: body.action === 'status' && body.record === 'personal' };
+          const connected = body.action === 'status' && body.record === 'personal';
+          return { connected, skydive_eligible: connected };
         }
         if (path === '/api/config/schema') return { sections: [] };
         if (path === '/api/config/plan')
@@ -424,8 +425,14 @@ describe('live React views', () => {
     },
   );
   it('keeps incomplete voice previews disabled and rejects an invalid mode without persisting', async () => {
-    const config: Configuration = { agent: { input_mode: 'stt' } };
+    const config: Configuration = {
+      agent: { input_mode: 'stt' },
+      model: { provider: 'personal' },
+      model_providers: { personal: { type: 'openai-codex' } },
+    };
     const send = vi.fn(async (path: string) => {
+      if (path === '/api/models/openai-codex/login')
+        return { connected: true, skydive_eligible: false };
       if (path === '/api/config') return { config, config_valid: true };
       if (path === '/api/config/schema') return { sections: [] };
       if (path === '/api/config/plan')
@@ -436,6 +443,10 @@ describe('live React views', () => {
     const value = model(send);
     mount(value, <App model={value} />);
     await act(flush);
+    fireEvent.click(screen.getByRole('tab', { name: 'Skydive' }));
+    await act(flush);
+    expect(screen.getByText(/付费 ChatGPT 订阅/)).toBeTruthy();
+    expect((screen.getByRole('button', { name: '应用' }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(screen.getByRole('tab', { name: '实时模式' }));
     const apply = screen.getByRole('button', { name: '应用' }) as HTMLButtonElement;
     expect(apply.disabled).toBe(true);

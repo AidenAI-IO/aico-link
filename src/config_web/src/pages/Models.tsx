@@ -440,12 +440,12 @@ export function useCodexStatus(model: PageProps['model'], record: string) {
   return useQuery(
     (signal) =>
       record
-        ? model.send<{ connected: boolean }>(codexLoginPath, {
+        ? model.send<{ connected: boolean; skydive_eligible: boolean }>(codexLoginPath, {
             method: 'POST',
             ...json({ action: 'status', record }),
             signal,
           })
-        : Promise.resolve({ connected: false }),
+        : Promise.resolve({ connected: false, skydive_eligible: false }),
     [model, record],
   );
 }

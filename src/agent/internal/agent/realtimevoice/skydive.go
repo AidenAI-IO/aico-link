@@ -6,10 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"regexp"
 	"strings"
 	"time"
-	"unicode"
 
 	"aico-agent/internal/logging"
 
@@ -75,10 +73,8 @@ func (s skydiveSession) SendText(ctx context.Context, text string) error {
 // input.text.append starts inference. input.accepted is only a receipt.
 func (s skydiveSession) CreateResponse(ctx context.Context) error { return ctx.Err() }
 
-// Only expose bounded, single-line diagnostics. Never log a raw signaling
-// response or event: it can contain credentials, SDP or conversation data.
-var skydiveSensitive = regexp.MustCompile(`(?i)authorization|bearer\s|(?:access|refresh)[_ -]?token|api[_ -]?key|password|secret|sk-[a-z0-9]|eyJ[a-z0-9_-]+\.|[a-z0-9_-]{48,}`)
-
+// Provider errors can echo credentials, SDP or conversation data. Report only
+// recognized protocol identifiers, never free-form messages or unknown values.
 func skydiveErrorDetail(data []byte) string {
 	var frame struct {
 		Error map[string]any `json:"error"`
@@ -86,26 +82,15 @@ func skydiveErrorDetail(data []byte) string {
 	if json.Unmarshal(data, &frame) != nil {
 		return ""
 	}
-	field := func(key string) string {
-		value, _ := frame.Error[key].(string)
-		value = strings.Join(strings.FieldsFunc(value, func(r rune) bool { return !unicode.IsPrint(r) || unicode.IsSpace(r) }), " ")
-		if skydiveSensitive.MatchString(value) {
-			return "[redacted]"
-		}
-		if r := []rune(value); len(r) > 200 {
-			return string(r[:200]) + "..."
-		}
-		return value
-	}
 	var parts []string
-	if code := field("code"); code != "" {
+	switch code, _ := frame.Error["code"].(string); code {
+	case "client_upgrade_required", "unauthorized", "invalid_request_error", "rate_limit_exceeded", "insufficient_quota":
 		parts = append(parts, code)
 	}
-	if param := field("param"); param != "" {
+	switch param, _ := frame.Error["param"].(string); param {
+	case "session.type", "session.context", "session.computer", "session.computer.timing",
+		"session.computer.platform", "session.computer.reasoning_effort", "transport.dcid", "transport.sdp":
 		parts = append(parts, "param="+param)
-	}
-	if message := field("message"); message != "" {
-		parts = append(parts, message)
 	}
 	if len(parts) == 0 {
 		return ""
@@ -374,7 +359,8 @@ func (c *skydiveCommands) translate(peer *livePeer, data []byte) []Event {
 	}
 	var events []Event
 	if len(replies) != 0 {
-		events = append(events, Event{Kind: EventTranscriptDelta, Role: "assistant", TextSource: "text", Text: strings.Join(replies, "\n")})
+		// Each text1 command is a separate line, even across command batches.
+		events = append(events, Event{Kind: EventTranscriptDelta, Role: "assistant", TextSource: "text", Text: strings.Join(replies, "\n"), textSeparator: "\n"})
 	}
 	if c.closed {
 		events = append(events, Event{Kind: EventClosed})

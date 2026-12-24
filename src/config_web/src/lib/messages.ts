@@ -596,6 +596,7 @@ export const messages: Record<string, Record<string, string>> = {
       'Classic uses STT and TTS. Realtime uses a live voice provider. Skydive requires a ChatGPT subscription.',
     'config.fields.agent.input_mode.options.skydive': 'Skydive',
     'voice.skydive_login': 'Select GPT Subscription as the main provider and sign in with ChatGPT.',
+    'voice.skydive_subscription': 'Skydive requires a paid ChatGPT subscription.',
     'voice.skydive_help':
       'Starting voice shares the microphone and the entire connected screen with ChatGPT and lets Skydive control the device directly. End voice to stop sharing and control. Text-only chat does not enable either.',
     'config.fields.agent.input_mode.options.stt': 'Classic',
@@ -1976,6 +1977,7 @@ export const messages: Record<string, Record<string, string>> = {
       'Classic 使用独立 STT 和 TTS；Realtime 使用实时语音服务；Skydive 需要 ChatGPT 订阅。',
     'config.fields.agent.input_mode.options.skydive': 'Skydive',
     'voice.skydive_login': '请选择 GPT 订阅作为主模型提供商并登录 ChatGPT。',
+    'voice.skydive_subscription': 'Skydive 需要付费 ChatGPT 订阅。',
     'voice.skydive_help':
       '开启语音会向 ChatGPT 共享麦克风和所连接设备的完整屏幕，并允许 Skydive 直接操作设备。结束语音即可停止共享和控制。纯文字聊天不会开启共享或控制。',
     'config.fields.agent.input_mode.options.stt': '经典模式',

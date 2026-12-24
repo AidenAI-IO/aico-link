@@ -403,6 +403,7 @@ type Event struct {
 	Arguments      string
 	Text           string
 	TextSource     string
+	textSeparator  string // Between independent text blocks in a turn; empty for streaming deltas.
 	PCM            []byte
 	Role           string
 	Final          bool

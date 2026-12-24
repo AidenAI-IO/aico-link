@@ -237,9 +237,17 @@ func writeCodexTokens(path string, tokens map[string]codexToken) error {
 	return os.Rename(tmp.Name(), path)
 }
 
-func HasCodexLogin(configPath, record string) bool {
+// CodexLoginStatus checks both capabilities against the same stored token.
+// An ordinary Codex login does not imply a paid Skydive subscription.
+func CodexLoginStatus(configPath, record string) (connected, skydiveEligible bool) {
 	tokens, _ := readCodexTokens(codexPath(configPath))
-	return tokens[record].Refresh != ""
+	token := tokens[record]
+	return token.Refresh != "", token.checkSkydive() == nil
+}
+
+func HasCodexLogin(configPath, record string) bool {
+	connected, _ := CodexLoginStatus(configPath, record)
+	return connected
 }
 
 // ClearCodexLogins also removes unreadable or damaged credentials during handoff.

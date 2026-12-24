@@ -248,9 +248,11 @@ func TestSkydiveRejection(t *testing.T) {
 		t.Fatal("missing session rejection")
 	}
 	got := events[0].Error.Error()
-	if !strings.Contains(got, "client_upgrade_required") || !strings.Contains(got, "session.computer.timing") ||
-		!strings.Contains(got, "Upgrade client now") || strings.Contains(got, "private") {
+	if got != "Skydive: request rejected (client_upgrade_required; param=session.computer.timing)" {
 		t.Fatalf("unexpected rejection: %q", got)
+	}
+	if detail := skydiveErrorDetail([]byte(`{"error":{"code":"token=\"short\"","param":"a=ice-pwd:private","message":"user conversation"}}`)); detail != "" {
+		t.Fatal("unrecognized provider error content reached diagnostics")
 	}
 	client := &http.Client{Transport: skydiveSignal(func(*http.Request) (*http.Response, error) {
 		body := `{"error":{"code":"unauthorized","message":"Authorization: Bearer private","param":{"value":"private"}}}`
@@ -264,6 +266,11 @@ func TestSkydiveRejection(t *testing.T) {
 }
 
 func TestSkydiveSession(t *testing.T) {
+	t.Run("one batch", func(t *testing.T) { testSkydiveSession(t, false) })
+	t.Run("split batches", func(t *testing.T) { testSkydiveSession(t, true) })
+}
+
+func testSkydiveSession(t *testing.T, split bool) {
 	var logs bytes.Buffer
 	restore := logging.SetOutput(&logs)
 	defer restore()
@@ -341,12 +348,17 @@ func TestSkydiveSession(t *testing.T) {
 	if err := json.Unmarshal(receive(), &input); err != nil || input["type"] != "input.text.append" || input["text"] != "what is visible?" || input["source"] != "typed" || input["submission_id"] == "" || input["event_id"] == "" {
 		t.Fatal("wrong typed submission")
 	}
+	const second = `{"op":"ready","command_id":"line2","command":{"type":"computer.ink","tool":"text1","text":"a lake"}}`
+	extra := "," + second
+	if split {
+		extra = ""
+	}
 	if err := dc.SendText(`{"type":"computer.commands","updates":[
 		{"op":"begin","command_id":"a","command":{"type":"computer.ink"}},
 		{"op":"ready","command_id":"a","command":{"type":"computer.ink","tool":"text1","text":"a tree"}},
 		{"op":"ready","command_id":"a","command":{"type":"computer.ink","tool":"text1","text":"duplicate"}},
 		{"op":"ready","command_id":"b","command":{"type":"computer.text","text":"not a reply"}},
-		{"op":"ready","command_id":"c","command":{"type":"computer.hold","key":"ctrl"}}
+		{"op":"ready","command_id":"c","command":{"type":"computer.hold","key":"ctrl"}}` + extra + `
 	]}`); err != nil {
 		t.Fatal(err)
 	}
@@ -355,9 +367,21 @@ func TestSkydiveSession(t *testing.T) {
 		Results []map[string]any
 		Held    []string `json:"held_modifiers"`
 	}
-	if err := json.Unmarshal(receive(), &ack); err != nil || ack.Type != "computer.command.results" || len(ack.Results) != 3 ||
+	wantResults := 4
+	if split {
+		wantResults = 3
+		if err := dc.SendText(`{"type":"computer.commands","updates":[` + second + `]}`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := json.Unmarshal(receive(), &ack); err != nil || ack.Type != "computer.command.results" || len(ack.Results) != wantResults ||
 		ack.Results[0]["status"] != "succeeded" || ack.Results[1]["status"] != "succeeded" || len(ack.Held) != 1 || ack.Held[0] != "ctrl" {
 		t.Fatalf("incorrect command results: %+v", ack)
+	}
+	if split {
+		if err := json.Unmarshal(receive(), &ack); err != nil || len(ack.Results) != 1 || ack.Results[0]["command_id"] != "line2" {
+			t.Fatalf("missing acknowledgement for second batch: %+v", ack)
+		}
 	}
 	if err := dc.SendText(`{"type":"computer.commands","updates":[
 		{"op":"ready","command_id":"b","command":{"type":"computer.text","text":"not a reply"}},
@@ -395,7 +419,7 @@ func TestSkydiveSession(t *testing.T) {
 	if err := dc.SendText(`{"type":"session.closed"}`); err != nil {
 		t.Fatal(err)
 	}
-	var text string
+	var text, final string
 	for {
 		select {
 		case <-ctx.Done():
@@ -407,9 +431,11 @@ func TestSkydiveSession(t *testing.T) {
 			switch e.Kind {
 			case EventTranscriptDelta:
 				text += e.Text
+			case EventTranscriptFinal:
+				final = e.Text
 			case EventResponseDone:
-				if text != "a tree" {
-					t.Fatalf("wrong or duplicate reply %q", text)
+				if text != "a tree\na lake" || final != text {
+					t.Fatalf("wrong or duplicate reply: deltas=%q final=%q", text, final)
 				}
 				return
 			case EventToolCall, EventDelegationCreated:

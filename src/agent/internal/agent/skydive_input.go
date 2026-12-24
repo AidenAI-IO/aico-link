@@ -48,6 +48,7 @@ type SkydiveInput struct {
 func (r *Runtime) NewSkydiveInput(parent context.Context) *SkydiveInput {
 	ctx, cancel := context.WithCancel(parent)
 	s := &SkydiveInput{ctx: ctx, cancel: cancel, control: coordinatePointerSession{runtime: r}}
+	s.control.checkFrame = s.checkFrame
 	context.AfterFunc(ctx, s.Reset)
 	return s
 }
@@ -121,6 +122,17 @@ func (s *SkydiveInput) freshFrame() *skydiveFrame {
 	return f
 }
 
+func (s *SkydiveInput) checkFrame(mapping mnk.CoordinateMapping) error {
+	f := s.freshFrame()
+	if f == nil {
+		return realtimevoice.ErrSkydiveFrame
+	}
+	if !reflect.DeepEqual(f.mapping, mapping) {
+		return realtimevoice.ErrSkydiveGeometry
+	}
+	return nil
+}
+
 // A peer need not send another command after DOWN. Do not leave a pressed
 // contact or a device lease behind if video stalls or the peer goes idle.
 func (s *SkydiveInput) guardContact(pressed time.Time) {
@@ -130,8 +142,7 @@ func (s *SkydiveInput) guardContact(pressed time.Time) {
 		if s.control.pressed != pressed {
 			return
 		}
-		f := s.freshFrame()
-		if f == nil || !reflect.DeepEqual(f.mapping, s.geometry) || time.Since(pressed) >= 10*time.Second {
+		if s.checkFrame(s.geometry) != nil || time.Since(pressed) >= 10*time.Second {
 			s.reset()
 			return
 		}
@@ -220,11 +231,8 @@ func (s *SkydiveInput) Execute(cmd realtimevoice.SkydiveCommand) (err error) {
 	}
 	defer s.control.release()
 	p := s.control.provider
-	if err := validateCoordinatePointerMapping(e, p); err != nil {
+	if err := s.control.validateMapping(e); err != nil {
 		return err
-	}
-	if latest := s.freshFrame(); latest == nil || !reflect.DeepEqual(latest.mapping, f.mapping) {
-		return realtimevoice.ErrSkydiveGeometry
 	}
 	ctx = mnk.WithCoordinateMapping(ctx, f.mapping)
 	switch cmd.Type {
@@ -499,8 +507,8 @@ func (s *SkydiveInput) typeText(ctx context.Context, platform, text string) erro
 	if err := bridge.writeClipboard(ctx, phone, text); err != nil {
 		return err
 	}
-	if f := s.freshFrame(); f == nil || !reflect.DeepEqual(f.mapping, s.geometry) {
-		return realtimevoice.ErrSkydiveGeometry
+	if err := s.checkFrame(s.geometry); err != nil {
+		return err
 	}
 	return p.Keypress(ctx, keyboardPasteKeys(platform))
 }
