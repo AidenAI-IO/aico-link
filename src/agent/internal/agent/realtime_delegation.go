@@ -145,7 +145,7 @@ The caller_caption is recent speech that may be partial or mistranscribed. Prese
 	} else if eligible {
 		prompt += voiceStepPrompt
 	}
-	helper := workflowModel(r.models)
+	helper := fastHelperModel(r.models)
 	helperCalls := 0
 	route := func(system string, user llms.MessageContent) ([]DelegationAction, error) {
 		helperCalls++

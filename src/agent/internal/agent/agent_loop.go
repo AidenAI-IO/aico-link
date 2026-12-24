@@ -828,6 +828,21 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 		return "", iterationRestartBudget, nil
 	}
 
+	if singleInput {
+		if answer := deterministicFirstStepAnswer(&toolExecution); answer != "" {
+			if resumed, err := l.resumeForFinalSteer(ctx, llmExecutor, policy); err != nil || resumed {
+				return "", iterationRestartBudget, err
+			}
+			l.modelCompleted = true
+			if l.Recorder != nil {
+				l.Recorder.RecordDefaultFinish(answer)
+			}
+			logging.Infof("agent", "realtime", "delegation_step verified=deterministic")
+			answer, err = l.finishRun(ctx, answer)
+			return answer, iterationDone, err
+		}
+	}
+
 	if isRunPausingTool(toolExecution.Call.Action.Tool) && !toolExecution.Result.IsError() {
 		// Pausing ends the run, so this is its last steer check: a steer
 		// queued now resumes the run instead of waiting behind the pause.
@@ -889,6 +904,67 @@ func verifyOnlyRejection() ToolResult {
 	const msg = "The requested single input was already sent. Do not send it again or start other inputs. " +
 		"Use device-cli look or wait if you need to observe the result, then report whether it took effect."
 	return ToolResult{Output: msg, Error: NewToolErrorWithDetails(CodeToolExecutionFailed, msg, map[string]any{actionDispatchedDetail: false})}
+}
+
+// Skip the post-action verification model call only when a non-visual single
+// step has deterministic completion evidence: either a direct Phone Bridge app
+// launch or a navigation/swipe gesture that visibly changed a settled screen.
+// Visual taps, Spotlight search launches, errors and unchanged screens still
+// run the Worker model to inspect the resulting frame and report uncertainty.
+func deterministicFirstStepAnswer(execution *ToolCallExecutionResult) string {
+	if execution == nil || execution.Error != nil || execution.Result.IsError() {
+		return ""
+	}
+	calls := execution.Result.deviceCalls
+	if len(calls) != 1 || calls[0].IsError || calls[0].NotDispatched {
+		return ""
+	}
+	frame := execution.Result.deviceFrame
+	if len(frame.ImageBytes) == 0 {
+		return ""
+	}
+	if stable := frame.Result.ScreenStable; stable != nil && !*stable {
+		return ""
+	}
+	call := calls[0]
+	if call.Tool == "open_app" {
+		var out struct {
+			Method string `json:"method"`
+			Target string `json:"target"`
+		}
+		if json.Unmarshal([]byte(strings.TrimSpace(execution.Result.Output)), &out) == nil &&
+			out.Method == "open_app" && strings.TrimSpace(out.Target) != "" {
+			return fmt.Sprintf("Opened %s.", strings.TrimSpace(out.Target))
+		}
+		return ""
+	}
+	moved := (frame.Result.ScreenChanged != nil && *frame.Result.ScreenChanged) ||
+		(frame.Result.ScreenStable != nil && *frame.Result.ScreenStable &&
+			frame.Result.FramesDiffered != nil && *frame.Result.FramesDiffered)
+	if !moved {
+		return ""
+	}
+	switch call.Tool {
+	case "quick_action":
+		action, _ := call.Input["action"].(string)
+		switch action {
+		case "back":
+			return "Navigated back one screen."
+		case "home":
+			return "Returned to the home screen."
+		case "app_switch":
+			return "Opened the app switcher."
+		case "notification_center":
+			return "Opened Notification Center."
+		case "control_center":
+			return "Opened Control Center."
+		}
+	case "touch_gesture":
+		if kind, _ := call.Input["type"].(string); kind == "swipe" {
+			return "Completed the requested swipe."
+		}
+	}
+	return ""
 }
 
 func (l *AgentLoop) initialDeviceCall(ctx context.Context, specs *ToolSpecs) (*llms.ContentResponse, bool) {

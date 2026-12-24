@@ -651,3 +651,115 @@ func TestRealtimeHelperFallback(t *testing.T) {
 		})
 	}
 }
+
+func TestRealtimeWorkerDeterministicCompletion(t *testing.T) {
+	frame := voiceTestFrame(t, image.Rectangle{})
+	yes, no := true, false
+	settledMoved := waitStableScreenResult{OK: true, Stable: true, FramesDiffered: &yes}
+	settledUnchanged := waitStableScreenResult{OK: true, Stable: true, FramesDiffered: &no}
+	settledWithMotion := waitStableScreenResult{OK: true, Stable: true, FramesDiffered: &yes, IgnoredMotionBlocks: 2}
+	unsettled := waitStableScreenResult{OK: true, Stable: false, FramesDiffered: &yes}
+	for _, tc := range []struct {
+		name       string
+		objective  string
+		visualStep bool
+		openOutput string
+		wait       waitStableScreenResult
+		wantModel  int
+	}{
+		{"back moved and settled", "返回", false, "", settledMoved, 0},
+		{"back unchanged screen", "返回", false, "", settledUnchanged, 1},
+		{"back continuous motion ambiguous", "返回", false, "", settledWithMotion, 1},
+		{"back unsettled transition", "返回", false, "", unsettled, 1},
+		{"swipe moved and settled", "往下滑", false, "", settledMoved, 0},
+		{"swipe unchanged screen", "往下滑", false, "", settledUnchanged, 1},
+		{"bridge open settled", "打开微信", false, `{"ok":true,"method":"open_app","target":"WeChat"}`, settledUnchanged, 0},
+		{"bridge open unsettled splash", "打开微信", false, `{"ok":true,"method":"open_app","target":"WeChat"}`, unsettled, 1},
+		{"search open fallback", "打开微信", false, `{"ok":true,"target":"WeChat","steps":["spotlight"]}`, settledMoved, 1},
+		{"visual tap moved and settled", "点第二条搜索结果", true, "", settledMoved, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}})
+			shot := &stubTool{name: "screenshot", output: frame}
+			wait := &fakeInternalWaitTool{result: tc.wait}
+			var responses []*llms.ContentResponse
+			if tc.visualStep {
+				responses = append(responses, contentResponse(`{"actions":[{"action":"create","kind":"gui","task":"Tap the second result once","operation":{"type":"tap","element_id":17}}]}`))
+			}
+			responses = append(responses, contentResponse("Inspected resulting screen."))
+			m := &scriptedModel{responses: responses}
+			rt := NewRuntimeWithDeps(cfg, &testModelResolver{model: m}, NewMemoryManager(""), &ToolSet{tools: map[string]langtools.Tool{
+				"shell":                  &ShellTool{},
+				"screenshot":             shot,
+				"wait_for_stable_screen": wait,
+				"quick_action":           &stubTool{name: "quick_action", output: "ok"},
+				"touch_gesture":          &stubTool{name: "touch_gesture", output: "ok"},
+				"open_app":               &stubTool{name: "open_app", output: tc.openOutput},
+			}}, NewSkillIndex())
+			t.Cleanup(func() { _ = rt.Close() })
+			ev := realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated, Delegation: &realtimevoice.Delegation{Objective: tc.objective, FromTranscript: tc.visualStep}}
+			actions, err := rt.DecideRealtimeDelegation(t.Context(), ev, nil)
+			if err != nil || len(actions) != 1 || actions[0].Step == nil {
+				t.Fatalf("routing: %+v %v", actions, err)
+			}
+			helperCalls := m.callCount
+			task := agenttask.Request{Kind: agenttask.KindGUI, Prompt: actions[0].Task, FirstStep: actions[0].Step}
+			res, err := rt.RunWorker(t.Context(), "task-det", RunRequest{Input: task.Prompt, Worker: &task})
+			if err != nil || strings.TrimSpace(res.Output) == "" {
+				t.Fatalf("worker failed: out=%q err=%v", res.Output, err)
+			}
+			if workerCalls := m.callCount - helperCalls; workerCalls != tc.wantModel {
+				t.Fatalf("worker model calls = %d, want %d (output=%q)", workerCalls, tc.wantModel, res.Output)
+			}
+		})
+	}
+}
+
+func TestFastHelperModelMinimizesReasoning(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		cfg        ModelConfig
+		wantHelper bool
+		wantModel  string
+		wantEffort string
+	}{
+		{
+			name:       "main claude with high thinking drops thinking for routing",
+			cfg:        ModelConfig{Provider: "anthropic", Model: "claude-sonnet-4-6", ReasoningEffort: "high", ReasoningBudgetTokens: 4096},
+			wantHelper: true, wantModel: "claude-sonnet-4-6", wantEffort: "",
+		},
+		{
+			name:       "qwen3.8 default medium drops to none",
+			cfg:        ModelConfig{Provider: "openrouter", Model: "qwen/qwen3.8-27b", ReasoningEffort: "medium"},
+			wantHelper: true, wantModel: "qwen/qwen3.8-27b", wantEffort: "none",
+		},
+		{
+			name:       "separate gemini flash helper pins minimal effort",
+			cfg:        ModelConfig{Provider: "gemini", Model: "gemini-2.5-pro", HelperModel: "gemini-3.6-flash", ReasoningEffort: "high"},
+			wantHelper: true, wantModel: "gemini-3.6-flash", wantEffort: "minimal",
+		},
+		{
+			name:       "already non-thinking model without helper reuses main",
+			cfg:        ModelConfig{Provider: "deepseek", Model: "deepseek-flash", ReasoningEffort: "none"},
+			wantHelper: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mgr := NewModelManager(tc.cfg, ProxyConfig{})
+			fast := configuredFastHelper(mgr)
+			if !tc.wantHelper {
+				if fast != nil {
+					t.Fatalf("expected main reuse, got %+v", fast.config)
+				}
+				return
+			}
+			if fast == nil || fast.config.Model != tc.wantModel || fast.config.ReasoningEffort != tc.wantEffort || fast.config.ReasoningBudgetTokens != 0 {
+				t.Fatalf("fast helper config = %+v, want model=%q effort=%q budget=0", fast, tc.wantModel, tc.wantEffort)
+			}
+			// Offline workflowModel keeps its own default reasoning policy.
+			if regular := configuredHelper(mgr); tc.cfg.HelperModel == "" && regular != nil {
+				t.Fatalf("workflow helper unexpectedly diverged when helper_model is unset: %+v", regular.config)
+			}
+		})
+	}
+}

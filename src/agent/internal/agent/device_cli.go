@@ -649,6 +649,9 @@ func (c *deviceCLICapture) finishShell(ctx context.Context, r *Runtime, succeede
 	if settled.OK {
 		c.frame.Result.ScreenStable = &settled.Stable
 		c.frame.Result.StableWaitMs = &settled.ElapsedMs
+		if settled.FramesDiffered != nil && settled.IgnoredMotionBlocks == 0 {
+			c.frame.Result.FramesDiffered = settled.FramesDiffered
+		}
 	}
 	for _, i := range c.lookEvidence {
 		c.calls[i].IsError = false

@@ -45,6 +45,7 @@ type ModelManager struct {
 	proxy           ProxyConfig
 	model           llms.Model
 	helper          *ModelManager
+	fastHelper      *ModelManager
 	modelMu         sync.Mutex
 	bindingsMu      sync.Mutex
 	runtimeBindings *ModelRuntimeBindings
@@ -631,6 +632,73 @@ func configuredHelper(primary llms.Model) *ModelManager {
 		current.helper = current.sibling(cfg)
 	}
 	return current.helper
+}
+
+// fastHelperModel routes latency-critical voice delegations with thinking
+// disabled or pinned to the lowest supported effort, without altering offline
+// memory and skill workflows that share workflowModel.
+func fastHelperModel(main llms.Model) llms.Model {
+	if helper := configuredFastHelper(main); helper != nil {
+		return struct{ llms.Model }{helper}
+	}
+	return main
+}
+
+func configuredFastHelper(primary llms.Model) *ModelManager {
+	current, ok := primary.(*ModelManager)
+	if !ok || current == nil {
+		return nil
+	}
+	if next := current.replacement.Load(); next != nil {
+		current = next
+	}
+	main := current.config
+	id := strings.TrimSpace(main.HelperModel)
+	if id == "" {
+		id = strings.TrimSpace(main.Model)
+	}
+	if id == "" {
+		return nil
+	}
+	cfg := ModelConfig{
+		Provider: main.Provider, BaseURL: main.BaseURL, APIKey: main.APIKey,
+		APIMode: main.APIMode, LogRawHTTP: main.LogRawHTTP, Model: id,
+	}
+	if cfg.Model == strings.TrimSpace(main.Model) && main.Temperature != nil {
+		cfg.Temperature = main.Temperature
+	}
+	applyModelTemperatureDefault(&cfg)
+	cfg.ReasoningEffort = fastRoutingReasoningEffort(cfg)
+	if cfg.Model == strings.TrimSpace(main.Model) &&
+		cfg.ReasoningEffort == strings.TrimSpace(main.ReasoningEffort) &&
+		main.ReasoningBudgetTokens == 0 {
+		return nil
+	}
+	current.modelMu.Lock()
+	defer current.modelMu.Unlock()
+	if current.fastHelper == nil {
+		current.fastHelper = current.sibling(cfg)
+	}
+	return current.fastHelper
+}
+
+func fastRoutingReasoningEffort(cfg ModelConfig) string {
+	spec, ok := LookupModelSpec(cfg.Provider, cfg.Model)
+	if !ok || spec.Reasoning == nil || !spec.Reasoning.Supported {
+		return ""
+	}
+	for _, effort := range spec.Reasoning.Efforts {
+		if effort == "none" {
+			return "none"
+		}
+	}
+	if spec.Reasoning.CanDisable {
+		return ""
+	}
+	if len(spec.Reasoning.Efforts) > 0 {
+		return spec.Reasoning.Efforts[0]
+	}
+	return ""
 }
 
 // A replacement retains the manager identity used by memory workers and tools.

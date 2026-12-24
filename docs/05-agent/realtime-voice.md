@@ -202,7 +202,9 @@ ordinary planning unless an explicit app launch can safely start the goal.
 A delegation that arrives first can proceed without waiting for the final transcript.
 
 For other requests the [helper model](configuration.md#model_settingsmodel)
-chooses the actions, targets and Worker kind. It defaults to the main model.
+chooses the actions, targets and Worker kind. It defaults to the main model and
+automatically disables or minimizes reasoning effort during delegation routing
+to reduce first-action latency.
 The optional fixed-choice decision model has no delegation role. For an
 independent GUI request the helper can include one optional `operation` in
 its create action. The client validates the operation and builds the device
@@ -223,10 +225,14 @@ The Worker owns the device during input. Before a tap or long press it checks
 the device, screenshot geometry, layout and target region against a fresh
 frame. A changed target or a routed observation older than 15 seconds triggers
 fresh inspection and normal planning. A goal change discards the proposed
-input. After a single non-launch input that may have reached the phone, tool
-definitions stay attached for read-only observation (`look` and `wait`) while
-replayed or new device inputs are rejected. An app launch retains normal Worker
-recovery such as waiting on a splash screen or falling back to visible search.
+input. A direct Phone Bridge app launch or a single navigation/swipe gesture
+whose settled post-action frame visibly changed completes immediately without a
+post-action Worker model call. Visual taps, Spotlight search launches and
+unchanged or unsettled screens still run the Worker model: for non-launch
+inputs tool definitions stay attached for read-only observation (`look` and
+`wait`) while replayed or new device inputs are rejected, and app launches
+retain full Worker recovery such as waiting on a splash screen or falling back
+to visible search.
 
 On iOS with keyboard isolation, the Worker reserves exclusive HID access
 before checking a planned step. A direct bridge launch or pointer gesture
