@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -39,6 +40,7 @@ import (
 	_ "aico-agent/internal/agent/tts/adapters/minimax"
 	_ "aico-agent/internal/agent/tts/adapters/openrouter"
 	_ "aico-agent/internal/agent/tts/adapters/volcengine"
+	"aico-agent/internal/agenttask"
 	"aico-agent/internal/ble"
 	"aico-agent/internal/lanaccess"
 	"aico-agent/internal/localtls"
@@ -209,6 +211,8 @@ type Message struct {
 	AudioDurationMs  int64               `json:"audio_duration_ms,omitempty"`
 	Timestamp        time.Time           `json:"timestamp"`
 	IsError          bool                `json:"is_error,omitempty"`
+	// Takeover is set on a "takeover" row; see messageTypeTakeover.
+	Takeover *MessageTakeover `json:"takeover,omitempty"`
 }
 
 func normalizePublicMessage(message Message) (Message, bool) {
@@ -1159,6 +1163,17 @@ func (s *Server) handleChatCancel(w http.ResponseWriter, r *http.Request) {
 		if _, err := tasks.CancelUnfinished(requestID); err == nil {
 			if s.logger != nil {
 				s.logger.Info("Background task canceled from chat cancel: task_id=%s source=%s", requestID, source)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(ChatCancelResponse{RequestID: requestID, Status: "canceled"})
+			return
+		}
+		// Work waiting for the user has finished, but its card has a stop
+		// button too: there it dismisses the request.
+		if slices.ContainsFunc(tasks.Takeovers(), func(task agenttask.Task) bool { return task.ID == requestID }) {
+			if _, _, err := tasks.Cancel(requestID); err != nil {
+				http.Error(w, err.Error(), http.StatusServiceUnavailable)
+				return
 			}
 			w.Header().Set("Content-Type", "application/json")
 			json.NewEncoder(w).Encode(ChatCancelResponse{RequestID: requestID, Status: "canceled"})

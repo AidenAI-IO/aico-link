@@ -239,8 +239,13 @@ func (r *Runtime) runWorker(ctx context.Context, req RunRequest) (result RunResu
 	systemPrompt := task.SystemPrompt
 	if visible {
 		systemPrompt += "\n\n" + workerReportInstructions
+		systemPrompt, tools = withFinishTool(ctx, systemPrompt, tools)
 	}
-	cm := contextmanager.NewInMemory([]messages.Message{{Role: messages.MessageRoleSystem, Content: systemPrompt}, {Role: messages.MessageRoleUser, Content: input}})
+	conversation := []messages.Message{{Role: messages.MessageRoleSystem, Content: systemPrompt}}
+	if task.Resume != nil {
+		conversation = append(conversation, r.workerTranscript(task.Resume.TaskID)...)
+	}
+	cm := contextmanager.NewInMemory(append(conversation, messages.Message{Role: messages.MessageRoleUser, Content: input}))
 	tracked := &workerModel{Model: m, maxTokens: task.MaxTokens, logf: logf}
 	if episode != nil {
 		tracked.Model = &usageTrackingModel{inner: m, metrics: metrics}
@@ -250,6 +255,12 @@ func (r *Runtime) runWorker(ctx context.Context, req RunRequest) (result RunResu
 		iterations = cfg.MaxIterations
 	}
 	loop := AgentLoop{Model: tracked, Profile: RoleProfile{SystemPrompt: systemPrompt, Tools: tools, Worker: visible}, MaxIterations: effectiveMaxIterations(iterations), contextManager: cm, Recorder: episode}
+	loop.onTakeover = func() {
+		// The run lives in memory; keep its transcript for the user's answer.
+		if err := r.saveWorkerTranscript(req.StreamScope.TaskID, cm.MessageListDump().Messages); err != nil && r.logger != nil {
+			r.logger.Warn("save conversation of task %s: %v", req.StreamScope.TaskID, err)
+		}
+	}
 	var recorder rejectionRecorder
 	for _, tool := range tools {
 		if r, ok := tool.(rejectionRecorder); ok {

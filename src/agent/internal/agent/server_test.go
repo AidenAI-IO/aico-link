@@ -4617,15 +4617,7 @@ func TestRequestBaseURLPrefersForwardedHeaders(t *testing.T) {
 func startFakeAudioServiceSocket(t *testing.T, handler func(audioRequest) (audioResponse, []byte), persistent ...bool) string {
 	t.Helper()
 
-	socketDir, err := os.MkdirTemp("/tmp", "aico-audio-test-*")
-	if err != nil {
-		t.Fatalf("create fake audio socket dir: %v", err)
-	}
-	t.Cleanup(func() {
-		os.RemoveAll(socketDir)
-	})
-
-	socketPath := filepath.Join(socketDir, "audio.sock")
+	socketPath := testSocketPath(t)
 	listener, err := net.Listen("unix", socketPath)
 	if err != nil {
 		t.Fatalf("listen on fake audio socket: %v", err)
@@ -4697,15 +4689,7 @@ func fakeAudioPeerClosed(err error) bool {
 func startFakeFrameServiceSocket(t *testing.T, handler func(map[string]any) (string, []byte)) string {
 	t.Helper()
 
-	socketDir, err := os.MkdirTemp("/tmp", "aico-frame-test-*")
-	if err != nil {
-		t.Fatalf("create fake frame socket dir: %v", err)
-	}
-	t.Cleanup(func() {
-		os.RemoveAll(socketDir)
-	})
-
-	socketPath := filepath.Join(socketDir, "frame.sock")
+	socketPath := testSocketPath(t)
 	listener, err := net.Listen("unix", socketPath)
 	if err != nil {
 		t.Fatalf("listen on fake frame socket: %v", err)

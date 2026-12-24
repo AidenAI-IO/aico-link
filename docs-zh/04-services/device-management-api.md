@@ -252,7 +252,7 @@ Config Web 是 `StorageManager` 的唯一所有者：它负责检测和挂载 SD
 ## Wi-Fi 任务生命周期
 
 `GET /api/network/wifi/status` 返回 `wifi`（已保存的配置，代理 URL 已脱敏）和 `wifi_status`
-（当前的 `connected`、`ssid`、`state`、`ip_address`、可选的 `signal_dbm`，以及 `observed_at_unix_us`，
+（当前的 `connected`、`ipv4_ready`、`ssid`、`state`、`ip_address`、可选的 `signal_dbm`，以及 `observed_at_unix_us`，
 即主探测完成时设备的 Unix 时间戳，单位为微秒）。聚合快照携带相同的时间戳，因此客户端可以不依赖响应到达顺序来比较无线观测结果。
 该实时端点不做缓存，探测截止时间为三秒，并且在连接和回滚任务期间仍可读取。`wpa_cli` 读取卡住时，
 会为 `iw` 回退留出时间。IPv4 和信号信息的补充使用各自独立的短时预算；补充信息缺失不会使已确认的无线关联失效。
@@ -261,6 +261,9 @@ Config Web 是 `StorageManager` 的唯一所有者：它负责检测和挂载 SD
 `Wi-Fi profiles unavailable` 或 `Wi-Fi proxy profiles unavailable`，包括代理配置文件无法读取的情况。
 无线关联和任务结果是两回事：`connected` 反映关联状态，而任务成功还要求获取到地址并完成持久化。
 新关联的 SSID 可能要等其任务成功后才会被保存。
+唤醒后，`connected` 可能比 `ipv4_ready` 早几秒变为 `true`。
+后者要求 Wi-Fi 已关联、有非链路本地的单播 IPv4 地址，且 Wi-Fi 接口本身有可用的 IPv4 默认路由。
+它不检测 DNS 或互联网连通性。仅供局域网使用的网络即使没有默认路由也可以保持关联。
 
 `PUT /api/network/wifi/connection` 会立即返回 HTTP 202 和一个 `task_id`。该任务的总截止时间为 120 秒，
 涵盖候选配置的应用、验证、持久化和回滚。客户端轮询 GET 形式，直到状态为 `succeeded` 或 `failed`；

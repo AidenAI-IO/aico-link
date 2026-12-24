@@ -678,8 +678,12 @@ describe('live React views', () => {
     });
     expect(rows('voice')[0].textContent).toContain('实时模式');
     expect(rows('wifi')[0].getAttribute('aria-busy')).toBe('true');
+    const home = wifi('Home');
     await act(async () => {
-      responses.get('/api/network/wifi/status')!(wifi('Home'));
+      responses.get('/api/network/wifi/status')!({
+        ...home,
+        wifi_status: { ...home.wifi_status, ipv4_ready: false },
+      });
       responses.get('/api/storage/status')!({ card: { present: true, mounted: true } });
       responses.get('/api/device/firmware')!({ firmware: { current_version: 'new-version' } });
       responses.get('/api/config/application')!({ state: 'applied' });
@@ -687,6 +691,13 @@ describe('live React views', () => {
       await flush();
     });
     expect(rows('wifi')[0]).toBe(row);
+    expect(row.textContent).toContain('等待 IPv4 网络');
+    act(() => {
+      value.publishWiFi({
+        ...home,
+        wifi_status: { ...home.wifi_status, ip_address: '192.0.2.10', ipv4_ready: true },
+      });
+    });
     expect(document.activeElement).toBe(row);
     expect(row.textContent).toContain('已连接');
     expect(rows('storage')[0].textContent).toContain('已连接');

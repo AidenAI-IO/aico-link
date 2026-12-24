@@ -493,8 +493,8 @@ parse_failure_limit = 3
 
 | 字段 | 说明 |
 | --- | --- |
-| `type`      | 必填的提供商类型：`openai`、`anthropic`、`openrouter`、`kimi`、`kimi-cn`、`volcengine`、`deepseek`、`gemini`、`ollama`、`fake` |
-| `api_key`   | 字面量 API key，或用 `$VAR_NAME` 从环境变量读取 |
+| `type`      | 必填的提供商类型：`openai`、`openai-codex`、`anthropic`、`openrouter`、`kimi`、`kimi-cn`、`volcengine`、`deepseek`、`gemini`、`ollama`、`fake` |
+| `api_key`   | 字面量 API key，或用 `$VAR_NAME` 从环境变量读取。`openai-codex` 请省略此项。 |
 | `base_url`  | 自定义端点；`openai`、`anthropic`、`gemini` 和 `ollama` 支持 |
 
 ```toml
@@ -575,6 +575,27 @@ model = "gpt-5.5"
 - **实时语音：** OpenAI、Qwen、Gemini Live、xAI、Moss 和 Speko 会将失败的连接/会话建立重试两次，延迟为 500 ms 和 1 s。WebSocket 升级失败会保留 HTTP 状态和 `Retry-After`；建立超时和结构化的瞬时服务端错误可以重试。建立过程仍受调用方连接截止时间以及适配器握手/就绪超时的约束。嵌套的 mint 和 WebSocket 请求共享建立预算，Speko 在多次尝试之间保留相同的 mint 幂等键。活动会话中的音频、工具结果和对话轮次从不自动重放。
 
 所有这些路径都会遵守更长的有效 `Retry-After`，并在调用方取消时立即停止。未知的提供商业务代码除非经过显式映射，否则都被视为永久失败；仅凭错误消息文本不会触发重试。
+
+### GPT 订阅（ChatGPT OAuth）
+
+在 Config Web 中打开 **主模型 → 主模型提供商 → GPT Subscription**。
+选择 **登录 ChatGPT**，打开 [OpenAI 设备授权页](https://auth.openai.com/codex/device)，
+输入显示的设备码并授权。返回 Config Web，选择订阅套餐支持的模型。
+设备码在 15 分钟后失效。如有提示，请在 ChatGPT 安全设置中启用设备码登录。
+请勿分享设备码。
+
+Agent 通过开发板的网络向 OpenAI 请求设备码。如果 OpenAI 返回
+`unsupported_country_region_territory`，请对照 [OpenAI 支持的国家和地区](https://help.openai.com/en/articles/7947663-chatgpt-supported-countries)
+检查开发板的网络所在地区。切换模型不会影响此项检查。
+
+此操作会创建类型为 `openai-codex` 的具名提供商。与 `openai` 不同，它通过
+ChatGPT 订阅访问 Codex，不使用平台 API Key 或自定义 Base URL。
+请将 `api_mode` 留空或设为 `responses`。请求始终使用流式传输和本地上下文
+（`store=false`），不发送温度或最大响应 Token 数。
+
+Agent 会自动刷新令牌，并将其保存在配置文件旁仅所有者可读写的
+`agent.toml.codex.json` 文件中。导出的配置不包含该文件。换设备后请重新登录。
+如需移除本地凭据，请先切换到其他提供商，再在 Config Web 中删除该订阅记录。
 
 ### Moonshot Kimi K3
 

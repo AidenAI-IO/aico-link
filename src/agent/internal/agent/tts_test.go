@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
-	"os"
-	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -326,14 +324,7 @@ type testAudioService struct {
 
 func newTestAudioService(t *testing.T) *testAudioService {
 	t.Helper()
-	tempDir, err := os.MkdirTemp("", "aico-tts-")
-	if err != nil {
-		t.Fatalf("create temp dir: %v", err)
-	}
-	t.Cleanup(func() {
-		os.RemoveAll(tempDir)
-	})
-	socketPath := filepath.Join(tempDir, "audio.sock")
+	socketPath := testSocketPath(t)
 	listener, err := net.Listen("unix", socketPath)
 	if err != nil {
 		t.Fatalf("listen unix socket: %v", err)

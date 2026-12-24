@@ -19,6 +19,7 @@ export interface Configuration {
 }
 export interface WiFiStatus {
   connected: boolean;
+  ipv4_ready?: boolean;
   state: string;
   ssid?: string;
   ip_address?: string;

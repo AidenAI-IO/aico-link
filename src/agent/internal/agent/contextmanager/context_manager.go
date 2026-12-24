@@ -132,6 +132,16 @@ func NewContextManager(sessionFolder string, systemPrompt string) (*ContextManag
 	return manager, nil
 }
 
+// SaveMessageList stores a finished in-memory transcript as the folder's
+// current session.
+func SaveMessageList(sessionFolder string, list []messages.Message) error {
+	manager, err := NewContextManagerFromMessageList(sessionFolder, list)
+	if err != nil {
+		return err
+	}
+	return saveCurrentSession(sessionFolder, manager.GetSessionID())
+}
+
 // NewContextManagerCandidate creates a complete root session without changing
 // the folder's current-session pointer. Call Activate on the long-lived
 // manager once the candidate is ready to publish it.

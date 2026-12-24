@@ -257,28 +257,18 @@ func (r *notificationAgentRun) search(query string) string {
 	if len(terms) == 0 {
 		return "search: empty query"
 	}
-	score := func(text string) int {
-		lower := strings.ToLower(text)
-		n := 0
-		for _, term := range terms {
-			if strings.Contains(lower, strings.ToLower(term)) {
-				n++
-			}
-		}
-		return n
-	}
 	type hit struct {
 		text  string
 		score int
 	}
 	var hits []hit
 	for _, line := range memoryDocLines(r.docs.Now) {
-		if s := score(line); s > 0 {
+		if s := memoryAgentSearchScore(line, terms); s > 0 {
 			hits = append(hits, hit{"now.md: " + line, s + 1})
 		}
 	}
 	for _, line := range memoryDocLines(r.docs.User) {
-		if s := score(line); s > 0 {
+		if s := memoryAgentSearchScore(line, terms); s > 0 {
 			hits = append(hits, hit{"user.md (read-only): " + line, s})
 		}
 	}
@@ -295,7 +285,7 @@ func (r *notificationAgentRun) search(query string) string {
 		if upd, ok := r.updates[id]; ok {
 			content = upd.content
 		}
-		if s := score(content); s > 0 {
+		if s := memoryAgentSearchScore(content, terms); s > 0 {
 			hits = append(hits, hit{fmt.Sprintf("fact %s: %s", id, strings.Join(strings.Fields(content), " ")), s})
 			r.seenFactIDs[id] = true
 		}

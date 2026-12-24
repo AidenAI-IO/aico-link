@@ -14,6 +14,12 @@ import (
 const (
 	EventProgress = "task.progress"
 	EventFinished = "task.finished"
+	// EventTakeover stays pending until the user acts on it, unlike
+	// EventFinished, which settles once the result has been delivered.
+	EventTakeover = "task.takeover"
+	// EventTakeoverAnswered tells the foreground about an answer given on a
+	// screen instead of in the conversation.
+	EventTakeoverAnswered = "task.takeover_answered"
 )
 
 // FinishedEventID identifies the one terminal outcome of a task.
@@ -200,12 +206,15 @@ func (m *Manager) PublishScheduledResult(queue *eventqueue.Queue, task Task) {
 // Persist the terminal snapshot before exposing it. If the queue is detached
 // during a retry, settle in memory rather than writing across a history clear.
 func (m *Manager) persistFinishLocked(item *entry, task Task) {
-	event := finishedEvent(task)
+	events := []eventqueue.Event{finishedEvent(task)}
+	if task.Takeover != nil {
+		events = append(events, takeoverEvent(task))
+	}
 	queue := m.deliveryQueue
 	item.finishing = true
 	m.persistResultLocked(task.ID, func() error {
 		if queue != nil && m.deliveryQueue == queue {
-			if err := queue.Publish(event); err != nil {
+			if err := queue.Publish(events...); err != nil {
 				return err
 			}
 		}

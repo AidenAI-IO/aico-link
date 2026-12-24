@@ -64,6 +64,11 @@ stage picks the icon, the colour, and whether the elapsed timer runs.
   shown, because private tools can echo the user's data in an error.
 - `waiting_app`: an operation needs the foreground companion app. Its compact
   word is `点我跳转` / `Open app`; tapping the activity opens Aico.
+- `waiting_user`: a finished task [needs the user](human-handoff.md). It
+  replaces that task's own `completed` outcome and stays until it is answered
+  or dropped, but yields to running work and to newer outcomes. The detail is
+  the instruction. The activity has no answer buttons: tapping it opens the
+  App, where the user approves or chooses. The stop button dismisses it.
 - `completed` / `failed` / `canceled`: the terminal text stays visible in the
   existing Live Activity instead of immediately being replaced with standby.
   A failed task shows a fixed detail (“任务没有完成，详情见 App” / “The task
@@ -156,6 +161,7 @@ presentation and does not add states to the task manager. The board catalog in
 | `recovering` | 操作受阻 / Action blocked | 受阻 / Blocked |
 | `answering` | 整理结果 / Preparing results | 整理结果 / Summarize |
 | `waiting_app` | 打开 Aico App / Open Aico App | 点我跳转 / Open app |
+| `waiting_user` | 需要你操作 / Your turn; 请求批准 / Approval needed; 需要你选择 / Choose an option | 待操作 / Your turn; 请求批准 / Approval; 点我选择 / Choose |
 | `canceling` | 正在停止任务 / Stopping task | 停止中 / Stopping |
 | `completed` | 任务完成 / Task completed | 完成 / Done |
 | `failed` | 任务失败 / Task failed | 失败 / Failed |
@@ -248,6 +254,7 @@ reachable board is asked for its snapshot first.
 - `ready`: no active or retained task; the display is standby.
 - `running`: the task is executing.
 - `needs_app`: the companion app must be in the foreground (`waiting_app`).
+- `needs_user`: the task ended and waits for the user (`waiting_user`).
 - `completed`, `failed`, `canceled`: the task ended.
 
 `display` is what the phone shows:
@@ -369,8 +376,8 @@ board snapshot.
    `Ready`).
 4. Start a task from Agent Web UI and confirm the card changes to `running`
    without reopening the app.
-5. Try a task that needs sign-in and confirm the card shows the final
-   instructions and stops running.
+5. Try a task that needs sign-in and confirm the card shows the instruction,
+   stops running, and stays until you ask Aico to continue.
 6. Confirm completed and failed text remains visible and alerts once; ordinary
    progress and tool updates must not alert.
 7. Inspect App and Agent logs for `live_activity` Wake delivery and local board

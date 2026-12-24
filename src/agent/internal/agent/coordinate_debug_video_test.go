@@ -7,8 +7,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -57,12 +55,7 @@ func TestCoordinateDebugVideoTransportAndControlGeometry(t *testing.T) {
 	} {
 		codec, scenario := test.codec, test.scenario
 		t.Run(codec+"/"+scenario, func(t *testing.T) {
-			dir, err := os.MkdirTemp("/tmp", "aico-video-")
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = os.RemoveAll(dir) })
-			socket := filepath.Join(dir, "frame.sock")
+			socket := testSocketPath(t)
 			listener, err := net.Listen("unix", socket)
 			if err != nil {
 				t.Fatal(err)

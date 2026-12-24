@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -179,8 +180,40 @@ func validWorkerTaskID(taskID string) bool {
 	return taskID != "" && filepath.Base(taskID) == taskID && taskID != "." && taskID != ".." && !strings.ContainsAny(taskID, `/\`)
 }
 
+func (r *Runtime) workerFolder(taskID string) string {
+	return filepath.Join(r.ConfigSnapshot().ConfigDir, "sessions", "workers", taskID)
+}
+
 func (r *Runtime) WorkerSessionID(taskID string) string {
-	return contextmanager.CurrentSessionID(filepath.Join(r.ConfigSnapshot().ConfigDir, "sessions", "workers", taskID))
+	return contextmanager.CurrentSessionID(r.workerFolder(taskID))
+}
+
+// workerTranscript returns a task's saved messages without the system prompt.
+func (r *Runtime) workerTranscript(taskID string) []messages.Message {
+	if !validWorkerTaskID(taskID) || r.WorkerSessionID(taskID) == "" {
+		return nil
+	}
+	manager, err := contextmanager.LoadContextManagerFromCurrentSession(r.workerFolder(taskID))
+	if err != nil {
+		if r.logger != nil {
+			r.logger.Warn("load conversation of task %s: %v", taskID, err)
+		}
+		return nil
+	}
+	return slices.DeleteFunc(manager.MessageListDump().Messages, func(m messages.Message) bool {
+		return m.Role == messages.MessageRoleSystem
+	})
+}
+
+func (r *Runtime) saveWorkerTranscript(taskID string, list []messages.Message) error {
+	if !validWorkerTaskID(taskID) {
+		return errors.New("invalid Worker task ID")
+	}
+	folder := r.workerFolder(taskID)
+	if err := os.MkdirAll(folder, 0700); err != nil {
+		return err
+	}
+	return contextmanager.SaveMessageList(folder, list)
 }
 
 func (r *Runtime) UserAgentStreamIdentity() (string, uint64) {
@@ -228,6 +261,11 @@ func (r *Runtime) RunWorker(ctx context.Context, taskID string, req RunRequest) 
 		req.onWorkerTurn = func(turn workerProgressTurn) { r.workerProgress.set(taskID, turn) }
 		defer r.workerProgress.retain(taskID)
 	}
+	if task := req.Worker; task != nil && task.Resume != nil && len(r.workerTranscript(task.Resume.TaskID)) == 0 {
+		// The conversation is gone, so the answer needs its goal back.
+		req.Input = task.Prompt + "\n\n" + req.Input
+		req.Turn = NewTextTurnInput(req.Input, nil)
+	}
 	if task := req.Worker; task != nil && (task.Kind == agenttask.KindRecap || task.Kind == agenttask.KindBackground) {
 		req.Input = taskInput(req.Input, task.Material)
 		req.Turn = NewTextTurnInput(req.Input, nil)
@@ -257,6 +295,12 @@ func (r *Runtime) RunWorker(ctx context.Context, taskID string, req RunRequest) 
 		if err != nil {
 			r.workerSessionsMu.Unlock()
 			return RunResult{}, err
+		}
+		if req.Worker != nil && req.Worker.Resume != nil {
+			if err := r.resumeWorkerConversation(worker, req.Worker.Resume.TaskID); err != nil {
+				r.workerSessionsMu.Unlock()
+				return RunResult{}, err
+			}
 		}
 		r.workerSessions[taskID] = worker
 	}
@@ -320,17 +364,29 @@ func (r *Runtime) runScheduledWorker(ctx context.Context, id, sessionID, prompt 
 	if err != nil {
 		return RunResult{}, err
 	}
-	if contextmanager.CurrentSessionID(worker.executionFolder) == "" {
-		if err := installConversationCopy(source, worker.executionFolder); err != nil {
-			return RunResult{}, err
-		}
-	}
-	if err := recordConversationIdentity(worker.executionFolder, worker.executionIdentity); err != nil {
+	if err := worker.adoptConversation(source); err != nil {
 		return RunResult{}, err
 	}
 	// As with FinishWorker, do not hold device permission during reflection.
 	defer r.workerCleanup.Go(worker.drainWorker)
 	return worker.runOwned(ctx, RunRequest{Input: prompt, WaitForIdle: true, ResumeSessionID: sessionID, AsyncEpisodeMaintenance: true})
+}
+
+// adoptConversation continues from a copy of the source conversation.
+func (r *Runtime) adoptConversation(source string) error {
+	if contextmanager.CurrentSessionID(r.executionFolder) == "" {
+		if err := installConversationCopy(source, r.executionFolder); err != nil {
+			return err
+		}
+	}
+	return recordConversationIdentity(r.executionFolder, r.executionIdentity)
+}
+
+func (r *Runtime) resumeWorkerConversation(worker *Runtime, taskID string) error {
+	if !validWorkerTaskID(taskID) || r.WorkerSessionID(taskID) == "" {
+		return nil
+	}
+	return worker.adoptConversation(r.workerFolder(taskID))
 }
 
 func (r *Runtime) newWorkerExecution(taskID string) (*Runtime, error) {

@@ -94,7 +94,7 @@ func (s *Server) allowLocalRequest(w http.ResponseWriter, r *http.Request) bool 
 func (s *Server) localAgentEndpoint(endpoint apiEndpoint) bool {
 	switch endpoint {
 	case apiMCPServers, apiMCPServersChange, apiIPhoneMirroring, apiIPhoneMirroringReconnect, apiDeviceSnapshot, apiDeviceStatus, apiConfigGet, apiConfigSchema, apiConfigUpdate,
-		apiConfigPlan, apiConfigLocale, apiConfigApplication, apiConfigTest, apiModels,
+		apiConfigPlan, apiConfigLocale, apiConfigApplication, apiConfigTest, apiModels, apiCodexLogin,
 		apiConversationReset, apiAgentLogs, apiLLMLogs, apiLLMLogExport, apiLLMLogImport,
 		apiMemoryReset, apiProactiveFeedClear, apiSupportArchive:
 		return true
