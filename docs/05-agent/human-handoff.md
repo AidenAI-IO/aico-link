@@ -50,10 +50,13 @@ do not require a reply and are not final results.
 
 A Worker ends with the `finish` tool. With `outcome: "takeover"` it names the
 type, a reason, one short instruction and, for a choice, the options. The task
-still completes and releases the device; there is no paused state. The task
-manager publishes `task.takeover` together with `task.finished`. Hearing the
-result settles only `task.finished`, so the request outlives it, including
-across a restart.
+still completes and releases the device; there is no paused state.
+
+The task manager publishes `task.finished` for the result of this Worker run
+and `task.takeover` for the handoff request. Delivering the result to the
+foreground assistant settles `task.finished` whether or not the assistant
+speaks. `task.takeover` stays pending across restarts until the user responds
+or the request is cancelled.
 
 | Method and path | Purpose |
 | --- | --- |

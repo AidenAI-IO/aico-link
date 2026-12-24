@@ -42,8 +42,10 @@ Worker 运行结束只表示它给出了回答，不代表原目标已达成。
 
 Worker 用 `finish` 工具结束任务。`outcome` 为 `"takeover"` 时，它会给出类型、原因、
 一句简短的说明，选择类还会给出选项。任务照常完成并释放设备，没有暂停状态。
-任务管理器同时发布 `task.takeover` 和 `task.finished`。播报结果只结算 `task.finished`，
-因此请求会继续保留，重启后也不丢失。
+
+任务管理器发布 `task.finished` 来交付本次 Worker 的执行结果，同时发布 `task.takeover`
+来记录接管请求。结果成功交付给前台助手后，`task.finished` 即结算，不要求助手实际播报。
+`task.takeover` 则会一直保留到用户回应或请求被取消，重启后也不会丢失。
 
 | 方法和路径 | 用途 |
 | --- | --- |
