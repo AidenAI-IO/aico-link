@@ -239,9 +239,10 @@ describe("shared files", () => {
 
   it("keeps static plots but removes active navigation and scripts", () => {
     const doc = offlineDocument(
-      '<meta http-equiv="refresh" content="0;url=/api"><script>bad()</script><a href="/api">Data</a><svg><rect width="4"/></svg>',
+      '<meta http-equiv="refresh" content="0;url=/api"><script>bad()</script><a href="/api">Data</a><svg><rect id="r" width="4"/><use href="#r"/><use href="/api#r"/></svg>',
     );
     expect(doc).toContain("<rect");
-    expect(doc).not.toMatch(/refresh|bad\(\)|href=/);
+    expect(doc).toContain('<use href="#r">');
+    expect(doc).not.toMatch(/refresh|bad\(\)|\/api/);
   });
 });

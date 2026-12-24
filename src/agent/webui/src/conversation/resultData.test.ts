@@ -93,6 +93,20 @@ it("labels days, not hours, once a series spans several", () => {
   ]);
 });
 
+it("rejects pictures whose source is not text", () => {
+  const image = (source: unknown) => ({
+    view: "images",
+    images: [
+      {
+        file: { name: "a.png", size: 1, download_url: "/share/a.png" },
+        source,
+      },
+    ],
+  });
+  expect(parseResult(image("https://example.com"))).not.toBeNull();
+  expect(parseResult(image(["https://example.com"]))).toBeNull();
+});
+
 it("groups picture sources by website and skips unsafe addresses", () => {
   const file = { name: "a.png", path: "a", size: 1, download_url: "/share/a" };
   const from = (source?: string) => ({ file, source });

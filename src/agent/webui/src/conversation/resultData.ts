@@ -41,7 +41,11 @@ export function parseResult(raw: unknown): ResultData | null {
     return Array.isArray(images) &&
       images.length > 0 &&
       images.length <= MAX_IMAGES &&
-      images.every((image) => validFile(image?.file))
+      images.every(
+        (image) =>
+          validFile(image?.file) &&
+          ["undefined", "string"].includes(typeof image.source),
+      )
       ? { view, images }
       : null;
   if (view === "list")

@@ -183,11 +183,23 @@ export async function readPreview(
   return { kind, blob };
 }
 
+// SVG draws shapes and fills defined elsewhere in the same document. Any other
+// reference would leave it.
+const purifier = DOMPurify(window);
+purifier.addHook("uponSanitizeAttribute", (_, attribute) => {
+  if (
+    /^(xlink:)?href$/.test(attribute.attrName) &&
+    !attribute.attrValue.startsWith("#")
+  )
+    attribute.keepAttr = false;
+});
+
 // The same generated file can also be opened from the files panel or a hover.
 export function offlineDocument(html: string) {
-  const body = DOMPurify.sanitize(html, {
+  const body = purifier.sanitize(html, {
     WHOLE_DOCUMENT: true,
     USE_PROFILES: { html: true, svg: true },
+    ADD_TAGS: ["use"],
     FORBID_TAGS: [
       "meta",
       "base",
@@ -199,7 +211,7 @@ export function offlineDocument(html: string) {
       "a",
       "foreignObject",
     ],
-    FORBID_ATTR: ["href", "xlink:href", "srcset", "target", "action", "ping"],
+    FORBID_ATTR: ["srcset", "target", "action", "ping"],
   });
   return `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">${body}`;
 }
