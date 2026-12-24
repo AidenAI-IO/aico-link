@@ -869,7 +869,7 @@ func (m *Manager) Cancel(taskID string) (Task, bool, error) {
 	if item.task.Status.terminal() {
 		if m.deliveryQueue != nil {
 			_, notificationCleared = m.pendingFinishes()[taskID]
-			if err := m.settleTakeoversLocked(taskID); err != nil {
+			if err := m.settleTakeoversLocked(Task{}, taskID); err != nil {
 				m.mu.Unlock()
 				return Task{}, false, err
 			}
@@ -1002,7 +1002,7 @@ func (m *Manager) applyTaskChanges(stopIDs []string, updateID string, next *Requ
 	// Settle first: a failed write must not leave a request that can start
 	// the same work twice.
 	if len(settled) > 0 {
-		if err := m.settleTakeoversLocked(settled...); err != nil {
+		if err := m.settleTakeoversLocked(task, settled...); err != nil {
 			return Task{}, err
 		}
 		if next == nil {

@@ -2,6 +2,7 @@ package agenttask
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"time"
 
@@ -33,6 +34,30 @@ type FinishedEvent struct {
 // SetDeliveryQueue is called before the manager is made available to callers.
 // Attaching a queue also resumes a manager that Suspend paused.
 func (m *Manager) SetDeliveryQueue(queue *eventqueue.Queue) error {
+	return m.AttachDeliveryQueue(queue, nil)
+}
+
+// AttachDeliveryQueue rebuilds runtime-only tools for a recovered handoff.
+func (m *Manager) AttachDeliveryQueue(queue *eventqueue.Queue, build func(Kind, string) Request) error {
+	var recovered continuation
+	if queue != nil {
+		if data := queue.Checkpoints()[continuationKey]; data != nil {
+			if err := json.Unmarshal(data, &recovered); err != nil {
+				return err
+			}
+			t := &recovered.Task
+			if t.ID == "" || t.Resume == nil || t.Resume.TaskID == "" || t.Resume.Answer == "" || t.Prompt == "" || (t.Kind != KindGUI && t.Kind != KindBackground) {
+				return errors.New("invalid task continuation")
+			}
+			if build != nil {
+				req := build(t.Kind, t.Prompt)
+				req.Resume = t.Resume
+				t.Request = req
+			}
+			t.Cause = recovered.Cause
+			t.GoalRevision = 1
+		}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	// Retire pre-upgrade action prompts and checkpoints. They must never
@@ -58,7 +83,18 @@ func (m *Manager) SetDeliveryQueue(queue *eventqueue.Queue) error {
 			}
 		}
 	}
+	if recovered.Task.ID != "" {
+		if len(m.pending) >= m.queueSize {
+			return errQueueFull
+		}
+		if err := claimContinuation(queue); err != nil {
+			return err
+		}
+	}
 	m.deliveryQueue = queue
+	if recovered.Task.ID != "" {
+		m.enqueueLocked(recovered.Task)
+	}
 	if queue == nil {
 		return nil
 	}

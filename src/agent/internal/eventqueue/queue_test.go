@@ -193,3 +193,31 @@ func TestQueueWithdrawBatchUsesOneCommit(t *testing.T) {
 		t.Fatalf("commits=%d pending=%v", commits, q.ListPending())
 	}
 }
+
+func TestWithdrawalSyncFailurePreservesHandoffOnReopen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.json")
+	q, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wait := Event{ID: "wait", Kind: "test", Version: 1, Payload: []byte(`{}`)}
+	if err := q.Publish(wait); err != nil {
+		t.Fatal(err)
+	}
+	fault := errors.New("sync failed")
+	q.syncDirectory = func(*os.File) error { return fault }
+	if err := q.WithdrawWithCheckpoint("handoff", []byte(`"answer"`), wait.ID); !errors.Is(err, fault) {
+		t.Fatal(err)
+	}
+	q.syncDirectory = (*os.File).Sync
+	if err := q.Withdraw(wait.ID); !errors.Is(err, fault) {
+		t.Fatalf("stale owner returned %v", err)
+	}
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reopened.ListPending()) != 0 || string(reopened.Checkpoints()["handoff"]) != `"answer"` {
+		t.Fatal("withdrawal and handoff did not survive together")
+	}
+}

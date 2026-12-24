@@ -381,7 +381,7 @@ func (c *inputLifecycle) Start(cfg agent.Config) error {
 func (c *inputLifecycle) startTasks(cfg agent.Config) error {
 	tasks := newAgentTaskManager(c.runtime, c.server.BackgroundTaskActivity())
 	tasks.SetCardSink(c.server.PublishTaskCard)
-	if err := attachDeliveryQueue(tasks, cfg.ConfigDir); err != nil {
+	if err := attachDeliveryQueue(tasks, c.runtime, cfg.ConfigDir); err != nil {
 		tasks.Suspend()
 		return err
 	}

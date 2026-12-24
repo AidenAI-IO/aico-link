@@ -2,6 +2,7 @@ package agenttask
 
 import (
 	"context"
+	"encoding/json"
 	"path/filepath"
 	"testing"
 	"time"
@@ -72,5 +73,53 @@ func TestTakeoverOutlivesResultDeliveryUntilCancelled(t *testing.T) {
 	m.CancelAll()
 	if pending := q.ListPending(); len(pending) != 0 {
 		t.Fatalf("stopping all work left %+v", pending)
+	}
+}
+
+func TestReopenStartsRetiredTakeoverContinuationOnce(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.json")
+	open := func() *eventqueue.Queue {
+		t.Helper()
+		q, err := eventqueue.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return q
+	}
+	q := open()
+	old := Task{ID: "original", Request: Request{Kind: KindBackground, Prompt: "download statement"}, Takeover: &Takeover{Type: TakeoverUserAction, Instruction: "Sign in."}}
+	if err := q.Publish(finishedEvent(old), takeoverEvent(old)); err != nil {
+		t.Fatal(err)
+	}
+	build := func(kind Kind, prompt string) Request {
+		return Request{Kind: kind, Prompt: prompt, Material: "runtime context"}
+	}
+	next := Task{ID: "continuation", Request: old.resume("signed in", build)}
+	data, err := json.Marshal(continuation{Task: next, Cause: Cause{TurnID: "turn"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Reopen the installed snapshot before the original owner could claim it.
+	if err := q.WithdrawWithCheckpoint(continuationKey, data, FinishedEventID(old.ID), TakeoverEventID(old.ID)); err != nil {
+		t.Fatal(err)
+	}
+	runner := &fakeRunner{started: make(chan string, 2), result: "done"}
+	m := NewManager(runner)
+	defer m.Close()
+	if err := m.AttachDeliveryQueue(open(), build); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	task, err := m.Wait(ctx, next.ID)
+	if err != nil || task.Status != StatusCompleted || task.Cause.TurnID != "turn" || task.Resume == nil || task.Resume.TaskID != old.ID {
+		t.Fatalf("recovered task = %+v, err = %v", task, err)
+	}
+	if len(runner.started) != 1 || <-runner.started != next.Resume.Answer {
+		t.Fatal("worker did not receive the original answer once")
+	}
+	reopened := open()
+	if reopened.Checkpoints()[continuationKey] != nil || len(reopened.ListPending()) != 1 || reopened.ListPending()[0].ID != FinishedEventID(next.ID) {
+		t.Fatal("reopen should only deliver the new result")
 	}
 }

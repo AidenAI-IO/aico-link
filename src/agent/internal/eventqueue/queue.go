@@ -171,12 +171,13 @@ func (q *Queue) publish(events []Event, key string, value json.RawMessage) error
 	return q.commit(next)
 }
 
-func (q *Queue) Ack(id string) error { return q.settle(id) }
+func (q *Queue) Ack(id string) error { return q.Withdraw(id) }
 
 // Withdraw retires obsolete events in one commit without reporting delivery.
-func (q *Queue) Withdraw(ids ...string) error { return q.settle(ids...) }
+func (q *Queue) Withdraw(ids ...string) error { return q.WithdrawWithCheckpoint("", nil, ids...) }
 
-func (q *Queue) settle(ids ...string) error {
+// WithdrawWithCheckpoint records the replacement work in the same snapshot as the withdrawal.
+func (q *Queue) WithdrawWithCheckpoint(key string, value json.RawMessage, ids ...string) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	next := q.state
@@ -201,6 +202,9 @@ func (q *Queue) settle(ids ...string) error {
 		next.Settled = append(next.Settled, id)
 	}
 	if len(next.Pending) != len(q.state.Pending) {
+		if key != "" {
+			next.setCheckpoint(key, value)
+		}
 		next.Settled = next.Settled[max(0, len(next.Settled)-settledLimit):]
 		if err := q.commit(next); err != nil {
 			return err
@@ -224,6 +228,24 @@ func (q *Queue) Checkpoints() map[string]json.RawMessage {
 		out[key] = slices.Clone(value)
 	}
 	return out
+}
+
+// ClaimCheckpoint removes a handoff before starting its work. If rename
+// succeeded, the installed file no longer contains the handoff: the caller
+// owns it even if directory sync failed. Further writes remain frozen.
+func (q *Queue) ClaimCheckpoint(key string) (bool, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.writeErr != nil {
+		return false, q.writeErr
+	}
+	if _, ok := q.state.Checkpoints[key]; !ok {
+		return false, nil
+	}
+	next := q.state
+	next.setCheckpoint(key, nil)
+	err := q.commit(next)
+	return err == nil || q.writeErr != nil, err
 }
 
 func (q *Queue) SaveCheckpoint(key string, value json.RawMessage) error {

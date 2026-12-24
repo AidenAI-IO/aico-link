@@ -173,12 +173,51 @@ func (m *Manager) ContinueTakeover(taskID, said string, cause Cause, build func(
 }
 
 // Settle each wait and its unannounced result in the same queue transaction.
-func (m *Manager) settleTakeoversLocked(taskIDs ...string) error {
+func (m *Manager) settleTakeoversLocked(next Task, taskIDs ...string) error {
 	ids := make([]string, 0, 2*len(taskIDs))
 	for _, id := range taskIDs {
 		ids = append(ids, FinishedEventID(id), TakeoverEventID(id))
 	}
-	return m.deliveryQueue.Withdraw(ids...)
+	if next.Resume == nil {
+		return m.deliveryQueue.Withdraw(ids...)
+	}
+	// Only one handoff can be in progress under the manager lock. A failed
+	// settlement must leave either the original wait or its replacement.
+	if !slices.Contains(taskIDs, next.Resume.TaskID) {
+		return ErrTakeoverSettled
+	}
+	data, err := json.Marshal(continuation{Task: next, Cause: next.Cause})
+	if err != nil {
+		return err
+	}
+	if m.deliveryQueue.Checkpoints()[continuationKey] != nil {
+		return errors.New("unclaimed task continuation: reopen required")
+	}
+	if err := m.deliveryQueue.WithdrawWithCheckpoint(continuationKey, data, ids...); err != nil {
+		return err
+	}
+	return claimContinuation(m.deliveryQueue)
+}
+
+const continuationKey = "task-continuation/v1"
+
+type continuation struct {
+	Task  Task  `json:"task"`
+	Cause Cause `json:"cause"`
+}
+
+func claimContinuation(q *eventqueue.Queue) error {
+	claimed, err := q.ClaimCheckpoint(continuationKey)
+	if !claimed {
+		if err != nil {
+			return err
+		}
+		return ErrTakeoverSettled
+	}
+	if err != nil {
+		logging.Errorf("agent", "tasks", "Claimed continuation, queue needs reopening: %v", err)
+	}
+	return nil
 }
 
 type takeoverAnswer struct {
