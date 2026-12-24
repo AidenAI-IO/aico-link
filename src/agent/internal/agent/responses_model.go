@@ -1148,6 +1148,11 @@ func (m *responsesModel) decodeResponsesStream(ctx context.Context, body io.Read
 			}
 		}
 		if readErr == io.EOF {
+			// [DONE] breaks the loop above. Without that marker or a terminal
+			// response, an EOF may leave partial text or tool arguments.
+			if completed == nil {
+				return nil, fmt.Errorf("read responses stream before terminal event: %w", io.ErrUnexpectedEOF)
+			}
 			break
 		}
 		if readErr != nil {

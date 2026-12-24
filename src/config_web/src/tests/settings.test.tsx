@@ -639,6 +639,11 @@ it('saves a subscription record only after approval and opens the picker after t
   const writes: unknown[] = [];
   let starts = 0;
   let polls = 0;
+  let finishLogin!: (value: { connected: boolean }) => void;
+  const pending = new Promise((resolve) => {
+    finishLogin = resolve;
+  });
+  const finish = vi.fn(() => pending);
   const { model, props, mount } = setup(async (path, options) => {
     if (path === '/api/config/schema') return { sections: [] };
     if (path === '/api/config/plan') return { apply: 'live' };
@@ -661,7 +666,7 @@ it('saves a subscription record only after approval and opens the picker after t
       if (action === 'poll') return { ready: ++polls === 2 };
       expect(action).toBe('finish');
       expect(writes).toEqual([{ model_providers: { 'openai-codex': { type: 'openai-codex' } } }]);
-      return { connected: true };
+      return finish();
     }
     return {};
   });
@@ -689,6 +694,10 @@ it('saves a subscription record only after approval and opens the picker after t
     expect(writes).toEqual([]);
     expect(props.navigate).not.toHaveBeenCalled();
     await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(finish).toHaveBeenCalledTimes(1);
+    expect(props.navigate).not.toHaveBeenCalled();
+    finishLogin({ connected: true });
+    await act(flush);
     expect(props.navigate).toHaveBeenCalledWith('/model/models?provider=openai-codex', {
       replace: true,
     });

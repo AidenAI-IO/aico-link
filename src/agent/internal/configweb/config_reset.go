@@ -106,7 +106,7 @@ func (s *Server) handleConfigReset(w http.ResponseWriter, r *http.Request) {
 	credentialEnvCleared, stripErr := s.stripCredentialSystemEnv()
 	s.codexMu.Lock()
 	s.codexLogin = nil
-	stripErr = errors.Join(stripErr, agent.PruneCodexLogins(target, nil))
+	stripErr = errors.Join(stripErr, agent.ClearCodexLogins(target))
 	s.codexMu.Unlock()
 
 	revision := agent.ConfigRevision(resetData)

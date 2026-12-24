@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -46,6 +47,8 @@ base_url = "https://relay.example"
 		t.Fatal(err)
 	}
 	refreshes := 0
+	interrupted, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		var body string
 		switch req.URL.String() {
@@ -53,6 +56,10 @@ base_url = "https://relay.example"
 			refreshes++
 			if req.PostFormValue("refresh_token") != "expired-refresh" || req.PostFormValue("grant_type") != "refresh_token" {
 				t.Fatal("incorrect refresh grant")
+			}
+			cancel()
+			if err := req.Context().Err(); err != nil {
+				return nil, err
 			}
 			body = fmt.Sprintf(`{"access_token":%q,"refresh_token":"rotated","expires_in":3600}`, access)
 		case "https://chatgpt.com/backend-api/codex/responses":
@@ -77,6 +84,9 @@ base_url = "https://relay.example"
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := model.Call(interrupted, "hello"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("model request should still be canceled after refresh, got %v", err)
+	}
 	for range 2 {
 		response, err := model.GenerateContent(context.Background(), []llms.MessageContent{
 			llms.TextParts(llms.ChatMessageTypeSystem, "system"),
@@ -92,5 +102,25 @@ base_url = "https://relay.example"
 	}
 	if info, err := os.Stat(codexPath(path)); err != nil || info.Mode().Perm() != 0600 {
 		t.Fatal("credentials must be owner-only")
+	}
+}
+
+func TestCodexCredentialCommitFailure(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "agent.toml")
+	old := map[string]ModelProvider{"personal": {Type: CodexProvider}}
+	next := map[string]ModelProvider{"work": {Type: CodexProvider}}
+	rename := map[string]string{"work": "personal"}
+	if err := writeCodexTokens(codexPath(path), map[string]codexToken{"personal": {Refresh: "original"}}); err != nil {
+		t.Fatal(err)
+	}
+	failed := errors.New("config rename failed")
+	err := CommitWithCodexLogins(path, old, next, rename, func() error {
+		if HasCodexLogin(path, "personal") || !HasCodexLogin(path, "work") {
+			t.Fatal("credentials were not moved before config replacement")
+		}
+		return failed
+	})
+	if !errors.Is(err, failed) || !HasCodexLogin(path, "personal") || HasCodexLogin(path, "work") {
+		t.Fatalf("failed replacement must restore the previous login: %v", err)
 	}
 }

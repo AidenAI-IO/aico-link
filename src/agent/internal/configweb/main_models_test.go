@@ -102,10 +102,20 @@ func TestCodexDeviceLogin(t *testing.T) {
 	if err != nil || strings.Contains(string(data), "private") {
 		t.Fatal("credentials must stay outside TOML")
 	}
-	if _, err := service.Update(options.AgentConfigPath, []byte(`{"config":{"model_providers":{"personal":null}}}`)); err != nil {
+	rename := []byte(`{"config":{"model_providers":{"personal":null,"work":{"type":"openai-codex"}},"_provider_renames":{"model_providers":{"work":"personal"}}}}`)
+	if _, err := service.Plan(options.AgentConfigPath, rename); err != nil || !agent.HasCodexLogin(options.AgentConfigPath, "personal") {
+		t.Fatalf("planning a rename must preserve the original login: %v", err)
+	}
+	if _, err := service.Update(options.AgentConfigPath, rename); err != nil {
 		t.Fatal(err)
 	}
-	if post("status", "", 200)["connected"] != false {
+	if post("status", "", 200)["connected"] != false || !agent.HasCodexLogin(options.AgentConfigPath, "work") {
+		t.Fatal("renaming the provider must move its login")
+	}
+	if _, err := service.Update(options.AgentConfigPath, []byte(`{"config":{"model_providers":{"work":null}}}`)); err != nil {
+		t.Fatal(err)
+	}
+	if agent.HasCodexLogin(options.AgentConfigPath, "work") {
 		t.Fatal("deleting the provider must sign out")
 	}
 }

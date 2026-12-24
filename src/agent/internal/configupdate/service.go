@@ -246,16 +246,10 @@ func (s *Service) update(path string, patchJSON []byte, commit bool) (Result, er
 	if !commit {
 		return newResult(candidate, changed, apply, applyReasons, false, agent.ConfigRevision(original)), nil
 	}
-	if err := os.Rename(tmpPath, resolvedPath); err != nil {
+	if err := agent.CommitWithCodexLogins(resolvedPath, current.ModelProviders, candidate.ModelProviders, renames["model_providers"], func() error {
+		return os.Rename(tmpPath, resolvedPath)
+	}); err != nil {
 		return Result{}, internalConfigUpdate(fmt.Errorf("replace config: %w", err))
-	}
-	for name, provider := range current.ModelProviders {
-		if provider.UsesCodexLogin() && !candidate.ModelProviders[name].UsesCodexLogin() {
-			if err := agent.PruneCodexLogins(resolvedPath, candidate.ModelProviders); err != nil {
-				return Result{}, internalConfigUpdate(fmt.Errorf("remove unused GPT subscription credentials: %w", err))
-			}
-			break
-		}
 	}
 	directory, err := os.Open(filepath.Dir(resolvedPath))
 	if err != nil {

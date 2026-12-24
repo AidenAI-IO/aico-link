@@ -169,14 +169,10 @@ func (s *Server) handleConfigBackupImport(w http.ResponseWriter, r *http.Request
 		writeJSONError(w, http.StatusBadRequest, "invalid configuration backup: "+err.Error())
 		return
 	}
-	if err := atomicWriteFile(target, data, mode); err != nil {
+	if err := agent.CommitWithCodexLogins(target, current.ModelProviders, candidate.ModelProviders, nil, func() error {
+		return atomicWriteFile(target, data, mode)
+	}); err != nil {
 		writeJSONError(w, http.StatusServiceUnavailable, "configuration backup could not be saved")
-		return
-	}
-	if err := agent.PruneCodexLogins(target, candidate.ModelProviders); err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-			"ok": false, "persisted": true, "applied": false, "error": "could not clear unused GPT subscription credentials",
-		})
 		return
 	}
 	if directory, openErr := os.Open(filepath.Dir(target)); openErr == nil {

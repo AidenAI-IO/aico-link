@@ -50,15 +50,6 @@ func (p ModelProvider) UsesCodexLogin() bool {
 	return normalizedProviderName(p.Type) == CodexProvider
 }
 
-func hasCodexProvider(providers map[string]ModelProvider) bool {
-	for _, provider := range providers {
-		if provider.UsesCodexLogin() {
-			return true
-		}
-	}
-	return false
-}
-
 type codexToken struct {
 	Access  string    `json:"access_token"`
 	Refresh string    `json:"refresh_token"`
@@ -153,25 +144,34 @@ func readCodexTokens(path string) (map[string]codexToken, error) {
 
 // The daemon, Config Web and config-test are separate processes. A refresh
 // token may be single-use, so re-read and rotate it under the same lock.
-func updateCodexTokens(path string, edit func(map[string]codexToken) (bool, error)) error {
+func withCodexLock(path string, run func() error) error {
 	lock := FileLock{path: path + ".lock"}
 	if err := lock.Lock(20 * time.Second); err != nil {
 		return err
 	}
 	defer lock.Unlock()
-	// A handoff reset must also remove unreadable or damaged credentials.
-	if edit == nil {
-		return os.Remove(path)
-	}
-	tokens, err := readCodexTokens(path)
-	if err != nil {
-		return err
-	}
-	if changed, err := edit(tokens); err != nil || !changed {
-		return err
-	}
+	return run()
+}
+
+func updateCodexTokens(path string, edit func(map[string]codexToken) (bool, error)) error {
+	return withCodexLock(path, func() error {
+		tokens, err := readCodexTokens(path)
+		if err != nil {
+			return err
+		}
+		if changed, err := edit(tokens); err != nil || !changed {
+			return err
+		}
+		return writeCodexTokens(path, tokens)
+	})
+}
+
+func writeCodexTokens(path string, tokens map[string]codexToken) error {
 	if len(tokens) == 0 {
-		return os.Remove(path)
+		if err := os.Remove(path); !os.IsNotExist(err) {
+			return err
+		}
+		return nil
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*")
 	if err != nil {
@@ -196,20 +196,53 @@ func HasCodexLogin(configPath, record string) bool {
 	return tokens[record].Refresh != ""
 }
 
-func PruneCodexLogins(configPath string, providers map[string]ModelProvider) error {
+// ClearCodexLogins also removes unreadable or damaged credentials during handoff.
+func ClearCodexLogins(configPath string) error {
 	path := codexPath(configPath)
 	if _, err := os.Stat(path); os.IsNotExist(err) {
 		return nil
 	}
-	if !hasCodexProvider(providers) {
-		return updateCodexTokens(path, nil)
+	return withCodexLock(path, func() error { return writeCodexTokens(path, nil) })
+}
+
+// CommitWithCodexLogins keeps sign-in and refresh from racing provider removal
+// or rename. A failed credential write leaves the old config available for retry.
+// Renames have already been validated and map new record names to old ones.
+func CommitWithCodexLogins(configPath string, current, next map[string]ModelProvider, renames map[string]string, commit func() error) error {
+	removed := func(before, after map[string]ModelProvider) bool {
+		for name, provider := range before {
+			if provider.UsesCodexLogin() && !after[name].UsesCodexLogin() {
+				return true
+			}
+		}
+		return false
 	}
-	return updateCodexTokens(path, func(tokens map[string]codexToken) (bool, error) {
-		before := len(tokens)
-		maps.DeleteFunc(tokens, func(name string, _ codexToken) bool {
-			return !providers[name].UsesCodexLogin()
-		})
-		return len(tokens) != before, nil
+	if !removed(current, next) && !removed(next, current) {
+		return commit()
+	}
+	path := codexPath(configPath)
+	return withCodexLock(path, func() error {
+		old, err := readCodexTokens(path)
+		if err != nil {
+			return err
+		}
+		kept := make(map[string]codexToken)
+		for name, provider := range next {
+			source := firstNonEmpty(renames[name], name)
+			if token, ok := old[source]; ok && provider.UsesCodexLogin() && current[source].UsesCodexLogin() {
+				kept[name] = token
+			}
+		}
+		if maps.Equal(old, kept) {
+			return commit()
+		}
+		if err := writeCodexTokens(path, kept); err != nil {
+			return fmt.Errorf("update GPT subscription credentials: %w", err)
+		}
+		if err := commit(); err != nil {
+			return errors.Join(err, writeCodexTokens(path, old))
+		}
+		return nil
 	})
 }
 
@@ -236,7 +269,12 @@ func (t codexTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		if retry, ok := auth.(*retryTransport); ok {
 			auth = retry.wrapped
 		}
-		fresh, err := exchangeCodexToken(req.Context(), auth, url.Values{
+		if err := req.Context().Err(); err != nil {
+			return false, err
+		}
+		// Once started, finish persisting a single-use rotation even if the
+		// model call is interrupted. The auth client has its own timeout.
+		fresh, err := exchangeCodexToken(context.WithoutCancel(req.Context()), auth, url.Values{
 			"grant_type": {"refresh_token"}, "refresh_token": {token.Refresh},
 		})
 		if err != nil {
@@ -247,6 +285,9 @@ func (t codexTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return true, nil
 	})
 	if err != nil {
+		return nil, err
+	}
+	if err := req.Context().Err(); err != nil {
 		return nil, err
 	}
 	out := req.Clone(req.Context())
