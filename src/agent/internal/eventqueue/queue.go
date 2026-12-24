@@ -53,6 +53,7 @@ type Queue struct {
 	latest        map[string]Pending // Replaceable events never enter the durable snapshot.
 	changed       chan struct{}
 	syncDirectory func(*os.File) error
+	pendingClaim  string // Installed removal awaiting directory sync.
 }
 
 // Keep the queue handle stable for subscribers and producers when replacing
@@ -186,6 +187,9 @@ func (q *Queue) Withdraw(ids ...string) error { return q.WithdrawWithCheckpoint(
 func (q *Queue) WithdrawWithCheckpoint(key string, value json.RawMessage, ids ...string) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	if key != "" && (q.pendingClaim == key || q.state.Checkpoints[key] != nil) {
+		return errors.New("checkpoint already pending")
+	}
 	next := q.state
 	var latest []string
 	for _, id := range ids {
@@ -244,6 +248,20 @@ func (q *Queue) ClaimCheckpoint(key string) (bool, error) {
 	if q.writeErr != nil {
 		return false, q.writeErr
 	}
+	if key != "" && q.pendingClaim == key {
+		// The removal is visible but not yet crash-safe. Retry only the sync;
+		// never replay a write from the frozen owner.
+		dir, err := os.Open(filepath.Dir(q.path))
+		if err != nil {
+			return false, err
+		}
+		defer dir.Close()
+		if err := q.syncDirectory(dir); err != nil {
+			return false, err
+		}
+		q.pendingClaim = ""
+		return true, nil
+	}
 	if _, ok := q.state.Checkpoints[key]; !ok {
 		return false, nil
 	}
@@ -258,7 +276,9 @@ func (q *Queue) ClaimCheckpoint(key string) (bool, error) {
 		// Adopt it with a fresh owner rather than risk losing the claim to a
 		// second I/O failure reading it back. The stale owner stays frozen.
 		q.snapshotOwner = &snapshotOwner{path: q.path, state: next}
+		q.pendingClaim = key
 		q.notify()
+		return false, err
 	}
 	return true, nil
 }
@@ -310,6 +330,11 @@ func ResetFile(path string) error {
 func (q *Queue) commit(next state) error {
 	if q.writeErr != nil {
 		return q.writeErr
+	}
+	// A second rename under the same sync fault would freeze the fresh
+	// owner and prevent the pending claim from ever completing.
+	if q.pendingClaim != "" {
+		return errors.New("event queue claim awaiting directory sync")
 	}
 	if q.path != "" {
 		installed, err := writeState(q.path, next, q.syncDirectory)

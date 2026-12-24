@@ -296,6 +296,7 @@ type entry struct {
 	// silent marks a task the user stopped as a whole: its cancellation
 	// is not announced to the foreground.
 	silent          bool
+	claiming        bool
 	finishing       bool
 	inFlight        bool
 	goalRevision    uint64
@@ -1022,6 +1023,9 @@ func (m *Manager) applyTaskChanges(stopIDs []string, updateID string, next *Requ
 		task = m.updateLocked(update, goal, addition, next.Cause)
 	} else if next != nil {
 		task = m.enqueueLocked(task)
+		if len(settled) > 0 && task.Resume != nil {
+			m.claimContinuationLocked(m.tasks[task.ID])
+		}
 	}
 	return task, nil
 }
@@ -1365,7 +1369,7 @@ func (m *Manager) takeRunnableLocked() []string {
 			continue
 		}
 		kind := kindSlot(item.task.Kind)
-		if item.inFlight || (kind != "" && blocking[kind]) {
+		if item.claiming || item.inFlight || (kind != "" && blocking[kind]) {
 			rest = append(rest, id)
 			continue
 		}
@@ -1535,7 +1539,7 @@ func (m *Manager) finishLocked(item *entry, status Status, result, taskError str
 	task.Error = taskError
 	task.UpdatedAt = now
 	task.CompletedAt = &now
-	if m.deliveryQueue != nil && !item.silent {
+	if m.deliveryQueue != nil && (!item.silent || item.claiming) {
 		m.persistFinishLocked(item, task)
 		return
 	}

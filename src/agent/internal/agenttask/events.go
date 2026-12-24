@@ -83,17 +83,13 @@ func (m *Manager) AttachDeliveryQueue(queue *eventqueue.Queue, build func(Kind, 
 			}
 		}
 	}
-	if recovered.Task.ID != "" {
-		if len(m.pending) >= m.queueSize {
-			return errQueueFull
-		}
-		if err := claimContinuation(queue); err != nil {
-			return err
-		}
+	if recovered.Task.ID != "" && len(m.pending) >= m.queueSize {
+		return errQueueFull
 	}
 	m.deliveryQueue = queue
 	if recovered.Task.ID != "" {
 		m.enqueueLocked(recovered.Task)
+		m.claimContinuationLocked(m.tasks[recovered.Task.ID])
 	}
 	if queue == nil {
 		return nil
@@ -236,7 +232,7 @@ func (m *Manager) PublishScheduledResult(queue *eventqueue.Queue, task Task) {
 	}
 	task.Result = limitText(task.Result, maxResultRunes)
 	event := finishedEvent(task)
-	m.persistResultLocked(task.ID, func() error {
+	m.persistTaskLocked(task.ID, func() error {
 		if m.deliveryQueue != queue {
 			return nil
 		}
@@ -253,10 +249,20 @@ func (m *Manager) persistFinishLocked(item *entry, task Task) {
 	}
 	queue := m.deliveryQueue
 	item.finishing = true
-	m.persistResultLocked(task.ID, func() error {
+	m.persistTaskLocked(task.ID, func() error {
+		if m.tasks[task.ID] != item {
+			// A reattached queue recovered the same continuation ID.
+			return nil
+		}
 		if queue != nil && m.deliveryQueue == queue {
-			if err := queue.Publish(events...); err != nil {
-				return err
+			// Cancellation must not leave a recoverable continuation behind.
+			if item.claiming {
+				return errors.New("waiting for continuation claim")
+			}
+			if !item.silent {
+				if err := queue.Publish(events...); err != nil {
+					return err
+				}
 			}
 		}
 		m.applyFinishLocked(item, task)
@@ -265,11 +271,11 @@ func (m *Manager) persistFinishLocked(item *entry, task Task) {
 }
 
 // A failed write retries only the snapshot, never the Worker or device work.
-func (m *Manager) persistResultLocked(id string, persist func() error) {
+func (m *Manager) persistTaskLocked(id string, persist func() error) {
 	if err := persist(); err == nil {
 		return
 	} else {
-		logging.Errorf("agent", "tasks", "Persist task result %s: %v", id, err)
+		logging.Errorf("agent", "tasks", "Persist task %s: %v", id, err)
 	}
 	m.wg.Add(1)
 	go func() {

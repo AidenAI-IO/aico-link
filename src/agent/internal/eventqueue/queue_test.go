@@ -222,7 +222,7 @@ func TestWithdrawalSyncFailurePreservesHandoffOnReopen(t *testing.T) {
 	}
 }
 
-func TestClaimSyncFailureAllowsTerminalPublication(t *testing.T) {
+func TestClaimWaitsForDirectorySyncBeforeDispatch(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "events.json")
 	q, err := Open(path)
 	if err != nil {
@@ -235,8 +235,13 @@ func TestClaimSyncFailureAllowsTerminalPublication(t *testing.T) {
 	signal := q.Subscribe()
 	fault := errors.New("claim directory sync failed")
 	q.syncDirectory = func(*os.File) error { return fault }
-	if claimed, err := q.ClaimCheckpoint("handoff"); !claimed || err != nil {
-		t.Fatalf("claim: %t, %v", claimed, err)
+	for range 2 {
+		if claimed, err := q.ClaimCheckpoint("handoff"); claimed || !errors.Is(err, fault) {
+			t.Fatalf("unconfirmed claim: %t, %v", claimed, err)
+		}
+	}
+	if err := q.SaveCheckpoint("another", []byte(`true`)); err == nil {
+		t.Fatal("allowed another rename before confirming the claim")
 	}
 	if !errors.Is(stale.writeErr, fault) {
 		t.Fatal("old owner was not frozen")
@@ -247,6 +252,9 @@ func TestClaimSyncFailureAllowsTerminalPublication(t *testing.T) {
 		t.Fatal("claim did not wake subscribers")
 	}
 	q.syncDirectory = (*os.File).Sync
+	if claimed, err := q.ClaimCheckpoint("handoff"); !claimed || err != nil {
+		t.Fatalf("retry: %t, %v", claimed, err)
+	}
 	if claimed, err := q.ClaimCheckpoint("handoff"); claimed || err != nil {
 		t.Fatalf("duplicate claim: %t, %v", claimed, err)
 	}
