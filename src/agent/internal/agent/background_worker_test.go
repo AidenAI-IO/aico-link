@@ -309,8 +309,8 @@ func TestBackgroundPhoneDataToolsOfferOnlyBackgroundActions(t *testing.T) {
 	}
 }
 
-// Only apps the user connected go to the background. An App that does not report
-// its connected apps keeps every data tool available.
+// Only apps the user connected go to the background. Before the first environment
+// report the list is unknown, so every data tool stays available.
 func TestDelegationKindRuleFollowsConnectedApps(t *testing.T) {
 	bridge := newTestPhoneBridgeWithApp(t, func(cmd BridgeCommand) BridgeCommandResponse {
 		return BridgeCommandResponse{ID: cmd.ID}

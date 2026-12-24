@@ -1079,7 +1079,7 @@ func agentTaskToolDefinitions() []realtimevoice.Tool {
 	const taskListNote = " The tasks array lists outstanding work after the call, without progress summaries."
 	const createReceipt = "Submit work asynchronously. A successful call means accepted, NOT done. Once all work is submitted, acknowledge it once and end your reply. Never report completion from this response or its tasks list. Only report success when a later work update or query_agent_task for the returned id shows status completed and the result confirms it. On error, say you could not start the work. "
 	const createDescription = "Use only for work that should continue independently of this turn. Handle ordinary device operations and lookups yourself with the available tools. Include a self-contained goal."
-	const kindDescription = "For delegated work only: use background for device-free lookups, calculations, standalone Aico speaker volume requests, or work that needs only calendar, contacts, location or health data connected in the Aico App. Use gui (the default) for phone volume, contact updates and other connected-device actions."
+	const kindDescription = "For delegated work only: use background for device-free lookups, calculations, standalone Aico speaker volume requests, or work that needs only calendar, contacts, location or health data connected in the Aico App. Use gui (the default) for phone volume, updates to existing contacts and other connected-device actions, and to retry background work that reports the App cannot be reached."
 	return []realtimevoice.Tool{
 		realtimeVoiceToolDefinition(
 			realtimeCreateTaskTool,

@@ -120,7 +120,7 @@ func (r *Runtime) backgroundPhoneData(ctx context.Context) []string {
 		{"location", "current location"},
 		{"health", "health data such as heart rate, steps or sleep"},
 	} {
-		// An older App does not report its connected apps.
+		// The list is unknown until the App sends its first environment report.
 		if !facts.Known || slices.Contains(facts.ConnectedApps, item.app) {
 			data = append(data, item.name)
 		}
