@@ -42,7 +42,7 @@ on:
       model:
         description: Agent model
         required: true
-        default: google/gemini-3.5-flash-lite
+        default: deepseek/deepseek-v4.1-flash-1017
         type: choice
         options:
           - google/gemini-3.5-flash-lite
@@ -184,7 +184,7 @@ jobs:
       GATE: ${{ needs.plan.outputs.profile == 'baseline-gate' && '1' || '0' }}
       BENCHMARK_AGENT_PROVIDER: ${{ startsWith(inputs.model, 'internal/') && 'openai' || vars.BENCHMARK_AGENT_PROVIDER }}
       DOCKER_BUILDKIT: 1
-      BENCHMARK_AGENT_MODEL: ${{ inputs.model || 'google/gemini-3.5-flash-lite' }}
+      BENCHMARK_AGENT_MODEL: ${{ inputs.model || 'deepseek/deepseek-v4.1-flash-1017' }}
       # Keep missing internal credentials empty for validation. The Judge's
       # public endpoint fallback must not apply to internal Agent runs.
       BENCHMARK_AGENT_BASE_URL: >-

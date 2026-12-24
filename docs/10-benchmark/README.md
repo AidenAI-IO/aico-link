@@ -669,7 +669,7 @@ gh workflow run benchmark.yml --ref <branch> -f profile=baseline-gate
 
 Use the `model` dropdown when manually dispatching the workflow to select the
 Agent model for that run. Manual dispatch defaults to
-`google/gemini-3.5-flash-lite`, which is also the model used by scheduled runs.
+`deepseek/deepseek-v4.1-flash-1017`, which is also the model used by scheduled runs.
 Models with the `internal/` prefix, such as `internal/qwen3.6-35b`, use the
 OpenAI-compatible `openai` provider, the configured `BENCHMARK_JUDGE_BASE_URL`
 variable, and the `BENCHMARK_JUDGE_API_KEY` secret for Agent requests. The
