@@ -130,6 +130,8 @@ If shell output contains a NUL byte, the Agent retains complete, valid UTF-8
 lines before the line containing the first NUL and replaces the rest with a notice.
 For a background shell, the notice appears once. Later polls still report the
 process status but return no further output from that session.
+Polls keep UTF-8 characters intact. If the first character exceeds the
+requested byte limit, the poll returns that whole character.
 Use `file` or `hexdump` to inspect binary files as text.
 
 Exit status `0` means the command succeeded. Failures exit nonzero and report

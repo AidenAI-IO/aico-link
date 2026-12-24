@@ -577,7 +577,7 @@ func TestShellRingBufferTruncates(t *testing.T) {
 	rb.write([]byte("abcdefgh"))
 	rb.write([]byte("ij"))
 
-	out, truncated := rb.readUnread(100)
+	out, truncated := rb.readUnread(100, false)
 	if out != "cdefghij" {
 		t.Fatalf("readUnread = %q, want %q", out, "cdefghij")
 	}
@@ -595,11 +595,19 @@ func TestShellRingBufferHasUnread(t *testing.T) {
 	if !rb.hasUnread() {
 		t.Fatalf("hasUnread() = false after write")
 	}
-	if _, _ = rb.readUnread(3); !rb.hasUnread() {
+	if _, _ = rb.readUnread(3, true); !rb.hasUnread() {
 		t.Fatalf("hasUnread() = false with bytes still pending")
 	}
-	if _, _ = rb.readUnread(100); rb.hasUnread() {
+	if _, _ = rb.readUnread(100, false); rb.hasUnread() {
 		t.Fatalf("hasUnread() = true after full drain")
+	}
+	// A partial character can still be completed until the process exits.
+	rb.write([]byte{0xc3})
+	if out, pending := rb.readUnread(1, true); out != "" || !pending || !rb.hasUnread() {
+		t.Fatalf("incomplete UTF-8 while running: output=%q pending=%t", out, pending)
+	}
+	if _, pending := rb.readUnread(1, false); pending || rb.hasUnread() {
+		t.Fatal("incomplete UTF-8 blocked the final drain")
 	}
 }
 
@@ -611,6 +619,10 @@ func TestShellToolBackgroundBinaryOutputStaysOmitted(t *testing.T) {
 		{"poll split after NUL", "ready\n\x00PAYLOAD", "", "ready\n", 7, 32},
 		{"poll split before NUL", "ready\npartial\x00PAYLOAD", "", "ready\n", 3, 32},
 		{"write after poll", "ready\n\x00", "PAYLOAD", "ready\n", 32, 32},
+		{"one byte poll", "éOK\n", "\x00PAYLOAD", "éOK\n", 1, 32},
+		{"poll inside character", "a中OK\n", "\x00PAYLOAD", "a中OK\n", 2, 32},
+		{"character split across writes", "\xf0\x9f", "\x98\x80OK\n\x00PAYLOAD", "😀OK\n", 32, 32},
+		{"overflow inside character", "éOK\n", "\x00PAYLOAD", "OK\n", 1, 4},
 		{"NUL would overflow", "ready\n\x00PAYLOAD", "", "ready\n", 32, 7},
 		{"no text", "\x00", "PAYLOAD", "", 1, 32},
 	} {
@@ -631,7 +643,13 @@ func TestShellToolBackgroundBinaryOutputStaysOmitted(t *testing.T) {
 			output := poll()
 			session.output.write([]byte(tc.later))
 			close(session.done)
-			output += poll()
+			for i := 0; i <= len(tc.prefix); i++ {
+				chunk := poll()
+				if chunk == "" {
+					break
+				}
+				output += chunk
+			}
 			if !strings.HasPrefix(output, tc.prefix+"[binary output omitted") || strings.Contains(output, "PAYLOAD") || strings.Count(output, "binary output omitted") != 1 {
 				t.Fatalf("polls = %q, want text and a single omission notice", output)
 			}

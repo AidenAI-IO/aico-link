@@ -103,7 +103,7 @@ func (t *ShellTool) ArgsSchema() map[string]any {
 		"keys":       stringArrayArgSchema(`Key sequence names for send_keys, e.g. "enter", "ctrl+c", or "tab".`),
 		"rows":       minIntegerArgSchema("PTY row count for start or resize.", 1),
 		"cols":       minIntegerArgSchema("PTY column count for start or resize.", 1),
-		"bytes":      rangedIntegerArgSchema("Maximum output bytes to return for poll (default 12000).", 1, shellMaxPollBytes),
+		"bytes":      rangedIntegerArgSchema("Output byte limit for poll (default 12000). A single UTF-8 character can exceed a smaller limit.", 1, shellMaxPollBytes),
 	})
 }
 
@@ -414,8 +414,8 @@ func shellPollBackground(ctx context.Context, arguments map[string]interface{}) 
 		maxBytes = shellMaxPollBytes
 	}
 
-	output, truncated := session.output.readUnread(maxBytes)
 	running := session.isRunning()
+	output, truncated := session.output.readUnread(maxBytes, running)
 	payload := map[string]interface{}{
 		"session_id":       session.id,
 		"running":          running,
