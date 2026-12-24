@@ -705,8 +705,14 @@ func TestConfigBackupExportReturnsPersistedTOML(t *testing.T) {
 
 func TestConfigBackupImportValidatesPersistsAndReloads(t *testing.T) {
 	options := testOptions(t)
-	initial := []byte("[basic_settings.language_timezone]\nlocale = \"zh-CN\"\n")
+	// Recovery must retain the unchanged subscription even when unrelated
+	// settings in the old file fail validation.
+	const provider = "[model_settings.providers.personal]\ntype = \"openai-codex\"\n"
+	initial := []byte(provider + "[basic_settings.language_timezone]\nlocale = \"invalid\"\n")
 	if err := os.WriteFile(options.AgentConfigPath, initial, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(options.AgentConfigPath+".codex.json", []byte(`{"personal":{"refresh_token":"example"}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	var reloadRevision uint64
@@ -728,8 +734,8 @@ func TestConfigBackupImportValidatesPersistsAndReloads(t *testing.T) {
 	}))
 	defer reload.Close()
 	options.AgentHTTPBaseURL = reload.URL
-	server := &Server{options: options}
-	restored := []byte("[basic_settings.language_timezone]\nlocale = \"en-US\"\n")
+	server := &Server{options: options, storage: &fakeStorageController{}}
+	restored := []byte(provider + "[basic_settings.language_timezone]\nlocale = \"en-US\"\n")
 	resp := httptest.NewRecorder()
 	server.APIHandler().ServeHTTP(resp, httptest.NewRequest(http.MethodPut, "/api/config/backup", bytes.NewReader(restored)))
 	if resp.Code != http.StatusOK || !strings.Contains(resp.Body.String(), `"persisted":true`) || !strings.Contains(resp.Body.String(), `"pending":true`) {
@@ -741,6 +747,9 @@ func TestConfigBackupImportValidatesPersistsAndReloads(t *testing.T) {
 	written, err := os.ReadFile(options.AgentConfigPath)
 	if err != nil || !bytes.Equal(written, restored) {
 		t.Fatalf("restored config=%q err=%v", written, err)
+	}
+	if !agent.HasCodexLogin(options.AgentConfigPath, "personal") {
+		t.Fatal("repairing the locale lost the saved subscription login")
 	}
 }
 

@@ -276,7 +276,7 @@ func ConfigMeta() ConfigMetadata {
 						Help: "Choose the conversation wire protocol and who manages context. Local modes submit the transcript; provider modes continue from provider state.",
 						Enum: []EnumOption{
 							{Value: "", Label: "Chat Completions (compatible)", ExcludeProviders: chatCompletionsUnsupportedProviderTypes()},
-							{Value: "responses", Label: "Responses (local context)", Providers: []string{"openai", "openrouter", "volcengine", "deepseek"}},
+							{Value: "responses", Label: "Responses (local context)", Providers: []string{"openai", CodexProvider, "openrouter", "volcengine", "deepseek"}},
 							{Value: "responses_stateful", Label: "Responses (provider context)", Providers: []string{"openai", "volcengine"}},
 							{Value: "interactions", Label: "Interactions (local context)", Providers: []string{"gemini"}},
 							{Value: "interactions_stateful", Label: "Interactions (provider context)", Providers: []string{"gemini"}},
@@ -346,11 +346,11 @@ func ConfigMeta() ConfigMetadata {
 						Enum: []EnumOption{
 							{Value: "", Label: "auto (default)"},
 							{Value: "minimal", Label: "minimal (no reasoning)", Providers: []string{"openrouter", "volcengine"}},
-							{Value: "none", Label: "none", Providers: []string{"openrouter", "openai", "kimi", "kimi-cn", "deepseek", "ollama", "fake"}},
+							{Value: "none", Label: "none", Providers: []string{"openrouter", "openai", CodexProvider, "kimi", "kimi-cn", "deepseek", "ollama", "fake"}},
 							{Value: "low", Label: "low"},
 							{Value: "medium", Label: "medium"},
 							{Value: "high", Label: "high"},
-							{Value: "xhigh", Label: "xhigh", Providers: []string{"anthropic", "openrouter", "openai", "kimi", "kimi-cn", "volcengine"}},
+							{Value: "xhigh", Label: "xhigh", Providers: []string{"anthropic", "openrouter", "openai", CodexProvider, "kimi", "kimi-cn", "volcengine"}},
 							{Value: "max", Label: "max", Providers: []string{"anthropic", "openrouter", "openai", "kimi", "kimi-cn", "volcengine", "deepseek"}},
 						},
 						Default: defaults.Model.ReasoningEffort},
@@ -378,7 +378,8 @@ func ConfigMeta() ConfigMetadata {
 				Fields: []FieldMeta{
 					{Key: "type", Widget: WidgetSelect,
 						Enum: enumOptions(modelProviderTypesForConfigUI()...)},
-					{Key: "api_key", Widget: WidgetText, Secret: true},
+					{Key: "api_key", Widget: WidgetText, Secret: true,
+						VisibleWhen: all(ne("model_providers.type", CodexProvider))},
 					{Key: "base_url", Widget: WidgetText,
 						VisibleWhen: all(in("model_providers.type", modelProviderTypesAllowingCustomBaseURLForConfigUI()...))},
 				},

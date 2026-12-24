@@ -747,6 +747,32 @@ use_backend_agent = false
 	}
 }
 
+func TestUpdateCodexDeletionRetriesAfterCredentialFailure(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "agent.toml")
+	source := "[model_settings.providers.personal]\ntype = \"openai-codex\"\n"
+	if err := os.WriteFile(path, []byte(source), 0600); err != nil {
+		t.Fatal(err)
+	}
+	credentials := path + ".codex.json"
+	if err := os.WriteFile(credentials, []byte("malformed"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	service := NewService()
+	patch := []byte(`{"config":{"model_providers":{"personal":null}}}`)
+	if _, err := service.Update(path, patch); err == nil {
+		t.Fatal("deletion succeeded without being able to reconcile credentials")
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != source {
+		t.Fatal("failed credential cleanup changed the saved config")
+	}
+	if err := os.WriteFile(credentials, []byte(`{"personal":{"refresh_token":"example"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Update(path, patch); err != nil || agent.HasCodexLogin(path, "personal") {
+		t.Fatalf("retry did not remove the login: %v", err)
+	}
+}
+
 func TestUpdateConfigFileRenamesProviderWithoutLosingCredentials(t *testing.T) {
 	source := `[model_settings.providers.old]
 type = "openai"

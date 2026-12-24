@@ -607,8 +607,8 @@ and speech. No extra configuration is required.
 
 | Field       | Description                                                                                        |
 | ----------- | -------------------------------------------------------------------------------------------------- |
-| `type`      | Required provider type: `openai`, `anthropic`, `openrouter`, `kimi`, `kimi-cn`, `volcengine`, `deepseek`, `gemini`, `ollama`, `fake`   |
-| `api_key`   | Literal API key, or `$VAR_NAME` to read it from an environment variable                              |
+| `type`      | Required provider type: `openai`, `openai-codex`, `anthropic`, `openrouter`, `kimi`, `kimi-cn`, `volcengine`, `deepseek`, `gemini`, `ollama`, `fake`   |
+| `api_key`   | Literal API key, or `$VAR_NAME` to read it from an environment variable. Omit for `openai-codex`. |
 | `base_url`  | Custom endpoint; supported by `openai`, `anthropic`, `gemini`, and `ollama`                         |
 
 ```toml
@@ -749,6 +749,29 @@ All of these paths honor a longer valid `Retry-After` and stop immediately on
 caller cancellation. Unknown provider business codes are treated as permanent
 failures unless explicitly mapped; error-message text alone does not trigger a
 retry.
+
+### GPT Subscription (ChatGPT OAuth)
+
+In Config Web, open **Main model → Main model provider → GPT Subscription**.
+Choose **Sign in with ChatGPT**, open [OpenAI's device page](https://auth.openai.com/codex/device),
+enter the displayed code, and approve access. Return to Config Web and select
+a model available on your plan. The code expires after 15 minutes. If prompted,
+enable device code login in ChatGPT's security settings. Never share the code.
+
+The Agent requests the device code from OpenAI using the board's network.
+If OpenAI reports `unsupported_country_region_territory`, check the board's
+network region against [OpenAI's supported countries and territories](https://help.openai.com/en/articles/7947663-chatgpt-supported-countries).
+Changing the model does not affect this check.
+
+This creates a named `openai-codex` provider. Unlike `openai`, it uses ChatGPT
+subscription access to Codex, not a platform API key or a custom base URL.
+Leave `api_mode` unset or use `responses`. Requests always stream with local
+context (`store=false`); temperature and maximum response tokens are not sent.
+
+The Agent refreshes tokens automatically and stores them in an owner-only
+`agent.toml.codex.json` file beside the configuration. Config exports do not
+include it. Sign in again on a new device. To remove the local credentials,
+switch to another provider and delete the subscription record in Config Web.
 
 ### Moonshot Kimi K3
 
