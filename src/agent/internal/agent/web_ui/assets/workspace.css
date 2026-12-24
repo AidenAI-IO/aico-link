@@ -4273,16 +4273,3 @@ body.voice-mode .conversation {
   text-overflow: ellipsis;
   font-weight: 500;
 }
-.result-trend {
-  display: flex;
-  align-items: end;
-  height: 48px;
-  gap: 2px;
-  margin-top: 8px;
-}
-.result-trend span {
-  background: #329b93;
-  border-radius: 3px;
-  flex: 1;
-  min-height: 1px;
-}

@@ -15,80 +15,6 @@ function rows(value: unknown) {
 function text(value: unknown) {
   return typeof value === "string" ? value : "";
 }
-const metricNames: Record<string, [string, string]> = {
-  steps: ["步数", "Steps"],
-  distance: ["距离", "Distance"],
-  active_energy: ["活动能量", "Active energy"],
-  heart_rate: ["心率", "Heart rate"],
-  resting_heart_rate: ["静息心率", "Resting heart rate"],
-  sleep: ["睡眠", "Sleep"],
-  body_mass: ["体重", "Body mass"],
-  workouts: ["运动", "Workouts"],
-};
-
-function Health({ data, zh }: { data: Record<string, unknown>; zh: boolean }) {
-  const metrics = Object.entries(object(data.metrics));
-  const empty = zh
-    ? "暂无数据，请检查授权或解锁手机。"
-    : "No data. Check permissions or unlock your phone.";
-  return (
-    <>
-      <small>
-        {[text(data.from).slice(0, 10), text(data.to).slice(0, 10)]
-          .filter(Boolean)
-          .join(" – ")}
-      </small>
-      {metrics.map(([key, raw]) => {
-        const m = object(raw);
-        const points = rows(
-          m.buckets ?? m.nights ?? m.samples ?? m.workouts ?? raw,
-        )
-          .map((p) => ({
-            label: text(p.date ?? p.start ?? p.time),
-            value:
-              p.value ??
-              p.avg ??
-              p.asleep_minutes ??
-              p.kg ??
-              p.duration_minutes,
-          }))
-          .filter(
-            (p): p is { label: string; value: number } =>
-              typeof p.value === "number",
-          );
-        const max = Math.max(1, ...points.map((p) => p.value));
-        const value =
-          m.total ??
-          m.avg ??
-          m.value ??
-          m.count ??
-          object(m.latest_before_range).value ??
-          (key === "workouts" && Array.isArray(m.workouts ?? raw)
-            ? rows(m.workouts ?? raw).length
-            : points.at(key === "body_mass" ? 0 : -1)?.value);
-        return (
-          <section key={key}>
-            <strong>{metricNames[key]?.[zh ? 0 : 1] ?? key}</strong>{" "}
-            {typeof value === "number" ? `${value} ${text(m.unit)}` : empty}
-            {points.length > 1 && (
-              <div className="result-trend">
-                {points.map((p, i) => (
-                  <span
-                    key={i}
-                    title={`${p.label}: ${p.value}`}
-                    aria-label={`${p.label}: ${p.value}`}
-                    style={{ height: `${(100 * p.value) / max}%` }}
-                  />
-                ))}
-              </div>
-            )}
-          </section>
-        );
-      })}
-      {(!metrics.length || rows(data.unavailable).length > 0) && <p>{empty}</p>}
-    </>
-  );
-}
 
 export function ResultCard({ message: m }: { message: ConversationMessage }) {
   const select = useSetAtom(selectedTaskAtom);
@@ -108,9 +34,6 @@ export function ResultCard({ message: m }: { message: ConversationMessage }) {
     return fallback;
   let body;
   switch (m.kind) {
-    case "health_summary":
-      body = <Health data={data} zh={zh} />;
-      break;
     case "calendar_events": {
       const events = rows(data.events);
       body = events.length

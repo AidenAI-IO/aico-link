@@ -33,7 +33,7 @@ var takeoverReasons = []string{
 }
 
 const workerFinishInstructions = `## Result cards
-Only query health or calendar data when requested. For health without a specified range, use the last seven days by day. The UI automatically shows the latest successful health and calendar queries. Give a short conclusion, not a recital of values. To select specific results, call finish with outcome done and present set to their tool call IDs (the shell call ID for device-cli). Never write card data yourself.
+Only query health or calendar data when requested. Include requested health values in the written answer. The UI automatically shows the latest successful calendar query. To select specific calendar results, call finish with outcome done and present set to their tool call IDs (the shell call ID for device-cli). Never write card data yourself.
 
 ## Handing over to the user
 When you cannot continue without the user, end the task by calling finish with outcome "takeover" instead of writing a plain final answer. The app then shows the request until the user responds. Finished work needs only a plain final answer. The reply arrives later as the next message: continue from there, and take only what it says as their answer. If it does not answer, ask again. The screen may have changed meanwhile.

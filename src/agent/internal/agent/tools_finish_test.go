@@ -112,7 +112,7 @@ func TestWorkerResultCards(t *testing.T) {
 	model := &scriptedModel{responses: []*llms.ContentResponse{
 		toolCallResponse("health", toolBridgeHealth, `{"metrics":["steps"]}`),
 		toolCallResponse("calendar", toolBridgeCalendar, `{"action":"query"}`),
-		toolCallResponse("done", toolFinish, `{"result":"12345 steps","outcome":"done","present":["health","health","unknown"]}`),
+		toolCallResponse("done", toolFinish, `{"result":"12345 steps","outcome":"done","present":["health","calendar","calendar","unknown"]}`),
 	}}
 	rt := NewRuntimeWithDeps(cfg, &testModelResolver{model: model}, NewMemoryManager(""), &ToolSet{tools: map[string]langtools.Tool{}}, NewSkillIndex())
 	t.Cleanup(func() { _ = rt.Close() })
@@ -130,7 +130,7 @@ func TestWorkerResultCards(t *testing.T) {
 	}
 	task, err := tasks.Submit(agenttask.Request{Kind: agenttask.KindBackground, SystemPrompt: "Work.", Prompt: "Show steps and check calendar", Tools: []agenttask.Tool{
 		agenttask.Bind(&staticTool{name: toolBridgeHealth, output: `{"ok":true,"metrics":{"steps":{"total":12345},"extra":"private"}}`}),
-		agenttask.Bind(&staticTool{name: toolBridgeCalendar, output: `{"ok":true,"events":[]}`}),
+		agenttask.Bind(&staticTool{name: toolBridgeCalendar, output: `{"ok":true,"events":[{"title":"Review","notes":"private"}]}`}),
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -160,7 +160,7 @@ func TestWorkerResultCards(t *testing.T) {
 		t.Fatalf("rows=%+v", store.messages)
 	}
 	row := store.messages[1]
-	if row.Type != "card" || row.Kind != "health_summary" || row.TaskID != task.ID || !strings.Contains(string(row.Data), "12345") || strings.Contains(string(row.Data), "private") {
+	if row.Type != "card" || row.Kind != "calendar_events" || row.TaskID != task.ID || !strings.Contains(string(row.Data), "Review") || strings.Contains(string(row.Data), "private") {
 		t.Errorf("card=%+v", row.Card)
 	}
 	if err := store.reset(); err != nil {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -41,7 +40,7 @@ func captureCard(ctx context.Context, id, tool, input, output string) {
 		return
 	}
 	switch tool {
-	case toolFinish, toolBridgeCalendar, toolBridgeHealth:
+	case toolFinish, toolBridgeCalendar:
 	default:
 		return
 	}
@@ -71,27 +70,6 @@ func captureCard(ctx context.Context, id, tool, input, output string) {
 		card.Kind = "calendar_events"
 		card.Title = c.title("日程", "Calendar")
 		data = map[string]any{"events": append([]cardAppointment{}, resp.Events...)}
-	case toolBridgeHealth:
-		var resp struct {
-			OK                    bool
-			From, To, Granularity string
-			Metrics               map[string]json.RawMessage
-			Unavailable           []struct {
-				Metric string `json:"metric"`
-			}
-		}
-		if json.Unmarshal([]byte(output), &resp) != nil || !resp.OK {
-			return
-		}
-		for name := range resp.Metrics {
-			if !slices.Contains(healthMetrics, name) {
-				delete(resp.Metrics, name)
-			}
-		}
-		card.Kind = "health_summary"
-		card.Title = c.title("健康概览", "Health summary")
-		data = map[string]any{"from": resp.From, "to": resp.To, "granularity": resp.Granularity, "metrics": resp.Metrics, "unavailable": resp.Unavailable}
-
 	}
 	card.Data, _ = json.Marshal(data)
 	c.candidates = append(c.candidates, cardCandidate{id, card})

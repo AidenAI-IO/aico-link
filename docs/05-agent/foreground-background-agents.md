@@ -460,7 +460,6 @@ of rendering an unknown kind or schema version. Version 1 supports:
 
 | Kind | Data | Actions |
 | --- | --- | --- |
-| `health_summary` | `from`, `to`, `granularity`, `metrics`, `unavailable` from the phone query | None |
 | `calendar_events` | `events[]` with title, start/end times and optional location | None |
 | `task` | Top-level `status`; `data.summary` and `data.handoff` | Web UI: open details; confirm before stopping a running task |
 
@@ -471,8 +470,8 @@ interactive request. Scheduled plans have no dedicated chat cards or controls.
 Treat cards as private conversation data and clear them with conversation history.
 
 For successful tasks without handoff, `finish.present` selects additional
-health or calendar results by tool call ID in display order. Omit it to show
-the latest successful query per tool. An empty list suppresses these extra
+calendar results by tool call ID in display order. Omit it to show
+the latest successful calendar query. An empty list suppresses these extra
 cards, not the task preview. Only finishes with additional cards use
 `task.finished` v2 (`cards[]`). The voice consumer gets a short notice
 instead of the card data; the written task result remains available.
