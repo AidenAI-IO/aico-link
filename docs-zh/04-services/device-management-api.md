@@ -24,8 +24,10 @@ Agent 则读取 Config Web 的存储状态镜像，用于查找归档。Config W
 | 配置 | `GET /api/config/backup` | 下载已持久化的分组 `agent.toml` 备份 |
 | 配置 | `PUT /api/config/backup` | 校验、原子恢复并应用一个分组 TOML 备份 |
 | 配置 | `POST /api/config/reset` | 持久化板端恢复出厂请求并重启；旧版确认值仍执行有限的 Agent 配置重置 |
-| 记忆 | `POST /api/memory/reset` | 清除对话历史和持久化记忆，然后重启 Agent；在主机上独立启动的本地 Agent 不会重启，而是开始新会话（`agent_restart_scheduled: false`） |
-| 对话 | `POST /api/conversation/reset` | 只清除当前对话历史；保留记忆，Agent 继续运行 |
+| 记忆 | `POST /api/memory/reset` | 清除对话历史、已保存的记忆、主动动态、待发送的动态通知、动态删除记录和评估进度。板端会重启 Agent。在主机上独立启动的本地 Agent 会开启新会话，无需重启（`agent_restart_scheduled: false`）。 |
+| 主动动态 | `GET /api/proactive-feed/sources` | 返回配套 App 上次上报的数据源信息，包括 `known` 和 `connected_apps`。仅板端提供。 |
+| 主动动态 | `POST /api/proactive-feed/clear` | 清空所有[动态条目](../05-agent/proactive-feed.md#动态条目)和对应的待发送通知，记下删除记录，保留评估进度。 |
+| 对话 | `POST /api/conversation/reset` | 清除当前对话历史、主动动态、待发送的动态通知、动态删除记录和评估进度。已保存的记忆会保留，Agent 继续运行。 |
 | 模型 | `GET /api/models?provider=...&record=...&locale=...` | 使用选中的已保存提供商记录列出模型。`provider=openrouter&output_modalities=decisions` 会从 OpenRouter 的公开目录获取原生 Decisions 模型 |
 | 模型 | `POST /api/models?locale=...` | 使用未保存的设置列出模型。通过 JSON 发送 `provider`、可选的 `api_key`、可选的已保存 `record` 和 Ollama 可选的 `base_url` |
 | STT 测试 | `POST /api/config-test/stt/start` | 使用提交的未保存设置开始一次麦克风录音测试 |
@@ -66,7 +68,7 @@ Agent 也不会在 8080 端口上重复提供模型、STT 测试或存储管理�
 
 通过普通 POST 即可重启或重置某些内容的端点（`POST
 /api/agent/restart`、`/api/device/reboot`、`/api/memory/reset`、
-`/api/conversation/reset`、`/api/config/reset`）以及 `POST /api/config/plan`
+`/api/conversation/reset`、`/api/proactive-feed/clear`、`/api/config/reset`）以及 `POST /api/config/plan`
 会以 `403` 拒绝跨站请求：即 `Sec-Fetch-Site` 为 `cross-site` 的浏览器请求，
 或 `Origin` 指向其他主机的请求。不带 `Origin` 的请求（curl、配套 App 的原生代码）
 会被接受。

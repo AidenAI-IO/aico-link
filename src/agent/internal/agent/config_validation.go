@@ -1,6 +1,9 @@
 package agent
 
-import "strings"
+import (
+	"errors"
+	"strings"
+)
 
 // ConfigValidationError identifies the configuration field responsible for a
 // semantic validation failure. Config.Validate currently returns one error at
@@ -8,6 +11,21 @@ import "strings"
 type ConfigValidationError struct {
 	Field   string `json:"field"`
 	Message string `json:"message"`
+}
+
+// configFieldError is a validation error that names its field, so the field
+// is not guessed from a message that may echo another field's path.
+type configFieldError struct {
+	field string
+	err   error
+}
+
+func (e *configFieldError) Error() string { return e.field + ": " + e.err.Error() }
+func (e *configFieldError) Unwrap() error { return e.err }
+
+// fieldError attributes err to the config field at path.
+func fieldError(path string, err error) error {
+	return &configFieldError{field: path, err: err}
 }
 
 // ParseConfigValidationErrors converts Config.Validate errors into the stable
@@ -18,6 +36,9 @@ func ParseConfigValidationErrors(err error) []ConfigValidationError {
 	}
 
 	errMsg := err.Error()
+	if fieldErr, ok := errors.AsType[*configFieldError](err); ok {
+		return []ConfigValidationError{{Field: fieldErr.field, Message: errMsg}}
+	}
 	field := ""
 	switch {
 	case strings.Contains(errMsg, "model: provider is required"):

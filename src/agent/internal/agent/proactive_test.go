@@ -3,11 +3,17 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"aico-agent/internal/agent/messages"
 	"aico-agent/internal/stream"
+
+	"nhooyr.io/websocket"
 )
 
 func TestDeliverProactiveMessageRoutesByAppState(t *testing.T) {
@@ -151,5 +157,94 @@ func TestAppendProactiveMessageWaitsForRunningTask(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("AppendProactiveMessage() did not resume after the task released the run lock")
+	}
+}
+
+func TestBridgeNotificationErrorSeparatesAppRefusalFromLocalFailures(t *testing.T) {
+	var appErr *bridgeAppError
+	// Errors the board produced itself, whatever their code, never reached
+	// the App.
+	for _, code := range []string{CodeBridgeNotConnected, CodeBridgeWriteFailed, CodeBridgeTimeout, CodeCommandMarshalFailed, CodeToolExecutionFailed, CodePermissionDenied} {
+		err := bridgeNotificationError(BridgeCommandResponse{ID: "n", Error: NewToolError(code, "local")})
+		if err == nil || errors.As(err, &appErr) {
+			t.Errorf("local %s: err = %v, want a retryable local failure", code, err)
+		}
+	}
+	// A relay can carry the remote bridge's own transport failure.
+	for _, code := range []string{CodeBridgeNotConnected, CodeBridgeConnectionClosed, CodeBridgeTimeout, CodeAppBackgrounded, CodeCanceled, CodeDeadlineExceeded} {
+		err := bridgeNotificationError(BridgeCommandResponse{ID: "n", Error: NewToolError(code, "remote"), fromApp: true})
+		if err == nil || errors.As(err, &appErr) {
+			t.Errorf("relayed %s: err = %v, want a retryable failure", code, err)
+		}
+	}
+	for _, code := range []string{CodePermissionDenied, CodeToolExecutionFailed} {
+		if err := bridgeNotificationError(BridgeCommandResponse{ID: "n", Error: NewToolError(code, "refused"), fromApp: true}); !errors.As(err, &appErr) {
+			t.Errorf("App %s: err = %v, want an App refusal", code, err)
+		}
+	}
+	if err := bridgeNotificationError(BridgeCommandResponse{ID: "n", fromApp: true}); err != nil {
+		t.Errorf("success: err = %v", err)
+	}
+}
+
+func TestNotificationRefusalFromTheAppIsRecognized(t *testing.T) {
+	bridge := newPhoneBridgeForTest()
+	defer bridge.queue.Stop()
+	server := httptest.NewServer(http.HandlerFunc(bridge.HandleWebSocket))
+	defer server.Close()
+	appConn, _, err := websocket.Dial(context.Background(), "ws"+strings.TrimPrefix(server.URL, "http")+"?platform=ios&phone_id=p1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer appConn.Close(websocket.StatusNormalClosure, "")
+	go func() {
+		_, data, err := appConn.Read(context.Background())
+		if err != nil {
+			return
+		}
+		var cmd BridgeCommand
+		_ = json.Unmarshal(data, &cmd)
+		reply, _ := json.Marshal(BridgeCommandResponse{ID: cmd.ID, Error: NewToolError(CodePermissionDenied, "notifications off")})
+		_ = appConn.Write(context.Background(), websocket.MessageText, reply)
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for !bridge.getStatus().Connected && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	resp, err := bridge.SendCommand(context.Background(), BridgeCommand{ID: "n1", Type: "notification_send", TimeoutMs: 2000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var appErr *bridgeAppError
+	if err := bridgeNotificationError(resp); !errors.As(err, &appErr) {
+		t.Fatalf("err = %v, want the App refusal", err)
+	}
+}
+
+func TestUndecodableRelayedNotificationResponseIsNotAnAppRefusal(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close(websocket.StatusNormalClosure, "")
+		if _, _, err := conn.Read(r.Context()); err != nil {
+			return
+		}
+		_ = conn.Write(r.Context(), websocket.MessageText, []byte("not json"))
+	}))
+	defer server.Close()
+	proxy := NewPhoneBridgeProxy(server.URL, "", nil)
+	defer proxy.queue.Stop()
+	resp, err := proxy.SendCommand(context.Background(), BridgeCommand{ID: "n1", Type: "notification_send", TimeoutMs: 2000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Error == nil {
+		t.Fatalf("resp = %+v, want a decode failure", resp)
+	}
+	var appErr *bridgeAppError
+	if err := bridgeNotificationError(resp); err == nil || errors.As(err, &appErr) {
+		t.Fatalf("err = %v, want a retryable local failure", err)
 	}
 }

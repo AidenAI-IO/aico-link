@@ -1104,6 +1104,9 @@ func TestConfigMeta_CoversConfigFields(t *testing.T) {
 		{"audio", reflect.TypeOf(AudioConfig{}), nil},
 		{"audio_archive", reflect.TypeOf(AudioArchiveConfig{}), nil},
 		{"quick_capture", reflect.TypeOf(QuickCaptureConfig{}), nil},
+		// The source toggles are nested; they are covered below.
+		{"proactive_feed", reflect.TypeOf(ProactiveFeedConfig{}), map[string]bool{"sources": true}},
+		{"proactive_feed.sources", reflect.TypeOf(ProactiveFeedSourcesConfig{}), nil},
 		{"voice_notifications", reflect.TypeOf(VoiceNotificationsConfig{}), map[string]bool{"enabled": true, "max_pending": true, "response_tail": true, "expiration": true}},
 		{"device", reflect.TypeOf(DeviceConfig{}), map[string]bool{"backend": true}},
 		{"hid", reflect.TypeOf(HIDConfig{}), map[string]bool{"pointer_mode": true}},

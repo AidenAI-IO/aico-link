@@ -319,7 +319,7 @@ func TestGUIWorkerStoppedByLoopGuardIsIncomplete(t *testing.T) {
 	} {
 		t.Run(string(tc.reason), func(t *testing.T) {
 			cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}, Instruction: "Answer directly."})
-			probe := agenttask.Bind(memoryTool{name: "probe", description: "Probe", schema: objectArgsSchema(nil), call: func(context.Context, string) (string, error) { return "ok", nil }})
+			probe := agenttask.Bind(workerTool{name: "probe", description: "Probe", schema: objectArgsSchema(nil), call: func(context.Context, string) (string, error) { return "ok", nil }})
 			model := &scriptedModel{}
 			for i := range 6 {
 				model.responses = append(model.responses, toolCallResponse(fmt.Sprintf("p%d", i), "probe", `{}`))
@@ -354,7 +354,7 @@ func TestGUIWorkerLeavesTheSharedConversationInPlace(t *testing.T) {
 	foreground := runtime.contextManager
 	var sameManager bool
 	var dump string
-	probe := agenttask.Bind(memoryTool{name: "probe", description: "Probe", schema: objectArgsSchema(nil), call: func(context.Context, string) (string, error) {
+	probe := agenttask.Bind(workerTool{name: "probe", description: "Probe", schema: objectArgsSchema(nil), call: func(context.Context, string) (string, error) {
 		sameManager = runtime.contextManager == foreground
 		encoded, _ := json.Marshal(runtime.ContextDump())
 		dump = string(encoded)
