@@ -1424,6 +1424,7 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 		}
 		if req.onWorkerTurn != nil {
 			systemPrompt += "\n\n" + workerReportInstructions
+			systemPrompt, availableTools = withFinishTool(ctx, systemPrompt, availableTools)
 		}
 		profile = RoleProfile{SystemPrompt: systemPrompt, Tools: availableTools, Worker: true}
 	} else {
@@ -1463,19 +1464,19 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 	// append user message to context manager
 	userMessage := userMessageFromInput(cm, turnInput.InputText, turnInput.Attachments)
 	var turn []messages.Message
-	var settleFailures func()
+	var settleNotice func()
 	if req.Worker == nil && r.userController != nil {
-		if notice, settle := ServiceFailureContext(r.WorkerTasks()); notice != "" {
+		if notice, settle := ForegroundContext(r.WorkerTasks()); notice != "" {
 			turn = append(turn, messages.Message{Role: messages.MessageRoleNotice, Content: notice})
-			settleFailures = settle
+			settleNotice = settle
 		}
 	}
 	appended, err := cm.AppendMessagesWithResult(append(turn, userMessage))
 	if err != nil {
 		return RunResult{}, err
 	}
-	if settleFailures != nil {
-		settleFailures()
+	if settleNotice != nil {
+		settleNotice()
 	}
 	if streamCallbackHandler != nil && streamCallbackHandler.streamEmitter != nil {
 		contextRole := "backend"

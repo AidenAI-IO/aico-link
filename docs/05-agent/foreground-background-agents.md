@@ -311,10 +311,11 @@ reorder, and inspect them through these endpoints:
 
 | Method and path | Purpose |
 | --- | --- |
-| `GET /api/agent-tasks` | `{"enabled": bool, "tasks": [...]}`: unfinished tasks, started work first, then waiting work in run order. `enabled` indicates whether the server has a task controller. |
+| `GET /api/agent-tasks` | `{"enabled": bool, "tasks": [...]}`: unfinished tasks, started work first, then waiting work in run order. `enabled` indicates whether the server has a task controller. `takeovers` lists finished tasks [waiting for the user](human-handoff.md#how-it-works). |
 | `GET /api/agent-tasks/{id}` | `{"task": ..., "timeline": {"steps": [...], "omitted": n}}` for one task. |
 | `DELETE /api/agent-tasks/{id}` | Cancels the task, with the same rules as `cancel_agent_task`. |
 | `PUT /api/agent-tasks/order` | `{"task_ids": [...]}` sets the order of queued tasks. The list must name exactly the tasks queued now; otherwise the request answers `409` and nothing changes. |
+| `POST /api/agent-tasks/{id}/takeover` | `{"option_id": "..."}` answers a finished task that waits for the user and, unless declined, queues the follow-up task. |
 
 The timeline is an observer view, not the backend context. It keeps the 40 most
 recent steps per task: status changes, Worker progress, tool calls (updated in

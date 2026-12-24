@@ -94,14 +94,14 @@ func (c *inputLifecycle) runClassicTextReports(ctx context.Context) {
 		voice := c.server.RealtimeVoiceStatus()
 		speakable := c.classicCanSpeak()
 		if voice.State == "idle" && !busy && reportedTurns == turns && !speakable {
-			c.classicStandby.poll(delivery, c.runtime.SendTaskNotification)
+			c.classicStandby.poll(delivery, c.runtime.SendTaskNotification, recordStandbyResult(c.server))
 			c.mu.Unlock()
 			continue
 		}
 		if speakable && voice.State == "idle" && !busy {
 			// The phone can still be notified, but a successful reply must not
 			// settle a result the speaker has not played.
-			c.classicStandby.poll(delivery, c.notifyClassicStandbyWithoutSettle)
+			c.classicStandby.poll(delivery, c.notifyClassicStandbyWithoutSettle, recordStandbyResult(c.server))
 		} else {
 			c.classicStandby.finish(delivery)
 		}
@@ -127,7 +127,7 @@ func (c *inputLifecycle) runClassicTextReports(ctx context.Context) {
 		}
 		for _, task := range delivery.pending() {
 			commitCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-			committed, err := c.runtime.AppendUserTaskNotice(commitCtx, c.tasks, task, formatRealtimeTaskUpdates([]agenttask.Task{task}, nil), func() {
+			committed, err := c.runtime.AppendUserTaskNotice(commitCtx, c.tasks, task, formatRealtimeTaskUpdates(c.tasks, []agenttask.Task{task}, nil), func() {
 				content := taskNoticeText(task)
 				c.server.BroadcastMessage(agent.Message{Type: "notice", RequestID: deliveryEventID(task), Content: content, Status: string(task.Status), Source: "worker", Timestamp: time.Now()})
 			})
@@ -354,7 +354,7 @@ func (c *inputLifecycle) reportSpeaker() func(context.Context, string) error {
 func (c *inputLifecycle) commitClassicNotice(ctx context.Context, task agenttask.Task) (bool, error) {
 	commitCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	return c.runtime.AppendUserTaskNotice(commitCtx, c.tasks, task, formatRealtimeTaskUpdates([]agenttask.Task{task}, nil), func() {
+	return c.runtime.AppendUserTaskNotice(commitCtx, c.tasks, task, formatRealtimeTaskUpdates(c.tasks, []agenttask.Task{task}, nil), func() {
 		c.server.BroadcastMessage(agent.Message{Type: "notice", RequestID: deliveryEventID(task), Content: taskNoticeText(task), Status: string(task.Status), Source: "worker", Timestamp: time.Now()})
 	})
 }

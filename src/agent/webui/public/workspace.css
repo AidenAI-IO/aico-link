@@ -2779,6 +2779,62 @@ select,
 .message.proactive .message-body {
   border-left: 3px solid var(--accent);
 }
+/* Matches the App: a reply bubble whose options fill its width. */
+.message.takeover .message-body {
+  width: min(100%, 360px);
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 6px 20px 20px 20px;
+  background: var(--surface-soft);
+}
+.takeover-label {
+  margin-bottom: 4px;
+  color: var(--accent);
+  font-size: 12px;
+}
+.message.takeover.settled .message-copy {
+  color: var(--muted);
+}
+.takeover-outcome {
+  margin-top: 4px;
+  color: var(--muted-strong);
+  font-size: 13px;
+}
+.takeover-options {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+}
+/* The board lists approval first; it belongs on the right. */
+.takeover-options.approval {
+  flex-direction: row-reverse;
+}
+.takeover-options button {
+  min-height: 44px;
+  padding: 8px 14px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: transparent;
+  color: var(--text);
+  font-size: 15px;
+  overflow-wrap: anywhere;
+}
+.takeover-options.approval button {
+  flex: 1;
+}
+.takeover-options button:hover:not(:disabled) {
+  border-color: var(--text);
+}
+.takeover-options button.primary {
+  border-color: var(--text);
+  background: var(--text);
+  color: var(--bg);
+  font-weight: 600;
+}
+.takeover-options button:disabled:not(.primary) {
+  opacity: 0.35;
+}
 .message-role {
   margin-bottom: 6px;
   color: var(--muted);

@@ -104,6 +104,12 @@ var builtInToolSpecMetadata = map[string]toolSpecMetadata{
 		InputMode:    toolInputModeJSON,
 		ExampleInput: `{"reason":"user asked me to wait for wakeup"}`,
 	},
+	toolFinish: {
+		Category:     "system",
+		InputMode:    toolInputModeJSON,
+		ExampleInput: `{"result":"The account page is open.","outcome":"takeover","type":"user_action","reason":"authentication","instruction":"Sign in on the phone."}`,
+		HTTPExposed:  toolSpecBoolPtr(false),
+	},
 	// Config Web is the HTTP surface for settings; these tools are the Agent's
 	// own edits on the user's request, so they stay off /api/tools and MCP.
 	"config_get": {
