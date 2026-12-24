@@ -38,6 +38,7 @@ Agent 会合并状态变化引起的 Wake 通知，最多大约每 750 ms 发送
 - `thinking`、`acting`、`observing`、`answering`：任务正在执行。`observing` 涵盖截图及读取新截图的模型请求。纯文本模型请求会立即进入 `thinking`，而不是停留在上一个工具上。Realtime 和 Classic 模式下，`answering` 都显示“整理结果” / “Preparing results”，表示后台正在整理任务结果，不表示语音已经开始播放。
 - `recovering`：某个工具失败，任务仍在继续。不会显示错误文本，因为私密工具可能在错误中回显用户数据。
 - `waiting_app`：某个操作需要配套 App 位于前台。短状态显示 `点我跳转` / `Open app`，点击实时活动即可打开 Aico。
+- `waiting_user`：已完成的任务[需要用户协助](human-handoff.md)。它取代该任务自己的 `completed` 结果，一直显示到用户回应或放弃，但会让位给正在运行的任务和更新的结果。说明文字就是需要用户做的事。实时活动上没有回应按钮：点击后进入 App 批准或选择。停止按钮会放弃该请求。
 - `completed` / `failed` / `canceled`：在现有实时活动中保留终态文本，而不是立即替换为待机状态。任务失败时显示固定说明（“任务没有完成，详情见 App” / “The task didn't finish; see the app”），不显示错误内容，原因与 `recovering` 相同。
 
 完成结果保留 30 秒。到期后，开发板发送合并 BLE Wake，并返回待命或下一个符合条件的任务。失败和已取消的结果最多保留五分钟。这些都是上限：新的活动会立即替换保留的 `completed`、`failed` 或 `canceled` 结果：新任务，或者用户的任意一轮输入，包括打字以及 Realtime、Classic 模式下的语音。因此对这轮输入的回复会在待命状态上播放。
@@ -73,6 +74,7 @@ App 只在高价值的状态转换时请求一次性系统提醒：首次建立 
 | `recovering` | 操作受阻 / Action blocked | 受阻 / Blocked |
 | `answering` | 整理结果 / Preparing results | 整理结果 / Summarize |
 | `waiting_app` | 打开 Aico App / Open Aico App | 点我跳转 / Open app |
+| `waiting_user` | 需要你操作 / Your turn；请求批准 / Approval needed；需要你选择 / Choose an option | 待操作 / Your turn；请求批准 / Approval；点我选择 / Choose |
 | `canceling` | 正在停止任务 / Stopping task | 停止中 / Stopping |
 | `completed` | 任务完成 / Task completed | 完成 / Done |
 | `failed` | 任务失败 / Task failed | 失败 / Failed |
@@ -141,6 +143,7 @@ App 按语言保留最新的 `local_display`，这是它唯一的一份文案。
 - `ready`：没有活动或保留任务，显示待命。
 - `running`：任务正在执行。
 - `needs_app`：配套 App 必须在前台（`waiting_app`）。
+- `needs_user`：任务已结束，正在等待用户（`waiting_user`）。
 - `completed`、`failed`、`canceled`：任务已结束。
 
 `display` 是手机显示的内容：
@@ -228,7 +231,7 @@ iOS App 可以选择设置 `LIVE_ACTIVITY_PHONE_ID`。为空时，原生层会�
 2. 通过 USB 连接手机，确认它可以访问 `http://192.168.42.1:8080/api/live-activity/current`。
 3. 将 App 切到后台，确认已存在待命实时活动：标题为 `Aico`，短词随 Agent 语言为 `待命` 或 `Ready`。
 4. 从 Agent Web UI 启动一个任务，确认卡片在不重新打开 App 的情况下变为 `running`。
-5. 尝试一项需要登录的任务，确认卡片显示最终操作说明，任务不再运行。
+5. 尝试一个需要登录的任务，确认卡片显示操作说明、停止运行，并一直保留到你让 Aico 继续。
 6. 确认完成和失败的文本保持可见并只提醒一次；普通的进度和工具更新不得触发提醒。
 7. 检查 App 和 Agent 日志中的 `live_activity` Wake 投递和本地开发板同步记录。
 8. 从回环地址和 USB ECM 子网之外查询 `/api/live-activity/current`，确认请求被以 HTTP `403` 拒绝。

@@ -357,7 +357,7 @@ func testLiveTaskDelivery(t *testing.T, provider string) {
 	if err := history.AppendMessages([]messages.Message{
 		{Role: messages.MessageRoleUser, Content: "previous question"},
 		{Role: messages.MessageRoleAssistant, Content: "previous answer"},
-		{Role: messages.MessageRoleNotice, Content: formatRealtimeTaskUpdates([]agenttask.Task{{ID: "private_id", Status: agenttask.StatusCompleted, Result: "flight CA1234"}}, nil)},
+		{Role: messages.MessageRoleNotice, Content: formatRealtimeTaskUpdates(nil, []agenttask.Task{{ID: "private_id", Status: agenttask.StatusCompleted, Result: "flight CA1234"}}, nil)},
 	}); err != nil {
 		t.Fatal(err)
 	}

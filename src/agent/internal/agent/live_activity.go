@@ -6,18 +6,21 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"aico-agent/internal/agent/speech"
+	"aico-agent/internal/agenttask"
 )
 
 const (
 	LiveActivityStatusRunning   = "running"
 	LiveActivityStatusReady     = "ready"
 	LiveActivityStatusNeedsApp  = "needs_app"
+	LiveActivityStatusNeedsUser = "needs_user"
 	LiveActivityStatusCompleted = "completed"
 	LiveActivityStatusFailed    = "failed"
 	LiveActivityStatusCanceled  = "canceled"
@@ -133,6 +136,7 @@ type LiveActivityManager struct {
 	mu                 sync.Mutex
 	states             map[string]LiveActivityState
 	activeRequestID    string
+	waitingTasks       []agenttask.Task // Oldest first; see SetWaiting.
 	logger             *Logger
 	locale             atomic.Value
 	localNotifyMu      sync.RWMutex
@@ -660,8 +664,12 @@ func (m *LiveActivityManager) Snapshot(requestID string) *LiveActivityState {
 		return nil
 	}
 	m.mu.Lock()
+	waiting := m.waitingStateLocked(requestID)
 	state, ok := m.states[requestID]
 	m.mu.Unlock()
+	if waiting != nil {
+		return waiting
+	}
 	if !ok {
 		return nil
 	}
@@ -726,7 +734,8 @@ func (m *LiveActivityManager) SnapshotActiveForPhone(phoneID string) *LiveActivi
 // selectActiveLocked picks the state the phone shows. Work that is still
 // running wins over a finished one, so a task or chat that ends while another
 // runs never hides the running one's stop control. Among equals the most
-// recently selected request wins, then the most recently updated one.
+// recently selected request wins, then the most recently updated one. Work that
+// waits for the user shows whenever nothing runs and no newer outcome is due.
 func (m *LiveActivityManager) selectActiveLocked(match func(LiveActivityState) bool) *LiveActivityState {
 	var best *LiveActivityState
 	better := func(candidate LiveActivityState) bool {
@@ -742,7 +751,8 @@ func (m *LiveActivityManager) selectActiveLocked(match func(LiveActivityState) b
 		return candidate.UpdatedAt.After(best.UpdatedAt)
 	}
 	for _, state := range m.states {
-		if !match(state) {
+		// A task that handed over also completed; the wait replaces that.
+		if !match(state) || m.waitsLocked(state.RequestID) {
 			continue
 		}
 		if better(state) {
@@ -750,10 +760,54 @@ func (m *LiveActivityManager) selectActiveLocked(match func(LiveActivityState) b
 			best = &candidate
 		}
 	}
+	if n := len(m.waitingTasks); n > 0 {
+		latest := m.waitingTasks[n-1]
+		if best == nil || (best.EndedAt != nil && best.EndedAt.Before(latest.UpdatedAt)) {
+			best = m.waitingStateLocked(latest.ID)
+		}
+	}
 	if best != nil {
 		best.VoiceActive = m.voiceActive.Load()
 	}
 	return best
+}
+
+// SetWaiting replaces the finished tasks that still wait for the user, oldest
+// first. They stay until settled: the work cannot go on without the user.
+func (m *LiveActivityManager) SetWaiting(tasks []agenttask.Task) {
+	if m == nil {
+		return
+	}
+	sameTask := func(a, b agenttask.Task) bool { return a.ID == b.ID }
+	m.mu.Lock()
+	changed := !slices.EqualFunc(m.waitingTasks, tasks, sameTask)
+	m.waitingTasks = tasks
+	m.mu.Unlock()
+	if changed {
+		m.enqueueLocalUpdate()
+	}
+}
+
+func (m *LiveActivityManager) waitsLocked(requestID string) bool {
+	return slices.ContainsFunc(m.waitingTasks, func(task agenttask.Task) bool { return task.ID == requestID })
+}
+
+func (m *LiveActivityManager) waitingStateLocked(requestID string) *LiveActivityState {
+	index := slices.IndexFunc(m.waitingTasks, func(task agenttask.Task) bool { return task.ID == requestID })
+	if index < 0 || m.disabled.Load() {
+		return nil
+	}
+	task, locale := m.waitingTasks[index], m.currentLocale()
+	words := liveActivityTakeovers[task.Takeover.Type]
+	return &LiveActivityState{
+		RequestID: task.ID, Locale: locale, Status: LiveActivityStatusNeedsUser,
+		TaskTitle: truncateLiveActivityText(task.Prompt, 80), CanStop: true,
+		VoiceActive: m.voiceActive.Load(), StartedAt: task.CreatedAt, UpdatedAt: task.UpdatedAt,
+		Display: LiveActivityDisplay{
+			Stage: LiveActivityStageWaitingUser, Title: words.title.in(locale), Short: words.short.in(locale),
+			Detail: truncateLiveActivityText(task.Takeover.Instruction, 160),
+		},
+	}
 }
 
 func (m *LiveActivityManager) publish(requestID string, final bool) {

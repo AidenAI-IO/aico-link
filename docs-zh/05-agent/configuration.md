@@ -41,6 +41,7 @@ Agent 守护进程接受 `-dir` 参数，即它工作所用的数据目录。`ag
 6. **记忆设置**：
    - 屏幕记忆保留时长：`[memory_settings.screen].screen_memory_ttl`
    - 通知记忆：`[memory_settings.notification]` 及过期策略
+   - 主动动态：`[memory_settings.proactive_feed]` 开关、通知频率和手机数据源
    - 重置对话：通过 Config Web UI 处理
 
 7. **存储设置**：
@@ -82,6 +83,7 @@ Agent 守护进程接受 `-dir` 参数，即它工作所用的数据目录。`ag
 - [`[voice_settings.realtime.providers.<name>]`](#voice_settingsrealtimeprovidersname)
 - [Quick Capture](#quick-capture)
 - [`[memory_settings.notification]`](#memory_settingsnotification)
+- [`[memory_settings.proactive_feed]`](#memory_settingsproactive_feed)
 - [`[advanced_settings.hardware.hid]`](#advanced_settingshardwarehid)
 - [`[voice_settings.classic.stt]` 和 `[voice_settings.classic.tts]`](#voice_settingsclassicstt-和-voice_settingsclassictts)
 - [`[advanced_settings.runtime.live_activity]`](#advanced_settingsruntimelive_activity)
@@ -170,6 +172,7 @@ http://192.168.42.1
 - `[voice_settings.realtime]`：所选的实时语音提供商和会话选项
 - `[memory_settings.screen]`：GPIO 采集和屏幕记忆保留时长
 - `[memory_settings.notification]`：通知保留时长和过期策略
+- `[memory_settings.proactive_feed]`：主动动态开关、通知频率和手机数据源
 - `[advanced_settings.log]`：LLM HTTP 日志保留时长
 - `[advanced_settings.runtime.ota]`：可选的 GitHub 下载代理 URL
 - `[basic_settings.device]`：device_type
@@ -490,8 +493,8 @@ parse_failure_limit = 3
 
 | 字段 | 说明 |
 | --- | --- |
-| `type`      | 必填的提供商类型：`openai`、`anthropic`、`openrouter`、`kimi`、`kimi-cn`、`volcengine`、`deepseek`、`gemini`、`ollama`、`fake` |
-| `api_key`   | 字面量 API key，或用 `$VAR_NAME` 从环境变量读取 |
+| `type`      | 必填的提供商类型：`openai`、`openai-codex`、`anthropic`、`openrouter`、`kimi`、`kimi-cn`、`volcengine`、`deepseek`、`gemini`、`ollama`、`fake` |
+| `api_key`   | 字面量 API key，或用 `$VAR_NAME` 从环境变量读取。`openai-codex` 请省略此项。 |
 | `base_url`  | 自定义端点；`openai`、`anthropic`、`gemini` 和 `ollama` 支持 |
 
 ```toml
@@ -572,6 +575,27 @@ model = "gpt-5.5"
 - **实时语音：** OpenAI、Qwen、Gemini Live、xAI、Moss 和 Speko 会将失败的连接/会话建立重试两次，延迟为 500 ms 和 1 s。WebSocket 升级失败会保留 HTTP 状态和 `Retry-After`；建立超时和结构化的瞬时服务端错误可以重试。建立过程仍受调用方连接截止时间以及适配器握手/就绪超时的约束。嵌套的 mint 和 WebSocket 请求共享建立预算，Speko 在多次尝试之间保留相同的 mint 幂等键。活动会话中的音频、工具结果和对话轮次从不自动重放。
 
 所有这些路径都会遵守更长的有效 `Retry-After`，并在调用方取消时立即停止。未知的提供商业务代码除非经过显式映射，否则都被视为永久失败；仅凭错误消息文本不会触发重试。
+
+### GPT 订阅（ChatGPT OAuth）
+
+在 Config Web 中打开 **主模型 → 主模型提供商 → GPT Subscription**。
+选择 **登录 ChatGPT**，打开 [OpenAI 设备授权页](https://auth.openai.com/codex/device)，
+输入显示的设备码并授权。返回 Config Web，选择订阅套餐支持的模型。
+设备码在 15 分钟后失效。如有提示，请在 ChatGPT 安全设置中启用设备码登录。
+请勿分享设备码。
+
+Agent 通过开发板的网络向 OpenAI 请求设备码。如果 OpenAI 返回
+`unsupported_country_region_territory`，请对照 [OpenAI 支持的国家和地区](https://help.openai.com/en/articles/7947663-chatgpt-supported-countries)
+检查开发板的网络所在地区。切换模型不会影响此项检查。
+
+此操作会创建类型为 `openai-codex` 的具名提供商。与 `openai` 不同，它通过
+ChatGPT 订阅访问 Codex，不使用平台 API Key 或自定义 Base URL。
+请将 `api_mode` 留空或设为 `responses`。请求始终使用流式传输和本地上下文
+（`store=false`），不发送温度或最大响应 Token 数。
+
+Agent 会自动刷新令牌，并将其保存在配置文件旁仅所有者可读写的
+`agent.toml.codex.json` 文件中。导出的配置不包含该文件。换设备后请重新登录。
+如需移除本地凭据，请先切换到其他提供商，再在 Config Web 中删除该订阅记录。
 
 ### Moonshot Kimi K3
 
@@ -846,6 +870,31 @@ provider = "speko-main"
 | `thinking_level` | Gemini | Live Extended Thinking 模型的思考深度：`LOW`（默认）、`MINIMAL`、`MEDIUM` 或 `HIGH`。只适用于支持思考的模型；其他模型会忽略它。 |
 | `upstream_provider` | Speko | 必填的 S2S 上游：`google`（或 `gemini`）或 `xai`，与 `model` 配对。自动路由已禁用，因为它可能选择不受支持的 WebRTC 路由。在 Aico 中，OpenAI 不是受支持的 Speko 路由；请改用顶层的 `openai` 提供商。 |
 | `agent_id` / `base_url` | Speko | 可选的 Speko agent ID 和 API Base URL 覆盖。 |
+
+## `[memory_settings.proactive_feed]`
+
+[主动动态](proactive-feed.md) 按计划结合记忆与最近的对话生成动态条目。每条都会排入手机通知，是否显示取决于推送条件，例如 App 在前台时不发系统通知。
+
+```toml
+[memory_settings.proactive_feed]
+enabled = true
+notification_frequency = "medium"
+
+[memory_settings.proactive_feed.sources]
+calendar = true
+location = false
+health = false
+```
+
+| 字段 | 默认值 | 说明 |
+| --- | --- | --- |
+| `enabled` | `true` | 运行评估并推送通知；`false` 时保留已有条目 |
+| `notification_frequency` | `medium` | `high`：至少间隔 30 分钟；`medium`：至少间隔 2 小时，每天最多 4 次；`low`：每天一次。[发现](proactive-feed.md#发现)每天可能额外增加一条 |
+| `sources.calendar` | `true` | 读取未来 48 小时的日程 |
+| `sources.location` | `false` | 读取当前城市和区县 |
+| `sources.health` | `false` | 在完整评估中读取每日健康摘要 |
+
+只有配套 App 也在 `connected_apps` 中报告的数据源才会被读取。Config Web 只为这些数据源显示开关。PC 本地模式下，Config Web 提供 `enabled` 开关和清空主动动态的按钮。
 
 ## `[memory_settings.notification]`
 

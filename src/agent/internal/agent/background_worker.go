@@ -62,3 +62,13 @@ func (r *Runtime) BackgroundWorkerRequest(prompt string) agenttask.Request {
 	req.Material = "Current local time: " + ControllerTimeState(promptNow(), r.ConfigSnapshot().TimezoneOrDefault())
 	return req
 }
+
+// TaskRequest defines work of the given kind. Background work is queued with
+// its complete definition. A GUI task carries none: its worker builds the
+// definition when it runs.
+func (r *Runtime) TaskRequest(kind agenttask.Kind, goal string) agenttask.Request {
+	if kind == agenttask.KindBackground {
+		return r.BackgroundWorkerRequest(goal)
+	}
+	return agenttask.Request{Kind: kind, Prompt: goal}
+}

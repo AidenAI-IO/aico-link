@@ -246,6 +246,7 @@ type ModelProvider struct {
 	Type    string `toml:"type"` // Provider type: openai, kimi, ollama, etc.
 	APIKey  string `toml:"api_key,omitempty"`
 	BaseURL string `toml:"base_url,omitempty"`
+	codex   codexAccount
 }
 
 type Config struct {
@@ -268,6 +269,7 @@ type Config struct {
 	Storage             StorageConfig                 `toml:"storage,omitempty"`
 	VoiceNotifications  VoiceNotificationsConfig      `toml:"voice_notifications,omitempty"`
 	QuickCapture        QuickCaptureConfig            `toml:"quick_capture,omitempty"`
+	ProactiveFeed       ProactiveFeedConfig           `toml:"proactive_feed,omitempty"`
 	Log                 LogConfig                     `toml:"log,omitempty"`
 	OTA                 OTAConfig                     `toml:"ota,omitempty"`
 	Search              SearchConfig                  `toml:"search,omitempty"`
@@ -822,6 +824,7 @@ func (h HIDConfig) InputBackendADB() bool {
 }
 
 type ModelConfig struct {
+	codex       codexAccount
 	Provider    string `toml:"provider"`
 	Model       string `toml:"model"`
 	HelperModel string `toml:"helper_model,omitempty"`
@@ -1161,6 +1164,7 @@ func applyProviderToModel(provider ModelProvider, originalRef string, m *ModelCo
 		m.APIKey = provider.APIKey
 	}
 	m.BaseURL = provider.BaseURL
+	m.codex = provider.codex
 
 	return nil
 }
@@ -1432,6 +1436,14 @@ func decodeStoredConfig(path string, cfg *Config, cleanup *[]configdoc.Operation
 		return toml.MetaData{}, err
 	}
 	applyLegacyContextPruneThreshold(cfg)
+	// Bind each subscription to its saved record before either the runtime
+	// or config-test resolves a provider name to its transport type.
+	for name, provider := range cfg.ModelProviders {
+		if provider.UsesCodexLogin() {
+			provider.codex = codexAccount{path: codexPath(path), record: name}
+			cfg.ModelProviders[name] = provider
+		}
+	}
 	return metadata, nil
 }
 
@@ -1490,6 +1502,7 @@ func groupedConfigToRuntime(grouped map[string]interface{}) map[string]interface
 	moveTable([]string{"voice_settings", "classic", "audio_archive"}, "audio_archive")
 	moveTable([]string{"memory_settings", "screen"}, "quick_capture")
 	moveTable([]string{"memory_settings", "notification"}, "voice_notifications")
+	moveTable([]string{"memory_settings", "proactive_feed"}, "proactive_feed")
 	moveTable([]string{"storage_settings", "storage"}, "storage")
 	// log_raw_http is exposed through the model API contract because it
 	// controls model transport logging, but it belongs to the product's
@@ -1949,6 +1962,9 @@ func (c Config) Validate() error {
 		return fmt.Errorf("voice_max_turns must be >= 0, got %d", c.VoiceMaxTurns)
 	}
 	if err := c.QuickCapture.Validate(); err != nil {
+		return err
+	}
+	if err := c.ProactiveFeed.Validate(); err != nil {
 		return err
 	}
 	if c.VoiceNotifications.MaxPending < 0 {

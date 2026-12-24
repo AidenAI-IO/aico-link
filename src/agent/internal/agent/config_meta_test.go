@@ -789,7 +789,7 @@ func TestConfigMeta_ResponsesProviderScoping(t *testing.T) {
 		t.Fatal("missing model.api_mode metadata")
 	}
 	wantProviders := map[string][]string{
-		"responses":             {"openai", "openrouter", "volcengine", "deepseek"},
+		"responses":             {"openai", CodexProvider, "openrouter", "volcengine", "deepseek"},
 		"responses_stateful":    {"openai", "volcengine"},
 		"interactions":          {"gemini"},
 		"interactions_stateful": {"gemini"},
@@ -807,17 +807,18 @@ func TestConfigMeta_ResponsesProviderScoping(t *testing.T) {
 	if len(wantProviders) != 0 {
 		t.Fatalf("model.api_mode enum missing scoped options: %#v", wantProviders)
 	}
-	// The empty value means "the provider's compatible default". Gemini has no
-	// compatible transport, so offering that value would both mislabel its
-	// resolved Interactions mode and let the UI save an api_mode the config
-	// validator rejects.
+	// The empty option is labeled Chat Completions. Only offer it if the
+	// provider actually supports that transport.
 	excluded := false
 	for _, option := range field.Enum {
 		if option.Value != "" {
 			continue
 		}
-		if !reflect.DeepEqual(option.ExcludeProviders, []string{"gemini"}) {
-			t.Errorf("empty api_mode excludeProviders = %#v, want [gemini]", option.ExcludeProviders)
+		for _, provider := range modelProviderTypesForConfigUI() {
+			cfg := Config{Model: ModelConfig{Provider: provider}}
+			if slices.Contains(option.ExcludeProviders, provider) == cfg.modelProviderSupportsChatCompletions() {
+				t.Errorf("incorrect Chat Completions visibility for %q", provider)
+			}
 		}
 		excluded = true
 	}
@@ -1107,6 +1108,9 @@ func TestConfigMeta_CoversConfigFields(t *testing.T) {
 		{"audio", reflect.TypeOf(AudioConfig{}), nil},
 		{"audio_archive", reflect.TypeOf(AudioArchiveConfig{}), nil},
 		{"quick_capture", reflect.TypeOf(QuickCaptureConfig{}), nil},
+		// The source toggles are nested; they are covered below.
+		{"proactive_feed", reflect.TypeOf(ProactiveFeedConfig{}), map[string]bool{"sources": true}},
+		{"proactive_feed.sources", reflect.TypeOf(ProactiveFeedSourcesConfig{}), nil},
 		{"voice_notifications", reflect.TypeOf(VoiceNotificationsConfig{}), map[string]bool{"enabled": true, "max_pending": true, "response_tail": true, "expiration": true}},
 		{"device", reflect.TypeOf(DeviceConfig{}), map[string]bool{"backend": true}},
 		{"hid", reflect.TypeOf(HIDConfig{}), map[string]bool{"pointer_mode": true}},

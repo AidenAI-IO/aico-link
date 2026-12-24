@@ -54,6 +54,7 @@ load boundary; Config Web writes only the grouped paths below.
 6. **Memory Settings**:
    - Screen Memory Retention: `[memory_settings.screen].screen_memory_ttl`
    - Notification Memory: `[memory_settings.notification]` and expiration policies
+   - Proactive Feed: `[memory_settings.proactive_feed]` switch, notification frequency and phone data sources
    - Reset Conversation: Handled through Config Web UI
 
 7. **Storage Settings**:
@@ -100,6 +101,7 @@ creating another top-level section.
 - [`[voice_settings.realtime.providers.<name>]`](#voice_settingsrealtimeprovidersname)
 - [Quick Capture](#quick-capture)
 - [`[memory_settings.notification]`](#memory_settingsnotification)
+- [`[memory_settings.proactive_feed]`](#memory_settingsproactive_feed)
 - [`[advanced_settings.hardware.hid]`](#advanced_settingshardwarehid)
 - [`[voice_settings.classic.stt]` and `[voice_settings.classic.tts]`](#voice_settingsclassicstt-and-voice_settingsclassictts)
 - [`[advanced_settings.runtime.live_activity]`](#advanced_settingsruntimelive_activity)
@@ -241,6 +243,7 @@ The page renders the following config sections. The Language & Time Zone control
 - `[voice_settings.realtime]`: selected realtime provider and session options
 - `[memory_settings.screen]`: GPIO capture and Screen Memory retention
 - `[memory_settings.notification]`: notification retention and expiration policies
+- `[memory_settings.proactive_feed]`: proactive feed switch, notification frequency and phone data sources
 - `[advanced_settings.log]`: LLM HTTP log retention
 - `[advanced_settings.runtime.ota]`: optional GitHub download proxy URL
 - `[basic_settings.device]`: device_type
@@ -607,8 +610,8 @@ and speech. No extra configuration is required.
 
 | Field       | Description                                                                                        |
 | ----------- | -------------------------------------------------------------------------------------------------- |
-| `type`      | Required provider type: `openai`, `anthropic`, `openrouter`, `kimi`, `kimi-cn`, `volcengine`, `deepseek`, `gemini`, `ollama`, `fake`   |
-| `api_key`   | Literal API key, or `$VAR_NAME` to read it from an environment variable                              |
+| `type`      | Required provider type: `openai`, `openai-codex`, `anthropic`, `openrouter`, `kimi`, `kimi-cn`, `volcengine`, `deepseek`, `gemini`, `ollama`, `fake`   |
+| `api_key`   | Literal API key, or `$VAR_NAME` to read it from an environment variable. Omit for `openai-codex`. |
 | `base_url`  | Custom endpoint; supported by `openai`, `anthropic`, `gemini`, and `ollama`                         |
 
 ```toml
@@ -749,6 +752,29 @@ All of these paths honor a longer valid `Retry-After` and stop immediately on
 caller cancellation. Unknown provider business codes are treated as permanent
 failures unless explicitly mapped; error-message text alone does not trigger a
 retry.
+
+### GPT Subscription (ChatGPT OAuth)
+
+In Config Web, open **Main model → Main model provider → GPT Subscription**.
+Choose **Sign in with ChatGPT**, open [OpenAI's device page](https://auth.openai.com/codex/device),
+enter the displayed code, and approve access. Return to Config Web and select
+a model available on your plan. The code expires after 15 minutes. If prompted,
+enable device code login in ChatGPT's security settings. Never share the code.
+
+The Agent requests the device code from OpenAI using the board's network.
+If OpenAI reports `unsupported_country_region_territory`, check the board's
+network region against [OpenAI's supported countries and territories](https://help.openai.com/en/articles/7947663-chatgpt-supported-countries).
+Changing the model does not affect this check.
+
+This creates a named `openai-codex` provider. Unlike `openai`, it uses ChatGPT
+subscription access to Codex, not a platform API key or a custom base URL.
+Leave `api_mode` unset or use `responses`. Requests always stream with local
+context (`store=false`); temperature and maximum response tokens are not sent.
+
+The Agent refreshes tokens automatically and stores them in an owner-only
+`agent.toml.codex.json` file beside the configuration. Config exports do not
+include it. Sign in again on a new device. To remove the local credentials,
+switch to another provider and delete the subscription record in Config Web.
 
 ### Moonshot Kimi K3
 
@@ -1191,6 +1217,31 @@ for both task reports and voice notifications, without another user turn.
 | `thinking_level` | Gemini | Thinking depth for Live Extended Thinking models: `LOW` (default), `MINIMAL`, `MEDIUM`, or `HIGH`. Only applies to models that support thinking; other models ignore it. |
 | `upstream_provider` | Speko | Required S2S upstream: `google` (or `gemini`) or `xai`, paired with `model`. Automatic routing is disabled because it may select an unsupported WebRTC route. OpenAI is not a supported Speko route in Aico; use the top-level `openai` provider instead. |
 | `agent_id` / `base_url` | Speko | Optional Speko agent ID and API base URL override. |
+
+## `[memory_settings.proactive_feed]`
+
+The [proactive feed](proactive-feed.md) reviews memory and recent conversations on a schedule and publishes feed items. Each item is queued for a phone notification; whether one is shown depends on the delivery conditions, for example the App being in the foreground.
+
+```toml
+[memory_settings.proactive_feed]
+enabled = true
+notification_frequency = "medium"
+
+[memory_settings.proactive_feed.sources]
+calendar = true
+location = false
+health = false
+```
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `enabled` | `true` | Run evaluations and send notifications. `false` keeps existing items. |
+| `notification_frequency` | `medium` | `high`: at least 30 minutes apart. `medium`: at least 2 hours apart, at most 4 a day. `low`: one a day. A [discovery](proactive-feed.md#discoveries) may add one a day. |
+| `sources.calendar` | `true` | Read the next 48 hours of calendar events |
+| `sources.location` | `false` | Read the current city and district |
+| `sources.health` | `false` | Read a daily health summary in the full evaluation |
+
+A source is read only when the companion App also reports it in `connected_apps`. Config Web shows toggles only for those sources. On a PC agent, Config Web offers the `enabled` switch and a button to clear the feed.
 
 ## `[memory_settings.notification]`
 

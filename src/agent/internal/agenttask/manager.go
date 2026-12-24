@@ -97,6 +97,8 @@ type Task struct {
 	Result   string `json:"result,omitempty"`
 	Progress string `json:"progress,omitempty"`
 	Error    string `json:"error,omitempty"`
+	// Takeover is set when the run completed by handing over to the user.
+	Takeover *Takeover `json:"takeover,omitempty"`
 	// Err keeps the runner's error so in-process producers can classify a
 	// failure. Error is its text for observers.
 	Err          error      `json:"-"`
@@ -463,6 +465,7 @@ type Request struct {
 	Prompt        string        `json:"prompt"`
 	Cause         Cause         `json:"-"`
 	Silent        bool          `json:"-"`
+	Resume        *Resume       `json:"resume,omitempty"`
 }
 
 func (m *Manager) Submit(req Request) (Task, error) {
@@ -843,6 +846,9 @@ func (m *Manager) Cancel(taskID string) (Task, bool, error) {
 		var ok bool
 		restored, ok = m.pendingFinishes()[taskID]
 		if !ok {
+			restored, ok = m.pendingTakeovers()[taskID]
+		}
+		if !ok {
 			m.mu.Unlock()
 			return Task{}, false, ErrTaskNotFound
 		}
@@ -852,6 +858,10 @@ func (m *Manager) Cancel(taskID string) (Task, bool, error) {
 	var cancel context.CancelFunc
 	if item.task.Status.terminal() {
 		if m.deliveryQueue != nil {
+			if err := m.deliveryQueue.Withdraw(TakeoverEventID(taskID)); err != nil {
+				m.mu.Unlock()
+				return Task{}, false, err
+			}
 			_, notificationCleared = m.pendingFinishes()[taskID]
 			if notificationCleared {
 				if err := m.deliveryQueue.Withdraw(FinishedEventID(taskID)); err != nil {
@@ -890,8 +900,15 @@ func (m *Manager) ApplyTaskChanges(stopIDs []string, updateID string, next *Requ
 
 // ApplyDelegation uses the current GUI Worker for additional Realtime goals.
 // Classic submissions and independent background lookups keep their own IDs.
-func (m *Manager) ApplyDelegation(stopIDs []string, updateID string, next *Request) (Task, error) {
-	return m.applyTaskChanges(stopIDs, updateID, next, appendGUI)
+// settled names finished tasks whose wait for the user this plan ends, by
+// continuing or by dropping their work.
+func (m *Manager) ApplyDelegation(stopIDs []string, updateID string, next *Request, settled ...string) (Task, error) {
+	policy := appendGUI
+	// A continuation needs its own transcript and answer, not a goal revision.
+	if next != nil && next.Resume != nil {
+		policy = submitNew
+	}
+	return m.applyTaskChanges(stopIDs, updateID, next, policy, settled...)
 }
 
 type submissionPolicy uint8
@@ -902,13 +919,13 @@ const (
 	appendGUI
 )
 
-func (m *Manager) applyTaskChanges(stopIDs []string, updateID string, next *Request, policy submissionPolicy) (Task, error) {
+func (m *Manager) applyTaskChanges(stopIDs []string, updateID string, next *Request, policy submissionPolicy, settled ...string) (Task, error) {
 	if m == nil {
 		return Task{}, errors.New("agent task manager is unavailable")
 	}
 	var task Task
 	if next == nil {
-		if len(stopIDs) == 0 || updateID != "" {
+		if len(stopIDs)+len(settled) == 0 || updateID != "" {
 			return Task{}, errors.New("missing task request")
 		}
 	} else if updateID == "" {
@@ -945,8 +962,14 @@ func (m *Manager) applyTaskChanges(stopIDs []string, updateID string, next *Requ
 		}
 		stopping[id] = true
 	}
+	waiting := m.pendingTakeovers()
+	for _, id := range settled {
+		if _, ok := waiting[id]; !ok {
+			return Task{}, ErrTakeoverSettled
+		}
+	}
 	var update *entry
-	var goal string
+	var goal, addition string
 	if updateID != "" {
 		update = m.tasks[updateID]
 		goal = strings.TrimSpace(next.Prompt)
@@ -962,13 +985,24 @@ func (m *Manager) applyTaskChanges(stopIDs []string, updateID string, next *Requ
 				continue
 			}
 			update = item
-			goal = current.Prompt + "\n\nAdditional user goal:\n" + task.Prompt
+			addition = "\n\nAdditional user goal:\n" + task.Prompt
+			goal = current.Prompt + addition
 			break
 		}
 	}
 	if update == nil && next != nil && len(m.pending) >= m.queueSize {
 		if !slices.ContainsFunc(m.pending, func(id string) bool { return stopping[id] }) {
 			return Task{}, errQueueFull
+		}
+	}
+	// Settle first: a failed write must not leave a request that can start
+	// the same work twice.
+	for _, id := range settled {
+		if err := m.settleTakeoverLocked(id); err != nil {
+			return Task{}, err
+		}
+		if next == nil {
+			task = waiting[id]
 		}
 	}
 	for _, id := range stopIDs {
@@ -981,7 +1015,7 @@ func (m *Manager) applyTaskChanges(stopIDs []string, updateID string, next *Requ
 		}
 	}
 	if update != nil {
-		task = m.updateLocked(update, goal, next.Cause)
+		task = m.updateLocked(update, goal, addition, next.Cause)
 	} else if next != nil {
 		task = m.enqueueLocked(task)
 	}
@@ -1026,6 +1060,12 @@ func (m *Manager) CancelAll() []Task {
 	var stops []context.CancelFunc
 	for taskID := range m.pendingFinishes() {
 		id := FinishedEventID(taskID)
+		if err := m.deliveryQueue.Withdraw(id); err != nil {
+			logSettlementFailure(id, err)
+		}
+	}
+	for taskID := range m.pendingTakeovers() {
+		id := TakeoverEventID(taskID)
 		if err := m.deliveryQueue.Withdraw(id); err != nil {
 			logSettlementFailure(id, err)
 		}
@@ -1084,9 +1124,9 @@ func validateUpdate(item *entry, prompt string) error {
 	}
 }
 
-func (m *Manager) updateLocked(item *entry, prompt string, cause Cause) Task {
+func (m *Manager) updateLocked(item *entry, prompt, addition string, cause Cause) Task {
 	oldPrompt := item.task.Prompt
-	m.updateGoalLocked(item, prompt)
+	m.updateGoalLocked(item, prompt, addition)
 	// Between attempts the next run reads the latest goal directly.
 	if item.task.Status == StatusRunning && item.cancel != nil {
 		message := SteerMessage{
@@ -1396,6 +1436,8 @@ func (m *Manager) runTask(taskID string) {
 		prompt := task.Prompt
 		if alreadyStarted {
 			prompt = formatUpdatedTaskPrompt("", task.Prompt)
+		} else if task.Resume != nil {
+			prompt = task.Resume.Answer
 		}
 		// A rerun that starts from a newer goal applies that revision just as a
 		// steer would; observers waiting for goal_applied must see it.
@@ -1420,6 +1462,10 @@ func (m *Manager) runTask(taskID string) {
 		})
 		runCtx = context.WithValue(runCtx, stepRecorderContextKey{}, func(step Step) {
 			m.recordStep(taskID, step)
+		})
+		var takeover *Takeover
+		runCtx = context.WithValue(runCtx, takeoverRecorderContextKey{}, func(declared Takeover) {
+			takeover = &declared
 		})
 		result, err := runner.Run(runCtx, task, prompt)
 		cancel()
@@ -1458,6 +1504,7 @@ func (m *Manager) runTask(taskID string) {
 			m.mu.Unlock()
 			return
 		}
+		item.task.Takeover = takeover
 		m.finishLocked(item, StatusCompleted, limitText(result, maxResultRunes), "")
 		m.mu.Unlock()
 		return
@@ -1579,9 +1626,20 @@ func (m *Manager) acknowledgeSteer(taskID string, message SteerMessage) {
 	}
 }
 
-func (m *Manager) updateGoalLocked(item *entry, prompt string) {
+func (m *Manager) updateGoalLocked(item *entry, prompt, addition string) {
 	item.task.Prompt = prompt
 	item.task.FirstStep = nil
+	if resume := item.task.Resume; resume != nil && item.task.StartedAt == nil {
+		// The first run reads the answer instead of the goal. Only an
+		// explicit replacement supersedes the user's reply.
+		revised := *resume
+		if addition != "" {
+			revised.Answer += addition
+		} else {
+			revised.Answer = prompt
+		}
+		item.task.Resume = &revised
+	}
 	m.clearProgressLocked(item)
 	item.goalRevision++
 	item.task.GoalRevision = item.goalRevision

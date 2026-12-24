@@ -699,19 +699,21 @@ export function LocalOverview({ model, navigate }: PageProps) {
           chevron
           onPress={() => navigate('/model/main')}
         />
-        <Row
-          label="API Key"
-          loading={!snapshot.config && isInitialLoading(config)}
-          value={
-            !snapshot.config
-              ? msg('status.state.unknown', '未知')
-              : snapshot.config.model_providers?.[provider || '']?.has_api_key
-                ? msg('local.key_ready', '已配置')
-                : msg('local.key_missing', '未配置')
-          }
-          chevron
-          onPress={() => navigate('/model/providers')}
-        />
+        {snapshot.config?.model_providers?.[provider || '']?.type !== 'openai-codex' && (
+          <Row
+            label="API Key"
+            loading={!snapshot.config && isInitialLoading(config)}
+            value={
+              !snapshot.config
+                ? msg('status.state.unknown', '未知')
+                : snapshot.config.model_providers?.[provider || '']?.has_api_key
+                  ? msg('local.key_ready', '已配置')
+                  : msg('local.key_missing', '未配置')
+            }
+            chevron
+            onPress={() => navigate('/model/providers')}
+          />
+        )}
         <Row
           label={msg('local.config_file', '配置文件')}
           description={snapshot.paths?.agent_config}

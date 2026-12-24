@@ -17,6 +17,8 @@ import (
 
 const realtimeDelegateTool = "delegate"
 
+const maxWaitingCandidates = 5
+
 func delegationTool() realtimevoice.Tool {
 	return realtimeVoiceToolDefinition(realtimeDelegateTool,
 		"Delegate a request, correction, or conversation exit to the client. Include all work to stop and any replacement goal together. Give the user's intent, not a tool name, task ID or routing decision.",
@@ -181,7 +183,7 @@ func (d *realtimeDelegations) startTranscriptStep(ctx context.Context, event rea
 	d.lastInputItem = event.ItemID
 	previous := d.voiceStep
 	d.voiceStep = transcriptStep{final: true, at: time.Now()}
-	if event.HistoryOnly || ctx.Err() != nil || len(d.pending) != 0 || d.executor.tasks == nil || d.executor.runtime == nil {
+	if event.HistoryOnly || ctx.Err() != nil || len(d.pending) != 0 || d.executor.tasks == nil || d.executor.runtime == nil || len(d.executor.tasks.Takeovers()) != 0 {
 		return
 	}
 	action, ok := d.executor.runtime.MatchVoiceTranscript(event.Text)
@@ -359,6 +361,15 @@ func (d *realtimeDelegations) start(wg *sync.WaitGroup) {
 		candidates = append(candidates, agent.DelegationCandidate{
 			ID: task.ID, DelegationID: d.byTask[task.ID], Goal: task.Prompt, Status: task.Status, Kind: task.Kind,
 		})
+	}
+	if event.Kind == realtimevoice.EventDelegationCreated {
+		// A takeover never expires, so offer only the latest ones.
+		waiting := d.executor.tasks.Takeovers()
+		for _, task := range waiting[max(0, len(waiting)-maxWaitingCandidates):] {
+			candidates = append(candidates, agent.DelegationCandidate{
+				ID: task.ID, Goal: task.Prompt, Status: agent.DelegationWaiting, Kind: task.Kind, Question: task.Takeover.Instruction,
+			})
+		}
 	}
 	wg.Go(func() {
 		start := time.Now()
@@ -543,13 +554,25 @@ func (d *realtimeDelegations) dispatch(ctx context.Context, event realtimevoice.
 		}
 	}
 	known := make(map[string]bool, len(result.candidates))
+	waiting := make(map[string]bool)
 	for _, candidate := range result.candidates {
-		known[candidate.ID] = true
+		if candidate.Status == agent.DelegationWaiting {
+			waiting[candidate.ID] = true
+		} else {
+			known[candidate.ID] = true
+		}
 	}
-	var stops []string
+	var stops, settled []string
 	var updateID string
 	var next *agenttask.Request
 	for i, op := range result.actions {
+		if op.Continues != "" && (op.Action != "create" || !waiting[op.Continues] || slices.Contains(settled, op.Continues)) {
+			return agenttask.Task{}, errInvalidDelegationPlan
+		}
+		if op.Action == "cancel" && waiting[op.TaskID] && op.Task == "" && op.Kind == "" && !slices.Contains(settled, op.TaskID) {
+			settled = append(settled, op.TaskID)
+			continue
+		}
 		if op.Action == "cancel" {
 			if !known[op.TaskID] || op.Task != "" || op.Kind != "" {
 				return agenttask.Task{}, errInvalidDelegationPlan
@@ -569,6 +592,15 @@ func (d *realtimeDelegations) dispatch(ctx context.Context, event realtimevoice.
 		}
 		switch {
 		case op.Action == "create" && op.TaskID == "":
+			if op.Continues != "" {
+				req, err := d.executor.tasks.SpokenAnswer(op.Continues, request.Objective, d.executor.runtime.TaskRequest)
+				if err != nil {
+					return agenttask.Task{}, err
+				}
+				next = &req
+				settled = append(settled, op.Continues)
+				break
+			}
 			req, err := d.executor.taskRequest(op.Kind, op.Task)
 			if err != nil {
 				return agenttask.Task{}, errInvalidDelegationPlan
@@ -590,7 +622,7 @@ func (d *realtimeDelegations) dispatch(ctx context.Context, event realtimevoice.
 		task, _, err := d.executor.tasks.Cancel(stops[0])
 		return task, err
 	}
-	return d.executor.tasks.ApplyDelegation(stops, updateID, next)
+	return d.executor.tasks.ApplyDelegation(stops, updateID, next, settled...)
 }
 
 // Only the active delegation can receive a milestone. Unlike a result,

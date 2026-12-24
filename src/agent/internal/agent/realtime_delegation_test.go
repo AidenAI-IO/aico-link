@@ -716,6 +716,7 @@ func TestRealtimeWorkerDeterministicCompletion(t *testing.T) {
 }
 
 func TestFastHelperModelMinimizesReasoning(t *testing.T) {
+	codexLogin := codexAccount{path: "/tmp/agent.toml.codex.json", record: "personal"}
 	for _, tc := range []struct {
 		name       string
 		cfg        ModelConfig
@@ -732,6 +733,11 @@ func TestFastHelperModelMinimizesReasoning(t *testing.T) {
 			name:       "qwen3.8 default medium drops to none",
 			cfg:        ModelConfig{Provider: "openrouter", Model: "qwen/qwen3.8-27b", ReasoningEffort: "medium"},
 			wantHelper: true, wantModel: "qwen/qwen3.8-27b", wantEffort: "none",
+		},
+		{
+			name:       "codex subscription inherits oauth handle when dropping effort",
+			cfg:        ModelConfig{Provider: CodexProvider, Model: "gpt-5.5", ReasoningEffort: "medium", codex: codexLogin},
+			wantHelper: true, wantModel: "gpt-5.5", wantEffort: "none",
 		},
 		{
 			name:       "separate gemini flash helper pins minimal effort",
@@ -756,9 +762,55 @@ func TestFastHelperModelMinimizesReasoning(t *testing.T) {
 			if fast == nil || fast.config.Model != tc.wantModel || fast.config.ReasoningEffort != tc.wantEffort || fast.config.ReasoningBudgetTokens != 0 {
 				t.Fatalf("fast helper config = %+v, want model=%q effort=%q budget=0", fast, tc.wantModel, tc.wantEffort)
 			}
+			if fast.config.codex != tc.cfg.codex {
+				t.Fatalf("fast helper codex = %v, want %v", fast.config.codex, tc.cfg.codex)
+			}
 			// Offline workflowModel keeps its own default reasoning policy.
 			if regular := configuredHelper(mgr); tc.cfg.HelperModel == "" && regular != nil {
 				t.Fatalf("workflow helper unexpectedly diverged when helper_model is unset: %+v", regular.config)
+			}
+		})
+	}
+}
+
+func TestRealtimeVoiceWaitingCandidateDefersToHelperWithoutBlockingSingleStep(t *testing.T) {
+	waiting := []DelegationCandidate{{
+		ID: "wait-1", Goal: "Clean up messages", Status: DelegationWaiting, Kind: agenttask.KindGUI, Question: "Go back or delete?",
+	}}
+	for _, tc := range []struct {
+		name     string
+		reply    string
+		wantStep bool
+	}{
+		{
+			name:     "unrelated GUI request keeps helper single-step fast path",
+			reply:    `{"actions":[{"action":"create","kind":"gui","task":"Return to previous screen","operation":{"type":"back"}}]}`,
+			wantStep: true,
+		},
+		{
+			name:     "takeover continuation never attaches single-step input",
+			reply:    `{"actions":[{"action":"create","kind":"gui","continues":"wait-1","task":"User chose to go back","operation":{"type":"back"}}]}`,
+			wantStep: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}})
+			m := &scriptedModel{responses: []*llms.ContentResponse{contentResponse(tc.reply)}}
+			rt := NewRuntimeWithDeps(cfg, &testModelResolver{model: m}, NewMemoryManager(""), &ToolSet{tools: map[string]langtools.Tool{
+				"shell":        &ShellTool{},
+				"quick_action": &stubTool{name: "quick_action", output: "ok"},
+			}}, NewSkillIndex())
+			t.Cleanup(func() { _ = rt.Close() })
+			ev := realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated, Delegation: &realtimevoice.Delegation{Objective: "返回"}}
+			actions, err := rt.DecideRealtimeDelegation(t.Context(), ev, waiting)
+			if err != nil || len(actions) != 1 {
+				t.Fatalf("routing failed: actions=%+v err=%v", actions, err)
+			}
+			if m.callCount != 1 {
+				t.Fatalf("helper model calls = %d, want 1 (local shortcut must not bypass waiting takeover)", m.callCount)
+			}
+			if (actions[0].Step != nil) != tc.wantStep {
+				t.Fatalf("step = %+v, wantStep=%t", actions[0].Step, tc.wantStep)
 			}
 		})
 	}

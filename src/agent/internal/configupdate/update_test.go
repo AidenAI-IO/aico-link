@@ -747,6 +747,32 @@ use_backend_agent = false
 	}
 }
 
+func TestUpdateCodexDeletionRetriesAfterCredentialFailure(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "agent.toml")
+	source := "[model_settings.providers.personal]\ntype = \"openai-codex\"\n"
+	if err := os.WriteFile(path, []byte(source), 0600); err != nil {
+		t.Fatal(err)
+	}
+	credentials := path + ".codex.json"
+	if err := os.WriteFile(credentials, []byte("malformed"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	service := NewService()
+	patch := []byte(`{"config":{"model_providers":{"personal":null}}}`)
+	if _, err := service.Update(path, patch); err == nil {
+		t.Fatal("deletion succeeded without being able to reconcile credentials")
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != source {
+		t.Fatal("failed credential cleanup changed the saved config")
+	}
+	if err := os.WriteFile(credentials, []byte(`{"personal":{"refresh_token":"example"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Update(path, patch); err != nil || agent.HasCodexLogin(path, "personal") {
+		t.Fatalf("retry did not remove the login: %v", err)
+	}
+}
+
 func TestUpdateConfigFileRenamesProviderWithoutLosingCredentials(t *testing.T) {
 	source := `[model_settings.providers.old]
 type = "openai"
@@ -2099,5 +2125,32 @@ func TestUpdateRejectsNewUnknownProvider(t *testing.T) {
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatal("invalid update was written")
+	}
+}
+
+func TestUpdateConfigFileWritesProactiveFeedUnderMemorySettings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "agent.toml")
+	if err := os.WriteFile(path, nil, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	result, err := NewService().Update(path, []byte(`{"config":{"proactive_feed":{"notification_frequency":"low","sources":{"health":true}}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(result.ChangedPaths, ",") != "memory_settings.proactive_feed.notification_frequency,memory_settings.proactive_feed.sources.health" {
+		t.Fatalf("changed paths = %v", result.ChangedPaths)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(got), "[memory_settings.proactive_feed]") ||
+		!strings.Contains(string(got), `notification_frequency = "low"`) ||
+		!strings.Contains(string(got), "[memory_settings.proactive_feed.sources]") ||
+		!strings.Contains(string(got), "health = true") {
+		t.Fatalf("proactive feed settings were not written to Memory Settings:\n%s", got)
+	}
+	if _, err := NewService().Update(path, []byte(`{"config":{"proactive_feed":{"notification_frequency":"off"}}}`)); err == nil {
+		t.Fatal("an invalid notification frequency was accepted")
 	}
 }

@@ -12,15 +12,25 @@ import (
 	"aico-agent/internal/logging"
 )
 
-// CanStartVoiceStep is shared by planning and dispatch. Background lookups
-// do not own the phone. An unspecified task kind defaults to GUI.
+// CanStartVoiceStep is shared by planning and dispatch. Background lookups and
+// finished waiting_for_user handoffs do not own the phone. An unspecified task
+// kind defaults to GUI.
 func CanStartVoiceStep(candidates []DelegationCandidate) bool {
 	for _, candidate := range candidates {
-		if candidate.Kind != agenttask.KindBackground {
+		if candidate.Status != DelegationWaiting && candidate.Kind != agenttask.KindBackground {
 			return false
 		}
 	}
 	return true
+}
+
+func hasWaitingCandidate(candidates []DelegationCandidate) bool {
+	for _, candidate := range candidates {
+		if candidate.Status == DelegationWaiting {
+			return true
+		}
+	}
+	return false
 }
 
 // Match the delegation's current objective in either language. The reply

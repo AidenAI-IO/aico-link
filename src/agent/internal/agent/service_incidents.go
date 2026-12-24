@@ -216,3 +216,27 @@ func ServiceFailureContext(tasks *agenttask.Manager) (string, func()) {
 		}
 	}
 }
+
+// ForegroundContext joins what the foreground should know but was never told
+// in the conversation. Settle it once the foreground accepted the text.
+func ForegroundContext(tasks *agenttask.Manager) (string, func()) {
+	failures, settleFailures := ServiceFailureContext(tasks)
+	answers, settleAnswers := TakeoverAnswerNote(tasks)
+	switch {
+	case answers == "":
+		return failures, settleFailures
+	case failures == "":
+		return answers, settleAnswers
+	}
+	return failures + "\n\n" + answers, func() { settleFailures(); settleAnswers() }
+}
+
+// TakeoverAnswerNote tells the foreground which questions the user already
+// answered on a screen, so it neither asks again nor starts the work again.
+func TakeoverAnswerNote(tasks *agenttask.Manager) (string, func()) {
+	lines, settle := tasks.TakeoverAnswers()
+	if len(lines) == 0 {
+		return "", nil
+	}
+	return "Private note for the assistant: the user answered these questions by tapping a button. The answer already took effect and any follow-up work is already running. Do not ask again, submit the work again or announce this.\n" + strings.Join(lines, "\n"), settle
+}

@@ -1,0 +1,119 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"aico-agent/internal/agent"
+	"aico-agent/internal/agent/realtimevoice"
+	"aico-agent/internal/agenttask"
+	"aico-agent/internal/eventqueue"
+)
+
+// Answering by voice ends the wait exactly like a button does; other
+// requests leave it alone.
+func TestDelegationSettlesWaitingTakeover(t *testing.T) {
+	step := &agenttask.DeviceStep{Command: "device-cli back"}
+	create := agent.DelegationAction{Action: "create", Kind: "gui", Task: "The user approved.", Step: step}
+	for name, tc := range map[string]struct {
+		plan     func(id string) agent.DelegationAction
+		tapped   bool // A button answered while the router was deciding.
+		err      error
+		waiting  int
+		active   int
+		wantStep bool
+	}{
+		"continue":  {plan: func(id string) agent.DelegationAction { a := create; a.Continues = id; return a }, active: 1},
+		"drop":      {plan: func(id string) agent.DelegationAction { return agent.DelegationAction{Action: "cancel", TaskID: id} }},
+		"unrelated": {plan: func(string) agent.DelegationAction { return create }, waiting: 1, active: 1, wantStep: true},
+		"update": {plan: func(id string) agent.DelegationAction {
+			return agent.DelegationAction{Action: "update", TaskID: id, Task: "carry on"}
+		}, err: errInvalidDelegationPlan, waiting: 1},
+		"unknown":        {plan: func(string) agent.DelegationAction { a := create; a.Continues = "other"; return a }, err: errInvalidDelegationPlan, waiting: 1},
+		"already tapped": {plan: func(id string) agent.DelegationAction { a := create; a.Continues = id; return a }, tapped: true, err: agenttask.ErrTakeoverSettled},
+	} {
+		t.Run(name, func(t *testing.T) {
+			q, err := eventqueue.Open("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			tasks := agenttask.NewManager(userAgentRunnerFunc(func(ctx context.Context, prompt string) (string, error) {
+				if prompt != "clean up" {
+					<-ctx.Done()
+					return "", ctx.Err()
+				}
+				agenttask.TakeoverRecorderFromContext(ctx)(agenttask.Takeover{Type: agenttask.TakeoverApproval, Reason: "sensitive_operation", Instruction: "Delete it?"})
+				return "Ready to delete.", nil
+			}))
+			defer tasks.Close()
+			if err := tasks.SetDeliveryQueue(q); err != nil {
+				t.Fatal(err)
+			}
+			first, err := tasks.CreateKind(agenttask.KindGUI, "clean up")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tasks.Wait(t.Context(), first.ID); err != nil {
+				t.Fatal(err)
+			}
+			cfg := agent.DefaultConfig()
+			cfg.ConfigDir = t.TempDir()
+			rt := agent.NewRuntimeWithDeps(cfg, nil, nil, agent.NewBuiltinToolSetFromConfig(cfg, agent.ProxyConfig{}), agent.NewSkillIndex())
+			defer rt.Close()
+			if _, ok := rt.MatchVoiceTranscript("返回"); !ok {
+				t.Fatal("expected local transcript rule to match when idle")
+			}
+			executor := realtimeVoiceToolExecutor{tasks: tasks, runtime: rt}
+			checkWaiting := func(want bool) {
+				t.Helper()
+				task, ok := tasks.Query(first.ID)
+				if !ok || task.Takeover == nil {
+					t.Fatal("missing historical takeover")
+				}
+				query := executor.call(t.Context(), realtimeQueryTaskTool, `{"task_id":"`+first.ID+`"}`)
+				line := formatRealtimeTaskLine(tasks, task)
+				if strings.Contains(query, `"waiting_for_user":"Delete it?"`) != want || strings.Contains(line, `waiting_for_user="Delete it?"`) != want {
+					t.Fatalf("want waiting=%t: query=%s line=%s", want, query, line)
+				}
+			}
+			checkWaiting(true)
+			d := newRealtimeDelegations(&delegationTestSession{}, executor)
+			// Local transcript shortcuts must yield while a takeover awaits the user.
+			d.startTranscriptStep(t.Context(), realtimevoice.Event{
+				Kind: realtimevoice.EventTranscriptFinal, Final: true, Role: "user", TextSource: "audio", ItemID: "u-back", Text: "返回",
+			})
+			if len(tasks.Active()) != 0 {
+				t.Fatalf("transcript shortcut bypassed waiting takeover: %+v", tasks.Active())
+			}
+			if tc.tapped {
+				if _, err := tasks.ResolveTakeover(first.ID, agenttask.TakeoverReject, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			event := realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated, Delegation: &realtimevoice.Delegation{ID: "d", Objective: "go on"}}
+			dispatched, err := d.dispatch(t.Context(), event, delegationResult{
+				actions:    []agent.DelegationAction{tc.plan(first.ID)},
+				candidates: []agent.DelegationCandidate{{ID: first.ID, Status: agent.DelegationWaiting, Kind: agenttask.KindGUI}},
+			})
+			if !errors.Is(err, tc.err) || len(tasks.Takeovers()) != tc.waiting || len(tasks.Active()) != tc.active {
+				t.Fatalf("err = %v, waiting = %d, active = %d", err, len(tasks.Takeovers()), len(tasks.Active()))
+			}
+			checkWaiting(tc.waiting != 0)
+			if tc.active == 1 {
+				if (dispatched.FirstStep != nil) != tc.wantStep {
+					t.Fatalf("firstStep = %+v, wantStep=%t", dispatched.FirstStep, tc.wantStep)
+				}
+				next := tasks.Active()[0]
+				// The router cannot put an approval in the user's mouth.
+				if name == "continue" {
+					if next.Prompt != "clean up" || next.Resume == nil || next.Resume.TaskID != first.ID ||
+						strings.Contains(next.Resume.Answer, "approved") || !strings.Contains(next.Resume.Answer, `"go on"`) {
+						t.Fatalf("task = %+v, resume = %+v", next, next.Resume)
+					}
+				}
+			}
+		})
+	}
+}

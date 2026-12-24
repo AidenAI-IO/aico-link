@@ -356,6 +356,8 @@ func modelAPIEndpoint(provider, baseURL string) string {
 		return "https://openrouter.ai/api/v1"
 	case "openai":
 		return "https://api.openai.com/v1"
+	case CodexProvider:
+		return codexBaseURL
 	case "kimi":
 		return moonshotGlobalBaseURL
 	case "kimi-cn":
@@ -380,6 +382,8 @@ func modelAPIShape(provider, apiMode string) string {
 		return "messages"
 	case "ollama":
 		return "ollama"
+	case CodexProvider:
+		return "responses"
 	case "gemini":
 		// Gemini only speaks Interactions here, including when api_mode is unset.
 		return "interactions"
@@ -624,7 +628,7 @@ func configuredHelper(primary llms.Model) *ModelManager {
 	defer current.modelMu.Unlock()
 	if current.helper == nil {
 		cfg := ModelConfig{
-			Provider: main.Provider, BaseURL: main.BaseURL, APIKey: main.APIKey,
+			Provider: main.Provider, BaseURL: main.BaseURL, APIKey: main.APIKey, codex: main.codex,
 			APIMode: main.APIMode, LogRawHTTP: main.LogRawHTTP, Model: id,
 		}
 		applyModelTemperatureDefault(&cfg)
@@ -661,7 +665,7 @@ func configuredFastHelper(primary llms.Model) *ModelManager {
 		return nil
 	}
 	cfg := ModelConfig{
-		Provider: main.Provider, BaseURL: main.BaseURL, APIKey: main.APIKey,
+		Provider: main.Provider, BaseURL: main.BaseURL, APIKey: main.APIKey, codex: main.codex,
 		APIMode: main.APIMode, LogRawHTTP: main.LogRawHTTP, Model: id,
 	}
 	if cfg.Model == strings.TrimSpace(main.Model) && main.Temperature != nil {
