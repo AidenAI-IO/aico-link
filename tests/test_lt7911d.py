@@ -1,6 +1,7 @@
 """Compile the Pico Zero DTB and exercise the actual LT7911D sampling code."""
 
 from pathlib import Path
+import os
 import subprocess
 import tempfile
 
@@ -19,10 +20,10 @@ def board_config(board):
     ], text=True).split()
 
 
-def check_board(tmp):
+def check_board(tmp, board, bridge):
     default, *production = board_config("")
     assert default == "rv1106g-aico-custom.dts" and "aico-rk628.config" in production
-    target, *fragments = board_config("pico-zero-lt7911d")
+    target, *fragments = board_config(board)
     assert "luckfox-lt7911d.config" in fragments and "aico-rk628.config" not in fragments
     assert "CONFIG_VIDEO_LT7911D=y" in (
         KERNEL / "arch/arm/configs/luckfox-lt7911d.config"
@@ -37,24 +38,38 @@ def check_board(tmp):
     subprocess.run(["dtc", "-q", "-I", "dts", "-O", "dtb", "-o", blob, source], check=True)
 
     audit = ["bash", ROOT / "scripts/debian-system/audit-lt7911d-dtb.sh", blob]
-    subprocess.run(audit, check=True)
-    bridge = "/i2c@ff470000/lt7911d@2b"
+    env = {**os.environ, "DEBIAN_SYSTEM_BOARD": board}
+    subprocess.run(audit, env=env, check=True)
     props = subprocess.check_output(["fdtget", "-p", blob, bridge], text=True)
     assert "clocks" not in props
-    subprocess.run(["fdtput", blob, bridge, "reset-gpios", "1", "21", "1"], check=True)
-    rejected = subprocess.run(audit, text=True, capture_output=True)
-    assert rejected.returncode and "reset output" in rejected.stderr
+
+    def reject(message, operation, prop, *values):
+        modified = tmp / "modified.dtb"
+        modified.write_bytes(blob.read_bytes())
+        subprocess.run(["fdtput", operation, modified, bridge, prop, *values], check=True)
+        result = subprocess.run([*audit[:-1], modified], env=env, text=True, capture_output=True)
+        assert result.returncode and message in result.stderr, result.stderr
+
+    reject("reset output", "-tu", "reset-gpios", "1", "21", "1")
+    if board.endswith("-fixed"):
+        reject("unexpected interrupt", "-tu", "gpio5-gpios", "1", "21", "0")
+        reject("missing fixed timing", "-d", "lontium,fixed-1080p60")
+    else:
+        reject("gpio5-gpios", "-d", "gpio5-gpios")
+        reject("fixed timing mode", "-tu", "lontium,fixed-1080p60")
 
 
 def check_sampling(tmp):
     driver = (DRIVER / "lt7911d.c").read_text()
-    start = driver.index("static int lt7911d_window_open(")
+    freq = driver.index("#define LT7911D_LINK_FREQ")
+    start = driver.index("static int lt7911d_init_timings(")
     end = driver.index("static inline bool tx_5v_power_present(", start)
     query = driver.index("static int lt7911d_g_dv_timings(")
     query_end = driver.index("static int lt7911d_enum_dv_timings(", query)
     stream = driver.index("static int lt7911d_s_stream(")
     stream_end = driver.index("static int lt7911d_enum_mbus_code(", stream)
     (tmp / "driver-sample.inc").write_text(
+        driver[freq:driver.index("\n", freq) + 1] +
         driver[start:end] + driver[query:query_end] + driver[stream:stream_end]
     )
     exe = tmp / "lt7911d"
@@ -67,5 +82,6 @@ def check_sampling(tmp):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:
-        check_board(Path(directory))
+        check_board(Path(directory), "pico-zero-lt7911d", "/i2c@ff470000/lt7911d@2b")
+        check_board(Path(directory), "pico-zero-lt7911d-fixed", "/i2c@ff460000/lt7911d@2b")
         check_sampling(Path(directory))

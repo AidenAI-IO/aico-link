@@ -26,6 +26,7 @@ TEST_CASE("automatic capture format follows the detected bridge on each open") {
 
     const std::string lt7911d = "m00_b_LT7911D 4-002b";
     CHECK(aico::is_lt7911d_bridge(lt7911d));
+    CHECK(frame_service_capture_mode("auto", "m00_b_LT7911D 3-002b") == "nv16-to-nv12");
     CHECK(aico::is_lt7911d_bridge("lt7911d 4-002b"));
     CHECK_FALSE(aico::is_lt7911d_bridge(rk628));
     CHECK(frame_service_capture_mode("auto", lt7911d) == "nv16-to-nv12");

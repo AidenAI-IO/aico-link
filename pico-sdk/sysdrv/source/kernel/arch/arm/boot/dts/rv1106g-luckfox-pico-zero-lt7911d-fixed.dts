@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+#include "rv1106g-luckfox-pico-zero.dts"
+
+/* R1 open, Q3/Q4 absent. Header pins 29/31 connect to J1 SDA/SCL. */
+&i2c4 {
+	status = "disabled";
+};
+
+lt7911d_bus: &i2c3 {
+	status = "okay";
+	pinctrl-0 = <&i2c3m2_xfer>;
+};
+
+#include "rv1106g-luckfox-pico-zero-lt7911d.dtsi"
+
+&lt7911d {
+	lontium,fixed-1080p60;
+};

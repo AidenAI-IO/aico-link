@@ -296,8 +296,8 @@ jobs:
           channel="debian-dev-${branch}"
         fi
 
-        if [ "$TARGET_BOARD" = pico-zero-lt7911d ]; then
-          branch="pico-zero-lt7911d-${branch}"
+        if [[ "$TARGET_BOARD" == pico-zero-lt7911d || "$TARGET_BOARD" == pico-zero-lt7911d-fixed ]]; then
+          branch="${TARGET_BOARD}-${branch}"
           channel="debian-dev-${branch}"
         fi
 

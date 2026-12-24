@@ -30,7 +30,7 @@ usage() {
 Usage: scripts/debian-system/build.sh [all|builder|rootfs|bsp|images|config|audit|factory-test]
 
 Environment:
-  DEBIAN_SYSTEM_BOARD            aico (default) or pico-zero-lt7911d.
+  DEBIAN_SYSTEM_BOARD            aico (default), pico-zero-lt7911d or pico-zero-lt7911d-fixed.
   DEBIAN_SYSTEM_OUTPUT_DIR       Output directory (default: output/debian-system).
   DEBIAN_SYSTEM_SDK_DIR          Luckfox BSP SDK build tree (default: repository
                                  pico-sdk directory; built in place).
@@ -263,7 +263,7 @@ run_bsp() {
     local kernel_config=${SDK_DIR}/sysdrv/source/objs_kernel/.config
     local env_text=${SDK_DIR}/output/image/.env.txt
     local bridge=CONFIG_VIDEO_RK628_CSI unused=CONFIG_VIDEO_LT7911D
-    if [ "${DEBIAN_SYSTEM_BOARD:-aico}" = pico-zero-lt7911d ]; then
+    if [[ ${DEBIAN_SYSTEM_BOARD:-aico} == pico-zero-lt7911d || ${DEBIAN_SYSTEM_BOARD:-aico} == pico-zero-lt7911d-fixed ]]; then
         bridge=CONFIG_VIDEO_LT7911D
         unused=CONFIG_VIDEO_RK628_CSI
     fi

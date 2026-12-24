@@ -474,7 +474,7 @@ audit_boot() {
         "${dumpimage}" -i "${boot}" -T flat_dt -p 0 -o "${fdt}" unused \
             >>"${OUTPUT_DIR}/boot-fit-audit.txt"
         bootargs=$(fdtget -t s "${fdt}" /chosen bootargs)
-        if [ "${DEBIAN_SYSTEM_BOARD:-aico}" = pico-zero-lt7911d ]; then
+        if [[ ${DEBIAN_SYSTEM_BOARD:-aico} == pico-zero-lt7911d || ${DEBIAN_SYSTEM_BOARD:-aico} == pico-zero-lt7911d-fixed ]]; then
             bash "${REPO_ROOT}/scripts/debian-system/audit-lt7911d-dtb.sh" "${fdt}" \
                 >>"${OUTPUT_DIR}/boot-fit-audit.txt"
         else

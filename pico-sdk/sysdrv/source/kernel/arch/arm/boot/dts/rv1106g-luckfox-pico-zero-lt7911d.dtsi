@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/ {
+	model = "Luckfox Pico Zero with LT7911D Type-C capture";
+};
+
+/* The other adapters drive pin 17 as reset. GPIO5 must be input only. */
+/delete-node/ &rk628_csi;
+/delete-node/ &tc358743_csi;
+/delete-node/ &out_osc_tc358743;
+/delete-node/ &tc358743_csi_in;
+/delete-node/ &rk628_csi_in;
+
+&csi2_dphy0 {
+	ports {
+		port@0 {
+			lt7911d_in: endpoint@0 {
+				reg = <0>;
+				remote-endpoint = <&lt7911d_out>;
+				data-lanes = <1 2 3 4>;
+			};
+		};
+	};
+};
+
+&lt7911d_bus {
+	clock-frequency = <100000>;
+
+	lt7911d: lt7911d@2b {
+		compatible = "lontium,lt7911d";
+		reg = <0x2b>;
+		rockchip,camera-module-index = <0>;
+		rockchip,camera-module-facing = "back";
+		rockchip,camera-module-name = "LT7911D";
+		rockchip,camera-module-lens-name = "NC";
+
+		port {
+			lt7911d_out: endpoint {
+				remote-endpoint = <&lt7911d_in>;
+				clock-lanes = <0>;
+				data-lanes = <1 2 3 4>;
+				clock-noncontinuous;
+			};
+		};
+	};
+};

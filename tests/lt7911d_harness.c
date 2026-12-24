@@ -3,6 +3,8 @@
 #include <assert.h>
 #include <errno.h>
 #include <linux/videodev2.h>
+#include <linux/v4l2-dv-timings.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -20,7 +22,11 @@ struct i2c_client {
 
 struct lt7911d_state {
 	struct i2c_client *i2c_client;
-	int *gpio5;
+	int *gpio5, *plugin_det_gpio;
+	int video_irq;
+	bool fixed_1080p60;
+	u8 csi_lanes_in_use;
+	int64_t link_hz;
 	int signal_error;
 	struct v4l2_dv_timings timings;
 };
@@ -100,6 +106,8 @@ static void check_cache(struct lt7911d_state *state)
 	int writes = state->i2c_client->writes;
 
 	assert(!level);
+	assert(lt7911d_s_stream(&sd, 1) == -ENOLCK);
+	state->signal_error = 0;
 	state->timings.bt.width = 1920;
 	state->timings.bt.pixelclock = 148500000;
 	assert(!lt7911d_g_dv_timings(&sd, &result));
@@ -129,12 +137,49 @@ static int sample(struct lt7911d_state *s)
 	return ret;
 }
 
+static void check_fixed(void)
+{
+	struct i2c_client client = {};
+	struct lt7911d_state state = {
+		.i2c_client = &client, .fixed_1080p60 = true, .csi_lanes_in_use = 4,
+	};
+	struct v4l2_subdev sd = { .state = &state };
+	struct v4l2_dv_timings t;
+
+	assert(!lt7911d_init_timings(&state));
+	assert(state.link_hz == 330000000);
+	assert(sample(&state) == -EOPNOTSUPP);
+	assert(!lt7911d_g_dv_timings(&sd, &t));
+	assert(t.bt.width == 1920 && t.bt.height == 1080 && !t.bt.interlaced);
+	assert(V4L2_DV_BT_FRAME_WIDTH(&t.bt) == 2200);
+	assert(V4L2_DV_BT_FRAME_HEIGHT(&t.bt) == 1125);
+	assert(t.bt.pixelclock == 148500000);
+	assert(!lt7911d_s_stream(&sd, 1));
+	assert(!lt7911d_s_stream(&sd, 0));
+	assert(!client.writes);
+
+	state.gpio5 = &level;
+	assert(lt7911d_init_timings(&state) == -EINVAL);
+	state.gpio5 = NULL;
+	state.video_irq = 1;
+	assert(lt7911d_init_timings(&state) == -EINVAL);
+	state.video_irq = 0;
+	state.plugin_det_gpio = &level;
+	assert(lt7911d_init_timings(&state) == -EINVAL);
+	state.plugin_det_gpio = NULL;
+	state.csi_lanes_in_use = 2;
+	assert(lt7911d_init_timings(&state) == -EINVAL);
+}
+
 int main(void)
 {
 	struct i2c_client client = {};
 	struct lt7911d_state state = { .i2c_client = &client, .gpio5 = &level };
 	u8 *r = client.regs;
 
+	check_fixed();
+	assert(!lt7911d_init_timings(&state));
+	assert(state.signal_error == -ENOLCK && state.link_hz == 400000000);
 	assert(sample(&state) == -EAGAIN && !client.writes);
 	level = 1;
 	assert(sample(&state) == -ENODEV && !r[0x80ee]);

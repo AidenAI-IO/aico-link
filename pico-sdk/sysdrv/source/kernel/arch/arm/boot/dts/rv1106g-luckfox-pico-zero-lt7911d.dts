@@ -1,28 +1,12 @@
 // SPDX-License-Identifier: (GPL-2.0+ OR MIT)
 #include "rv1106g-luckfox-pico-zero.dts"
 
-/ {
-	model = "Luckfox Pico Zero with LT7911D Type-C capture";
+/* FPC J2 pins 20/21, I2C4 M2. */
+lt7911d_bus: &i2c4 {
+	status = "okay";
 };
 
-/* The other adapters drive pin 17 as reset. GPIO5 must be input only. */
-/delete-node/ &rk628_csi;
-/delete-node/ &tc358743_csi;
-/delete-node/ &out_osc_tc358743;
-/delete-node/ &tc358743_csi_in;
-/delete-node/ &rk628_csi_in;
-
-&csi2_dphy0 {
-	ports {
-		port@0 {
-			lt7911d_in: endpoint@0 {
-				reg = <0>;
-				remote-endpoint = <&lt7911d_out>;
-				data-lanes = <1 2 3 4>;
-			};
-		};
-	};
-};
+#include "rv1106g-luckfox-pico-zero-lt7911d.dtsi"
 
 &pinctrl {
 	lt7911d {
@@ -32,29 +16,9 @@
 	};
 };
 
-&i2c4 {
-	/* J2 pins 20/21, I2C4 M2. The adapter has its own crystal and RC reset. */
-	clock-frequency = <100000>;
-
-	lt7911d: lt7911d@2b {
-		compatible = "lontium,lt7911d";
-		reg = <0x2b>;
-		pinctrl-names = "default";
-		pinctrl-0 = <&lt7911d_irq_pin>;
-		/* J6.2 -> R1 -> J2.17 (CSI_IO1, labelled RST on the FPC). */
-		gpio5-gpios = <&gpio3 RK_PC5 GPIO_ACTIVE_HIGH>;
-		rockchip,camera-module-index = <0>;
-		rockchip,camera-module-facing = "back";
-		rockchip,camera-module-name = "LT7911D";
-		rockchip,camera-module-lens-name = "NC";
-
-		port {
-			lt7911d_out: endpoint {
-				remote-endpoint = <&lt7911d_in>;
-				clock-lanes = <0>;
-				data-lanes = <1 2 3 4>;
-				clock-noncontinuous;
-			};
-		};
-	};
+&lt7911d {
+	pinctrl-names = "default";
+	pinctrl-0 = <&lt7911d_irq_pin>;
+	/* J6.2 -> R1 -> J2.17 (CSI_IO1, labelled RST on the FPC). */
+	gpio5-gpios = <&gpio3 RK_PC5 GPIO_ACTIVE_HIGH>;
 };

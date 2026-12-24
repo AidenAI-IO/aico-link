@@ -36,8 +36,8 @@ case "${DEBIAN_SYSTEM_BOARD:-aico}" in
         export RK_KERNEL_DTS=rv1106g-aico-custom.dts
         export RK_KERNEL_DEFCONFIG_FRAGMENT="aico-zram.config rv1106-bt.config rv1106-sdiowifi.config aico-rk628.config debian-system.config rv1106-pm.config"
         ;;
-    pico-zero-lt7911d)
-        export RK_KERNEL_DTS=rv1106g-luckfox-pico-zero-lt7911d.dts
+    pico-zero-lt7911d|pico-zero-lt7911d-fixed)
+        export RK_KERNEL_DTS="rv1106g-luckfox-${DEBIAN_SYSTEM_BOARD}.dts"
         export RK_KERNEL_DEFCONFIG_FRAGMENT="aico-zram.config rv1106-bt.config rv1106-sdiowifi.config luckfox-lt7911d.config debian-system.config rv1106-pm.config"
         ;;
     *)

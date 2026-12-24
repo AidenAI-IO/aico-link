@@ -10,6 +10,7 @@
  * V0.0X01.0X01 add 4K30 support.
  * V0.0X01.0X02 add poll resolution change.
  * V0.0X01.0X03 support GPIO5-gated access and measured CSI rates.
+ * V0.0X01.0X04 support receiver-only 1080p60 bring-up without GPIO5.
  *
  */
 
@@ -39,7 +40,7 @@
 #include <media/v4l2-fwnode.h>
 #include "lt7911d.h"
 
-#define DRIVER_VERSION			KERNEL_VERSION(0, 0x01, 0x03)
+#define DRIVER_VERSION			KERNEL_VERSION(0, 0x01, 0x04)
 
 static int debug;
 module_param(debug, int, 0644);
@@ -71,6 +72,7 @@ struct lt7911d_state {
 	struct v4l2_ctrl *pixel_rate;
 	struct delayed_work delayed_work_enable_hotplug;
 	struct gpio_desc *gpio5;
+	bool fixed_1080p60;
 	int signal_error;
 	s64 link_hz;
 	struct v4l2_dv_timings timings;
@@ -164,11 +166,28 @@ static inline struct lt7911d_state *to_state(struct v4l2_subdev *sd)
 	return container_of(sd, struct lt7911d_state, sd);
 }
 
+/* This board has no MCU handoff wire. Never poll or claim the I2C bus. */
+static int lt7911d_init_timings(struct lt7911d_state *state)
+{
+	if (state->fixed_1080p60 && (state->gpio5 || state->video_irq ||
+				    state->plugin_det_gpio || state->csi_lanes_in_use != 4))
+		return -EINVAL;
+
+	/* CIF needs a pad layout even before the first GPIO5 edge. */
+	state->timings = (struct v4l2_dv_timings)V4L2_DV_BT_CEA_1920X1080P60;
+	state->signal_error = state->fixed_1080p60 ? 0 : -ENOLCK;
+	/* 330 MHz selects the tested RV1106 D-PHY settle range, not a measurement. */
+	state->link_hz = state->fixed_1080p60 ? 330000000 : LT7911D_LINK_FREQ;
+	return 0;
+}
+
 /* GPIO5 is high only while the embedded MCU has yielded register access. */
 static int lt7911d_window_open(struct lt7911d_state *state)
 {
 	int level;
 
+	if (state->fixed_1080p60)
+		return -EOPNOTSUPP;
 	if (!state->gpio5)
 		return 0;
 
@@ -826,12 +845,12 @@ static int lt7911d_init_v4l2_ctrls(struct lt7911d_state *lt7911d)
 	if (ret)
 		return ret;
 
-	lt7911d->link_hz = LT7911D_LINK_FREQ;
 	lt7911d->link_freq = v4l2_ctrl_new_int_menu(&lt7911d->hdl, NULL,
 			V4L2_CID_LINK_FREQ, 0, 0, &lt7911d->link_hz);
 	lt7911d->pixel_rate = v4l2_ctrl_new_std(&lt7911d->hdl, NULL,
 			V4L2_CID_PIXEL_RATE,
-			0, LT7911D_PIXEL_RATE, 1, 0);
+			0, LT7911D_PIXEL_RATE, 1,
+			lt7911d->fixed_1080p60 ? lt7911d->timings.bt.pixelclock : 0);
 
 	lt7911d->detect_tx_5v_ctrl = v4l2_ctrl_new_std(&lt7911d->hdl,
 			NULL, V4L2_CID_DV_RX_POWER_PRESENT,
@@ -994,9 +1013,7 @@ static int lt7911d_probe(struct i2c_client *client,
 	sd = &lt7911d->sd;
 	lt7911d->i2c_client = client;
 	lt7911d->video_irq = client->irq;
-	/* CIF needs a valid pad layout even before the first GPIO5 edge. */
-	lt7911d->timings = (struct v4l2_dv_timings)V4L2_DV_BT_CEA_1920X1080P60;
-	lt7911d->signal_error = -ENOLCK;
+	lt7911d->fixed_1080p60 = device_property_read_bool(dev, "lontium,fixed-1080p60");
 	lt7911d->mbus_fmt_code = LT7911D_MEDIA_BUS_FMT;
 
 	err = lt7911d_probe_of(lt7911d);
@@ -1005,8 +1022,12 @@ static int lt7911d_probe(struct i2c_client *client,
 		return err;
 	}
 
+	err = lt7911d_init_timings(lt7911d);
+	if (err)
+		goto err_clock;
+
 	/* On GPIO5-windowed firmware even chip identification must wait. */
-	if (!lt7911d->gpio5) {
+	if (!lt7911d->fixed_1080p60 && !lt7911d->gpio5) {
 		msleep(100);
 		err = lt7911d_sample(lt7911d, NULL, NULL, NULL);
 		if (err)
@@ -1060,7 +1081,9 @@ static int lt7911d_probe(struct i2c_client *client,
 			goto err_unregister;
 	}
 
-	if (lt7911d->video_irq) {
+	if (lt7911d->fixed_1080p60) {
+		dev_info(dev, "fixed 1080p60 receiver, no input detection or I2C access\n");
+	} else if (lt7911d->video_irq) {
 		err = devm_request_threaded_irq(dev, lt7911d->video_irq, NULL,
 				lt7911d_res_change_irq_handler,
 				IRQF_TRIGGER_RISING | IRQF_ONESHOT,
@@ -1104,7 +1127,7 @@ static int lt7911d_remove(struct i2c_client *client)
 		devm_free_irq(&client->dev, lt7911d->plugin_irq, lt7911d);
 	if (lt7911d->video_irq) {
 		devm_free_irq(&client->dev, lt7911d->video_irq, lt7911d);
-	} else {
+	} else if (!lt7911d->fixed_1080p60) {
 		del_timer_sync(&lt7911d->timer);
 		flush_work(&lt7911d->work_i2c_poll);
 	}

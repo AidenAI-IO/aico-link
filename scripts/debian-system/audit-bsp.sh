@@ -20,7 +20,7 @@ readonly MODULE_DIR=${SDK_DIR}/output/out/sysdrv_out/kernel_drv_ko
 readonly DUMPIMAGE=${SDK_DIR}/sysdrv/source/uboot/u-boot/tools/dumpimage
 readonly KERNEL_IMAGE=${SDK_DIR}/sysdrv/source/objs_kernel/arch/arm/boot/zImage
 readonly KERNEL_CONFIG=${SDK_DIR}/sysdrv/source/objs_kernel/.config
-if [ "${DEBIAN_SYSTEM_BOARD:-aico}" = pico-zero-lt7911d ]; then
+if [[ ${DEBIAN_SYSTEM_BOARD:-aico} == pico-zero-lt7911d || ${DEBIAN_SYSTEM_BOARD:-aico} == pico-zero-lt7911d-fixed ]]; then
     readonly EXPECTED_MODEL='Luckfox Pico Zero with LT7911D Type-C capture'
     readonly -a EXPECTED_SERIAL_CONTRACTS=(
         '0:/serial@ff4a0000:disabled'
@@ -136,7 +136,7 @@ audit_boot() {
         cmp "${kernel}" "${KERNEL_IMAGE}"
         bootargs=$(fdtget -t s "${fdt}" /chosen bootargs)
         model=$(fdtget -t s "${fdt}" / model)
-        if [ "${DEBIAN_SYSTEM_BOARD:-aico}" = pico-zero-lt7911d ]; then
+        if [[ ${DEBIAN_SYSTEM_BOARD:-aico} == pico-zero-lt7911d || ${DEBIAN_SYSTEM_BOARD:-aico} == pico-zero-lt7911d-fixed ]]; then
             bash "${SCRIPT_DIR}/audit-lt7911d-dtb.sh" "${fdt}" \
                 >>"${OUTPUT_DIR}/bsp-boot-fit-audit.txt"
         else

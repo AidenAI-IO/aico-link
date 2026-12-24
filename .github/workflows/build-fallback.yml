@@ -6,7 +6,7 @@ on:
       board:
         description: Target board for the factory and A/B images
         type: choice
-        options: [aico, pico-zero-lt7911d]
+        options: [aico, pico-zero-lt7911d, pico-zero-lt7911d-fixed]
         default: aico
       dry_run:
         description: 'Preflight only: check the runner, secrets and toolchain, then stop before the firmware build'
