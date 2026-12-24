@@ -172,10 +172,16 @@ func TestManagerDelegatedGUIUsesLatestGoalWithoutAnotherQueueSlot(t *testing.T) 
 	if err != nil || continued.ID == gui.ID || continued.Resume == nil || *continued.Resume != *resume {
 		t.Fatalf("continuation lost its own transcript: %+v, %v", continued, err)
 	}
-	if _, err := m.CancelUnfinished(continued.ID); err != nil {
-		t.Fatal(err)
+	appended, err := m.ApplyDelegation([]string{gui.ID}, "", &Request{Prompt: "open messages"})
+	if err != nil || appended.ID != continued.ID || appended.Resume == nil ||
+		!strings.HasPrefix(appended.Resume.Answer, "approved") || !strings.Contains(appended.Resume.Answer, "open messages") {
+		t.Fatalf("lost answer or additional goal: %+v, %v", appended.Resume, err)
 	}
-	if _, err := m.CancelUnfinished(gui.ID); err != nil {
+	replaced, err := m.Update(continued.ID, "open calendar instead")
+	if err != nil || replaced.Resume == nil || replaced.Resume.Answer != "open calendar instead" {
+		t.Fatalf("explicit replacement: %+v, %v", replaced.Resume, err)
+	}
+	if _, err := m.CancelUnfinished(continued.ID); err != nil {
 		t.Fatal(err)
 	}
 	fresh, err := m.ApplyDelegation(nil, "", &Request{Prompt: "open settings"})

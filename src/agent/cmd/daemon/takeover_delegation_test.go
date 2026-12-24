@@ -56,12 +56,26 @@ func TestDelegationSettlesWaitingTakeover(t *testing.T) {
 			if _, err := tasks.Wait(t.Context(), first.ID); err != nil {
 				t.Fatal(err)
 			}
+			executor := realtimeVoiceToolExecutor{tasks: tasks}
+			checkWaiting := func(want bool) {
+				t.Helper()
+				task, ok := tasks.Query(first.ID)
+				if !ok || task.Takeover == nil {
+					t.Fatal("missing historical takeover")
+				}
+				query := executor.call(t.Context(), realtimeQueryTaskTool, `{"task_id":"`+first.ID+`"}`)
+				line := formatRealtimeTaskLine(tasks, task)
+				if strings.Contains(query, `"waiting_for_user":"Delete it?"`) != want || strings.Contains(line, `waiting_for_user="Delete it?"`) != want {
+					t.Fatalf("want waiting=%t: query=%s line=%s", want, query, line)
+				}
+			}
+			checkWaiting(true)
 			if tc.tapped {
 				if _, err := tasks.ResolveTakeover(first.ID, agenttask.TakeoverReject, nil); err != nil {
 					t.Fatal(err)
 				}
 			}
-			d := newRealtimeDelegations(&delegationTestSession{}, realtimeVoiceToolExecutor{tasks: tasks})
+			d := newRealtimeDelegations(&delegationTestSession{}, executor)
 			event := realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated, Delegation: &realtimevoice.Delegation{ID: "d", Objective: "go on"}}
 			_, err = d.dispatch(t.Context(), event, delegationResult{
 				actions:    []agent.DelegationAction{tc.plan(first.ID)},
@@ -70,6 +84,7 @@ func TestDelegationSettlesWaitingTakeover(t *testing.T) {
 			if !errors.Is(err, tc.err) || len(tasks.Takeovers()) != tc.waiting || len(tasks.Active()) != tc.active {
 				t.Fatalf("err = %v, waiting = %d, active = %d", err, len(tasks.Takeovers()), len(tasks.Active()))
 			}
+			checkWaiting(tc.waiting != 0)
 			// The router cannot put an approval in the user's mouth.
 			if name == "continue" {
 				next := tasks.Active()[0]

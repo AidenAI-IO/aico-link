@@ -960,7 +960,7 @@ func (m *Manager) applyTaskChanges(stopIDs []string, updateID string, next *Requ
 		}
 	}
 	var update *entry
-	var goal string
+	var goal, addition string
 	if updateID != "" {
 		update = m.tasks[updateID]
 		goal = strings.TrimSpace(next.Prompt)
@@ -976,7 +976,8 @@ func (m *Manager) applyTaskChanges(stopIDs []string, updateID string, next *Requ
 				continue
 			}
 			update = item
-			goal = current.Prompt + "\n\nAdditional user goal:\n" + task.Prompt
+			addition = "\n\nAdditional user goal:\n" + task.Prompt
+			goal = current.Prompt + addition
 			break
 		}
 	}
@@ -1005,7 +1006,7 @@ func (m *Manager) applyTaskChanges(stopIDs []string, updateID string, next *Requ
 		}
 	}
 	if update != nil {
-		task = m.updateLocked(update, goal, next.Cause)
+		task = m.updateLocked(update, goal, addition, next.Cause)
 	} else if next != nil {
 		task = m.enqueueLocked(task)
 	}
@@ -1114,9 +1115,9 @@ func validateUpdate(item *entry, prompt string) error {
 	}
 }
 
-func (m *Manager) updateLocked(item *entry, prompt string, cause Cause) Task {
+func (m *Manager) updateLocked(item *entry, prompt, addition string, cause Cause) Task {
 	oldPrompt := item.task.Prompt
-	m.updateGoalLocked(item, prompt)
+	m.updateGoalLocked(item, prompt, addition)
 	// Between attempts the next run reads the latest goal directly.
 	if item.task.Status == StatusRunning && item.cancel != nil {
 		message := SteerMessage{
@@ -1613,12 +1614,17 @@ func (m *Manager) acknowledgeSteer(taskID string, message SteerMessage) {
 	}
 }
 
-func (m *Manager) updateGoalLocked(item *entry, prompt string) {
+func (m *Manager) updateGoalLocked(item *entry, prompt, addition string) {
 	item.task.Prompt = prompt
 	if resume := item.task.Resume; resume != nil && item.task.StartedAt == nil {
-		// The revised goal replaces the answer that would have started it.
+		// The first run reads the answer instead of the goal. Only an
+		// explicit replacement supersedes the user's reply.
 		revised := *resume
-		revised.Answer = prompt
+		if addition != "" {
+			revised.Answer += addition
+		} else {
+			revised.Answer = prompt
+		}
 		item.task.Resume = &revised
 	}
 	m.clearProgressLocked(item)

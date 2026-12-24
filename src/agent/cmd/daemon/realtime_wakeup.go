@@ -1147,7 +1147,7 @@ func (e realtimeVoiceToolExecutor) call(ctx context.Context, name, arguments str
 			return realtimeToolJSON(map[string]any{
 				"status":                       task.Status,
 				"pending_notification_cleared": notificationCleared,
-				"tasks":                        newRealtimeTaskQuery(e.tasks.Outstanding()).Tasks,
+				"tasks":                        newRealtimeTaskQuery(e.tasks, e.tasks.Outstanding()).Tasks,
 			})
 		}
 		// No task_id asks for everything outstanding, which is how the foreground
@@ -1225,19 +1225,19 @@ func (e realtimeVoiceToolExecutor) taskChangeResult(task agenttask.Task, err err
 	return realtimeToolJSON(struct {
 		realtimeTask
 		realtimeTaskQuery
-	}{newRealtimeTask(task), newRealtimeTaskQuery(e.tasks.Outstanding())})
+	}{newRealtimeTask(e.tasks, task), newRealtimeTaskQuery(e.tasks, e.tasks.Outstanding())})
 }
 
 func (e realtimeVoiceToolExecutor) taskChangeError(message string) string {
 	result := map[string]any{"error": message}
 	if e.tasks != nil {
-		result["tasks"] = newRealtimeTaskQuery(e.tasks.Outstanding()).Tasks
+		result["tasks"] = newRealtimeTaskQuery(e.tasks, e.tasks.Outstanding()).Tasks
 	}
 	return realtimeToolJSON(result)
 }
 
 func (e realtimeVoiceToolExecutor) queryTaskProgress(ctx context.Context, tasks []agenttask.Task) string {
-	query := newRealtimeTaskQuery(tasks)
+	query := newRealtimeTaskQuery(e.tasks, tasks)
 	if e.runtime != nil && len(tasks) > 0 {
 		ctx, cancel := context.WithTimeout(ctx, realtimeToolCallTimeout)
 		defer cancel()
@@ -1261,10 +1261,10 @@ func (e realtimeVoiceToolExecutor) queryTaskProgress(ctx context.Context, tasks 
 	return realtimeToolJSON(query)
 }
 
-func newRealtimeTaskQuery(tasks []agenttask.Task) realtimeTaskQuery {
+func newRealtimeTaskQuery(manager *agenttask.Manager, tasks []agenttask.Task) realtimeTaskQuery {
 	views := make([]realtimeTask, 0, len(tasks))
 	for _, task := range tasks {
-		views = append(views, newRealtimeTask(task))
+		views = append(views, newRealtimeTask(manager, task))
 	}
 	return realtimeTaskQuery{Tasks: views}
 }
@@ -1287,13 +1287,21 @@ type realtimeTask struct {
 	WaitingForUser string `json:"waiting_for_user,omitempty"`
 }
 
-func newRealtimeTask(task agenttask.Task) realtimeTask {
-	var waiting string
+// Takeover stays on the historical task after the user has answered.
+func pendingInstruction(manager *agenttask.Manager, task agenttask.Task) string {
 	if task.Takeover != nil {
-		waiting = task.Takeover.Instruction
+		for _, pending := range manager.Takeovers() {
+			if pending.ID == task.ID {
+				return pending.Takeover.Instruction
+			}
+		}
 	}
+	return ""
+}
+
+func newRealtimeTask(manager *agenttask.Manager, task agenttask.Task) realtimeTask {
 	return realtimeTask{
-		WaitingForUser: waiting,
+		WaitingForUser: pendingInstruction(manager, task),
 		ID:             task.ID, Prompt: task.Prompt, Status: task.Status, Result: task.Result, Error: task.Error,
 		CreatedAt: task.CreatedAt, UpdatedAt: task.UpdatedAt, StartedAt: task.StartedAt, CompletedAt: task.CompletedAt,
 	}
@@ -2178,7 +2186,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 		interruptedTaskUpdates = append(interruptedTaskUpdates, newly...)
 		interruptedWordsDue = true
 		armInterruptedWordsTimer()
-		note := formatInterruptedTaskUpdatesNote(newly)
+		note := formatInterruptedTaskUpdatesNote(tasks, newly)
 		logging.Infof("agent", "realtime", "Task update interrupted by the user: tasks=%d", len(newly))
 		// This is a silent context note, not another request to speak.
 		if supportsText {
@@ -2247,7 +2255,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 		judgingTaskUpdates = append(judgingTaskUpdates, batch...)
 		var reports []string
 		for _, task := range batch {
-			reports = append(reports, formatRealtimeTaskLine(task))
+			reports = append(reports, formatRealtimeTaskLine(tasks, task))
 		}
 		report := strings.Join(reports, "\n")
 		go func() {
@@ -2278,7 +2286,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 			return delivery.pushUpdates(func(task agenttask.Task) error {
 				// Session context only: don't replay a milestone as history
 				// or request a response to it.
-				if err := textSession.SendText(ctx, formatRealtimeTaskProgress(task)); err != nil {
+				if err := textSession.SendText(ctx, formatRealtimeTaskProgress(tasks, task)); err != nil {
 					return markRealtimeProviderFailure(fmt.Errorf("send task progress: %w", err))
 				}
 				return nil
@@ -2295,7 +2303,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 			return nil
 		}
 		currentTurnID = ""
-		message := formatRealtimeTaskUpdates(delivering, unheardTaskUpdates)
+		message := formatRealtimeTaskUpdates(tasks, delivering, unheardTaskUpdates)
 		if err := appendRealtimeNoticeMessage(userContext, message); err != nil {
 			return fmt.Errorf("persist task update in realtime context: %w", err)
 		}
@@ -2362,7 +2370,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 					map[string]any{"delivery": "live", "updates": []map[string]any{update}},
 					&streamcontract.Collaboration{Version: 1, ProviderSessionID: info.ID, UpdateIDs: []string{updateID}})
 			}
-			if err := appendRealtimeNoticeMessage(userContext, formatRealtimeTaskUpdates([]agenttask.Task{task}, nil)); err != nil {
+			if err := appendRealtimeNoticeMessage(userContext, formatRealtimeTaskUpdates(tasks, []agenttask.Task{task}, nil)); err != nil {
 				// The provider already owns this result; never resend it for a local write failure.
 				logging.Warnf("agent", "realtime", "Persist task commentary: %v", err)
 			}
@@ -4093,18 +4101,18 @@ func bindSuppressedRealtimeNotificationResponse(responseID string, pending *bool
 	return hasSuppressedNotificationResponse(responses, responseID)
 }
 
-func formatRealtimeTaskProgress(task agenttask.Task) string {
+func formatRealtimeTaskProgress(manager *agenttask.Manager, task agenttask.Task) string {
 	return fmt.Sprintf("Private work-progress update for the assistant. This is context, not a user request or a final result. Do not reply or call tools for this update. Use it if asked about progress; never mention task IDs.\n- %s progress=%q",
-		formatRealtimeTaskLine(task), task.Progress)
+		formatRealtimeTaskLine(manager, task), task.Progress)
 }
 
 // formatRealtimeTaskUpdates describes tasks for the foreground model. unheard
 // marks updates sent before that did not reach the user in full.
-func formatRealtimeTaskUpdates(tasks []agenttask.Task, unheard map[string]realtimeRetelling) string {
+func formatRealtimeTaskUpdates(manager *agenttask.Manager, tasks []agenttask.Task, unheard map[string]realtimeRetelling) string {
 	var output strings.Builder
 	output.WriteString("Private work-status update for the assistant. Present these outcomes naturally as your own work; never mention agents, background execution, queues, orchestration, tools, or task IDs. If the result says the user must act, explain what remains and what to do on the device. The work has stopped; do not claim success or automatic continuation:\n")
 	for _, task := range tasks {
-		output.WriteString("- " + formatRealtimeTaskLine(task))
+		output.WriteString("- " + formatRealtimeTaskLine(manager, task))
 		switch unheard[task.ID] {
 		case realtimeRetell:
 			output.WriteString(" not_heard=true (your earlier report of this was cut off and the user may have missed most of it; tell it again briefly)")
@@ -4176,12 +4184,12 @@ const (
 // a response, so the reply to the user's words reads it. That reply answers
 // them only: whether to tell the result again is decided from their words,
 // and it is delivered afterwards as an update of its own.
-func formatInterruptedTaskUpdatesNote(tasks []agenttask.Task) string {
+func formatInterruptedTaskUpdatesNote(manager *agenttask.Manager, tasks []agenttask.Task) string {
 	var output strings.Builder
 	output.WriteString("Private note for the assistant: the user spoke while you were telling them the result below, so they may have missed some or most of it. " +
 		"Reply only to what they say now and do not go back to the result in this reply; if they still want it, you will be asked to tell it afterwards.\n")
 	for _, task := range tasks {
-		output.WriteString("- " + formatRealtimeTaskLine(task) + "\n")
+		output.WriteString("- " + formatRealtimeTaskLine(manager, task) + "\n")
 	}
 	return strings.TrimSpace(output.String())
 }
@@ -4196,7 +4204,7 @@ var decideRealtimeInterruptedResult = func(ctx context.Context, runtime *agent.R
 }
 
 // formatRealtimeTaskLine renders one task as a work update states it.
-func formatRealtimeTaskLine(task agenttask.Task) string {
+func formatRealtimeTaskLine(manager *agenttask.Manager, task agenttask.Task) string {
 	line := fmt.Sprintf("task_id=%s status=%s task=%q", task.ID, task.Status, limitRealtimeTaskField(task.Prompt, 300))
 	if task.Result != "" {
 		line += fmt.Sprintf(" result=%q", limitRealtimeTaskField(task.Result, 2000))
@@ -4204,8 +4212,8 @@ func formatRealtimeTaskLine(task agenttask.Task) string {
 	if task.Error != "" {
 		line += fmt.Sprintf(" error=%q", limitRealtimeTaskField(task.Error, 500))
 	}
-	if task.Takeover != nil {
-		line += fmt.Sprintf(" waiting_for_user=%q", task.Takeover.Instruction)
+	if instruction := pendingInstruction(manager, task); instruction != "" {
+		line += fmt.Sprintf(" waiting_for_user=%q", instruction)
 	}
 	return line
 }
