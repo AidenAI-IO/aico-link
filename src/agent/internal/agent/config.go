@@ -246,6 +246,7 @@ type ModelProvider struct {
 	Type    string `toml:"type"` // Provider type: openai, kimi, ollama, etc.
 	APIKey  string `toml:"api_key,omitempty"`
 	BaseURL string `toml:"base_url,omitempty"`
+	codex   codexAccount
 }
 
 type Config struct {
@@ -822,6 +823,7 @@ func (h HIDConfig) InputBackendADB() bool {
 }
 
 type ModelConfig struct {
+	codex       codexAccount
 	Provider    string `toml:"provider"`
 	Model       string `toml:"model"`
 	HelperModel string `toml:"helper_model,omitempty"`
@@ -1161,6 +1163,7 @@ func applyProviderToModel(provider ModelProvider, originalRef string, m *ModelCo
 		m.APIKey = provider.APIKey
 	}
 	m.BaseURL = provider.BaseURL
+	m.codex = provider.codex
 
 	return nil
 }
@@ -1432,6 +1435,14 @@ func decodeStoredConfig(path string, cfg *Config, cleanup *[]configdoc.Operation
 		return toml.MetaData{}, err
 	}
 	applyLegacyContextPruneThreshold(cfg)
+	// Bind each subscription to its saved record before either the runtime
+	// or config-test resolves a provider name to its transport type.
+	for name, provider := range cfg.ModelProviders {
+		if provider.UsesCodexLogin() {
+			provider.codex = codexAccount{path: codexPath(path), record: name}
+			cfg.ModelProviders[name] = provider
+		}
+	}
 	return metadata, nil
 }
 

@@ -246,7 +246,9 @@ func (s *Service) update(path string, patchJSON []byte, commit bool) (Result, er
 	if !commit {
 		return newResult(candidate, changed, apply, applyReasons, false, agent.ConfigRevision(original)), nil
 	}
-	if err := os.Rename(tmpPath, resolvedPath); err != nil {
+	if err := agent.CommitWithCodexLogins(resolvedPath, current.ModelProviders, candidate.ModelProviders, renames["model_providers"], func() error {
+		return os.Rename(tmpPath, resolvedPath)
+	}); err != nil {
 		return Result{}, internalConfigUpdate(fmt.Errorf("replace config: %w", err))
 	}
 	directory, err := os.Open(filepath.Dir(resolvedPath))
