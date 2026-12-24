@@ -55,6 +55,7 @@ class MockEnvironmentServer:
         self._reset_collaboration_fixture()
 
     def _reset_collaboration_fixture(self) -> None:
+        self._first_capture = True
         if self.collaboration_fixture is not None:
             self.collaboration_fixture.close()
         self.collaboration_fixture = (PhoneDataFixture(self.spec.collaboration_fixture)
@@ -169,13 +170,19 @@ class MockEnvironmentServer:
 
     def _screen_image(self) -> Image.Image:
         if self.spec.screen:
-            screen_path = self.suite_dir / self.spec.screen
+            with self._lock:
+                screen = self.spec.screen
+                if not self._first_capture and self.spec.screen_after_first_capture:
+                    screen = self.spec.screen_after_first_capture
+                self._first_capture = False
+            screen_path = self.suite_dir / screen
             try:
                 with Image.open(screen_path) as image:
                     image.load()
                     return image.convert("RGB")
             except OSError:
-                pass
+                if self.spec.collaboration_fixture:
+                    raise
         image = Image.new("RGB", (1170, 2532), "#f5f5f7")
         draw = ImageDraw.Draw(image)
         draw.rounded_rectangle(
@@ -387,6 +394,11 @@ def _handler_for(server: MockEnvironmentServer):
                                                     error=str(result.get("error", "")))
                 else:
                     response = server.invoke(tool_name, tool_input)
+                    if fixture is not None:
+                        ok = not response.is_error and not (isinstance(response.output, dict)
+                                                             and response.output.get("ok") is False)
+                        fixture.device_input(tool_name, tool_input, self.headers.get("X-Aico-Backend-Task-ID", ""),
+                                             self.headers.get("X-Aico-Benchmark-Call-ID", ""), ok)
                 output = (
                     response.output
                     if isinstance(response.output, str)

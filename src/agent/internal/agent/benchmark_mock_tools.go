@@ -83,6 +83,11 @@ func (t *benchmarkMockTool) Call(ctx context.Context, input string) (string, err
 		if callID, ok := ctx.Value(benchmarkToolCallContextKey{}).(string); ok {
 			req.Header.Set("X-Aico-Benchmark-Call-ID", callID)
 		}
+		if recorder, ok := observation.StreamSink.(*CollaborationRecorder); ok &&
+			(builtInToolSpecMetadata[t.Name()].Category == "input" || t.Name() == "open_app") {
+			recorder.Record("device.input", "backend", observation.Task.ID, "",
+				map[string]string{"tool": t.Name(), "call_id": req.Header.Get("X-Aico-Benchmark-Call-ID")}, nil)
+		}
 		copyClient := *benchmarkMockClient
 		copyClient.Timeout = 150 * time.Second // bounded collaboration fixture gate budget
 		client = &copyClient

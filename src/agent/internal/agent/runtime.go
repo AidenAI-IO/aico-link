@@ -2808,6 +2808,7 @@ func (h *runtimeCallbackHandler) HandleLLMGenerateContentStart(ctx context.Conte
 
 // HandleModelTurnStart reports that the agent loop is waiting on the model.
 func (h *runtimeCallbackHandler) HandleModelTurnStart(ctx context.Context, observingScreen bool) {
+	recordWorkerObservation(ctx, "worker.model_started")
 	h.emitRunEvent(RunEvent{Type: runEventModelTurnStart, EpisodeID: h.episodeID, ObservingScreen: observingScreen, Timestamp: time.Now()})
 }
 

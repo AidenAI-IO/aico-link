@@ -863,6 +863,7 @@ func (l *AgentLoop) initialDeviceCall(ctx context.Context, specs *ToolSpecs) (*l
 		// Rebuild the missing starting observation and let the Worker
 		// plan from the current screen. Never submit the stale input.
 		command = "device-cli look"
+		recordWorkerObservation(ctx, "device.step_rejected")
 		logging.Infof("agent", "realtime", "delegation_step fallback=look")
 	}
 	if obs, ok := agenttask.TaskObservationFromContext(ctx); ctx.Err() != nil || ok && (obs.GoalRevision != 1 || obs.Task.Status != agenttask.StatusRunning) {

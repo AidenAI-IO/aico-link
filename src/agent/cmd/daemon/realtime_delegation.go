@@ -90,20 +90,23 @@ func (r delegationResult) actionNames() []string {
 	return names
 }
 
+func (r delegationResult) route() string {
+	if len(r.actions) == 1 && r.actions[0].Step != nil {
+		if r.actions[0].Local {
+			return "local"
+		}
+		return "helper_step"
+	}
+	return "helper"
+}
+
 func (r delegationResult) log(event realtimevoice.Event, outcome, reason string) {
 	level := logging.Info
 	if outcome == "failed" {
 		level = logging.Warn
 	}
-	source := "helper"
-	if len(r.actions) == 1 && r.actions[0].Step != nil {
-		source = "helper_step"
-		if r.actions[0].Local {
-			source = "local"
-		}
-	}
 	_ = logging.LogEvent(level, "agent", "realtime", "delegation_route",
-		logging.Field{Key: "route", Value: source},
+		logging.Field{Key: "route", Value: r.route()},
 		logging.Field{Key: "delegation_id", Value: event.Delegation.ID},
 		logging.Field{Key: "kind", Value: event.Kind},
 		logging.Field{Key: "function_call", Value: event.CallID != ""},

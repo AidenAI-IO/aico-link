@@ -2654,7 +2654,18 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 				return err
 			}
 		case result := <-delegations.results:
+			pending := delegations.pending[0].Event
 			endConversation, receipt, err := delegations.apply(&foregroundToolCalls, result)
+			// Record after apply so task creation is visible before the benchmark
+			// decides whether the settled turn still owns outstanding work.
+			if collaboration != nil && pending.Kind == realtimevoice.EventDelegationCreated {
+				request := pending.Delegation
+				payload := map[string]any{"delegation_id": request.ID, "route": result.route(), "failed": result.err != nil}
+				if len(result.actions) == 1 && result.actions[0].Action == "create" {
+					payload["helper_calls"] = result.actions[0].HelperCalls
+				}
+				collaboration.Record("delegation.routed", "foreground", "", request.TurnID, payload, nil)
+			}
 			if err != nil {
 				return markRealtimeProviderFailure(fmt.Errorf("report realtime delegation: %w", err))
 			}

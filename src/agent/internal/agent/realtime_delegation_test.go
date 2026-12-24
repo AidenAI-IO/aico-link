@@ -258,6 +258,13 @@ func TestRealtimeHelperFallback(t *testing.T) {
 			if err != nil || len(actions) != 1 || actions[0].Task != "full goal" || m.rejected != tc.rejected {
 				t.Fatalf("lost normal routing: %+v, image attempted=%v err=%v", actions, m.rejected, err)
 			}
+			wantCalls := 1
+			if tc.rejected {
+				wantCalls++
+			}
+			if actions[0].HelperCalls != wantCalls {
+				t.Errorf("helper calls=%d, want %d", actions[0].HelperCalls, wantCalls)
+			}
 			got := ""
 			if actions[0].Step != nil {
 				got = actions[0].Step.Command

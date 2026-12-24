@@ -13,13 +13,14 @@ import (
 )
 
 type DelegationAction struct {
-	Operation *json.RawMessage      `json:"operation,omitempty"`
-	Local     bool                  `json:"-"`
-	Step      *agenttask.DeviceStep `json:"-"`
-	Action    string                `json:"action"`
-	TaskID    string                `json:"task_id"`
-	Task      string                `json:"task"`
-	Kind      string                `json:"kind"`
+	Operation   *json.RawMessage      `json:"operation,omitempty"`
+	Local       bool                  `json:"-"`
+	HelperCalls int                   `json:"-"`
+	Step        *agenttask.DeviceStep `json:"-"`
+	Action      string                `json:"action"`
+	TaskID      string                `json:"task_id"`
+	Task        string                `json:"task"`
+	Kind        string                `json:"kind"`
 }
 
 type DelegationCandidate struct {
@@ -112,7 +113,9 @@ The objective is the latest caller transcript, not a provider-written task. It c
 		prompt += voiceStepPrompt
 	}
 	helper := workflowModel(r.models)
+	helperCalls := 0
 	route := func(system string, user llms.MessageContent) ([]DelegationAction, error) {
+		helperCalls++
 		resp, err := helper.GenerateContent(ctx, []llms.MessageContent{
 			llms.TextParts(llms.ChatMessageTypeSystem, system), user,
 		}, llms.WithJSONMode())
@@ -138,6 +141,9 @@ The objective is the latest caller transcript, not a provider-written task. It c
 	}
 	for i := range actions {
 		actions[i].Operation = nil
+		if actions[i].Action == "create" {
+			actions[i].HelperCalls = helperCalls
+		}
 	}
 	return actions, err
 }

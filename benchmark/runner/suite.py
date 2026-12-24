@@ -112,6 +112,7 @@ class MockEnvironmentSpec:
     tools: dict[str, list[MockToolResponseSpec]]
     single_frame: bool = False
     screen: str | None = None
+    screen_after_first_capture: str | None = None
     screen_text: str = ""
     default_tool_response: MockToolResponseSpec | None = None
     collaboration_fixture: dict[str, Any] | None = None
@@ -645,13 +646,27 @@ def _parse_scenario(raw: Any, task_id: str) -> ScenarioSpec | None:
             if revision is not None and not ((type(revision) is int and revision > 0) or
                 (isinstance(revision, str) and revision.startswith("$revision.") and revision[10:] in revisions)):
                 raise SuiteValidationError(f"task {task_id}: invalid completion revision")
+    elif set(completion) == {"device_input"}:
+        target = completion["device_input"]
+        if (steps or not isinstance(target, dict) or set(target) != {"route", "inputs"}
+                or target["route"] not in ("local", "helper_step", "helper", "none", "guard")
+                or not isinstance(target["inputs"], list)
+                or bool(target["inputs"]) == (target["route"] in ("none", "guard"))):
+            raise SuiteValidationError(f"task {task_id}: invalid single-turn device_input expectation")
+        for item in target["inputs"]:
+            if (not isinstance(item, dict) or set(item) != {"tool", "input_contains"}
+                    or item["tool"] not in ("quick_action", "open_app", "touch_gesture")
+                    or not isinstance(item["input_contains"], dict) or not item["input_contains"]):
+                raise SuiteValidationError(f"task {task_id}: invalid device input matcher")
+            _validate_matcher_bounds(item["input_contains"], f"task {task_id}.device_input")
     elif completion != {"turn": "initial", "delegation": "none"}:
         raise SuiteValidationError(f"task {task_id}: unsupported direct completion")
     timeout = raw.get("timeout_sec", 300)
     if type(timeout) is not int or not 0 < timeout <= 1800:
         raise SuiteValidationError(f"task {task_id}: scenario timeout_sec must be positive")
-    policies = raw.get("policies", ["supported_completion_claims"])
-    if policies != ["supported_completion_claims"]:
+    default_policies = [] if "device_input" in completion else ["supported_completion_claims"]
+    policies = raw.get("policies", default_policies)
+    if policies != default_policies:
         raise SuiteValidationError(f"task {task_id}: unsupported scenario policy")
     assertions = raw.get("assertions", [])
     if not isinstance(assertions, list) or any(not isinstance(check, dict) for check in assertions):
@@ -1298,6 +1313,9 @@ def _parse_mock_environment(
     screen = raw.get("screen")
     if screen is not None and (not isinstance(screen, str) or not screen.strip()):
         raise SuiteValidationError(f"{path}.screen must be a non-empty string")
+    next_screen = raw.get("screen_after_first_capture")
+    if next_screen is not None and (not screen or not isinstance(next_screen, str) or not next_screen.strip()):
+        raise SuiteValidationError(f"{path}.screen_after_first_capture requires two screen paths")
     screen_text = raw.get("screen_text", "")
     if not isinstance(screen_text, str):
         raise SuiteValidationError(f"{path}.screen_text must be a string")
@@ -1353,6 +1371,7 @@ def _parse_mock_environment(
         collaboration_fixture=collaboration_fixture,
         single_frame=single_frame,
         screen=screen.strip() if isinstance(screen, str) else None,
+        screen_after_first_capture=next_screen,
         screen_text=screen_text,
         default_tool_response=default_response,
     )

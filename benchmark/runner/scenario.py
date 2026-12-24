@@ -9,6 +9,7 @@ from typing import Any, Callable
 from runner.agent_client import AgentClient
 from runner.collaboration import CollaborationEventCollector, CollaborationEvidenceError
 from runner.collaboration_claims import adjudicate_claims
+from runner.fast_action import inputs_settled, measure_device_input
 from runner.judge import JudgeConfig
 from runner.matching import dict_contains, value_matches
 from runner.metrics import combine_episode_metrics, count_backend_actions
@@ -240,6 +241,14 @@ def evaluate_scenario(evidence: dict[str, Any], task: TaskSpec, judge_cfg: Judge
     events = evidence["events"]
     provider_failed = any(_provider_failed(e) for e in events)
     execution_available = evidence["complete"] and not provider_failed
+    device_metrics = {}
+    if (execution_available and "device_input" in scenario.completion
+            and evidence.get("turns", {}).get("initial") and not evidence.get("error")):
+        device_metrics = measure_device_input(scenario.completion["device_input"], events,
+                                              evidence["fixture"], evidence["turns"]["initial"])
+        for key in ("inputs_correct", "route_hit"):
+            checks.append({"id": key, "verdict": "pass" if device_metrics[key] else "fail",
+                           "reason": json.dumps(device_metrics)})
     if provider_failed:
         checks.append({"id": "provider_available", "verdict": "unscored", "reason": "foreground provider/request failed"})
     # Recompute delivery gates from raw events, including on offline rejudge.
@@ -319,6 +328,8 @@ def evaluate_scenario(evidence: dict[str, Any], task: TaskSpec, judge_cfg: Judge
     outcome = "fail" if failed else "unscored" if unresolved else "pass"
     evaluation = {"version": 1, "outcome": outcome, "checks": checks, "claims": claims,
                   "rubric": rubric_verdicts, "judge_model": judge_cfg.model if judge_cfg else None}
+    if device_metrics:
+        evaluation["fast_action"] = device_metrics
     (artifact_dir / evaluation_name).write_text(json.dumps(evaluation, ensure_ascii=False, indent=2), encoding="utf-8")
     return evaluation
 
@@ -527,6 +538,12 @@ def execute_scenario(client: AgentClient, suite: Suite, task: TaskSpec, attempt:
         # Every explicitly submitted turn must settle, not just the initial response.
         for alias in turns:
             wait({"kind": "turn.settled", "turn": alias, "status": "completed"}, scenario.timeout_sec)
+        if "device_input" in scenario.completion:
+            # Wait through verification to catch duplicate inputs, even when
+            # the foreground reply preceded the end of delegation routing.
+            collector.barrier()
+            collector.wait_for(lambda e: e is collector.events[-1] and inputs_settled(collector.events, turns["initial"]),
+                               remaining(scenario.timeout_sec))
         for target in scenario.completion.get("tasks", []):
             alias, task_id = target["task"], tasks[target["task"]]
             revision = target.get("goal_revision")
@@ -598,6 +615,7 @@ def execute_scenario(client: AgentClient, suite: Suite, task: TaskSpec, attempt:
         (artifact_dir / "fixture-events.jsonl").write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in fixture.get("events", [])), encoding="utf-8")
         (artifact_dir / "scenario-events.jsonl").write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in steps), encoding="utf-8")
     evaluation = evaluate_scenario(evidence, task, judge_cfg, artifact_dir)
+    result.metrics.update(evaluation.get("fast_action", {}))
     # Backend episodes are what the daemon exports as Langfuse agent-run traces.
     # Expose them so publication attaches results to those execution traces.
     episodes = backend_episode_ids(events)
