@@ -1240,6 +1240,8 @@ func tomlPathForWebPath(path []string) []string {
 		prefix = []string{"memory_settings", "screen"}
 	case "voice_notifications":
 		prefix = []string{"memory_settings", "notification"}
+	case "proactive_feed":
+		prefix = []string{"memory_settings", "proactive_feed"}
 	case "storage":
 		prefix = []string{"storage_settings", "storage"}
 	case "log":

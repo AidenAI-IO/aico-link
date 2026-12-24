@@ -174,6 +174,7 @@ func (s *Server) handleConfigReset(w http.ResponseWriter, r *http.Request) {
 			"config", "memory", "episodes", "routines",
 			"mcp-servers", "quick_actions", "android_search_entries",
 			"skills", "skill-state", "skill-utg", "phone_screen",
+			"phone-bridge", "proactive_feed",
 		},
 		"kept": []string{"wifi", "admin_password", "ota", "identity", "mcp_tokens", "tls", "usb_boot"},
 	})

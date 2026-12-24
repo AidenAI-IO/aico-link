@@ -41,6 +41,7 @@ Agent 守护进程接受 `-dir` 参数，即它工作所用的数据目录。`ag
 6. **记忆设置**：
    - 屏幕记忆保留时长：`[memory_settings.screen].screen_memory_ttl`
    - 通知记忆：`[memory_settings.notification]` 及过期策略
+   - 主动动态：`[memory_settings.proactive_feed]` 开关、通知频率和手机数据源
    - 重置对话：通过 Config Web UI 处理
 
 7. **存储设置**：
@@ -82,6 +83,7 @@ Agent 守护进程接受 `-dir` 参数，即它工作所用的数据目录。`ag
 - [`[voice_settings.realtime.providers.<name>]`](#voice_settingsrealtimeprovidersname)
 - [Quick Capture](#quick-capture)
 - [`[memory_settings.notification]`](#memory_settingsnotification)
+- [`[memory_settings.proactive_feed]`](#memory_settingsproactive_feed)
 - [`[advanced_settings.hardware.hid]`](#advanced_settingshardwarehid)
 - [`[voice_settings.classic.stt]` 和 `[voice_settings.classic.tts]`](#voice_settingsclassicstt-和-voice_settingsclassictts)
 - [`[advanced_settings.runtime.live_activity]`](#advanced_settingsruntimelive_activity)
@@ -170,6 +172,7 @@ http://192.168.42.1
 - `[voice_settings.realtime]`：所选的实时语音提供商和会话选项
 - `[memory_settings.screen]`：GPIO 采集和屏幕记忆保留时长
 - `[memory_settings.notification]`：通知保留时长和过期策略
+- `[memory_settings.proactive_feed]`：主动动态开关、通知频率和手机数据源
 - `[advanced_settings.log]`：LLM HTTP 日志保留时长
 - `[advanced_settings.runtime.ota]`：可选的 GitHub 下载代理 URL
 - `[basic_settings.device]`：device_type
@@ -866,6 +869,31 @@ provider = "speko-main"
 | `thinking_level` | Gemini | Live Extended Thinking 模型的思考深度：`LOW`（默认）、`MINIMAL`、`MEDIUM` 或 `HIGH`。只适用于支持思考的模型；其他模型会忽略它。 |
 | `upstream_provider` | Speko | 必填的 S2S 上游：`google`（或 `gemini`）或 `xai`，与 `model` 配对。自动路由已禁用，因为它可能选择不受支持的 WebRTC 路由。在 Aico 中，OpenAI 不是受支持的 Speko 路由；请改用顶层的 `openai` 提供商。 |
 | `agent_id` / `base_url` | Speko | 可选的 Speko agent ID 和 API Base URL 覆盖。 |
+
+## `[memory_settings.proactive_feed]`
+
+[主动动态](proactive-feed.md) 按计划结合记忆与最近的对话生成动态条目。每条都会排入手机通知，是否显示取决于推送条件，例如 App 在前台时不发系统通知。
+
+```toml
+[memory_settings.proactive_feed]
+enabled = true
+notification_frequency = "medium"
+
+[memory_settings.proactive_feed.sources]
+calendar = true
+location = false
+health = false
+```
+
+| 字段 | 默认值 | 说明 |
+| --- | --- | --- |
+| `enabled` | `true` | 运行评估并推送通知；`false` 时保留已有条目 |
+| `notification_frequency` | `medium` | `high`：至少间隔 30 分钟；`medium`：至少间隔 2 小时，每天最多 4 次；`low`：每天一次。[发现](proactive-feed.md#发现)每天可能额外增加一条 |
+| `sources.calendar` | `true` | 读取未来 48 小时的日程 |
+| `sources.location` | `false` | 读取当前城市和区县 |
+| `sources.health` | `false` | 在完整评估中读取每日健康摘要 |
+
+只有配套 App 也在 `connected_apps` 中报告的数据源才会被读取。Config Web 只为这些数据源显示开关。PC 本地模式下，Config Web 提供 `enabled` 开关和清空主动动态的按钮。
 
 ## `[memory_settings.notification]`
 

@@ -13,7 +13,7 @@ import {
   recordLabel,
   selectModel,
 } from '../pages/Models';
-import { ConversationPage } from '../pages/Settings';
+import { ConversationPage, MemoryPage } from '../pages/Settings';
 import { VoiceOptions } from '../pages/Voice';
 import { RawConfigPage } from '../pages/Advanced';
 import { ValueField } from '../components/fields';
@@ -1478,4 +1478,83 @@ it('labels a known provider and keeps a dangling provider name readable', () => 
   expect(recordLabel('relay-1', { type: 'openai', base_url: 'https://relay.example/v1' })).toBe(
     'relay-1 (OpenAI)',
   );
+});
+
+it('shows proactive feed sources only for data connected in the App and saves nested toggles', async () => {
+  const writes: Configuration[] = [];
+  let feed: Record<string, unknown> = { enabled: true, notification_frequency: 'medium' };
+  const { props, mount, model } = setup(
+    async (path, options) => {
+      if (path === '/api/proactive-feed/sources')
+        return { known: true, connected_apps: ['health'] };
+      if (path === '/api/config/plan') return { apply: 'live' };
+      if (options?.method === 'PATCH') {
+        const config = JSON.parse(String(options.body)).config;
+        writes.push(config);
+        feed = { ...feed, ...config.proactive_feed };
+        return { config: { proactive_feed: feed }, apply: 'live' };
+      }
+      return {};
+    },
+    { proactive_feed: feed },
+  );
+  mount(<MemoryPage {...props} />);
+  await act(flush);
+  expect(screen.getByText('Phone data it may use')).toBeTruthy();
+  expect(screen.queryByText('Calendar')).toBeNull();
+  fireEvent.click(screen.getByRole('switch', { name: 'Health' }));
+  await act(flush);
+  expect(writes).toEqual([{ proactive_feed: { sources: { health: true } } }]);
+  fireEvent.click(screen.getByRole('button', { name: 'Notification frequency Medium' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Low' }));
+  await act(flush);
+  expect(writes[1]).toEqual({ proactive_feed: { notification_frequency: 'low' } });
+  act(() => model.publishSave({ config: { proactive_feed: { enabled: false } } }));
+  expect(screen.queryByText('Notification frequency')).toBeNull();
+  expect(screen.queryByText('Phone data it may use')).toBeNull();
+});
+it('shows a retry when proactive feed sources cannot be read', async () => {
+  let offline = true;
+  const { props, mount } = setup(
+    async (path) => {
+      if (path === '/api/proactive-feed/sources') {
+        if (offline) throw new Error('sources offline');
+        return { known: true, connected_apps: ['health'] };
+      }
+      return {};
+    },
+    { proactive_feed: { enabled: true } },
+  );
+  mount(<MemoryPage {...props} />);
+  await act(flush);
+  expect(screen.getByText('sources offline')).toBeTruthy();
+  expect(screen.queryByRole('switch', { name: 'Health' })).toBeNull();
+  offline = false;
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+  await act(flush);
+  expect(screen.queryByText('sources offline')).toBeNull();
+  expect(screen.getByRole('switch', { name: 'Health' })).toBeTruthy();
+});
+it('updates proactive feed switches when the App connects or disconnects a source', async () => {
+  vi.useFakeTimers();
+  const connected: string[] = [];
+  const { props, mount } = setup(
+    async (path) =>
+      path === '/api/proactive-feed/sources' ? { known: true, connected_apps: [...connected] } : {},
+    { proactive_feed: { enabled: true } },
+  );
+  try {
+    mount(<MemoryPage {...props} />);
+    await act(flush);
+    expect(screen.getByText('Notification frequency')).toBeTruthy();
+    expect(screen.queryByText('Phone data it may use')).toBeNull();
+    connected.push('health');
+    await act(async () => vi.advanceTimersByTimeAsync(10000));
+    expect(screen.getByRole('switch', { name: 'Health' })).toBeTruthy();
+    connected.pop();
+    await act(async () => vi.advanceTimersByTimeAsync(10000));
+    expect(screen.queryByText('Phone data it may use')).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
 });

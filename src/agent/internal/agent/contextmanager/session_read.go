@@ -55,6 +55,41 @@ func VisitConversationText(ctx context.Context, folder string, visit func(string
 	return readErr
 }
 
+// VisitRevisions reads the conversation text of the current revision and then
+// of the revisions it was derived from, newest first, until visit returns
+// false. Compaction and a task switch start a revision that retains only part
+// of the earlier messages, with their timestamps and text unchanged, so a
+// reader that needs all of them must look at its ancestors too. createdAt is
+// when the revision was made; its ancestors hold nothing later. Return read
+// errors so a caller cannot advance its cursor over an incomplete history.
+func VisitRevisions(ctx context.Context, folder string, visit func(createdAt time.Time, text []messages.Message) bool) error {
+	id, err := ReadCurrentSessionID(folder)
+	if err != nil {
+		return err
+	}
+	seen := map[string]bool{}
+	for id != "" {
+		if _, err := validateArtifactSessionID(id); err != nil || seen[id] {
+			return fmt.Errorf("invalid session lineage")
+		}
+		seen[id] = true
+		var text []messages.Message
+		err := VisitStoredMessages(ctx, filepath.Join(folder, id+".jsonl"), func(m messages.Message) { text = append(text, m) })
+		if err != nil {
+			return err
+		}
+		meta, _, err := loadSessionMetadata(folder, id)
+		if err != nil {
+			return fmt.Errorf("read revision %s: %w", id, err)
+		}
+		if !visit(meta.CreatedAt, text) {
+			return nil
+		}
+		id = meta.ParentSessionID
+	}
+	return nil
+}
+
 // VisitStoredMessages streams the user and assistant text of a transcript or archive.
 func VisitStoredMessages(ctx context.Context, path string, visit func(messages.Message)) error {
 	file, err := os.Open(path)

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useAtomValue } from 'jotai';
 import type { JsonValue, PageProps } from '../types';
 import { useSettings, section, usePageHeader } from '../hooks/settings';
-import { useSchema } from '../hooks/query';
+import { useQuery, useSchema } from '../hooks/query';
 import { optionLabel, sectionFields } from '../lib/schema';
 import { applyLocale, msg, resolve, t } from '../lib/i18n';
 import { apiError, json } from '../api/client';
@@ -113,9 +113,11 @@ function ConfigToggle({
         setDraft(next);
         setBusy(true);
         try {
-          const result = await saver.change(`${name}.${fieldKey}`, {
-            [name]: { [fieldKey]: next },
-          });
+          // A dotted key such as sources.calendar writes a nested field.
+          const value = fieldKey
+            .split('.')
+            .reduceRight<JsonValue>((inner, key) => ({ [key]: inner }), next);
+          const result = await saver.change(`${name}.${fieldKey}`, { [name]: value });
           if (result !== 'staged') setDraft(null);
         } catch (error) {
           setDraft(null);
@@ -368,7 +370,7 @@ export function ConversationPage(props: PageProps) {
                 title: msg('conversation.reset', '重置当前对话'),
                 body: msg(
                   'conversation.reset_confirm',
-                  '确定重置当前对话吗？对话历史会被清空，记忆会保留。',
+                  '确定重置当前对话吗？对话历史、主动动态及其待发送的通知将被清空，已保存的记忆会保留。',
                 ),
                 danger: true,
               })
@@ -628,14 +630,18 @@ export function MemoryPage(props: PageProps) {
           }
         />
       </Group>
+      <ProactiveFeedSettings props={props} saver={saver} />
       <Group
         footnote={
           restartsOnReset
             ? msg(
                 'memory.reset_help',
-                '删除对话历史和所有持久化记忆，然后重启 Agent 并开始新的对话。',
+                '删除对话历史和所有持久化记忆（包括主动动态），然后重启 Agent 并开始新的对话。',
               )
-            : msg('memory.reset_local_help', '删除对话历史和所有持久化记忆，并开始新的对话。')
+            : msg(
+                'memory.reset_local_help',
+                '删除对话历史和所有持久化记忆（包括主动动态），并开始新的对话。',
+              )
         }
       >
         <Row
@@ -677,6 +683,143 @@ export function MemoryPage(props: PageProps) {
         />
       </Group>
     </div>
+  );
+}
+const FEED_FREQUENCIES = ['high', 'medium', 'low'] as const;
+const FEED_SOURCES = ['calendar', 'location', 'health'] as const;
+const FEED_SOURCE_DEFAULTS: Record<(typeof FEED_SOURCES)[number], boolean> = {
+  calendar: true,
+  location: false,
+  health: false,
+};
+// Proactive feed settings. Phone data sources appear only for the data the
+// user connected in the companion App; the PC agent has no phone sources.
+function ProactiveFeedSettings({
+  props,
+  saver,
+}: {
+  props: PageProps;
+  saver: ReturnType<typeof useSettings>;
+}) {
+  const feed = section(saver.config, 'proactive_feed');
+  const enabled = feed.enabled !== false;
+  const frequency = String(feed.notification_frequency || 'medium');
+  const sources = (
+    feed.sources && typeof feed.sources === 'object' && !Array.isArray(feed.sources)
+      ? feed.sources
+      : {}
+  ) as Record<string, JsonValue>;
+  const local = props.model.local;
+  const companion = useQuery(
+    (signal) =>
+      local || !enabled
+        ? Promise.resolve(null)
+        : props.model.send<{ known: boolean; connected_apps: string[] }>(
+            '/api/proactive-feed/sources',
+            { signal, cache: 'no-store' },
+          ),
+    [props.model, local, enabled],
+    enabled && !local ? 10000 : 0,
+  );
+  const connected = companion.data?.connected_apps ?? [];
+  const available = FEED_SOURCES.filter((source) => connected.includes(source));
+  const frequencyLabels = {
+    high: msg('memory.feed_frequency_high', '高'),
+    medium: msg('memory.feed_frequency_medium', '中'),
+    low: msg('memory.feed_frequency_low', '低'),
+  };
+  const sourceLabels = {
+    calendar: msg('memory.feed_source_calendar', '日历'),
+    location: msg('memory.feed_source_location', '位置'),
+    health: msg('memory.feed_source_health', '健康'),
+  };
+  return (
+    <>
+      <Group
+        footnote={msg(
+          'memory.feed_help',
+          '开启后，Aico 会定期结合记忆与最近的对话，整理值得关注的信息生成动态，并按通知频率推送到手机。',
+        )}
+      >
+        <Row label={msg('memory.feed', '主动动态')}>
+          <ConfigToggle
+            saver={saver}
+            name="proactive_feed"
+            fieldKey="enabled"
+            value={enabled}
+            label={msg('memory.feed', '主动动态')}
+          />
+        </Row>
+        {enabled && !local && (
+          <ChoiceRow
+            label={msg('memory.feed_frequency', '通知频率')}
+            selected={frequency}
+            options={FEED_FREQUENCIES.map((value) => ({ value, label: frequencyLabels[value] }))}
+            onSelect={(value) =>
+              saver.change('proactive_feed.notification_frequency', {
+                proactive_feed: { notification_frequency: value },
+              })
+            }
+          />
+        )}
+      </Group>
+      {enabled && !local && companion.error && (
+        <Group caption={msg('memory.feed_sources', '可使用的手机数据')}>
+          <QueryError inGroup error={companion.error} retry={companion.retry} />
+        </Group>
+      )}
+      {enabled && !local && available.length > 0 && (
+        <Group
+          caption={msg('memory.feed_sources', '可使用的手机数据')}
+          footnote={msg(
+            'memory.feed_sources_help',
+            '这里只显示已在 Aico App 中连接的数据源。开启后，Aico 会将数据摘要发送给模型。默认开启的模型请求日志可能包含这些摘要。',
+          )}
+        >
+          {available.map((source) => (
+            <Row key={source} label={sourceLabels[source]}>
+              <ConfigToggle
+                saver={saver}
+                name="proactive_feed"
+                fieldKey={`sources.${source}`}
+                value={
+                  typeof sources[source] === 'boolean'
+                    ? (sources[source] as boolean)
+                    : FEED_SOURCE_DEFAULTS[source]
+                }
+                label={sourceLabels[source]}
+              />
+            </Row>
+          ))}
+        </Group>
+      )}
+      <Group>
+        <Row
+          labelTone="danger"
+          label={msg('memory.feed_clear', '清空主动动态')}
+          action="clear-proactive-feed"
+          onPress={async () => {
+            if (
+              await confirmSheet({
+                title: msg('memory.feed_clear_confirm_title', '清空主动动态？'),
+                body: msg(
+                  'memory.feed_clear_confirm_body',
+                  '此操作将删除所有主动动态及其待发送的通知。此操作不可撤销。',
+                ),
+                danger: true,
+              })
+            ) {
+              try {
+                await props.model.send('/api/proactive-feed/clear', { method: 'POST' });
+                toast(msg('memory.feed_clear_done', '已清空主动动态'));
+              } catch (error) {
+                toast(apiError(error).message);
+              }
+            }
+          }}
+        />
+      </Group>
+    </>
   );
 }
 export function RequireConfig({

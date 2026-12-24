@@ -844,7 +844,7 @@ func (c *memoryDocsConsolidator) sessionMaterial(previous map[string]string) ([]
 				continue
 			}
 			text := strings.TrimSpace(message.Content)
-			if message.Role == messages.MessageRoleUser && !message.CompactionSummary && text != "" && !strings.HasPrefix(text, "Scheduled task ") {
+			if message.Role == messages.MessageRoleUser && !message.CompactionSummary && text != "" && !isScheduledTaskPrompt(text) {
 				if len(material) >= memoryDocsMaterialLimit {
 					pending = true
 					break

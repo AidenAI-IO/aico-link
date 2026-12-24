@@ -54,6 +54,7 @@ load boundary; Config Web writes only the grouped paths below.
 6. **Memory Settings**:
    - Screen Memory Retention: `[memory_settings.screen].screen_memory_ttl`
    - Notification Memory: `[memory_settings.notification]` and expiration policies
+   - Proactive Feed: `[memory_settings.proactive_feed]` switch, notification frequency and phone data sources
    - Reset Conversation: Handled through Config Web UI
 
 7. **Storage Settings**:
@@ -100,6 +101,7 @@ creating another top-level section.
 - [`[voice_settings.realtime.providers.<name>]`](#voice_settingsrealtimeprovidersname)
 - [Quick Capture](#quick-capture)
 - [`[memory_settings.notification]`](#memory_settingsnotification)
+- [`[memory_settings.proactive_feed]`](#memory_settingsproactive_feed)
 - [`[advanced_settings.hardware.hid]`](#advanced_settingshardwarehid)
 - [`[voice_settings.classic.stt]` and `[voice_settings.classic.tts]`](#voice_settingsclassicstt-and-voice_settingsclassictts)
 - [`[advanced_settings.runtime.live_activity]`](#advanced_settingsruntimelive_activity)
@@ -241,6 +243,7 @@ The page renders the following config sections. The Language & Time Zone control
 - `[voice_settings.realtime]`: selected realtime provider and session options
 - `[memory_settings.screen]`: GPIO capture and Screen Memory retention
 - `[memory_settings.notification]`: notification retention and expiration policies
+- `[memory_settings.proactive_feed]`: proactive feed switch, notification frequency and phone data sources
 - `[advanced_settings.log]`: LLM HTTP log retention
 - `[advanced_settings.runtime.ota]`: optional GitHub download proxy URL
 - `[basic_settings.device]`: device_type
@@ -1213,6 +1216,31 @@ for both task reports and voice notifications, without another user turn.
 | `thinking_level` | Gemini | Thinking depth for Live Extended Thinking models: `LOW` (default), `MINIMAL`, `MEDIUM`, or `HIGH`. Only applies to models that support thinking; other models ignore it. |
 | `upstream_provider` | Speko | Required S2S upstream: `google` (or `gemini`) or `xai`, paired with `model`. Automatic routing is disabled because it may select an unsupported WebRTC route. OpenAI is not a supported Speko route in Aico; use the top-level `openai` provider instead. |
 | `agent_id` / `base_url` | Speko | Optional Speko agent ID and API base URL override. |
+
+## `[memory_settings.proactive_feed]`
+
+The [proactive feed](proactive-feed.md) reviews memory and recent conversations on a schedule and publishes feed items. Each item is queued for a phone notification; whether one is shown depends on the delivery conditions, for example the App being in the foreground.
+
+```toml
+[memory_settings.proactive_feed]
+enabled = true
+notification_frequency = "medium"
+
+[memory_settings.proactive_feed.sources]
+calendar = true
+location = false
+health = false
+```
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `enabled` | `true` | Run evaluations and send notifications. `false` keeps existing items. |
+| `notification_frequency` | `medium` | `high`: at least 30 minutes apart. `medium`: at least 2 hours apart, at most 4 a day. `low`: one a day. A [discovery](proactive-feed.md#discoveries) may add one a day. |
+| `sources.calendar` | `true` | Read the next 48 hours of calendar events |
+| `sources.location` | `false` | Read the current city and district |
+| `sources.health` | `false` | Read a daily health summary in the full evaluation |
+
+A source is read only when the companion App also reports it in `connected_apps`. Config Web shows toggles only for those sources. On a PC agent, Config Web offers the `enabled` switch and a button to clear the feed.
 
 ## `[memory_settings.notification]`
 
