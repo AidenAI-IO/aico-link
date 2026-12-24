@@ -705,8 +705,14 @@ func TestConfigBackupExportReturnsPersistedTOML(t *testing.T) {
 
 func TestConfigBackupImportValidatesPersistsAndReloads(t *testing.T) {
 	options := testOptions(t)
-	initial := []byte("[basic_settings.language_timezone]\nlocale = \"zh-CN\"\n")
+	// Recovery must retain the unchanged subscription even when unrelated
+	// settings in the old file fail validation.
+	const provider = "[model_settings.providers.personal]\ntype = \"openai-codex\"\n"
+	initial := []byte(provider + "[basic_settings.language_timezone]\nlocale = \"invalid\"\n")
 	if err := os.WriteFile(options.AgentConfigPath, initial, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(options.AgentConfigPath+".codex.json", []byte(`{"personal":{"refresh_token":"example"}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	var reloadRevision uint64
@@ -728,8 +734,8 @@ func TestConfigBackupImportValidatesPersistsAndReloads(t *testing.T) {
 	}))
 	defer reload.Close()
 	options.AgentHTTPBaseURL = reload.URL
-	server := &Server{options: options}
-	restored := []byte("[basic_settings.language_timezone]\nlocale = \"en-US\"\n")
+	server := &Server{options: options, storage: &fakeStorageController{}}
+	restored := []byte(provider + "[basic_settings.language_timezone]\nlocale = \"en-US\"\n")
 	resp := httptest.NewRecorder()
 	server.APIHandler().ServeHTTP(resp, httptest.NewRequest(http.MethodPut, "/api/config/backup", bytes.NewReader(restored)))
 	if resp.Code != http.StatusOK || !strings.Contains(resp.Body.String(), `"persisted":true`) || !strings.Contains(resp.Body.String(), `"pending":true`) {
@@ -741,6 +747,9 @@ func TestConfigBackupImportValidatesPersistsAndReloads(t *testing.T) {
 	written, err := os.ReadFile(options.AgentConfigPath)
 	if err != nil || !bytes.Equal(written, restored) {
 		t.Fatalf("restored config=%q err=%v", written, err)
+	}
+	if !agent.HasCodexLogin(options.AgentConfigPath, "personal") {
+		t.Fatal("repairing the locale lost the saved subscription login")
 	}
 }
 
@@ -1236,6 +1245,33 @@ func TestModelsEndpointReturnsRequestedModelSpec(t *testing.T) {
 	}
 }
 
+func TestWiFiIPv4Ready(t *testing.T) {
+	const (
+		ip     = "192.0.2.10"
+		usb    = "usb0\t00000000\t012AA8C0\t0003\t0\t0\t10\t00000000\n"
+		subnet = "wlan0\t000200C0\t00000000\t0001\t0\t0\t20\t00FFFFFF\n"
+		viaAP  = "wlan0\t00000000\t010200C0\t0003\t0\t0\t20\t00000000\n"
+	)
+	for _, test := range []struct {
+		name, address, routes string
+		want                  bool
+	}{
+		{"waiting for DHCP", "", usb + viaAP, false},
+		{"link local", "169.254.2.1", viaAP, false},
+		{"IPv6 only", "2001:db8::1", viaAP, false},
+		{"address before route", ip, usb + subnet, false},
+		{"route down", ip, strings.Replace(viaAP, "0003", "0002", 1), false},
+		{"reject route", ip, strings.Replace(viaAP, "0003", "0201", 1), false},
+		{"Wi-Fi default", ip, usb + subnet + viaAP, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := wifiIPv4Ready("wlan0", test.address, test.routes); got != test.want {
+				t.Fatalf("ready = %t, want %t", got, test.want)
+			}
+		})
+	}
+}
+
 func TestWiFiStatusRemainsLiveDuringConnection(t *testing.T) {
 	options := testOptions(t)
 	options.AgentBinary = "/bin/false" // Status does not depend on the Agent CLI.
@@ -1264,6 +1300,7 @@ func TestWiFiStatusRemainsLiveDuringConnection(t *testing.T) {
 		connected       bool
 	}{
 		{state: "ASSOCIATING", ssid: "candidate"},
+		{state: "COMPLETED", ssid: "candidate", connected: true},
 		{state: "COMPLETED", ssid: "candidate", ip: "192.168.1.8", connected: true},
 		{state: "DISCONNECTED"},
 		{state: "COMPLETED", ssid: "saved", ip: "192.168.1.9", connected: true},
@@ -1282,6 +1319,7 @@ func TestWiFiStatusRemainsLiveDuringConnection(t *testing.T) {
 			} `json:"wifi"`
 			Status struct {
 				Connected bool
+				IPv4Ready *bool `json:"ipv4_ready"`
 				SSID      string
 				IP        string `json:"ip_address"`
 				State     string
@@ -1292,6 +1330,9 @@ func TestWiFiStatusRemainsLiveDuringConnection(t *testing.T) {
 		}
 		if payload.Status.Connected != observation.connected || payload.Status.SSID != observation.ssid || payload.Status.IP != observation.ip || payload.Status.State != observation.state {
 			t.Fatalf("live status=%+v, want %+v", payload.Status, observation)
+		}
+		if payload.Status.IPv4Ready == nil || (observation.ip == "" && *payload.Status.IPv4Ready) {
+			t.Fatalf("missing or premature IPv4 readiness: %s", response.Body.String())
 		}
 		if len(payload.WiFi.Networks) != 1 || payload.WiFi.Networks[0].SSID != "saved" {
 			t.Fatalf("saved profiles=%+v", payload.WiFi)

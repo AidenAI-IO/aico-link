@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"aico-agent/internal/agent/contextmanager"
 	"aico-agent/internal/agent/executor"
@@ -581,6 +583,16 @@ func TestResponsesModelUsesCompletedMessageItemWhenNoTextDeltaArrives(t *testing
 	}
 	if streamed != "fallback" || resp.Choices[0].Content != "fallback" {
 		t.Fatalf("streamed=%q response=%q", streamed, resp.Choices[0].Content)
+	}
+}
+
+func TestResponsesModelRejectsTruncatedStreams(t *testing.T) {
+	for _, stream := range []string{"", "data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n"} {
+		model := &responsesModel{dialect: responsesDialectCodex}
+		resp, err := model.decodeResponsesStream(context.Background(), strings.NewReader(stream), nil, nil, "test", 200, time.Now(), map[string]any{})
+		if resp != nil || !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Fatalf("truncated stream returned response=%v, error=%v", resp, err)
+		}
 	}
 }
 

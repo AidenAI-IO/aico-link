@@ -128,27 +128,43 @@ func (q *Queue) PublishLatest(key string, event Event) error {
 	return nil
 }
 
-func (q *Queue) Publish(event Event) error {
-	return q.PublishWithCheckpoint(event, "", nil)
+// Publish commits related events together, so no reader or restart sees only
+// some of them. Events already known are skipped.
+func (q *Queue) Publish(events ...Event) error {
+	return q.publish(events, "", nil)
 }
 
 // PublishWithCheckpoint commits a producer checkpoint in the same transaction.
 func (q *Queue) PublishWithCheckpoint(event Event, key string, value json.RawMessage) error {
-	if !event.valid() {
-		return errors.New("invalid event")
+	return q.publish([]Event{event}, key, value)
+}
+
+func (q *Queue) publish(events []Event, key string, value json.RawMessage) error {
+	for _, event := range events {
+		if !event.valid() {
+			return errors.New("invalid event")
+		}
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.writeErr != nil {
 		return q.writeErr
 	}
-	if q.known(event.ID) {
+	next := q.state
+	next.Pending = slices.Clone(next.Pending)
+	added := false
+	for _, event := range events {
+		if q.known(event.ID) {
+			continue
+		}
+		added = true
+		next.Sequence++
+		event.Payload = slices.Clone(event.Payload)
+		next.Pending = append(next.Pending, Pending{Sequence: next.Sequence, Event: event})
+	}
+	if !added {
 		return nil
 	}
-	next := q.state
-	next.Sequence++
-	event.Payload = slices.Clone(event.Payload)
-	next.Pending = append(slices.Clone(next.Pending), Pending{Sequence: next.Sequence, Event: event})
 	if key != "" {
 		next.setCheckpoint(key, value)
 	}

@@ -31,6 +31,7 @@ const (
 	apiConfigReset
 	apiSpeaker
 	apiModels
+	apiCodexLogin
 	apiSTTTestStart
 	apiSTTTestStop
 	apiStorageStatus
@@ -127,6 +128,7 @@ var apiRoutes = []apiRoute{
 	{apiConfigReset, routeVariant{http.MethodPost, apiPrefix + "/config/reset"}},
 	{apiModels, routeVariant{http.MethodGet, apiPrefix + "/models"}},
 	{apiModels, routeVariant{http.MethodPost, apiPrefix + "/models"}},
+	{apiCodexLogin, routeVariant{http.MethodPost, apiPrefix + "/models/openai-codex/login"}},
 	{apiSTTTestStart, routeVariant{http.MethodPost, apiPrefix + "/config-test/stt/start"}},
 	{apiSTTTestStop, routeVariant{http.MethodPost, apiPrefix + "/config-test/stt/stop"}},
 	{apiStorageStatus, routeVariant{http.MethodGet, apiPrefix + "/storage/status"}},
@@ -324,6 +326,8 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		s.handleSpeakerProxy(w, r)
 	case apiModels:
 		s.handleModels(w, r)
+	case apiCodexLogin:
+		s.handleCodexLogin(w, r)
 	case apiSTTTestStart:
 		s.sttTest.HandleStart(w, r)
 	case apiSTTTestStop:
@@ -437,7 +441,7 @@ func endpointMutatesRestore(endpoint apiEndpoint) bool {
 func endpointConflictsWithMaintenance(endpoint apiEndpoint) bool {
 	switch endpoint {
 	case apiConfigUpdate, apiConfigLocale, apiConfigTest, apiMemoryReset, apiConversationReset,
-		apiConfigReset, apiProactiveFeedClear,
+		apiConfigReset, apiProactiveFeedClear, apiCodexLogin,
 		apiSTTTestStart, apiSTTTestStop, apiStorageFormat, apiStorageEject,
 		apiConfigBackupImport, apiWiFiScan, apiWiFiConnect, apiWiFiForget,
 		apiWiFiRegionUpdate,

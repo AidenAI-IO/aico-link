@@ -34,7 +34,7 @@ const (
 
 const (
 	proactiveMaxContentBytes        = 4000
-	proactiveNotificationTitle      = "Aiden"
+	proactiveNotificationTitle      = "Aico"
 	proactiveNotificationBodyRunes  = 200
 	proactiveRunLockTimeout         = 2 * time.Minute
 	proactiveNotificationSendBudget = 15 * time.Second

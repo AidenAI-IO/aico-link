@@ -9,8 +9,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -235,16 +233,7 @@ func TestPhoneNotificationEventsAcceptsMaximumValidatedBatch(t *testing.T) {
 		t.Fatalf("boundary notification request length=%d", len(body))
 	}
 
-	socketDir, err := os.MkdirTemp("/tmp", "aico-ble-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := os.RemoveAll(socketDir); err != nil {
-			t.Errorf("remove BLE socket directory: %v", err)
-		}
-	})
-	socketPath := filepath.Join(socketDir, "ble.sock")
+	socketPath := testSocketPath(t)
 	udsServer := ble.NewUDSServer(socketPath, ble.NewService(16))
 	if err := udsServer.Start(); err != nil {
 		t.Fatal(err)

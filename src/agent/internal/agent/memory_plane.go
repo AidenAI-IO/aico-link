@@ -788,6 +788,19 @@ func splitSearchTerms(value string) []string {
 	return out
 }
 
+// memoryAgentSearchScore counts each term from splitSearchTerms, including
+// repeated terms and overlapping CJK pairs. The terms are already lowercase.
+func memoryAgentSearchScore(text string, terms []string) int {
+	lower := strings.ToLower(text)
+	score := 0
+	for _, term := range terms {
+		if strings.Contains(lower, term) {
+			score++
+		}
+	}
+	return score
+}
+
 func isCJKRune(r rune) bool {
 	return (r >= 0x4e00 && r <= 0x9fff) || (r >= 0x3400 && r <= 0x4dbf)
 }
