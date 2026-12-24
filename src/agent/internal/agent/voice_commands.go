@@ -236,9 +236,12 @@ func voiceAppName(target string) string {
 // may extend the catalog. Never interpret package names or URLs as commands.
 var voiceDisplayName = regexp.MustCompile(`^[\pL\pN][\pL\pN ._+-]{0,47}$`)
 
+// The match is exact against the live inventory, so ordinary words in a
+// real app name (for example 和平精英 or 什么值得买) are not treated as
+// speech markers. A name that also reads as two catalog apps stays ambiguous.
 func (r *Runtime) reportedVoiceApp(name string) string {
 	tools := r.toolSnapshot()
-	if tools == nil || tools.phoneBridge == nil || !voiceDisplayName.MatchString(name) || !voiceSingleClause(name) {
+	if tools == nil || tools.phoneBridge == nil || !voiceDisplayName.MatchString(name) || voiceNamesTwoApps(name) {
 		return ""
 	}
 	pb := tools.phoneBridge
@@ -264,6 +267,16 @@ func (r *Runtime) reportedVoiceApp(name string) string {
 		}
 	}
 	return match
+}
+
+func voiceNamesTwoApps(name string) bool {
+	name = strings.ToLower(name)
+	for _, loc := range voiceCompound.FindAllStringIndex(name, -1) {
+		if voiceAppName(strings.TrimSpace(name[:loc[0]])) != "" || voiceAppName(strings.TrimSpace(name[loc[1]:])) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *Runtime) exactVoiceApp(target string) string {
@@ -331,7 +344,7 @@ func (r *Runtime) voiceLaunch(s string) (app string, more bool) {
 	if settingsLaunch(target) || settingsLaunch(trimVoiceApp(target)) {
 		return "Settings", true
 	}
-	app = leadingVoiceApp(target)
+	app = r.leadingVoiceApp(target)
 	return app, app != ""
 }
 
@@ -339,7 +352,7 @@ func (r *Runtime) voiceLaunch(s string) (app string, more bool) {
 // product name or a second launch is not evidence of work in the first app.
 var voiceFollowUp = regexp.MustCompile(`搜索|搜尋|查找|找到|查看|看看|计算|計算|播放|输入|輸入|写下|寫下|记录|記錄|点开|點開|点击|點擊|搜|找|算|\b(search|find|look up|calculate|play|type|write|view|tap|click)\b`)
 
-func leadingVoiceApp(target string) string {
+func (r *Runtime) leadingVoiceApp(target string) string {
 	for _, loc := range voiceFollowUp.FindAllStringIndex(target, -1) {
 		head := strings.TrimRight(target[:loc[0]], " ,，。;；、")
 		tail := strings.TrimSpace(target[loc[1]:])
@@ -357,7 +370,7 @@ func leadingVoiceApp(target string) string {
 		case "home", "red", "files", "文件", "檔案", "家庭", "商店", "健康":
 			continue
 		}
-		app := voiceAppNames[name]
+		app := r.exactVoiceApp(name)
 		if app == "" {
 			continue
 		}
@@ -518,7 +531,7 @@ func (r *Runtime) VoiceCommandKey(objective string) string {
 func (r *Runtime) voiceObjectiveCommand(s string) (string, bool) {
 	cmd, more := r.localVoiceCommand(s)
 	if cmd == "" && voiceCanSuggest(s) {
-		if app := voiceHelperApp(s); app != "" {
+		if app := r.voiceHelperApp(s); app != "" {
 			cmd = voiceOpenCommand(app)
 		}
 	}

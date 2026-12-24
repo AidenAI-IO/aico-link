@@ -47,7 +47,7 @@ var voiceNavigationCues = map[string]*regexp.Regexp{
 	"swipe":               regexp.MustCompile(`滚|滾|滑|翻页|翻頁|\b(swipe|scroll|page)\b`),
 }
 var voiceUnsafeShortcut = regexp.MustCompile(`[?？“”‘’「」"'\n]|吗|嗎|怎么|怎麼|什么|什麼|哪里|哪裡|多少|谁|誰|为何|為何|不要|别|別|不用|不想|取消|停止|如果|假如|或者|还是|還是|改成|改为|改為` +
-	`|发送|發送|删除|刪除|支付|付款|转账|轉帳|确认|確認|确定|確定|同意|授权|授權|允许|允許|购买|購買|下单|下單|提交|密码|密碼|清空|外卖|外送|点击[量率]|點擊[量率]` +
+	`|发送|發送|删除|刪除|支付([^宝寶]|$)|付款|转账|轉帳|确认|確認|确定|確定|同意|授权|授權|允许|允許|购买|購買|下单|下單|提交|密码|密碼|清空|外卖|外送|点击[量率]|點擊[量率]` +
 	`|[二三四五六七八九十两兩0-9] *(次|页|頁|遍|下)|(^|[^第0-9])[二三四五六七八九十两兩0-9]+ *(条|條|个|個)|[0-9]+ *(screen|page|message|item)s?\b` +
 	`|\b(what|how|why|where|who|when|no|not|never|dont|instead|cancel|stop|if|unless|or|after|before|double|twice|times|pages|screens)\b` +
 	`|\b(send|delete|remove|pay|purchase|buy|transfer|confirm|accept|agree|authorize|allow|submit|password|press release)\b`)
@@ -74,13 +74,13 @@ func voiceCanSuggest(s string) bool {
 
 // Match a complete alias after the launch verb, even if the helper
 // translated the app name or removed a polite introduction.
-func voiceHelperApp(phrase string) string {
+func (r *Runtime) voiceHelperApp(phrase string) string {
 	loc := voiceNavigationCues["open_app"].FindStringIndex(phrase)
 	if loc == nil {
 		return ""
 	}
 	target := strings.TrimSpace(phrase[loc[1]:])
-	return voiceAppName(strings.TrimSuffix(strings.TrimSuffix(target, " please"), " application"))
+	return r.exactVoiceApp(strings.TrimSuffix(strings.TrimSuffix(target, " please"), " application"))
 }
 
 func (r *Runtime) helperVoiceStep(raw *json.RawMessage, frame *voiceFrame, phrase string) *agenttask.DeviceStep {
@@ -127,7 +127,7 @@ func (r *Runtime) helperVoiceStep(raw *json.RawMessage, frame *voiceFrame, phras
 			}
 			op.Action = ""
 		case "open_app":
-			if app := voiceAppNames[strings.ToLower(strings.TrimSpace(op.App))]; app != "" && voiceHelperApp(phrase) == app {
+			if app := r.exactVoiceApp(strings.ToLower(strings.TrimSpace(op.App))); app != "" && r.voiceHelperApp(phrase) == app {
 				cmd = voiceOpenCommand(app)
 			}
 			op.App = ""

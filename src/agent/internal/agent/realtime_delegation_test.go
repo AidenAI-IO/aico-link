@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"image"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -60,12 +61,33 @@ func TestRealtimeVisualDelegation(t *testing.T) {
 	}
 }
 
+type groundingStubTool struct {
+	stubTool
+	grounded int
+	elements []uiGroundingElement
+}
+
+func (t *groundingStubTool) groundResult(_ context.Context, result *screenshotResult) {
+	t.grounded++
+	result.Grounding = &screenshotGrounding{Elements: t.elements}
+}
+
 func TestRealtimeVoicePreview(t *testing.T) {
-	shot := &stubTool{name: "screenshot", output: voiceTestFrame(t, image.Rectangle{})}
+	data, err := lumaFrameJPEG(tapSequenceTestFrame(32, image.Rectangle{}), image.Rect(0, 0, 400, 800))
+	if err != nil {
+		t.Fatal(err)
+	}
+	shot := &groundingStubTool{
+		stubTool: stubTool{name: "screenshot", output: jsonString(screenshotResult{Width: 400, Height: 800, Format: "jpeg", Data: base64.StdEncoding.EncodeToString(data)})},
+		elements: []uiGroundingElement{{ID: 17, Center: [2]float64{800, 350}}},
+	}
 	m := &scriptedModel{responses: []*llms.ContentResponse{contentResponse(`{"actions":[{"action":"create","kind":"gui","task":"inspect result","operation":{"type":"tap","element_id":17}}]}`)}}
-	rt := &Runtime{models: m, tools: &ToolSet{tools: map[string]langtools.Tool{
-		"screenshot": shot, "shell": &ShellTool{}, "touch_gesture": &stubTool{},
-	}}}
+	rt := &Runtime{models: m, tools: &ToolSet{
+		uiGrounding: func() bool { return true },
+		tools: map[string]langtools.Tool{
+			"screenshot": shot, "shell": &ShellTool{}, "touch_gesture": &stubTool{},
+		},
+	}}
 	for _, text := range []string{"打开京东", "上一页", "现在几点", "点搜索和收藏", "点确认支付", "How do I tap Search", "tap"} {
 		if rt.CanPrewarmVoice(text) {
 			t.Fatalf("unexpected prewarm for %q", text)
@@ -75,14 +97,20 @@ func TestRealtimeVoicePreview(t *testing.T) {
 		t.Fatal("expected visual cues to prewarm")
 	}
 	var wg sync.WaitGroup
+	discarded := rt.PrewarmVoice(t.Context(), &wg)
+	wg.Wait()
+	discarded.Cancel()
+	if len(shot.inputs) != 1 || shot.grounded != 0 {
+		t.Fatalf("discarded prewarm should capture plain pixels without grounding: captures=%d grounded=%d", len(shot.inputs), shot.grounded)
+	}
 	preview := rt.PrewarmVoice(t.Context(), &wg)
 	ev := realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated, Delegation: &realtimevoice.Delegation{Objective: "Tap Search", CallerText: "点搜索"}}
 	a, err := rt.DecideRealtimeDelegationWithPreview(t.Context(), ev, nil, preview)
 	wg.Wait()
-	if err != nil || len(a) != 1 || a[0].Step == nil || m.callCount != 1 || len(shot.inputs) != 1 {
-		t.Fatalf("did not reuse one preview: %+v captures=%d err=%v", a, len(shot.inputs), err)
+	if err != nil || len(a) != 1 || a[0].Step == nil || m.callCount != 1 || len(shot.inputs) != 2 || shot.grounded != 1 {
+		t.Fatalf("did not reuse and ground one preview: %+v captures=%d grounded=%d err=%v", a, len(shot.inputs), shot.grounded, err)
 	}
-	if !a[0].Step.Check(t.Context()) || len(shot.inputs) != 2 {
+	if !a[0].Step.Check(t.Context()) || len(shot.inputs) != 3 || shot.grounded != 1 {
 		t.Fatal("preview skipped the required pre-input check")
 	}
 	for _, stale := range []*voiceFrame{
@@ -127,7 +155,7 @@ func TestRealtimeVisualWorker(t *testing.T) {
 			if len(touch.inputs) != 0 || len(m.tools[1]) == 0 {
 				t.Fatal("changed target must return control to the Worker without tapping")
 			}
-		} else if len(touch.inputs) != 1 || !strings.Contains(touch.inputs[0], `"x":800`) || len(m.tools[1]) > 0 || len(shot.inputs) != 3 {
+		} else if len(touch.inputs) != 1 || !strings.Contains(touch.inputs[0], `"x":800`) || len(m.tools[1]) == 0 || len(shot.inputs) != 3 {
 			t.Fatalf("expected one guarded tap and verification, got %v captures=%d", touch.inputs, len(shot.inputs))
 		}
 	}
@@ -270,6 +298,7 @@ func TestRealtimeVoiceReportedApps(t *testing.T) {
 		{Name: "测试 Reader", Available: true}, {Name: "Unavailable"},
 		{Name: "Duplicate", Available: true}, {Name: "duplicate", Available: true},
 		{Name: "Bad;cmd", Available: true}, {Name: "Maps and Notes", Available: true},
+		{Name: "和平精英", Available: true},
 	}}
 	pb := &PhoneBridge{connected: true, phoneID: "a", hidConnectionPhone: "a", environment: env}
 	rt := &Runtime{tools: &ToolSet{phoneBridge: pb, tools: map[string]langtools.Tool{"shell": &ShellTool{}, "open_app": &stubTool{}}}}
@@ -281,6 +310,10 @@ func TestRealtimeVoiceReportedApps(t *testing.T) {
 	a, ok := rt.MatchVoiceTranscript("打开测试 reader")
 	if !ok || a.Step == nil || !a.Step.Check(t.Context()) || a.Step.Command != rt.VoiceCommandKey("Open 测试 Reader") {
 		t.Fatal("reported display name did not match")
+	}
+	// Words such as 和 inside a real display name are not compound markers.
+	if peace, ok := rt.MatchVoiceTranscript("打开和平精英"); !ok || peace.Step.Command != "device-cli open 和平精英" {
+		t.Fatalf("reported name with a marker word did not match: %#v", peace.Step)
 	}
 	args := rt.voiceDeviceArgs(a.Step.Command)
 	if len(args) != 2 || args[1] != "测试 Reader" || directDeviceArgs(a.Step.Command) != nil {
@@ -441,7 +474,9 @@ func TestRealtimeWorkerIOSPlannedInput(t *testing.T) {
 			}
 			task := agenttask.Request{Kind: agenttask.KindGUI, Prompt: actions[0].Task, FirstStep: actions[0].Step}
 			_, err = rt.RunWorker(t.Context(), "task-ios", RunRequest{Input: task.Prompt, Worker: &task})
-			if err != nil || strings.Join(events, " ") != tc.want || m.callCount != 1 || (len(m.tools[0]) != 0) != (tc.want == "") {
+			// Tool definitions remain available after a planned input; providers
+			// reject a tool history without them.
+			if err != nil || strings.Join(events, " ") != tc.want || m.callCount != 1 || len(m.tools[0]) == 0 {
 				t.Fatalf("events=%v, want %q, model turns=%d, err=%v", events, tc.want, m.callCount, err)
 			}
 		})
@@ -469,15 +504,72 @@ func TestRealtimeWorkerExecutesFirstStepOnceBeforeVerification(t *testing.T) {
 	}
 	task := agenttask.Request{Kind: agenttask.KindGUI, Prompt: actions[0].Task, FirstStep: actions[0].Step}
 	_, err = rt.RunWorker(t.Context(), "task-back", RunRequest{Input: task.Prompt, Worker: &task})
-	if err != nil || len(quick.inputs) != 1 || !strings.Contains(quick.inputs[0], "back") || len(m.messages) != 1 || len(m.tools[0]) != 0 || !runtimeModelCallToolResponseContains(m.messages[0], "input-dispatched") {
+	if err != nil || len(quick.inputs) != 1 || !strings.Contains(quick.inputs[0], "back") || len(m.messages) != 1 || len(m.tools[0]) == 0 || !runtimeModelCallToolResponseContains(m.messages[0], "input-dispatched") {
 		t.Fatalf("inputs=%v model turns=%d err=%v", quick.inputs, len(m.messages), err)
 	}
-	// A provider can still return a tool call when no tools were offered.
-	m.responses = append(m.responses, toolCallResponse("replay", "shell", `{"command":"device-cli back"}`))
+	// The verification turn may observe, but a replayed input is refused
+	// without reaching the device, and the Worker can still report.
+	m.responses = append(m.responses,
+		toolCallResponse("replay", "shell", `{"command":"device-cli back"}`),
+		toolCallResponse("observe", "shell", `{"command":"device-cli look"}`),
+		contentResponse("Back was sent; the page could not be confirmed."))
 	_, err = rt.RunWorker(t.Context(), "task-replay", RunRequest{Input: task.Prompt, Worker: &task})
-	if err == nil || len(quick.inputs) != 2 || m.callCount != 2 {
+	if err != nil || len(quick.inputs) != 2 || m.callCount != 4 {
 		t.Fatalf("unexpected replay: inputs=%v model turns=%d err=%v", quick.inputs, m.callCount, err)
 	}
+	refused := 0
+	for _, msg := range m.messages[3] {
+		for _, part := range msg.Parts {
+			if r, ok := part.(llms.ToolCallResponse); ok && strings.Contains(r.Content, "already sent") {
+				refused++
+			}
+		}
+	}
+	if refused != 1 {
+		t.Fatalf("want only the replay refused, got %d refusals", refused)
+	}
+}
+
+// A planned launch followed by in-app work keeps the turn's memory recall,
+// delivered before the first model turn rather than before the launch.
+func TestRealtimeWorkerLaunchKeepsMemoryRecall(t *testing.T) {
+	server := newDecisionServer(t, `{"answers":{"screen":{"type":"noul","noul":0.95},"recall_memory_0":{"type":"noul","noul":0.9}}}`)
+	store := NewLongTermMemoryStore(filepath.Join(t.TempDir(), "long_term"))
+	if _, err := store.AddMemory(context.Background(), MemoryItem{
+		ID: "mem_1700000000000000000_test", Type: "fact", Priority: 90, Confidence: 1,
+		Title: "Zhang San", Content: "Zhang San is saved as 老张", EvidenceExcerpts: []string{"Zhang San"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}})
+	cfg.Decision = DecisionModelConfig{Enabled: true, APIKey: "ts-key", BaseURL: server.URL}
+	open := &stubTool{name: "open_app", output: "opened"}
+	shot := &stubTool{name: "screenshot", output: voiceTestFrame(t, image.Rectangle{})}
+	m := &scriptedModel{responses: []*llms.ContentResponse{contentResponse("Found 老张.")}}
+	rt := NewRuntimeWithDeps(cfg, &testModelResolver{model: m}, NewMemoryManager(t.TempDir(), WithLongTermMemoryStore(store)), &ToolSet{tools: map[string]langtools.Tool{
+		"shell": &ShellTool{}, "open_app": open, "screenshot": shot,
+	}}, NewSkillIndex())
+	t.Cleanup(func() { _ = rt.Close() })
+	event := realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated, Delegation: &realtimevoice.Delegation{Objective: "打开微信然后搜索张三"}}
+	actions, err := rt.DecideRealtimeDelegation(t.Context(), event, nil)
+	if err != nil || len(actions) != 1 || actions[0].Step == nil || !actions[0].Step.Continue {
+		t.Fatalf("routing: %#v %v", actions, err)
+	}
+	task := agenttask.Request{Kind: agenttask.KindGUI, Prompt: actions[0].Task, FirstStep: actions[0].Step}
+	if _, err := rt.RunWorker(t.Context(), "task-launch", RunRequest{Input: task.Prompt, Worker: &task}); err != nil {
+		t.Fatal(err)
+	}
+	if len(open.inputs) != 1 || m.callCount != 1 {
+		t.Fatalf("launches=%d model turns=%d", len(open.inputs), m.callCount)
+	}
+	for _, msg := range m.messages[0] {
+		for _, part := range msg.Parts {
+			if text, ok := part.(llms.TextContent); ok && strings.Contains(text.Text, "老张") {
+				return
+			}
+		}
+	}
+	t.Fatal("the first model turn after the launch did not receive the recalled memory")
 }
 
 type textOnlyRouter struct {

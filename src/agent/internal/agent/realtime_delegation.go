@@ -82,9 +82,6 @@ func (r *Runtime) DecideRealtimeDelegationWithPreview(ctx context.Context, event
 			eligible = false
 			logging.Infof("agent", "realtime", "delegation_guard reason=caption_mismatch")
 			caption = request.CallerText
-		} else if !request.CallerPartial && voiceVisualCue.MatchString(caller) {
-			request.Objective, request.FromTranscript = request.CallerText, true
-			phrase = caller
 		}
 	}
 	if eligible {

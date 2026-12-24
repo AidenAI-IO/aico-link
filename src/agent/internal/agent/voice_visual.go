@@ -28,6 +28,14 @@ type voiceFrame struct {
 
 const voiceFrameTTL = 6 * time.Second
 
+// The pre-input check compares a fresh capture against the routed frame, so
+// the routed frame may be older than the preview reuse window. Speech, routing
+// and Worker startup must not consume the check's own capture budget.
+const (
+	voiceFrameMaxAge    = 15 * time.Second
+	voiceCheckCaptureIn = 2 * time.Second
+)
+
 // VoicePreview is a single-use, session-owned screenshot. Nothing is sent
 // to a model until a new visual delegation passes the normal routing checks.
 type VoicePreview struct {
@@ -50,11 +58,13 @@ func (r *Runtime) CanPrewarmVoice(text string) bool {
 
 func (r *Runtime) PrewarmVoice(ctx context.Context, wg *sync.WaitGroup) *VoicePreview {
 	ctx, cancel := context.WithTimeout(ctx, voiceFrameTTL)
-	p := &VoicePreview{frame: make(chan *voiceFrame), cancel: cancel}
+	p := &VoicePreview{frame: make(chan *voiceFrame, 1), cancel: cancel}
 	wg.Go(func() {
 		defer close(p.frame)
 		defer cancel()
-		if frame := r.voiceObservation(ctx); frame != nil {
+		// Capture only plain pixels while the caller is still speaking; run
+		// UI Grounding later only if a visual delegation consumes this frame.
+		if frame := r.captureVoiceFrame(ctx, false); frame != nil {
 			select {
 			case p.frame <- frame:
 			case <-ctx.Done():
@@ -71,7 +81,8 @@ func (r *Runtime) visualDelegationFrame(ctx context.Context, preview *VoicePrevi
 			return nil
 		case f := <-preview.frame:
 			if f != nil && time.Since(f.at) < voiceFrameTTL && f.tools == r.toolSnapshot() &&
-				f.phone == f.tools.phoneBridge.HIDConnectionPhoneID() && f.platform == r.devicePlatformFromState() {
+				f.phone == f.tools.phoneBridge.HIDConnectionPhoneID() && f.platform == r.devicePlatformFromState() &&
+				r.groundVoiceFrame(ctx, f) {
 				logging.Infof("agent", "realtime", "delegation_preview reused=true age_ms=%d", time.Since(f.at).Milliseconds())
 				return f
 			}
@@ -81,6 +92,10 @@ func (r *Runtime) visualDelegationFrame(ctx context.Context, preview *VoicePrevi
 }
 
 func (r *Runtime) voiceObservation(ctx context.Context) *voiceFrame {
+	return r.captureVoiceFrame(ctx, true)
+}
+
+func (r *Runtime) captureVoiceFrame(ctx context.Context, ground bool) *voiceFrame {
 	release, _, _ := r.devicePermission.tryAcquire("")
 	if release == nil {
 		return nil
@@ -98,7 +113,8 @@ func (r *Runtime) voiceObservation(ctx context.Context) *voiceFrame {
 	phone, platform := tools.phoneBridge.HIDConnectionPhoneID(), r.devicePlatformFromState()
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	if tools.UIGroundingEnabled() {
+	wantGround := ground && tools.UIGroundingEnabled()
+	if wantGround {
 		ctx = context.WithValue(ctx, deferredGroundingKey{}, &deferredGrounding{})
 	}
 	at := time.Now()
@@ -111,13 +127,40 @@ func (r *Runtime) voiceObservation(ctx context.Context) *voiceFrame {
 		return nil
 	}
 	shot := v.Result.screenshotResult
-	if grounder, ok := tool.(screenshotResultGrounder); ok && tools.UIGroundingEnabled() {
+	if grounder, ok := tool.(screenshotResultGrounder); ok && wantGround {
 		grounder.groundResult(ctx, &shot)
 	}
 	if ctx.Err() != nil || phone != tools.phoneBridge.HIDConnectionPhoneID() || platform != r.devicePlatformFromState() {
 		return nil
 	}
 	return &voiceFrame{shot: shot, plain: v.ImageBytes, at: at, tools: tools, phone: phone, platform: platform}
+}
+
+func (r *Runtime) groundVoiceFrame(ctx context.Context, f *voiceFrame) bool {
+	if f == nil {
+		return false
+	}
+	if f.shot.Grounding != nil || !f.tools.UIGroundingEnabled() {
+		return ctx.Err() == nil
+	}
+	if !r.workerOperations.TryRLock() {
+		return false
+	}
+	defer r.workerOperations.RUnlock()
+	tool, ok := f.tools.Get("screenshot")
+	if !ok || tool == nil {
+		return false
+	}
+	if grounder, ok := tool.(screenshotResultGrounder); ok {
+		gCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		grounder.groundResult(gCtx, &f.shot)
+		if gCtx.Err() != nil {
+			return false
+		}
+	}
+	return ctx.Err() == nil && f.tools == r.toolSnapshot() &&
+		f.phone == f.tools.phoneBridge.HIDConnectionPhoneID() && f.platform == r.devicePlatformFromState()
 }
 
 func (f *voiceFrame) attach(msg *llms.MessageContent) {
@@ -150,15 +193,14 @@ func (f *voiceFrame) target(op voiceOperation) (int, int, bool) {
 }
 
 func (f *voiceFrame) unchanged(ctx context.Context, x, y int) bool {
-	deadline := f.at.Add(voiceFrameTTL)
-	if time.Now().After(deadline) || f.phone != f.tools.phoneBridge.HIDConnectionPhoneID() {
+	if time.Since(f.at) > voiceFrameMaxAge || f.phone != f.tools.phoneBridge.HIDConnectionPhoneID() {
 		return false
 	}
 	tool, ok := f.tools.Get("screenshot")
 	if !ok {
 		return false
 	}
-	ctx, cancel := context.WithDeadline(ctx, deadline)
+	ctx, cancel := context.WithTimeout(ctx, voiceCheckCaptureIn)
 	defer cancel()
 	raw, err := readDeviceScreenshot(ctx, tool, false)
 	if err != nil {

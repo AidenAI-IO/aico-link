@@ -122,8 +122,9 @@ const (
 )
 
 type AgentLoop struct {
-	firstStep  *agenttask.DeviceStep
-	verifyOnly bool
+	firstStep      *agenttask.DeviceStep
+	deferredRecall func() string
+	verifyOnly     bool
 	// True when the model supplied a final answer within the run budget.
 	modelCompleted   bool
 	Model            model.Model
@@ -190,6 +191,7 @@ func (req RunRequest) runAgentSession(ctx context.Context, loop AgentLoop, worke
 	loop.SteerWaiter = req.SteerWaiter
 	if req.Worker != nil && req.Worker.Kind == agenttask.KindGUI {
 		loop.firstStep = req.Worker.FirstStep
+		loop.deferredRecall = req.deferredRecall
 	}
 	if req.onWorkerTurn != nil {
 		loop.onWorkerRequest = func(exec *executor.LLMExecutor, opts []llms.CallOption) {
@@ -340,10 +342,11 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 			return "", iterationContinue, fmt.Errorf("ConAct screenshot fallback: %w", err)
 		}
 	}
+	// Keep the tool definitions even after a planned input. Providers such as
+	// Anthropic reject a history with tool_use blocks but no tools, and the
+	// Worker may still need read-only observation. Inputs are guarded below.
 	turnOptions := append([]llms.CallOption{}, callOptions...)
-	if !l.verifyOnly {
-		turnOptions = append(turnOptions, llms.WithTools(parser.toolsAsLLM()))
-	}
+	turnOptions = append(turnOptions, llms.WithTools(parser.toolsAsLLM()))
 	if err := l.guardContextBudgetBeforeLLM(ctx, llmExecutor, turnOptions); err != nil {
 		return "", iterationContinue, err
 	}
@@ -390,6 +393,15 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 		contentResp, singleInput = l.initialDeviceCall(llmCtx, toolSpecs)
 	}
 	preplanned := contentResp != nil
+	if !preplanned && l.deferredRecall != nil {
+		recall := l.deferredRecall
+		l.deferredRecall = nil
+		if text := strings.TrimSpace(recall()); text != "" {
+			if err := llmExecutor.AppendMessage(messages.Message{Role: messages.MessageRoleState, Content: text}); err != nil {
+				return "", iterationContinue, err
+			}
+		}
+	}
 	if !preplanned {
 		if handler, ok := l.CallbacksHandler.(streamingReasoningHandler); ok && handler.StreamingReasoningEnabled() {
 			handler.ResetStreamingReasoning(ctx)
@@ -611,9 +623,6 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 		return "", iterationRestartBudget, nil
 	}
 
-	if l.verifyOnly {
-		return "", iterationContinue, errors.New("expected verification after a single device input")
-	}
 	action := actions[0]
 	toolCallMessage := messages.ConvertChoiceToContextManagerMessage(choiceWithOnlyToolCall(*historyResp.Choices[0], action.ToolID))
 	var after AfterToolCallHook
@@ -634,6 +643,9 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 		Specs:  toolSpecs,
 		Action: action,
 		Before: func(ctx context.Context, call ToolCall) (ToolResult, bool) {
+			if l.verifyOnly && !verificationToolCall(call.Spec.Name, call.Input) {
+				return verifyOnlyRejection(), false
+			}
 			result, allowed := policy.BeforeToolCall(call.Spec.Name, call.Input)
 			if !allowed {
 				return result, false
@@ -648,9 +660,11 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 		Callback:       l.CallbacksHandler,
 		ResultObserver: l.ToolResultObserver,
 	})
-	if singleInput && toolExecution.ActionCompleted {
-		// The next model turn can inspect the result but must not replay
-		// a possibly committed gesture, including on a device timeout.
+	if singleInput && toolExecution.ActionCompleted && !l.firstStepIsLaunch() {
+		// The next model turn can observe the result but must not replay
+		// a possibly committed gesture, including on a device timeout. A
+		// launch is idempotent, so the Worker keeps its normal recovery
+		// (waiting for a splash screen, tapping the icon, search fallback).
 		l.verifyOnly = true
 	}
 	name := toolExecution.Call.Spec.Name
@@ -846,6 +860,35 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 		return "", iterationContinue, l.remindWorkerProgress(ctx)
 	}
 	return "", iterationContinue, nil
+}
+
+func (l *AgentLoop) firstStepIsLaunch() bool {
+	return strings.HasPrefix(l.firstStep.Command, "device-cli open ")
+}
+
+// After a planned single input, only observation may run: a screenshot, a
+// device-cli look or a bounded wait. Anything else could replay the gesture.
+func verificationToolCall(name, input string) bool {
+	switch name {
+	case "screenshot", "wait_for_stable_screen":
+		return true
+	case "shell":
+		var args struct {
+			Command string `json:"command"`
+		}
+		if json.Unmarshal([]byte(input), &args) != nil {
+			return false
+		}
+		cli := directDeviceArgs(args.Command)
+		return len(cli) > 0 && (cli[0] == "look" || cli[0] == "wait")
+	}
+	return false
+}
+
+func verifyOnlyRejection() ToolResult {
+	const msg = "The requested single input was already sent. Do not send it again or start other inputs. " +
+		"Use device-cli look or wait if you need to observe the result, then report whether it took effect."
+	return ToolResult{Output: msg, Error: NewToolErrorWithDetails(CodeToolExecutionFailed, msg, map[string]any{actionDispatchedDetail: false})}
 }
 
 func (l *AgentLoop) initialDeviceCall(ctx context.Context, specs *ToolSpecs) (*llms.ContentResponse, bool) {

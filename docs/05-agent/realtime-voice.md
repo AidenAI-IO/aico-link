@@ -151,11 +151,12 @@ captions. The adapter groups them until the first reply caption or a
 900 ms gap. Partial captions and text flushed on disconnect cannot start work.
 Typed chat, screen-dependent actions and multi-step goals still need delegation.
 
-During a spoken tap or long press, the client can start one read-only screenshot
-while captions arrive. App launches, navigation and ordinary conversation skip
-this capture. A new utterance, a conflicting clause or a canceled conversation
-discards the preview. Only a matching visual delegation may send it to the
-helper. The Worker still checks a fresh frame before input.
+During a spoken tap or long press, the client can start one plain read-only
+screenshot while captions arrive. App launches, navigation and ordinary
+conversation skip this capture. A new utterance, a conflicting clause or a
+canceled conversation discards the preview before any UI Grounding runs. Only
+a matching visual delegation within six seconds grounds and sends the preview
+to the helper. The Worker still checks a fresh frame before input.
 
 The first matching request owns the action. A later native delegation for
 the same command can receive the running Worker's result. A matching
@@ -185,9 +186,12 @@ request and the Worker's first planning turn.
 | “打开微信，然后找到张三”, “Open Wi-Fi settings” | Launch WeChat or Settings. | Keep the full objective and let the Worker navigate from the observed screen. |
 | “打开计算器算五乘五”, “Open Notes and write a shopping list” | Launch Calculator or Notes after delegation. | The Worker continues the calculation or writing task after checking the screen. |
 
-For an exact launch, a unique available display name reported by the connected
-phone can supplement the built-in aliases. Only names in the current Phone Bridge
-inventory are eligible. The client does not enumerate all installed apps.
+For direct launches, multi-step leading launches and helper `open_app`
+operations, a unique available display name reported by the connected phone can
+supplement the built-in aliases. Only names in the current Phone Bridge
+inventory are eligible. The client does not enumerate all installed apps. Multi-step
+goals that start with a planned launch still recall relevant long-term memories
+in parallel before the Worker's first planning turn.
 
 Live models are asked to preserve short commands verbatim. Launch rules also
 recognize common summaries such as “在手机上打开微信”. Across providers, a
@@ -217,10 +221,12 @@ timeout. Missing or invalid operations leave the full task with the Worker.
 
 The Worker owns the device during input. Before a tap or long press it checks
 the device, screenshot geometry, layout and target region against a fresh
-frame. A changed target or an observation older than six seconds triggers
+frame. A changed target or a routed observation older than 15 seconds triggers
 fresh inspection and normal planning. A goal change discards the proposed
-input. After a single input that may have reached the phone, the Worker
-receives the result for verification with further tool calls disabled.
+input. After a single non-launch input that may have reached the phone, tool
+definitions stay attached for read-only observation (`look` and `wait`) while
+replayed or new device inputs are rejected. An app launch retains normal Worker
+recovery such as waiting on a splash screen or falling back to visible search.
 
 On iOS with keyboard isolation, the Worker reserves exclusive HID access
 before checking a planned step. A direct bridge launch or pointer gesture

@@ -214,6 +214,9 @@ type RunRequest struct {
 	// system message, so a background task does not carry earlier tasks.
 	FreshConversation bool
 	onWorkerTurn      func(workerProgressTurn)
+	// deferredRecall yields the turn's memory recall after a planned launch.
+	// It runs while the app opens instead of delaying the first input.
+	deferredRecall func() string
 }
 
 type RunResult struct {
@@ -1470,6 +1473,13 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 	// append user message to context manager
 	userMessage := userMessageFromInput(cm, turnInput.InputText, turnInput.Attachments)
 	userMessage.Preplanned = req.Worker != nil && req.Worker.Kind == agenttask.KindGUI && req.Worker.FirstStep != nil
+	if userMessage.Preplanned && req.Worker.FirstStep.Continue {
+		// A launch followed by in-app work still needs the same memory recall
+		// as an ordinary turn. Start it now and add it before the first model
+		// turn, so the launch is not delayed by the decision model.
+		turn := r.startTurnDecision(cm, turnInput.InputText)
+		req.deferredRecall = func() string { return recalledMemoriesText(turn().Recalled) }
+	}
 	var turn []messages.Message
 	var settleFailures func()
 	if req.Worker == nil && r.userController != nil {

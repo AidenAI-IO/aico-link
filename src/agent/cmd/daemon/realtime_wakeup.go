@@ -3334,6 +3334,12 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 					continue
 				}
 				wasCanceled := cancelPending || event.Kind == realtimevoice.EventResponseCancelled
+				// A finished reply answered the last complete utterance. Providers
+				// without speech_started (for example Gemini) must not pair that
+				// caption with the next turn's delegation.
+				if delegations.input.final {
+					delegations.resetInput()
+				}
 				// emitTerminal sends the reply's final transcript, unless the
 				// response was cut off, and then the terminal event. It runs once
 				// the reply is saved, so a client that reloads history on either
