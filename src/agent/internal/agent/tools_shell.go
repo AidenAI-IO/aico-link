@@ -415,7 +415,6 @@ func shellPollBackground(ctx context.Context, arguments map[string]interface{}) 
 	}
 
 	output, truncated := session.output.readUnread(maxBytes)
-	output = sanitizeShellOutput([]byte(output))
 	running := session.isRunning()
 	payload := map[string]interface{}{
 		"session_id":       session.id,
@@ -721,16 +720,19 @@ func sanitizeShellOutput(raw []byte) string {
 	if nul < 0 {
 		return string(raw)
 	}
-	// Preserve complete text lines printed before binary content (for example
-	// `file bin; head bin`), then omit the binary payload so raw bytes do not
-	// pollute model context or logs.
+	prefix := shellCompleteTextLines(raw[:nul])
+	return fmt.Sprintf("%s[binary output omitted: %d bytes containing NUL; inspect binaries with file, hexdump, or python]", prefix, len(raw)-len(prefix))
+}
+
+// Keep complete UTF-8 lines preceding the line containing the first NUL.
+func shellCompleteTextLines(raw []byte) []byte {
 	var prefix []byte
-	for line := range bytes.Lines(raw[:nul]) {
+	for line := range bytes.Lines(raw) {
 		if line[len(line)-1] == '\n' && utf8.Valid(line) {
 			prefix = append(prefix, line...)
 		}
 	}
-	return fmt.Sprintf("%s[binary output omitted: %d bytes containing NUL; inspect binaries with file, hexdump, or python]", prefix, len(raw)-len(prefix))
+	return prefix
 }
 
 func shellStartPTYBackground(ctx context.Context, session *shellSession, arguments map[string]interface{}, execution shellExecutionConfig) error {

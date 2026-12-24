@@ -603,6 +603,45 @@ func TestShellRingBufferHasUnread(t *testing.T) {
 	}
 }
 
+func TestShellToolBackgroundBinaryOutputStaysOmitted(t *testing.T) {
+	for _, tc := range []struct {
+		name, first, later, prefix string
+		limit, capacity            int
+	}{
+		{"poll split after NUL", "ready\n\x00PAYLOAD", "", "ready\n", 7, 32},
+		{"poll split before NUL", "ready\npartial\x00PAYLOAD", "", "ready\n", 3, 32},
+		{"write after poll", "ready\n\x00", "PAYLOAD", "ready\n", 32, 32},
+		{"NUL would overflow", "ready\n\x00PAYLOAD", "", "ready\n", 32, 7},
+		{"no text", "\x00", "PAYLOAD", "", 1, 32},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			session := &shellSession{id: globalShellSessionManager.nextSessionID(), output: newShellRingBuffer(tc.capacity), done: make(chan struct{})}
+			globalShellSessionManager.put(session)
+			defer globalShellSessionManager.delete(session.id)
+			poll := func() string {
+				t.Helper()
+				out, err := shellPollBackground(t.Context(), map[string]any{"session_id": session.id, "bytes": float64(tc.limit)})
+				var result struct{ Output string }
+				if err != nil || json.Unmarshal([]byte(out), &result) != nil {
+					t.Fatalf("poll = %q, err = %v", out, err)
+				}
+				return result.Output
+			}
+			session.output.write([]byte(tc.first))
+			output := poll()
+			session.output.write([]byte(tc.later))
+			close(session.done)
+			output += poll()
+			if !strings.HasPrefix(output, tc.prefix+"[binary output omitted") || strings.Contains(output, "PAYLOAD") || strings.Count(output, "binary output omitted") != 1 {
+				t.Fatalf("polls = %q, want text and a single omission notice", output)
+			}
+			if extra := poll(); extra != "" {
+				t.Fatalf("drained poll repeated output: %q", extra)
+			}
+		})
+	}
+}
+
 func TestShellToolBackgroundPollDrainsAndKeepsSession(t *testing.T) {
 	skipOnWindows(t)
 	for _, usePTY := range []bool{false, true} {

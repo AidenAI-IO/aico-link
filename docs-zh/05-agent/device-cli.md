@@ -51,7 +51,7 @@ device-cli type --at 500 650 'Hello'  # tap the field, wait for it to settle, th
 
 ## 退出状态与标准输出
 
-如果 shell 输出中包含 NUL 字节，Agent 会保留首个 NUL 所在行之前完整有效的 UTF-8 文本行，并用提示替换其余内容。检查二进制文件时请先用 `file` 或 `hexdump` 转为文本。
+如果 shell 输出中包含 NUL 字节，Agent 会保留首个 NUL 所在行之前完整有效的 UTF-8 文本行，并用提示替换其余内容。后台 shell 只显示一次提示，后续轮询仍会报告进程状态，但不会再返回该会话的输出。检查二进制文件时请先用 `file` 或 `hexdump` 转为文本。
 
 退出状态 `0` 表示命令成功。失败返回非零状态，并将错误写入标准错误。操作成功后仍可能需要检查画面。标准输出承载结果数据。
 

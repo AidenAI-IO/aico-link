@@ -2,6 +2,7 @@ package agent
 
 import (
 	"aico-agent/internal/logging"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -52,6 +53,9 @@ type shellRingBuffer struct {
 	readPos   int
 	maxBytes  int
 	truncated bool
+
+	binary        bool
+	noticePending bool
 }
 
 // shellSessionOutputWriter lets os/exec own the output-copy lifecycle. Cmd.Wait
@@ -87,7 +91,19 @@ func (b *shellRingBuffer) write(chunk []byte) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	b.buf = append(b.buf, chunk...)
+	// Detect binary data before a poll or buffer eviction can separate the
+	// first NUL from its payload. Continue draining the process after that.
+	if b.binary {
+		return
+	}
+	if nul := bytes.IndexByte(chunk, 0); nul >= 0 {
+		b.binary = true
+		b.noticePending = true
+		b.buf = shellCompleteTextLines(append(b.buf[b.readPos:], chunk[:nul]...))
+		b.readPos = 0
+	} else {
+		b.buf = append(b.buf, chunk...)
+	}
 	if len(b.buf) <= b.maxBytes {
 		return
 	}
@@ -106,7 +122,7 @@ func (b *shellRingBuffer) readUnread(limit int) (string, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	if b.readPos >= len(b.buf) {
+	if b.readPos >= len(b.buf) && !b.noticePending {
 		return "", false
 	}
 	end := len(b.buf)
@@ -117,13 +133,17 @@ func (b *shellRingBuffer) readUnread(limit int) (string, bool) {
 	}
 	text := string(b.buf[b.readPos:end])
 	b.readPos = end
+	if b.noticePending && !truncated {
+		text += "[binary output omitted after NUL. Further output from this session is suppressed. Inspect binaries with file, hexdump, or python.]"
+		b.noticePending = false
+	}
 	return text, truncated || b.truncated
 }
 
 func (b *shellRingBuffer) hasUnread() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.readPos < len(b.buf)
+	return b.readPos < len(b.buf) || b.noticePending
 }
 
 // release drops the buffered bytes once every produced byte has been read. A
