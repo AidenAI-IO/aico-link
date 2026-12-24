@@ -123,7 +123,7 @@ func (r *Runtime) helperVoiceStep(raw *json.RawMessage, frame *voiceFrame, phras
 			op.Action = ""
 		case "open_app":
 			if app := voiceAppNames[strings.ToLower(strings.TrimSpace(op.App))]; app != "" && voiceHelperApp(phrase) == app {
-				cmd = "open " + app
+				cmd = voiceOpenCommand(app)
 			}
 			op.App = ""
 		case "swipe":

@@ -78,36 +78,142 @@ func splitVoicePrefix(s string, prefixes ...string) (string, string) {
 	return "", s
 }
 
-// Only these canonical, single-token names may reach device-cli. Shared
-// aliases make both "Open 微信" and "打开 WeChat" independent of locale.
-var voiceAppNames = map[string]string{
-	"微信": "WeChat", "wechat": "WeChat", "weixin": "WeChat",
-	"小红书": "RedNote", "小紅書": "RedNote", "rednote": "RedNote", "xiaohongshu": "RedNote",
-	"抖音": "Douyin", "douyin": "Douyin", "tiktok": "TikTok",
-	"淘宝": "Taobao", "淘寶": "Taobao", "taobao": "Taobao",
-	"美团": "Meituan", "美團": "Meituan", "meituan": "Meituan",
-	"拼多多": "Pinduoduo", "pinduoduo": "Pinduoduo", "pdd": "Pinduoduo",
-	"微博": "Weibo", "weibo": "Weibo", "知乎": "Zhihu", "zhihu": "Zhihu", "qq": "QQ",
-	"支付宝": "Alipay", "支付寶": "Alipay", "alipay": "Alipay",
-	"哔哩哔哩": "Bilibili", "嗶哩嗶哩": "Bilibili", "b站": "Bilibili", "bilibili": "Bilibili",
-	"设置": "Settings", "設定": "Settings", "系统设置": "Settings", "系統設定": "Settings", "settings": "Settings", "system settings": "Settings",
-	"相机": "Camera", "相機": "Camera", "照相机": "Camera", "照相機": "Camera", "camera": "Camera",
-	"相册": "Photos", "相冊": "Photos", "照片": "Photos", "图库": "Photos", "圖庫": "Photos", "photos": "Photos",
-	"计算器": "Calculator", "計算機": "Calculator", "calculator": "Calculator", "calc": "Calculator",
-	"时钟": "Clock", "時鐘": "Clock", "clock": "Clock",
-	"地图": "Maps", "地圖": "Maps", "maps": "Maps",
-	"备忘录": "Notes", "備忘錄": "Notes", "notes": "Notes",
-	"日历": "Calendar", "行事曆": "Calendar", "calendar": "Calendar",
-	"短信": "Messages", "簡訊": "Messages", "messages": "Messages", "imessage": "Messages",
-	"通讯录": "Contacts", "聯絡人": "Contacts", "联系人": "Contacts", "contacts": "Contacts",
-	"邮件": "Mail", "郵件": "Mail", "mail": "Mail", "天气": "Weather", "天氣": "Weather", "weather": "Weather",
-	"文件": "Files", "檔案": "Files", "files": "Files", "快捷指令": "Shortcuts", "捷徑": "Shortcuts", "shortcuts": "Shortcuts",
-	"提醒事项": "Reminders", "提醒事項": "Reminders", "reminders": "Reminders",
-	"safari": "Safari", "chrome": "Chrome", "chatgpt": "ChatGPT",
-	"youtube": "YouTube", "油管": "YouTube", "instagram": "Instagram", "ig": "Instagram",
-	"telegram": "Telegram", "电报": "Telegram", "電報": "Telegram", "whatsapp": "WhatsApp",
-	"spotify": "Spotify", "gmail": "Gmail", "discord": "Discord", "netflix": "Netflix",
-	"facebook": "Facebook", "messenger": "Messenger", "slack": "Slack", "reddit": "Reddit", "zoom": "Zoom",
+// Each launch target is a Phone Bridge alias or a display name usable in
+// system search. Never interpolate a caller's text into a shell command.
+var voiceAppNames, voiceAppCommands = indexVoiceApps()
+
+func indexVoiceApps() (map[string]string, map[string]string) {
+	names := make(map[string]string)
+	commands := make(map[string]string)
+	add := func(app string, aliases ...string) {
+		commands["device-cli "+voiceOpenCommand(app)] = app
+		names[strings.ToLower(app)] = app
+		for _, alias := range aliases {
+			names[alias] = app
+		}
+	}
+
+	// System apps
+	add("Calculator", "计算器", "计算机", "計算機", "calc")
+	add("Settings", "设置", "系统设置", "設定", "系統設定", "系统设定", "system settings")
+	add("Photos", "相册", "相冊", "照片", "图库", "圖庫", "gallery")
+	add("Camera", "相机", "相機", "拍照", "照相机", "照相機")
+	add("Clock", "时钟", "時鐘", "闹钟", "鬧鐘", "计时器", "計時器", "alarm", "timer")
+	add("Notes", "备忘录", "備忘錄", "记事本", "記事本")
+	add("Messages", "信息", "訊息", "短信", "簡訊", "imessage", "sms", "短訊")
+	add("Phone", "电话", "電話")
+	add("Maps", "地图", "地圖", "苹果地图", "蘋果地圖", "apple maps")
+	add("Safari", "浏览器", "瀏覽器", "browser", "safari浏览器", "safari瀏覽器", "safari 浏览器", "safari 瀏覽器")
+	add("Weather", "天气", "天氣")
+	add("Calendar", "日历", "行事曆", "日曆")
+	add("Reminders", "提醒事项", "提醒事項")
+	add("Mail", "邮件", "郵件", "邮箱", "郵箱", "apple mail")
+	add("Music", "音乐", "音樂", "苹果音乐", "apple music", "蘋果音樂")
+	add("App Store", "应用商店", "應用商店", "商店", "appstore")
+	add("Files", "文件", "檔案")
+	add("Shortcuts", "快捷指令", "捷徑")
+	add("Contacts", "通讯录", "聯絡人", "联系人")
+	add("Wallet", "钱包", "錢包")
+	add("Health", "健康")
+	add("Find My", "查找", "尋找", "findmy")
+	add("Voice Memos", "语音备忘录", "語音備忘錄", "录音", "錄音")
+	add("Translate", "翻译", "翻譯")
+	add("Podcasts", "播客")
+	add("Stocks", "股市", "股票")
+	add("Fitness", "健身")
+	add("Home", "家庭")
+	add("Freeform", "无边记", "無邊記")
+	add("FaceTime")
+	add("TestFlight")
+
+	// Chinese apps
+	add("WeChat", "微信", "weixin")
+	add("Alipay", "支付宝", "支付寶")
+	add("Taobao", "淘宝", "淘寶")
+	add("JD", "京东", "京東", "京东商城", "京東商城", "jingdong", "jd.com", "j d")
+	add("Pinduoduo", "拼多多", "pdd")
+	add("Meituan", "美团", "美團")
+	add("美团外卖", "美團外賣", "meituan waimai", "meituanwaimai")
+	add("Eleme", "饿了么", "餓了麼", "淘宝闪购", "淘寶閃購", "ele.me")
+	add("大众点评", "大眾點評", "点评", "點評", "dianping")
+	add("Xiaohongshu", "小红书", "小紅書", "红书", "紅書", "rednote", "red", "red note")
+	add("Douyin", "抖音")
+	add("快手", "kuaishou")
+	add("Bilibili", "哔哩哔哩", "嗶哩嗶哩", "b站", "b 站", "小破站")
+	add("Weibo", "微博", "新浪微博")
+	add("Zhihu", "知乎")
+	add("闲鱼", "閒魚", "xianyu")
+	add("Amap", "高德", "高德地图", "高德地圖")
+	add("百度地图", "百度地圖", "baidu maps", "baidu map")
+	add("Didi", "滴滴", "滴滴出行")
+	add("铁路12306", "12306", "鐵路12306", "railway 12306", "railway12306")
+	add("Ctrip", "携程", "攜程", "携程旅行", "攜程旅行", "trip.com")
+	add("网易云音乐", "网易云", "網易雲", "網易雲音樂", "netease cloud music", "netease music")
+	add("QQ音乐", "qq音樂", "qq 音乐", "qq music", "qq 音樂", "qqmusic")
+	add("QQ")
+	add("钉钉", "釘釘", "dingtalk")
+	add("飞书", "飛書", "feishu", "lark")
+	add("企业微信", "企業微信", "企微", "wecom")
+	add("百度", "baidu")
+	add("腾讯视频", "騰訊視頻", "tencent video")
+	add("爱奇艺", "愛奇藝", "iqiyi")
+	add("优酷", "優酷", "youku")
+	add("腾讯会议", "騰訊會議", "tencent meeting", "voov")
+	add("豆包", "doubao")
+	add("DeepSeek", "深度求索")
+	add("剪映", "capcut")
+	add("百度网盘", "百度網盤", "baidu netdisk")
+	add("酷狗音乐", "酷狗", "酷狗音樂", "kugou", "kugou music")
+	add("汽水音乐", "汽水音樂")
+
+	// International apps
+	add("ChatGPT", "gpt")
+	add("Claude")
+	add("Notion")
+	add("YouTube", "油管", "yt")
+	add("X", "twitter", "推特")
+	add("Instagram", "ig", "ins")
+	add("WhatsApp")
+	add("Signal")
+	add("Telegram", "电报", "電報", "tg")
+	add("Spotify")
+	add("TikTok")
+	add("Chrome", "google chrome", "谷歌浏览器", "谷歌瀏覽器")
+	add("Gmail", "谷歌邮箱", "谷歌郵箱")
+	add("Google Maps", "谷歌地图", "谷歌地圖")
+	add("Google Translate", "谷歌翻译", "谷歌翻譯")
+	add("Slack")
+	add("Discord")
+	add("Netflix", "奈飞", "網飛", "奈飛", "网飞")
+	add("Reddit")
+	add("Uber", "优步")
+	add("Uber Eats")
+	add("Amazon", "亚马逊", "亞馬遜")
+	add("Zoom")
+	add("Teams", "microsoft teams")
+	add("Outlook", "microsoft outlook")
+	add("LinkedIn", "领英", "領英")
+	add("Facebook", "脸书", "臉書")
+	add("Messenger")
+	add("Threads")
+	add("Snapchat")
+	add("Pinterest")
+	add("Airbnb", "爱彼迎")
+	add("PayPal")
+	add("DoorDash")
+	add("Lyft")
+	add("Yelp")
+	add("Starbucks", "星巴克")
+	add("Asana")
+
+	return names, commands
+}
+
+func voiceOpenCommand(app string) string {
+	if strings.Contains(app, " ") {
+		return "open '" + app + "'"
+	}
+	return "open " + app
 }
 
 func voiceAppName(target string) string {
@@ -283,7 +389,7 @@ func localVoiceCommand(s string) (string, bool) {
 	switch cmd {
 	case "":
 		if app, remainder := voiceLaunch(s); app != "" && (!remainder || !voiceUnsafeShortcut.MatchString(s)) {
-			cmd, more = "open "+app, remainder
+			cmd, more = voiceOpenCommand(app), remainder
 		} else {
 			cmd = swipeCommand(voiceSwipe(s))
 		}
@@ -307,7 +413,7 @@ func VoiceCommandKey(objective string) string {
 	}
 	if cmd == "" && voiceCanSuggest(s) {
 		if app := voiceHelperApp(s); app != "" {
-			cmd = "open " + app
+			cmd = voiceOpenCommand(app)
 		}
 	}
 	if cmd == "" {

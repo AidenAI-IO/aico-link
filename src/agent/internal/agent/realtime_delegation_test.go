@@ -10,6 +10,7 @@ import (
 
 	"aico-agent/internal/agent/realtimevoice"
 	"aico-agent/internal/agenttask"
+	"aico-agent/internal/devicecli"
 	"github.com/tmc/langchaingo/llms"
 	langtools "github.com/tmc/langchaingo/tools"
 )
@@ -115,14 +116,27 @@ func TestRealtimePhoneCommands(t *testing.T) {
 		{"你回到微信。", "open WeChat"},
 		{"用户希望在当前设备上打开微信应用程序。", "open WeChat"},
 		{"请在手机上打开短信App。", "open Messages"},
-		{"在手機上開小紅書。", "open RedNote"},
+		{"在手機上開小紅書。", "open Xiaohongshu"},
+		{"打开一下京东。", "open JD"},
+		{"請打開京東 App", "open JD"},
+		{"打开美团", "open Meituan"},
+		{"打开美团外卖。", "open 美团外卖"},
+		{"Open 美團外賣", "open 美团外卖"},
+		{"打开美团外卖商家版", ""},
+		{"打开京东金融", ""},
+		{"打开京东，确认付款", ""},
+		{"Open Google Maps", "open 'Google Maps'"},
+		{"打开QQ 音乐", "open QQ音乐"},
+		{"打开铁路12306", "open 铁路12306"},
+		{"打开京东，然后搜索耳机", "open JD"},
+		{"打开京东或者淘宝", ""},
 		{"Open WeChat on the phone.", "open WeChat"},
 		{"打开宝。", ""}, {"不要开微信", ""}, {"你回到微信支付", ""},
 		{"如果在手机上打开短信", ""}, {"用户要求先打开微信再回桌面", ""},
 		{"請打開一下相機", "open Camera"},
 		{"Okay Aico, open the Photos app", "open Photos"},
 		{"Open 微信", "open WeChat"},
-		{"打开小紅書，然后搜索猫", "open RedNote"},
+		{"打开小紅書，然后搜索猫", "open Xiaohongshu"},
 		{"Open 微信 and find 张三", "open WeChat"},
 		{"打開藍牙設定", "open Settings"},
 		{"open Wi-Fi settings", "open Settings"},
@@ -164,6 +178,26 @@ func TestRealtimePhoneCommands(t *testing.T) {
 	}
 }
 
+func TestRealtimeVoiceAppDispatch(t *testing.T) {
+	rt := &Runtime{tools: &ToolSet{tools: map[string]langtools.Tool{"shell": &ShellTool{}, "open_app": &stubTool{}}}}
+	for alias, target := range voiceAppNames {
+		action, ok := rt.MatchVoiceTranscript("打开" + alias + "。")
+		if !ok || action.Step == nil || action.Step.Continue || action.Step.Command != VoiceCommandKey("Open "+target) {
+			t.Errorf("%q: transcript and delegated launch disagree for %q", alias, target)
+			continue
+		}
+		calls, err := devicecli.Calls(directDeviceArgs(action.Step.Command))
+		if err != nil || len(calls) != 1 || calls[0].Tool != "open_app" || calls[0].Input["app"] != target {
+			t.Errorf("%q: expected a single launch of %q, got %v (%v)", alias, target, calls, err)
+		}
+	}
+	for _, command := range []string{"device-cli open 美团外卖; true", "device-cli open 'Google Maps' extra", "device-cli open 'Google Maps'\nexit"} {
+		if directDeviceArgs(command) != nil {
+			t.Errorf("extended launch command was accepted: %s", command)
+		}
+	}
+}
+
 func TestRealtimeLaunchCaptionAgreement(t *testing.T) {
 	for _, tc := range []struct {
 		caption, summary string
@@ -171,6 +205,8 @@ func TestRealtimeLaunchCaptionAgreement(t *testing.T) {
 	}{
 		{"开微信。", "在手机上打开微信应用", true},
 		{"Open WeChat", "打开手机上的微信", true},
+		{"打开一下京东。", "Open JD", true},
+		{"打开美团外卖。", "打开美团", false},
 		{"", "打开微信", true},
 		{"打开宝。", "打开微信", false},
 		{"不要打开微信", "打开微信", false},
@@ -337,6 +373,8 @@ func TestRealtimeHelperFallback(t *testing.T) {
 		{"打开微信支付", `{"type":"open_app","app":"WeChat"}`, "", false},
 		{"open the Calendar application", `{"type":"open_app","app":"Photos"}`, "", false},
 		{"open the Calendar application", `{"type":"open_app","app":"Calendar"}`, "device-cli open Calendar", false},
+		{"Could you open 京东 please", `{"type":"open_app","app":"JD"}`, "device-cli open JD", false},
+		{"Could you open Google Maps please", `{"type":"open_app","app":"谷歌地图"}`, "device-cli open 'Google Maps'", false},
 		{"scroll down two pages", `{"type":"swipe","direction":"up"}`, "", false},
 		{"How do I tap search", `{"type":"tap","element_id":17}`, "", false},
 		{"what time is it", `{"type":"back"}`, "", false},

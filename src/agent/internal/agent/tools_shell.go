@@ -106,16 +106,24 @@ func (t *ShellTool) ArgsSchema() map[string]any {
 	})
 }
 
-// Intentionally not a shell parser. Only literal words with no expansion,
-// quoting, pipes, newlines or redirection may bypass the process. The wait
-// parser explicitly validates its only supported flag.
+// Intentionally not a shell parser. Accept literal words and exact launch
+// commands from the built-in app catalog. The wait parser validates its flag.
 var literalDeviceCommand = regexp.MustCompile(`^[ \t]*device-cli[ \t]+[a-z-]+([ \t]+[[:alnum:]_.+-]+)*[ \t]*$`)
 
 func directDeviceArgs(command string) []string {
-	if len(command) > 4096 || !literalDeviceCommand.MatchString(command) {
+	if len(command) > 4096 {
 		return nil
 	}
-	args := strings.Fields(command)[1:]
+	var args []string
+	if literalDeviceCommand.MatchString(command) {
+		args = strings.Fields(command)[1:]
+	} else if app := voiceAppCommands[command]; app != "" {
+		// A catalog name can contain Chinese characters or spaces. Preserve
+		// it as one argument without interpreting arbitrary quoted text.
+		args = []string{"open", app}
+	} else {
+		return nil
+	}
 	switch args[0] {
 	case "wait":
 		if _, err := devicecli.ParseWaitOptions(args[1:]); err != nil {

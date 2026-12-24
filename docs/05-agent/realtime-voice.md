@@ -174,6 +174,8 @@ request and the Worker's first planning turn.
 | “返回上一頁”, “Go home”, “打开控制中心” | Use the active platform shortcut. App switcher and notification center are also supported. | Verify the result. |
 | “往下翻一页”, “Scroll down” | Swipe up once to advance the content. “Swipe down” moves the finger down. | Verify the result. |
 | “开微信”, “麻烦你打开微信”, “Open 微信”, “請打開 WeChat” | Launch an exact app alias through `open_app`. | Check the app that appeared. System search may need additional inputs and model calls. |
+| “打开一下京东”, “打開京東”, “Open JD” | Resolve all three to the Phone Bridge target `JD`. | A matching delegation refers to the same launch. |
+| “打开美团外卖”, “Open Google Maps” | Pass the entire app name as one argument. | Keep Meituan and Meituan Waimai distinct. An unknown name such as “京东金融” goes through delegation. |
 | “打开微信，然后找到张三”, “Open Wi-Fi settings” | Launch WeChat or Settings. | Keep the full objective and let the Worker navigate from the observed screen. |
 
 Live models are asked to preserve short commands verbatim. Launch rules also
