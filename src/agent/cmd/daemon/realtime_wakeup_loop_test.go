@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -465,6 +466,15 @@ func TestUserAgentStandbyNotificationRequiresPhoneSuccess(t *testing.T) {
 			}
 			if len(q.ListPending()) != 0 {
 				t.Fatal("delivered result still pending")
+			}
+			resp, err := http.Get(h.http.URL + "/api/conversation")
+			if err != nil {
+				t.Fatal(err)
+			}
+			conversation, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if !strings.Contains(string(conversation), `"content":"Drink water."`) {
+				t.Fatalf("notified result is missing from the conversation: %s", conversation)
 			}
 		} else {
 			h.post("/api/phone-bridge/results", `{"id":"`+commands[0].ID+`","error":{"code":"denied","message":"permission denied"}}`)
