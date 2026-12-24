@@ -144,8 +144,12 @@ The client routes both forms through the same ordered queue.
 A provider cancelling a function call withdraws only pending routing, never
 a Worker already dispatched.
 
-For a new phone request with no editable task or pending supplement, the
-router first checks the current objective against local rules. Simplified
+For a new phone request with no editable GUI task or pending supplement,
+the router first checks the delegated objective against local rules.
+Background lookups can continue while a local command or a validated helper
+step runs on the phone. For example, asking for the time does not delay a
+subsequent “打开微信” once the lookup is running. The helper still sees
+background tasks for corrections and cancellations. Simplified
 Chinese, Traditional Chinese, English and mixed commands work independently
 of the reply language. A match creates a GUI task and skips both the helper
 request and the Worker's first planning turn.

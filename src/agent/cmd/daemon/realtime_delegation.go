@@ -402,7 +402,7 @@ func (d *realtimeDelegations) dispatch(ctx context.Context, event realtimevoice.
 			if err != nil {
 				return agenttask.Task{}, errInvalidDelegationPlan
 			}
-			if len(result.actions) == 1 && !request.Supplement && req.Kind == agenttask.KindGUI && len(result.candidates) == 0 {
+			if len(result.actions) == 1 && !request.Supplement && req.Kind == agenttask.KindGUI && agent.CanStartVoiceStep(result.candidates) {
 				req.FirstStep = op.Step
 			}
 			next = &req

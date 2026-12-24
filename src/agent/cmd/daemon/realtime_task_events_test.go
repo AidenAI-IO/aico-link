@@ -626,6 +626,73 @@ func (s *delegationTestSession) SendCommentary(_ context.Context, content, statu
 	return nil, nil
 }
 
+type voiceDispatchRunner chan agenttask.Task
+
+func (started voiceDispatchRunner) Run(ctx context.Context, task agenttask.Task, _ string) (string, error) {
+	select {
+	case started <- task:
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+	<-ctx.Done()
+	return "", ctx.Err()
+}
+
+func TestRealtimePhoneStepDuringBackgroundLookup(t *testing.T) {
+	for _, tc := range []struct{ objective, route string }{
+		{"在当前设备上打开微信。", "local"},
+		{"Could you open WeChat please", "helper_step"},
+	} {
+		t.Run(tc.route, func(t *testing.T) {
+			started := make(voiceDispatchRunner)
+			tasks := agenttask.NewManager(started)
+			defer tasks.Close()
+			next := func() agenttask.Task {
+				t.Helper()
+				select {
+				case task := <-started:
+					return task
+				case <-time.After(3 * time.Second):
+					t.Fatal("task did not start alongside the lookup")
+					return agenttask.Task{}
+				}
+			}
+			bg, err := tasks.CreateKind(agenttask.KindBackground, "check current time")
+			if err != nil || next().ID != bg.ID {
+				t.Fatalf("start lookup: %v", err)
+			}
+			model := delegationTestModel{answer: func(input string) string {
+				if tc.route == "local" || !strings.Contains(input, bg.ID) {
+					t.Error("unexpected helper call or missing lookup context")
+				}
+				return `{"actions":[{"action":"create","kind":"gui","task":"open WeChat","operation":{"type":"open_app","app":"WeChat"}}]}`
+			}}
+			cfg := agent.DefaultConfig()
+			cfg.ConfigDir = t.TempDir()
+			tools := agent.NewBuiltinToolSetFromConfig(cfg, agent.ProxyConfig{})
+			tools.RegisterEnterTextTool(model, cfg.DeviceTypeOrDefault)
+			rt := agent.NewRuntimeWithDeps(cfg, model, nil, tools, agent.NewSkillIndex())
+			defer rt.Close()
+			d := newRealtimeDelegations(&delegationTestSession{}, realtimeVoiceToolExecutor{runtime: rt, tasks: tasks, clientDelegation: true})
+			var wg sync.WaitGroup
+			defer wg.Wait()
+			d.enqueue(t.Context(), &wg, realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated,
+				Delegation: &realtimevoice.Delegation{ID: "launch", Objective: tc.objective, CallerText: "打开微信。"}})
+			result := <-d.results
+			if _, _, err := d.apply(&wg, result); err != nil || result.route() != tc.route {
+				t.Fatalf("route=%s, want %s, err=%v", result.route(), tc.route, err)
+			}
+			gui := next()
+			if gui.FirstStep == nil || gui.FirstStep.Command != "device-cli open WeChat" || d.boundTaskID("launch") != gui.ID {
+				t.Fatalf("launch lost at dispatch: %+v", gui)
+			}
+			if active := tasks.Updatable(); len(active) != 2 {
+				t.Fatalf("launch displaced the lookup: %+v", active)
+			}
+		})
+	}
+}
+
 func TestRealtimeDelegationFollowUpWhileGUIRunning(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()

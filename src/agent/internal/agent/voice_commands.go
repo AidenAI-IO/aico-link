@@ -12,11 +12,22 @@ import (
 	"aico-agent/internal/logging"
 )
 
+// CanStartVoiceStep is shared by planning and dispatch. Background lookups
+// do not own the phone. An unspecified task kind defaults to GUI.
+func CanStartVoiceStep(candidates []DelegationCandidate) bool {
+	for _, candidate := range candidates {
+		if candidate.Kind != agenttask.KindBackground {
+			return false
+		}
+	}
+	return true
+}
+
 // Match the delegation's current objective in either language. The reply
 // locale does not determine what language the caller or provider uses.
 func (r *Runtime) canPlanVoiceStep(event realtimevoice.Event, candidates []DelegationCandidate) bool {
 	d := event.Delegation
-	if event.Kind != realtimevoice.EventDelegationCreated || d.Supplement || len(candidates) != 0 ||
+	if event.Kind != realtimevoice.EventDelegationCreated || d.Supplement || !CanStartVoiceStep(candidates) ||
 		strings.TrimSpace(d.Objective) == "" || utf8.RuneCountInString(d.Objective) > 120 ||
 		strings.IndexFunc(d.Objective, unicode.IsControl) >= 0 {
 		return false
