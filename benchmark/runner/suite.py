@@ -104,6 +104,7 @@ class MockToolResponseSpec:
     is_error: bool = False
     error: str = ""
     screen_text: str = ""
+    screen: str | None = None
 
 @dc.dataclass
 class MockEnvironmentSpec:
@@ -1396,6 +1397,9 @@ def _parse_mock_tool_response(raw: Any, path: str) -> MockToolResponseSpec:
     screen_text = raw.get("screen_text", "")
     if not isinstance(screen_text, str):
         raise SuiteValidationError(f"{path}.screen_text must be a string")
+    screen = raw.get("screen")
+    if screen is not None and (not isinstance(screen, str) or not screen.strip()):
+        raise SuiteValidationError(f"{path}.screen must be a non-empty string")
     return MockToolResponseSpec(
         input_contains=input_contains,
         screen_contains=screen_contains,
@@ -1403,4 +1407,5 @@ def _parse_mock_tool_response(raw: Any, path: str) -> MockToolResponseSpec:
         is_error=is_error,
         error=error,
         screen_text=screen_text,
+        screen=screen,
     )

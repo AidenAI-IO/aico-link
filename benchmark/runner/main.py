@@ -1758,6 +1758,7 @@ def _serialize_mock_environment(spec) -> dict[str, object] | None:
         "phone_bridge": dict(spec.phone_bridge),
         "tools": sorted(spec.tools),
         "screen": spec.screen,
+        **({"screen_after_first_capture": spec.screen_after_first_capture} if spec.screen_after_first_capture else {}),
         "screen_text": spec.screen_text,
     }
 

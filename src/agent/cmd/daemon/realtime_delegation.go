@@ -23,7 +23,7 @@ func delegationTool() realtimevoice.Tool {
 		map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"objective": map[string]string{"type": "string", "description": "The current request, preserving the user's constraints."},
+				"objective": map[string]string{"type": "string", "description": "The current request with all constraints. Copy short phone commands verbatim in the user's language, preserving direction, distance, count and target."},
 				"context":   map[string]string{"type": "string", "description": "Relevant earlier conversation needed to resolve references, not new work."},
 			},
 			"required": []string{"objective"},

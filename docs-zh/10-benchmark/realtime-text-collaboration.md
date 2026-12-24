@@ -139,6 +139,31 @@ gh workflow run benchmark.yml --ref <branch> \
 当 runner 配置了 HTTPS 代理时，realtime-text worker 会将其转发给守护进程，供前台提供商使用。
 后台模型端点会被加入 `NO_PROXY`，并保持与其他所有模式相同的直连路由。
 
+## 首次设备输入
+
+手动选择 `realtime-fast-action`，可在隔离的 Android 模拟环境中测试本地规则和辅助模型的单步决策。
+验证模式会跳过基准测试历史记录的发布。
+
+```bash
+gh workflow run benchmark.yml --ref <branch> \
+  -f profile=runnable -f suite=suites/realtime_fast_action_v1.json \
+  -f repeats=5 -f validation_only=true
+```
+
+使用 `completion.device_input` 的单轮场景会等待首次回复、路由和所有已创建的任务结束。
+runner 按顺序将 `inputs` 与模拟手机实际收到的请求比对。每项指定 `tool` 和 `input_contains`
+匹配条件。归一化坐标区间包含边界，允许点击同一目标内的不同位置。多余输入、调用失败或
+缺少后续操作都会导致序列检查失败。这些检查依据记录的事件，跳过反馈和完成声明的模型评判。
+
+`fast_action` 汇总按预期路由分组。路由命中且输入正确才算通过。`local` 或 `helper_step`
+命中要求派发前没有 Worker 模型调用。重复指令预期走常规 `helper` 规划。`none` 用例禁止
+设备输入和快速派发。`guard` 用例在首次截图后切换画面，要求拦截辅助模型建议的步骤且没有设备输入。
+
+`first_input_ms` 使用守护进程的同一时钟，测量从 `delegation.received` 到派发首个匹配模拟请求的时间。
+`pre_input_model_calls` 统计该请求前辅助模型的调用次数（含图片失败重试）和 Worker 模型调用轮次。
+两者均排除前台模型和后续验证。查看 p50、p95 时也要检查样本数，缺失或无法关联的耗时不参与统计。
+图片只用于模拟操作目标。语音延迟、物理输入和可见界面效果需要在真机上测量。
+
 ## 场景格式
 
 场景任务就是带有 `scenario` 对象的普通套件任务。在 fixture 准备好、事件流连接之后，其 `prompt`
@@ -225,7 +250,7 @@ runner 自己从不创建、更新或取消任务。如果模型始终没有委�
   可能以 `completed` 结束，而取消则以 `cancelled` 结束）；
 - 可选的 `goal_revision`：字面值或 `$revision.<alias>`。
 
-被委派的任务始终要求有反馈。预期不发生委派的场景使用
+`completion.tasks` 中的每个任务都要求有反馈。预期不发生委派的场景使用
 `"completion": {"turn": "initial", "delegation": "none"}`。
 此时只要出现 `delegation.received` 就会判定失败，即使辅助模型尚未创建任务。
 
@@ -363,6 +388,6 @@ Judge 还会检查每个目标的反馈和任务评分细则。该次尝试：
 
 - 文本注入取代了语音输入，并且大多数提供商返回文本而不是音频。结果不衡量语音交互质量。
 - 声明提取依赖 LLM Judge 加上验证启发式规则。原始 Judge 输出会被保存以供审阅。
-- fixture 只覆盖剪贴板和通知操作。
+- fixture 跟踪剪贴板和通知状态。设备输入检查验证派发及其参数，不模拟应用行为。
 - 当前套件不覆盖多个等待中任务的协助，也不覆盖取消或更新后对过期结果的抑制。
 - 场景结果同时依赖两个模型。例如，用户协助场景要求后台模型主动请求用户帮助。

@@ -456,6 +456,32 @@ def test_mock_environment_missing_screen_falls_back_to_placeholder(tmp_path):
     assert payload["description"] == "Fallback screen"
 
 
+def test_realtime_mock_transitions_require_matching_inputs_and_reset(tmp_path):
+    Image.new("RGB", (150, 300), "blue").save(tmp_path / "list.png")
+    spec = MockEnvironmentSpec(
+        platform="android", phone_bridge={}, collaboration_fixture={"name": "phone_data_v1"},
+        tools={"open_app": [MockToolResponseSpec(input_contains={"app": "Files"}, screen="list.png",
+                                                output={"ok": True})]},
+    )
+    server = MockEnvironmentServer(spec, tmp_path)
+    url = server.start()
+    try:
+        start = server.screenshot_payload()["data"]
+        _json_request(f"{url}/api/tools/open_app", "POST", {"input": {"app": "Maps"}})
+        assert server.screenshot_payload()["data"] == start
+        _json_request(f"{url}/api/tools/open_app", "POST", {"input": {"app": "Files"}})
+        assert server.screenshot_payload()["width"] == 150
+        _json_request(f"{url}/api/tools/enter_text", "POST", {"input": {"text": "private"}})
+        events = server.collaboration_fixture.snapshot()["events"]
+        assert [e["payload"]["ok"] for e in events] == [False, True, False]
+        assert "private" not in json.dumps(events)
+        server.reset()
+        assert server.screenshot_payload()["data"] == start
+        assert not server.collaboration_fixture.snapshot()["events"]
+    finally:
+        server.stop()
+
+
 def test_mock_environment_normalizes_fixture_screen_metadata(tmp_path):
     fixture = tmp_path / "screen.png"
     image = Image.new("RGBA", (320, 640), (12, 34, 56, 128))

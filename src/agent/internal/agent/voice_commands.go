@@ -141,14 +141,15 @@ func voiceLaunch(s string) (app string, more bool) {
 
 func voiceShortcut(s string) string {
 	switch s {
-	case "返回", "后退", "後退", "返回上一页", "返回上一頁", "上一页", "上一頁", "back", "go back", "previous page":
+	case "返回", "后退", "後退", "返回上一页", "返回上一頁", "上一页", "上一頁", "back", "go back", "previous page",
+		"go back to the previous screen", "go back to the previous page", "return to the previous screen":
 		return "back"
 	case "回桌面", "回到桌面", "返回桌面", "回主屏", "回到主屏", "回主屏幕", "返回主屏幕", "回到主屏幕", "回主螢幕", "回到主螢幕", "回到手机桌面",
-		"home", "go home", "home screen", "go to home screen", "go to the home screen":
+		"home", "go home", "home screen", "go to home screen", "go to the home screen", "return to the home screen":
 		return "home"
-	case "打开多任务", "打開多工", "打开最近任务", "show recent apps", "open app switcher":
+	case "打开多任务", "打開多工", "打开最近任务", "show recent apps", "open app switcher", "open the app switcher", "open the multitask screen":
 		return "app_switch"
-	case "打开通知中心", "打開通知中心", "打开通知栏", "open notification center", "show notifications":
+	case "打开通知中心", "打開通知中心", "打开通知栏", "open notification center", "open the notification center", "show notifications":
 		return "notification_center"
 	case "打开控制中心", "打開控制中心", "open control center":
 		return "control_center"
@@ -157,6 +158,7 @@ func voiceShortcut(s string) string {
 }
 
 func voiceSwipe(s string) (direction, distance string) {
+	s = strings.TrimSuffix(s, " on the screen")
 	for _, suffix := range []string{"一点", "一點", " a little", " slightly"} {
 		if prefix, ok := strings.CutSuffix(s, suffix); ok {
 			s, distance = prefix, "short"

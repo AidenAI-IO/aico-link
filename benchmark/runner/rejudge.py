@@ -80,6 +80,7 @@ def rejudge_run(run_dir: Path, judge_model: str, judge_base_url: str, *,
                 evaluation = evaluate_scenario(evidence, task, cfg, attempt_dir,
                                                evaluation_name="collaboration-evaluation.rejudged.json")
                 outcome = evaluation["outcome"]
+                metrics.update(evaluation.get("fast_action", {}))
                 row["status"] = {"pass": "passed", "fail": "failed", "unscored": "judge_error"}[outcome]
                 row["rubric"] = evaluation["rubric"]
                 row["rubric_total"] = len(row["rubric"])

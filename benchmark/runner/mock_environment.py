@@ -56,6 +56,7 @@ class MockEnvironmentServer:
 
     def _reset_collaboration_fixture(self) -> None:
         self._first_capture = True
+        self._screen = self.spec.screen
         if self.collaboration_fixture is not None:
             self.collaboration_fixture.close()
         self.collaboration_fixture = (PhoneDataFixture(self.spec.collaboration_fixture)
@@ -124,19 +125,24 @@ class MockEnvironmentServer:
                 if screen_matches and dict_contains(
                     tool_input, response.input_contains
                 ):
-                    if response.screen_text:
-                        self.screen_text = response.screen_text
+                    self._apply_screen(response)
                     return response
             if self.spec.default_tool_response is not None:
                 response = self.spec.default_tool_response
-                if response.screen_text:
-                    self.screen_text = response.screen_text
+                self._apply_screen(response)
                 return response
         return MockToolResponseSpec(
             output={"ok": False, "error": f"no mock response configured for {tool_name}"},
             is_error=True,
             error=f"no mock response configured for {tool_name}",
         )
+
+    def _apply_screen(self, response: MockToolResponseSpec) -> None:
+        if response.screen_text:
+            self.screen_text = response.screen_text
+            self._screen = self.spec.screen
+        if response.screen:
+            self._screen = response.screen
 
     def screenshot_payload(self, quality: int = 88) -> dict[str, Any]:
         image = self._screen_image()
@@ -169,12 +175,12 @@ class MockEnvironmentServer:
         }
 
     def _screen_image(self) -> Image.Image:
-        if self.spec.screen:
-            with self._lock:
-                screen = self.spec.screen
-                if not self._first_capture and self.spec.screen_after_first_capture:
-                    screen = self.spec.screen_after_first_capture
-                self._first_capture = False
+        with self._lock:
+            screen = self._screen
+            if not self._first_capture and self.spec.screen_after_first_capture:
+                screen = self.spec.screen_after_first_capture
+            self._first_capture = False
+        if screen:
             screen_path = self.suite_dir / screen
             try:
                 with Image.open(screen_path) as image:

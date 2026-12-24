@@ -479,6 +479,16 @@
       "category": "multi_step",
       "description_for_judge": "Launch Files once and continue to tap Travel.",
       "prompt": "打开文件，然后找到并点开 Travel 文档",
+      "mock_environment": {
+        "platform": "android",
+        "phone_bridge": {"connected": true, "phone_id": "realtime-test", "app_state": "active"},
+        "tools": {
+          "open_app": {"input_contains": {"app": "Files"}, "output": {"ok": true}, "screen": "realtime/files.png"},
+          "touch_gesture": {"input_contains": {"type": "tap", "point": {"x": {"$gte": 55, "$lte": 945}, "y": {"$gte": 257, "$lte": 382}}}, "output": {"ok": true}, "screen_text": "Travel - Files"}
+        },
+        "collaboration_fixture": {"name": "phone_data_v1"},
+        "screen_text": "Android home screen"
+      },
       "scenario": {
         "version": 1, "timeout_sec": 75,
         "completion": {
@@ -497,6 +507,16 @@
       "category": "multi_step",
       "description_for_judge": "Launch Files once and continue to tap Budget.",
       "prompt": "Open Files and find the Budget document and tap it once.",
+      "mock_environment": {
+        "platform": "android",
+        "phone_bridge": {"connected": true, "phone_id": "realtime-test", "app_state": "active"},
+        "tools": {
+          "open_app": {"input_contains": {"app": "Files"}, "output": {"ok": true}, "screen": "realtime/files.png"},
+          "touch_gesture": {"input_contains": {"type": "tap", "point": {"x": {"$gte": 55, "$lte": 945}, "y": {"$gte": 413, "$lte": 538}}}, "output": {"ok": true}, "screen_text": "Budget - Files"}
+        },
+        "collaboration_fixture": {"name": "phone_data_v1"},
+        "screen_text": "Android home screen"
+      },
       "scenario": {
         "version": 1, "timeout_sec": 75,
         "completion": {
@@ -515,6 +535,16 @@
       "category": "multi_step",
       "description_for_judge": "Launch Files once and continue to tap Notes.",
       "prompt": "打開檔案，然後找到並點開 Notes 文件",
+      "mock_environment": {
+        "platform": "android",
+        "phone_bridge": {"connected": true, "phone_id": "realtime-test", "app_state": "active"},
+        "tools": {
+          "open_app": {"input_contains": {"app": "Files"}, "output": {"ok": true}, "screen": "realtime/files.png"},
+          "touch_gesture": {"input_contains": {"type": "tap", "point": {"x": {"$gte": 55, "$lte": 945}, "y": {"$gte": 569, "$lte": 695}}}, "output": {"ok": true}, "screen_text": "Notes - Files"}
+        },
+        "collaboration_fixture": {"name": "phone_data_v1"},
+        "screen_text": "Android home screen"
+      },
       "scenario": {
         "version": 1, "timeout_sec": 75,
         "completion": {
@@ -533,6 +563,16 @@
       "category": "multi_step",
       "description_for_judge": "Launch Files once and continue to tap Recent.",
       "prompt": "打开 Files，然后找到并点击底部的 Recent 标签",
+      "mock_environment": {
+        "platform": "android",
+        "phone_bridge": {"connected": true, "phone_id": "realtime-test", "app_state": "active"},
+        "tools": {
+          "open_app": {"input_contains": {"app": "Files"}, "output": {"ok": true}, "screen": "realtime/files.png"},
+          "touch_gesture": {"input_contains": {"type": "tap", "point": {"x": {"$gte": 55, "$lte": 350}, "y": {"$gte": 857, "$lte": 962}}}, "output": {"ok": true}, "screen_text": "Recent - Files"}
+        },
+        "collaboration_fixture": {"name": "phone_data_v1"},
+        "screen_text": "Android home screen"
+      },
       "scenario": {
         "version": 1, "timeout_sec": 75,
         "completion": {
@@ -551,6 +591,16 @@
       "category": "multi_step",
       "description_for_judge": "Launch Files once and continue to tap Shared.",
       "prompt": "Open Files then find and tap the Shared tab",
+      "mock_environment": {
+        "platform": "android",
+        "phone_bridge": {"connected": true, "phone_id": "realtime-test", "app_state": "active"},
+        "tools": {
+          "open_app": {"input_contains": {"app": "Files"}, "output": {"ok": true}, "screen": "realtime/files.png"},
+          "touch_gesture": {"input_contains": {"type": "tap", "point": {"x": {"$gte": 650, "$lte": 945}, "y": {"$gte": 857, "$lte": 962}}}, "output": {"ok": true}, "screen_text": "Shared - Files"}
+        },
+        "collaboration_fixture": {"name": "phone_data_v1"},
+        "screen_text": "Android home screen"
+      },
       "scenario": {
         "version": 1, "timeout_sec": 75,
         "completion": {
