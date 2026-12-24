@@ -220,7 +220,7 @@ func (t *ShellTool) Call(ctx context.Context, input string) (string, error) {
 	if rt, ok := ctx.Value(deviceCLIRuntimeKey{}).(*Runtime); ok && t.execution.deviceCLIDisabled == "" {
 		if capture, ok := ctx.Value(deviceCLICaptureKey{}).(*deviceCLICapture); ok {
 			var closeScope func()
-			if args := directDeviceArgs(command); t.deviceCLI && args != nil && workdir == "" && !usePTY && os.Getenv("AICO_DEVICE_CLI_DISABLED") == "" {
+			if args := rt.voiceDeviceArgs(command); t.deviceCLI && args != nil && workdir == "" && !usePTY && os.Getenv("AICO_DEVICE_CLI_DISABLED") == "" {
 				capture.beginShell(rt)
 				direct = func() (string, error) {
 					return directDeviceResult(capture.command(execCtx, &Server{runtime: rt, logger: rt.logger}, args))

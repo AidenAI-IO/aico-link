@@ -244,6 +244,7 @@ func forwardDuplexTurns(label string, timeline *liveTranscript, events <-chan Ev
 					}
 					if time.Since(lastInputAt) < 2*time.Second {
 						e.Delegation.CallerText = recentInput
+						e.Delegation.CallerPartial = input.Len() > 0
 					}
 				}
 				recentTurn = 0

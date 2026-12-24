@@ -2421,6 +2421,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 	}
 	startChat := func(command realtimeChatCommand) error {
 		delegations.voiceStep = transcriptStep{}
+		delegations.resetInput()
 		activeChat = &command
 		currentTurnID = command.request.RequestID
 		if textOnly {
@@ -2858,6 +2859,15 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 				}
 				continue
 			}
+			if event.Role == "user" && (event.Kind == realtimevoice.EventTranscriptDelta || event.Kind == realtimevoice.EventTranscriptFinal) {
+				if !textOnly && activeChat == nil && !voice.Muted() && !voice.Stopped() &&
+					activeNotificationToken == "" && !suppressedNotificationResponsePending && !responseSuppressed &&
+					!sleep.pending() && !cancelPending {
+					delegations.observeInput(ctx, &foregroundToolCalls, event)
+				} else {
+					delegations.resetInput()
+				}
+			}
 			switch event.Kind {
 			case realtimevoice.EventReady:
 				// Providers may emit a ready frame after Open; negotiated rates
@@ -2866,6 +2876,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 				// this frame, so do not publish a duplicate here.
 			case realtimevoice.EventSpeechStarted:
 				delegations.voiceStep = transcriptStep{}
+				delegations.resetInput()
 				consumeRealtimeReengagement(realtimeReengagement)
 				if semanticEmitter != nil {
 					semanticEmitter.invalidateOutput()
@@ -2951,9 +2962,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 						return fmt.Errorf("persist realtime user transcript: %w", err)
 					}
 					judgeInterruptedTaskUpdates(transcript)
-					if !textOnly && activeChat == nil && !voice.Muted() && !voice.Stopped() &&
-						activeNotificationToken == "" && !suppressedNotificationResponsePending && !responseSuppressed &&
-						!sleep.pending() && !cancelPending {
+					if delegations.input.final {
 						delegations.startTranscriptStep(ctx, event)
 					}
 					if info.Capabilities.InputTranscriptDisplayOnly {
@@ -3156,6 +3165,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 					semanticEmitter.emit(event)
 				}
 			case realtimevoice.EventTranscriptFailed:
+				delegations.resetInput()
 				logging.Errorf("agent", "realtime", "User transcript: provider=%s session_id=%s item_id=%s status=failed error=%q", providerName, info.ID, event.ItemID, event.Error)
 				if semanticEmitter != nil {
 					semanticEmitter.emit(event)

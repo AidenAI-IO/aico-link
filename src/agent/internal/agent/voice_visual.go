@@ -8,6 +8,7 @@ import (
 	"image/jpeg"
 	"math"
 	"reflect"
+	"sync"
 	"time"
 
 	"aico-agent/internal/logging"
@@ -23,6 +24,60 @@ type voiceFrame struct {
 	tools    *ToolSet
 	phone    string
 	platform string
+}
+
+const voiceFrameTTL = 6 * time.Second
+
+// VoicePreview is a single-use, session-owned screenshot. Nothing is sent
+// to a model until a new visual delegation passes the normal routing checks.
+type VoicePreview struct {
+	frame  chan *voiceFrame
+	cancel context.CancelFunc
+}
+
+func (p *VoicePreview) Cancel() {
+	if p != nil && p.cancel != nil {
+		p.cancel()
+	}
+}
+
+// Only explicit visual requests can consume a preview. A launch, navigation
+// command, question or unfinished verb should not occupy the phone.
+func (r *Runtime) CanPrewarmVoice(text string) bool {
+	phrase := voicePhrase(text)
+	return voiceVisualCue.MatchString(phrase) && voiceSingleClause(phrase) && r.canUseVoiceRules(text)
+}
+
+func (r *Runtime) PrewarmVoice(ctx context.Context, wg *sync.WaitGroup) *VoicePreview {
+	ctx, cancel := context.WithTimeout(ctx, voiceFrameTTL)
+	p := &VoicePreview{frame: make(chan *voiceFrame), cancel: cancel}
+	wg.Go(func() {
+		defer close(p.frame)
+		defer cancel()
+		if frame := r.voiceObservation(ctx); frame != nil {
+			select {
+			case p.frame <- frame:
+			case <-ctx.Done():
+			}
+		}
+	})
+	return p
+}
+
+func (r *Runtime) visualDelegationFrame(ctx context.Context, preview *VoicePreview) *voiceFrame {
+	if preview != nil {
+		select {
+		case <-ctx.Done():
+			return nil
+		case f := <-preview.frame:
+			if f != nil && time.Since(f.at) < voiceFrameTTL && f.tools == r.toolSnapshot() &&
+				f.phone == f.tools.phoneBridge.HIDConnectionPhoneID() && f.platform == r.devicePlatformFromState() {
+				logging.Infof("agent", "realtime", "delegation_preview reused=true age_ms=%d", time.Since(f.at).Milliseconds())
+				return f
+			}
+		}
+	}
+	return r.voiceObservation(ctx)
 }
 
 func (r *Runtime) voiceObservation(ctx context.Context) *voiceFrame {
@@ -95,7 +150,7 @@ func (f *voiceFrame) target(op voiceOperation) (int, int, bool) {
 }
 
 func (f *voiceFrame) unchanged(ctx context.Context, x, y int) bool {
-	deadline := f.at.Add(6 * time.Second)
+	deadline := f.at.Add(voiceFrameTTL)
 	if time.Now().After(deadline) || f.phone != f.tools.phoneBridge.HIDConnectionPhoneID() {
 		return false
 	}

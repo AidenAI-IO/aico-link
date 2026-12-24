@@ -52,7 +52,7 @@ func voicePhrase(raw string) string {
 	s = strings.TrimRight(s, "。.!，, ")
 	for range 2 {
 		prefix, rest := splitVoicePrefix(s, "请帮我", "請幫我", "麻烦帮我", "麻煩幫我", "帮我", "幫我", "麻烦你", "麻煩你", "麻烦", "麻煩",
-			"给我", "給我", "我想", "我要", "请", "請", "好的", "好", "嗯",
+			"给我", "給我", "我想", "我要", "那个", "那個", "请", "請", "好的", "好", "嗯", "哎",
 			"hey aico", "ok aico", "okay aico", "aico", "please", "okay", "ok", "hey")
 		if prefix == "" {
 			break
@@ -216,22 +216,94 @@ func voiceOpenCommand(app string) string {
 	return "open " + app
 }
 
-func voiceAppName(target string) string {
-	_, target = splitVoicePrefix(target, "一下", "一个", "一個", "下", "the")
-	for _, suffix := range []string{"吧", "一下", "应用程序", "應用程式", "应用", "應用", "软件", "軟體", " app"} {
+func trimVoiceApp(target string) string {
+	_, target = splitVoicePrefix(target, "一下", "一个", "一個", "下", "个", "個", "the")
+	for _, suffix := range []string{"吧", "呀", "啊", "呢", "一下", "应用程序", "應用程式", "应用", "應用", "软件", "軟體", "程序", "程式", " app"} {
 		target = strings.TrimSpace(strings.TrimSuffix(target, suffix))
 	}
 	// Chinese captions often join the name and "App" without a space.
 	if c, _ := utf8.DecodeRuneInString(target); unicode.Is(unicode.Han, c) {
 		target = strings.TrimSuffix(target, "app")
 	}
-	return voiceAppNames[target]
+	return target
+}
+
+func voiceAppName(target string) string {
+	return voiceAppNames[trimVoiceApp(target)]
+}
+
+// Only a unique, available display name reported by the connected phone
+// may extend the catalog. Never interpret package names or URLs as commands.
+var voiceDisplayName = regexp.MustCompile(`^[\pL\pN][\pL\pN ._+-]{0,47}$`)
+
+func (r *Runtime) reportedVoiceApp(name string) string {
+	tools := r.toolSnapshot()
+	if tools == nil || tools.phoneBridge == nil || !voiceDisplayName.MatchString(name) || !voiceSingleClause(name) {
+		return ""
+	}
+	pb := tools.phoneBridge
+	pb.mu.Lock()
+	defer pb.mu.Unlock()
+	env := pb.environment
+	if !pb.connected || env == nil || pb.phoneID == "" || (pb.hidConnectionPhone != "" && pb.phoneID != pb.hidConnectionPhone) {
+		return ""
+	}
+	var match string
+	thirdParty := env.ThirdPartyApps
+	if len(thirdParty) == 0 {
+		thirdParty = env.AvailableApps
+	}
+	for _, apps := range [][]AvailableAppInfo{env.SystemApps, thirdParty} {
+		for _, app := range apps {
+			if app.Available && strings.EqualFold(name, app.Name) {
+				if match != "" || !voiceDisplayName.MatchString(app.Name) {
+					return ""
+				}
+				match = app.Name
+			}
+		}
+	}
+	return match
+}
+
+func (r *Runtime) exactVoiceApp(target string) string {
+	if app := voiceAppName(target); app != "" {
+		return app
+	}
+	return r.reportedVoiceApp(trimVoiceApp(target))
+}
+
+// Keep the ordinary parser strict. A display name with spaces or non-ASCII
+// letters needs a live phone match to become a single CLI argument.
+func (r *Runtime) voiceDeviceArgs(command string) []string {
+	args := directDeviceArgs(command)
+	if args != nil || !strings.HasPrefix(command, "device-cli open ") {
+		return args
+	}
+	name := strings.Trim(strings.TrimPrefix(command, "device-cli open "), "'")
+	if name != "" && command == "device-cli "+voiceOpenCommand(name) && r.reportedVoiceApp(name) == name {
+		return []string{"open", name}
+	}
+	return nil
 }
 
 // Aico can launch Settings, but needs the Worker to navigate to a subpage.
 // Require an explicit settings noun to distinguish opening a page from
 // switching a radio on or off.
-var voiceSettingsPage = regexp.MustCompile(`^(wi-fi|wifi|无线局域网|無線網路|bluetooth|蓝牙|藍牙|hotspot|个人热点|個人熱點|vpn|notifications|通知|display|显示与亮度|螢幕顯示與亮度|battery|电池|電池|privacy|隐私|隱私權|accessibility|辅助功能|輔助使用) *(设置|設定|settings)$`)
+var voiceSettingsPage = regexp.MustCompile(`^(wi-fi|wifi|无线局域网|无线网|無線網路|bluetooth|蓝牙|藍牙|cellular|蜂窝网络|移动数据|行動服務|hotspot|个人热点|個人熱點|vpn|notifications|通知|sounds|声音|声音与触感|聲音與觸覺回饋|focus|专注模式|专心模式|專注模式|screen time|屏幕使用时间|螢幕使用時間|general|通用|一般|about|关于本机|關於本機|software update|软件更新|系統更新|軟體更新|keyboard|键盘|鍵盤|display|显示与亮度|螢幕顯示與亮度|battery|电池|電池|privacy|隐私|隱私權|隐私与安全性|隱私權與安全性|accessibility|辅助功能|輔助使用|wallpaper|墙纸|背景圖片|location|定位服务|定位服務)$`)
+
+func settingsLaunch(target string) bool {
+	for _, word := range []string{"设置", "設定", "settings"} {
+		if page, ok := strings.CutSuffix(target, word); ok && voiceSettingsPage.MatchString(strings.TrimSpace(page)) {
+			return true
+		}
+		if _, page := splitVoicePrefix(target, word); page != target {
+			_, page = splitVoicePrefix(page, "里面的", "裡面的", "里的", "裡的", "中的", "的")
+			return voiceSettingsPage.MatchString(page)
+		}
+	}
+	return false
+}
 
 func voiceSummary(s string) (string, string) {
 	// Live providers may wrap a short command in a third-person summary.
@@ -240,42 +312,63 @@ func voiceSummary(s string) (string, string) {
 		"用戶希望", "用戶要求", "用戶請求", "幫用戶", "為用戶", "the user wants to", "the user asks to")
 }
 
-func voiceLaunch(s string) (app string, more bool) {
+func (r *Runtime) voiceLaunch(s string) (app string, more bool) {
 	_, s = voiceSummary(s)
 	_, s = splitVoicePrefix(s, "在手机上", "在当前手机上", "在设备上", "在当前设备上", "在用户手机上",
 		"在手機上", "在目前裝置上", "在裝置上", "on the phone")
 	verb, target := splitVoicePrefix(s, "打开", "打開", "启动", "啟動", "开启", "開啟", "进入", "進入", "open", "launch", "start")
 	if verb == "" {
 		if verb, target := splitVoicePrefix(s, "开", "開", "回到", "你回到", "切换到", "切換到"); verb != "" {
-			return voiceAppName(target), false
+			return r.exactVoiceApp(target), false
 		}
 		return "", false
 	}
 	_, target = splitVoicePrefix(target, "手机上的", "手機上的", "设备上的", "裝置上的")
 	target = strings.TrimSuffix(strings.TrimSuffix(target, " on the phone"), " on my phone")
-	if app = voiceAppName(target); app != "" {
+	if app = r.exactVoiceApp(target); app != "" {
 		return app, false
 	}
-	if voiceSettingsPage.MatchString(target) {
+	if settingsLaunch(target) || settingsLaunch(trimVoiceApp(target)) {
 		return "Settings", true
 	}
-	// Only split an explicit launch followed by in-app work. Never
-	// interpret a longer app name, alternative or condition as a prefix.
-	for _, sep := range []string{"然后", "然後", "接着", "接著", " and then ", " then ", " and ", "，", ","} {
-		name, rest, ok := strings.Cut(target, sep)
-		if !ok {
+	app = leadingVoiceApp(target)
+	return app, app != ""
+}
+
+// Only split at a recognized in-app verb after an exact app name. A longer
+// product name or a second launch is not evidence of work in the first app.
+var voiceFollowUp = regexp.MustCompile(`搜索|搜尋|查找|找到|查看|看看|计算|計算|播放|输入|輸入|写下|寫下|记录|記錄|点开|點開|点击|點擊|搜|找|算|\b(search|find|look up|calculate|play|type|write|view|tap|click)\b`)
+
+func leadingVoiceApp(target string) string {
+	for _, loc := range voiceFollowUp.FindAllStringIndex(target, -1) {
+		head := strings.TrimRight(target[:loc[0]], " ,，。;；、")
+		tail := strings.TrimSpace(target[loc[1]:])
+		if head == "" || tail == "" || voiceUnsafeShortcut.MatchString(tail) {
 			continue
 		}
-		app = voiceAppName(strings.TrimRight(name, " ,，"))
+		for _, sep := range []string{"然后", "然後", "接着", "接著", "再", "并且", "並且", "并", "並", "顺便", "順便", " and then", " then", " and", " to"} {
+			if name, ok := strings.CutSuffix(head, sep); ok {
+				head = strings.TrimRight(name, " ,，。;；、")
+				break
+			}
+		}
+		name := trimVoiceApp(head)
+		switch name {
+		case "home", "red", "files", "文件", "檔案", "家庭", "商店", "健康":
+			continue
+		}
+		app := voiceAppNames[name]
 		if app == "" {
 			continue
 		}
-		verb, arg := splitVoicePrefix(strings.TrimSpace(rest), "搜索", "搜尋", "查找", "找到", "查看", "找", "search", "find", "look up")
-		if verb != "" && arg != "" {
-			return app, true
+		// A bare 算 is a useful boundary in 计算器算五乘五 but can
+		// also be part of an unrelated product name.
+		if target[loc[0]:loc[1]] == "算" && app != "Calculator" {
+			continue
 		}
+		return app
 	}
-	return "", false
+	return ""
 }
 
 func voiceShortcut(s string) string {
@@ -346,7 +439,7 @@ func (r *Runtime) voiceStep(command string, more bool) *agenttask.DeviceStep {
 		return nil
 	}
 	command = "device-cli " + command
-	args := directDeviceArgs(command)
+	args := r.voiceDeviceArgs(command)
 	tools := r.toolSnapshot()
 	platform := r.devicePlatformFromState()
 	if tools == nil || len(args) == 0 {
@@ -368,6 +461,7 @@ func (r *Runtime) voiceStep(command string, more bool) *agenttask.DeviceStep {
 		return nil
 	}
 	phone := tools.phoneBridge.HIDConnectionPhoneID()
+	dynamic := args[0] == "open" && voiceAppCommands[command] == ""
 	return &agenttask.DeviceStep{Command: command, Continue: more, Check: func(context.Context) bool {
 		switch {
 		case r.toolSnapshot() != tools:
@@ -376,6 +470,8 @@ func (r *Runtime) voiceStep(command string, more bool) *agenttask.DeviceStep {
 			logging.Infof("agent", "realtime", "delegation_guard reason=platform_changed")
 		case tools.phoneBridge.HIDConnectionPhoneID() != phone:
 			logging.Infof("agent", "realtime", "delegation_guard reason=phone_changed")
+		case dynamic && r.reportedVoiceApp(args[1]) != args[1]:
+			logging.Infof("agent", "realtime", "delegation_guard reason=app_unavailable")
 		default:
 			return true
 		}
@@ -383,12 +479,12 @@ func (r *Runtime) voiceStep(command string, more bool) *agenttask.DeviceStep {
 	}}
 }
 
-func localVoiceCommand(s string) (string, bool) {
+func (r *Runtime) localVoiceCommand(s string) (string, bool) {
 	cmd := voiceShortcut(s)
 	more := false
 	switch cmd {
 	case "":
-		if app, remainder := voiceLaunch(s); app != "" && (!remainder || !voiceUnsafeShortcut.MatchString(s)) {
+		if app, remainder := r.voiceLaunch(s); app != "" {
 			cmd, more = voiceOpenCommand(app), remainder
 		} else {
 			cmd = swipeCommand(voiceSwipe(s))
@@ -400,26 +496,33 @@ func localVoiceCommand(s string) (string, bool) {
 	return cmd, more
 }
 
+func (r *Runtime) isLocalVoiceCommand(s string) bool {
+	command, _ := r.localVoiceCommand(s)
+	return command != ""
+}
+
 // VoiceCommandKey compares a provider's summary with a local step. This
 // normalization never authorizes execution of the provider's text.
-func VoiceCommandKey(objective string) string {
+func (r *Runtime) VoiceCommandKey(objective string) string {
 	if utf8.RuneCountInString(objective) > 120 || strings.IndexFunc(objective, unicode.IsControl) >= 0 {
 		return ""
 	}
 	_, s := voiceSummary(voicePhrase(objective))
-	cmd, more := localVoiceCommand(s)
-	if more {
+	cmd, more := r.voiceObjectiveCommand(s)
+	if cmd == "" || more {
 		return ""
 	}
+	return "device-cli " + cmd
+}
+
+func (r *Runtime) voiceObjectiveCommand(s string) (string, bool) {
+	cmd, more := r.localVoiceCommand(s)
 	if cmd == "" && voiceCanSuggest(s) {
 		if app := voiceHelperApp(s); app != "" {
 			cmd = voiceOpenCommand(app)
 		}
 	}
-	if cmd == "" {
-		return ""
-	}
-	return "device-cli " + cmd
+	return cmd, more
 }
 
 // MatchVoiceTranscript accepts only a self-contained instruction. Leave
@@ -440,14 +543,36 @@ func (r *Runtime) MatchVoiceTranscript(text string) (DelegationAction, bool) {
 }
 
 func (r *Runtime) localVoiceAction(objective, s string) (DelegationAction, bool) {
-	cmd, more := localVoiceCommand(s)
+	cmd, more := r.localVoiceCommand(s)
 	step := r.voiceStep(cmd, more)
 	if step == nil {
 		return DelegationAction{}, false
 	}
-	task := objective + "\nPerform the requested action once. Verify its effect from the resulting screen and report any uncertainty. Do not repeat an input that may have been sent."
+	return DelegationAction{Action: "create", Kind: "gui", Task: voiceStepTask(objective, more), Step: step, Local: true}, true
+}
+
+func voiceStepTask(objective string, more bool) string {
 	if more {
-		task = objective + "\nAfter confirming the requested app is visible, continue with the remaining goal. Do not repeat a successful launch."
+		return objective + "\nAfter confirming the requested app is visible, continue with the remaining goal. Do not repeat a successful launch."
 	}
-	return DelegationAction{Action: "create", Kind: "gui", Task: task, Step: step, Local: true}, true
+	return objective + "\nPerform the requested action once. Verify its effect from the resulting screen and report any uncertainty. Do not repeat an input that may have been sent."
+}
+
+// Compare canonical commands across languages, including polite app
+// launches that still need a helper. Never let a summary drop a follow-up.
+func (r *Runtime) voiceGoalsAgree(caller, summary string) bool {
+	if prefix, _ := voiceSummary(caller); prefix != "" {
+		return false
+	}
+	if caller == summary {
+		return true
+	}
+	spoken, rest := r.voiceObjectiveCommand(caller)
+	planned, more := r.voiceObjectiveCommand(summary)
+	if spoken != "" || planned != "" {
+		return spoken == planned && rest == more
+	}
+	return voiceVisualCue.MatchString(caller) && voiceVisualCue.MatchString(summary) &&
+		voiceSingleClause(caller) && voiceSingleClause(summary) &&
+		voiceLongPress.MatchString(caller) == voiceLongPress.MatchString(summary)
 }

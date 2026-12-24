@@ -851,7 +851,8 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 func (l *AgentLoop) initialDeviceCall(ctx context.Context, specs *ToolSpecs) (*llms.ContentResponse, bool) {
 	step := l.firstStep
 	spec, ok := specs.Lookup("shell")
-	if !ok || directDeviceArgs(step.Command) == nil || step.Check == nil {
+	rt, _ := ctx.Value(deviceCLIRuntimeKey{}).(*Runtime)
+	if !ok || rt.voiceDeviceArgs(step.Command) == nil || step.Check == nil {
 		return nil, false
 	}
 	shell, ok := spec.Tool.(*ShellTool)

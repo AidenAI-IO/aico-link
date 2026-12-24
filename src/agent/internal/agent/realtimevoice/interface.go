@@ -369,8 +369,10 @@ type Delegation struct {
 	ID string `json:"delegation_id"`
 	// Local chat attribution, not a provider event ID or input to the router.
 	TurnID string `json:"-"`
-	// Compare the Qwen summary with recent speech before launching an app.
-	CallerText string `json:"-"`
+	// Compare the delegated objective with recent same-turn speech before direct input.
+	CallerText    string `json:"-"`
+	CallerPartial bool   `json:"-"`
+	CallerTooLong bool   `json:"-"`
 	// Metadata-only delegations have no separate cancellation event. The
 	// router must infer the requested action from fresh caller input.
 	FromTranscript bool `json:"from_transcript,omitempty"`

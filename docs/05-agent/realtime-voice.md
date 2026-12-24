@@ -151,6 +151,12 @@ captions. The adapter groups them until the first reply caption or a
 900 ms gap. Partial captions and text flushed on disconnect cannot start work.
 Typed chat, screen-dependent actions and multi-step goals still need delegation.
 
+During a spoken tap or long press, the client can start one read-only screenshot
+while captions arrive. App launches, navigation and ordinary conversation skip
+this capture. A new utterance, a conflicting clause or a canceled conversation
+discards the preview. Only a matching visual delegation may send it to the
+helper. The Worker still checks a fresh frame before input.
+
 The first matching request owns the action. A later native delegation for
 the same command can receive the running Worker's result. A matching
 `delegate` call receives its normal acknowledgement. Neither starts another
@@ -177,12 +183,19 @@ request and the Worker's first planning turn.
 | “打开一下京东”, “打開京東”, “Open JD” | Resolve all three to the Phone Bridge target `JD`. | A matching delegation refers to the same launch. |
 | “打开美团外卖”, “Open Google Maps” | Pass the entire app name as one argument. | Keep Meituan and Meituan Waimai distinct. An unknown name such as “京东金融” goes through delegation. |
 | “打开微信，然后找到张三”, “Open Wi-Fi settings” | Launch WeChat or Settings. | Keep the full objective and let the Worker navigate from the observed screen. |
+| “打开计算器算五乘五”, “Open Notes and write a shopping list” | Launch Calculator or Notes after delegation. | The Worker continues the calculation or writing task after checking the screen. |
+
+For an exact launch, a unique available display name reported by the connected
+phone can supplement the built-in aliases. Only names in the current Phone Bridge
+inventory are eligible. The client does not enumerate all installed apps.
 
 Live models are asked to preserve short commands verbatim. Launch rules also
-recognize common summaries such as “在手机上打开微信”. For Qwen Live, a
-caller caption received within the last two seconds can block a direct
-launch if the app or follow-up intent disagrees with the summary. A delegation
-that arrives first can proceed without waiting for the final transcript.
+recognize common summaries such as “在手机上打开微信”. Across providers, a
+caller caption received within the last two seconds can veto a local or helper
+step. For example, shortening “点搜索然后返回” to “点搜索” must not discard
+the second action. Questions, alternatives and compound actions go through
+ordinary planning unless an explicit app launch can safely start the goal.
+A delegation that arrives first can proceed without waiting for the final transcript.
 
 For other requests the [helper model](configuration.md#model_settingsmodel)
 chooses the actions, targets and Worker kind. It defaults to the main model.
@@ -284,7 +297,8 @@ outcome (`applied`, `noop`, `ignored` or `failed`). The `reason` field
 distinguishes provider errors, timeouts, empty or truncated replies,
 malformed JSON, invalid schemas, invalid plans and task manager rejections.
 These events omit conversation text, task goals and raw model responses.
-Check `delegation_guard` for a conflicting launch caption (`launch_mismatch`),
+Look for `delegation_preview reused=true` and `age_ms` to verify preview reuse.
+Check `delegation_guard` for a conflicting caption (`caption_mismatch`),
 a changed device or backend (`phone_changed`, `platform_changed`, `tools_changed`)
 or a failed screen check (`visual_unverified`). The Worker logs
 `delegation_step fallback=look` when it discards a planned input and inspects the screen.

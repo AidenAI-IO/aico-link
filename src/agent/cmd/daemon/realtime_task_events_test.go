@@ -700,6 +700,46 @@ func (started voiceDispatchRunner) Run(ctx context.Context, task agenttask.Task,
 	return "", ctx.Err()
 }
 
+func TestRealtimeVoiceInputPairing(t *testing.T) {
+	var d realtimeDelegations
+	var wg sync.WaitGroup
+	partial := realtimevoice.Event{Kind: realtimevoice.EventTranscriptDelta, Role: "user", TextSource: "audio", Text: "点搜索", AudioTurn: 2}
+	d.observeInput(t.Context(), &wg, partial)
+	partial.Text = "然后返回"
+	d.observeInput(t.Context(), &wg, partial)
+	old := realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated, AudioTurn: 1, Delegation: &realtimevoice.Delegation{Objective: "点搜索"}}
+	d.takeInput(&old)
+	if old.Delegation.CallerText != "" {
+		t.Fatal("old delegation consumed newer speech")
+	}
+	current := old
+	current.AudioTurn = 2
+	d.takeInput(&current)
+	if current.Delegation.CallerText != "点搜索然后返回" || !current.Delegation.CallerPartial {
+		t.Fatal("lost partial context")
+	}
+	partial.Kind, partial.Final, partial.Text = realtimevoice.EventTranscriptFinal, true, "点搜索和收藏"
+	d.observeInput(t.Context(), &wg, partial)
+	call := realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated, CallID: "call", Delegation: &realtimevoice.Delegation{Objective: "Tap Search"}}
+	d.takeInput(&call)
+	if call.Delegation.CallerText != partial.Text || call.Delegation.CallerPartial {
+		t.Fatal("missing final transcript on function delegation")
+	}
+	next := realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated, Delegation: &realtimevoice.Delegation{Objective: "Tap Search"}}
+	d.takeInput(&next)
+	if next.Delegation.CallerText != "" {
+		t.Fatal("a second delegation reused consumed speech")
+	}
+	partial.Kind, partial.Final, partial.Text = realtimevoice.EventTranscriptDelta, false, strings.Repeat("字", 161)
+	d.observeInput(t.Context(), &wg, partial)
+	partial.Text = "点搜索"
+	d.observeInput(t.Context(), &wg, partial)
+	d.takeInput(&next)
+	if !next.Delegation.CallerTooLong || next.Delegation.CallerText != "" {
+		t.Fatal("a suffix of a long request must not become a shortcut")
+	}
+}
+
 func TestRealtimeTranscriptStepAdmission(t *testing.T) {
 	cfg := agent.DefaultConfig()
 	cfg.ConfigDir = t.TempDir()

@@ -58,35 +58,49 @@ func DelegationFailureReason(err error) string {
 // helper can inspect one current frame, never the Worker's private history.
 // Only the session loop may apply the returned decision.
 func (r *Runtime) DecideRealtimeDelegation(ctx context.Context, event realtimevoice.Event, candidates []DelegationCandidate) ([]DelegationAction, error) {
+	return r.DecideRealtimeDelegationWithPreview(ctx, event, candidates, nil)
+}
+
+// DecideRealtimeDelegationWithPreview takes ownership of one turn's preview.
+func (r *Runtime) DecideRealtimeDelegationWithPreview(ctx context.Context, event realtimevoice.Event, candidates []DelegationCandidate, preview *VoicePreview) ([]DelegationAction, error) {
+	defer preview.Cancel()
 	if r == nil || r.models == nil {
 		return nil, delegationFailure("no_model")
 	}
 	if event.Delegation == nil || event.Delegation.FromTranscript && event.Delegation.Objective == "" {
 		return nil, delegationFailure("missing_transcript")
 	}
-	eligible := r.canPlanVoiceStep(event, candidates)
-	phrase := voicePhrase(event.Delegation.Objective)
-	if eligible && event.Delegation.CallerText != "" {
-		// Do not turn a conflicting or incomplete caption into a direct
-		// launch, even if the helper later suggests the same app.
-		app, more := voiceLaunch(phrase)
-		if app == "" {
-			app = voiceHelperApp(phrase)
-		}
-		if app != "" {
-			spoken, rest := voiceLaunch(voicePhrase(event.Delegation.CallerText))
-			if app != spoken || more != rest {
-				eligible = false
-				logging.Infof("agent", "realtime", "delegation_guard reason=launch_mismatch")
-			}
+	request := *event.Delegation
+	eligible := r.canPlanVoiceStep(event, candidates) && !request.CallerTooLong
+	phrase := voicePhrase(request.Objective)
+	var caption string
+	if eligible && request.CallerText != "" && !request.FromTranscript && (voiceCanSuggest(phrase) || r.isLocalVoiceCommand(phrase)) {
+		// A provider summary may omit a condition, a second action or a
+		// negation. Keep the original goal for normal planning on conflict.
+		caller := voicePhrase(request.CallerText)
+		if !r.canUseVoiceRules(request.CallerText) || !r.voiceGoalsAgree(caller, phrase) {
+			eligible = false
+			logging.Infof("agent", "realtime", "delegation_guard reason=caption_mismatch")
+			caption = request.CallerText
+		} else if !request.CallerPartial && voiceVisualCue.MatchString(caller) {
+			request.Objective, request.FromTranscript = request.CallerText, true
+			phrase = caller
 		}
 	}
 	if eligible {
-		if action, ok := r.localVoiceAction(event.Delegation.Objective, phrase); ok {
+		if action, ok := r.localVoiceAction(request.Objective, phrase); ok {
+			if action.Step.Continue && request.CallerText != "" && !request.CallerPartial {
+				action.Task = voiceStepTask(request.CallerText, true)
+			}
 			return []DelegationAction{action}, nil
 		}
 	}
-	input, err := json.Marshal(map[string]any{"request": event.Delegation, "candidates": candidates})
+	payload := map[string]any{"request": &request, "candidates": candidates}
+	if caption != "" {
+		payload["caller_caption"] = caption
+		payload["caption_partial"] = request.CallerPartial
+	}
+	input, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err
 	}
@@ -107,9 +121,13 @@ For every create or update, include a concrete stopping condition in "task": wha
 - For device changes, require verification of the requested effect. If blocked, stop and report what remains unverified.`
 	if event.Kind == realtimevoice.EventDelegationCancel {
 		prompt = rules + `Only return cancellation actions: {"actions":[{"action":"cancel","task_id":"..."}]}. If the delegation_id matches a candidate, stop only that task. Otherwise use the reason, objective and context to identify the explicitly requested targets. Never guess based on recency.`
-	} else if event.Delegation.FromTranscript {
+	} else if request.FromTranscript {
 		prompt += `
 The objective is the latest caller transcript, not a provider-written task. It can contain speech recognition mistakes. Use the conversation only as context, never as a new request.`
+	}
+	if caption != "" {
+		prompt += `
+The caller_caption is recent speech that may be partial or mistranscribed. Preserve explicit conditions, negations and additional steps omitted from the objective. Do not act on a question or suggestion alone. If intent is uncertain, return {"actions":[]}.`
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -118,8 +136,10 @@ The objective is the latest caller transcript, not a provider-written task. It c
 	visual := eligible && voiceVisualCue.MatchString(phrase)
 	var frame *voiceFrame
 	if visual {
-		frame = r.voiceObservation(ctx)
+		frame = r.visualDelegationFrame(ctx, preview)
 		eligible = frame != nil
+	} else {
+		preview.Cancel()
 	}
 	basePrompt := prompt
 	if frame != nil {

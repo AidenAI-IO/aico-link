@@ -46,14 +46,19 @@ var voiceNavigationCues = map[string]*regexp.Regexp{
 	"open_app":            regexp.MustCompile(`打开|打開|启动|啟動|开启|開啟|进入|進入|\b(open|launch|start)\b`),
 	"swipe":               regexp.MustCompile(`滚|滾|滑|翻页|翻頁|\b(swipe|scroll|page)\b`),
 }
-var voiceUnsafeShortcut = regexp.MustCompile(`[?？“”‘’「」"'\n]|吗|嗎|怎么|怎麼|什么|什麼|哪里|哪裡|多少|不要|别|別|不用|不想|取消|停止|如果|假如|或者|还是|還是|改成|改为|改為` +
+var voiceUnsafeShortcut = regexp.MustCompile(`[?？“”‘’「」"'\n]|吗|嗎|怎么|怎麼|什么|什麼|哪里|哪裡|多少|谁|誰|为何|為何|不要|别|別|不用|不想|取消|停止|如果|假如|或者|还是|還是|改成|改为|改為` +
 	`|发送|發送|删除|刪除|支付|付款|转账|轉帳|确认|確認|确定|確定|同意|授权|授權|允许|允許|购买|購買|下单|下單|提交|密码|密碼|清空|外卖|外送|点击[量率]|點擊[量率]` +
-	`|[二三四五六七八九十两兩0-9] *(次|页|頁|遍|下)|\b(what|how|why|where|when|no|not|never|dont|instead|cancel|stop|if|unless|or|after|before|double|twice|times|pages|screens)\b` +
+	`|[二三四五六七八九十两兩0-9] *(次|页|頁|遍|下)|(^|[^第0-9])[二三四五六七八九十两兩0-9]+ *(条|條|个|個)|[0-9]+ *(screen|page|message|item)s?\b` +
+	`|\b(what|how|why|where|who|when|no|not|never|dont|instead|cancel|stop|if|unless|or|after|before|double|twice|times|pages|screens)\b` +
 	`|\b(send|delete|remove|pay|purchase|buy|transfer|confirm|accept|agree|authorize|allow|submit|password|press release)\b`)
-var voiceCompound = regexp.MustCompile(`然后|然後|接着|接著|再|顺便|順便|同时|同時|并且|並且|[;；,，、]|\b(and|then|also)\b`)
+var voiceCompound = regexp.MustCompile(`然后|然後|接着|接著|再|顺便|順便|同时|同時|并|並|和|[;；,，、]|\b(and|then|also)\b`)
+
+func voiceSingleClause(s string) bool {
+	return !voiceUnsafeShortcut.MatchString(s) && !voiceCompound.MatchString(strings.ReplaceAll(s, "press and hold", "long press"))
+}
 
 func voiceCanSuggest(s string) bool {
-	if voiceUnsafeShortcut.MatchString(s) || voiceCompound.MatchString(strings.ReplaceAll(s, "press and hold", "long press")) {
+	if !voiceSingleClause(s) {
 		return false
 	}
 	if voiceVisualCue.MatchString(s) {

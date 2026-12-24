@@ -6,7 +6,9 @@ import (
 	"errors"
 	"image"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"aico-agent/internal/agent/realtimevoice"
 	"aico-agent/internal/agenttask"
@@ -54,6 +56,43 @@ func TestRealtimeVisualDelegation(t *testing.T) {
 		}
 		if step == nil || step.Command != tc.want || !step.Check(t.Context()) {
 			t.Fatalf("expected %q, got %+v", tc.want, step)
+		}
+	}
+}
+
+func TestRealtimeVoicePreview(t *testing.T) {
+	shot := &stubTool{name: "screenshot", output: voiceTestFrame(t, image.Rectangle{})}
+	m := &scriptedModel{responses: []*llms.ContentResponse{contentResponse(`{"actions":[{"action":"create","kind":"gui","task":"inspect result","operation":{"type":"tap","element_id":17}}]}`)}}
+	rt := &Runtime{models: m, tools: &ToolSet{tools: map[string]langtools.Tool{
+		"screenshot": shot, "shell": &ShellTool{}, "touch_gesture": &stubTool{},
+	}}}
+	for _, text := range []string{"打开京东", "上一页", "现在几点", "点搜索和收藏", "点确认支付", "How do I tap Search", "tap"} {
+		if rt.CanPrewarmVoice(text) {
+			t.Fatalf("unexpected prewarm for %q", text)
+		}
+	}
+	if !rt.CanPrewarmVoice("请点搜索") || !rt.CanPrewarmVoice("Press and hold the photo") {
+		t.Fatal("expected visual cues to prewarm")
+	}
+	var wg sync.WaitGroup
+	preview := rt.PrewarmVoice(t.Context(), &wg)
+	ev := realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated, Delegation: &realtimevoice.Delegation{Objective: "Tap Search", CallerText: "点搜索"}}
+	a, err := rt.DecideRealtimeDelegationWithPreview(t.Context(), ev, nil, preview)
+	wg.Wait()
+	if err != nil || len(a) != 1 || a[0].Step == nil || m.callCount != 1 || len(shot.inputs) != 1 {
+		t.Fatalf("did not reuse one preview: %+v captures=%d err=%v", a, len(shot.inputs), err)
+	}
+	if !a[0].Step.Check(t.Context()) || len(shot.inputs) != 2 {
+		t.Fatal("preview skipped the required pre-input check")
+	}
+	for _, stale := range []*voiceFrame{
+		{at: time.Now().Add(-voiceFrameTTL), tools: rt.tools, platform: rt.devicePlatformFromState()},
+		{at: time.Now(), tools: rt.tools, platform: rt.devicePlatformFromState(), phone: "previous"},
+	} {
+		p := &VoicePreview{frame: make(chan *voiceFrame, 1)}
+		p.frame <- stale
+		if fresh := rt.visualDelegationFrame(t.Context(), p); fresh == nil || fresh == stale {
+			t.Fatal("stale or mismatched preview was accepted")
 		}
 	}
 }
@@ -118,6 +157,9 @@ func TestRealtimePhoneCommands(t *testing.T) {
 		{"请在手机上打开短信App。", "open Messages"},
 		{"在手機上開小紅書。", "open Xiaohongshu"},
 		{"打开一下京东。", "open JD"},
+		{"哎，打开个京东呀", "open JD"},
+		{"那個，打開個京東程式", "open JD"},
+		{"open, Calculator!", "open Calculator"},
 		{"請打開京東 App", "open JD"},
 		{"打开美团", "open Meituan"},
 		{"打开美团外卖。", "open 美团外卖"},
@@ -140,6 +182,11 @@ func TestRealtimePhoneCommands(t *testing.T) {
 		{"Open 微信 and find 张三", "open WeChat"},
 		{"打開藍牙設定", "open Settings"},
 		{"open Wi-Fi settings", "open Settings"},
+		{"打开蜂窝网络设置", "open Settings"},
+		{"打开个人热点设置", "open Settings"},
+		{"打开设置里的键盘", "open Settings"},
+		{"打開專注模式設定", "open Settings"},
+		{"open software update settings", "open Settings"},
 		{"打开通知中心", "quick notification_center"},
 		{"Scroll down", "swipe 500 750 500 250"},
 		{"往下滾動一點", "swipe 500 600 500 400"},
@@ -178,11 +225,78 @@ func TestRealtimePhoneCommands(t *testing.T) {
 	}
 }
 
+func TestRealtimeLeadingAppLaunch(t *testing.T) {
+	for _, tc := range []struct{ text, command string }{
+		{"打开计算器算五乘五", "open Calculator"},
+		{"打开京东搜一下耳机", "open JD"},
+		{"打开美团外卖然后搜索披萨", "open 美团外卖"},
+		{"Open Notes and write a shopping list", "open Notes"},
+		{"Open Google Maps then find Central Park", "open 'Google Maps'"},
+		{"打开设置看看电池", "open Settings"},
+		{"打开文件夹里的图", ""},
+		{"打开京东金融搜索耳机", ""},
+		{"打开京东还是淘宝", ""},
+		{"打开京东和淘宝", ""},
+		{"打开京东并付款", ""},
+		{"打开京东搜索什么", ""},
+		{"打开计算器算五乘五吗", ""},
+		{"Open Notes and delete everything", ""},
+		{"Open Notes and write", ""},
+	} {
+		t.Run(tc.text, func(t *testing.T) {
+			m := &scriptedModel{responses: []*llms.ContentResponse{contentResponse(`{"actions":[]}`)}}
+			rt := &Runtime{models: m, tools: &ToolSet{tools: map[string]langtools.Tool{"shell": &ShellTool{}, "open_app": &stubTool{}}}}
+			if _, ok := rt.MatchVoiceTranscript(tc.text); ok {
+				t.Fatal("partial launch took ownership of a compound goal")
+			}
+			event := realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated, Delegation: &realtimevoice.Delegation{Objective: tc.text, CallerText: tc.text}}
+			got, err := rt.DecideRealtimeDelegation(t.Context(), event, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.command == "" {
+				if len(got) != 0 || m.callCount != 1 {
+					t.Fatalf("unexpected shortcut: %+v", got)
+				}
+			} else if len(got) != 1 || got[0].Step == nil || !got[0].Step.Continue || got[0].Step.Command != "device-cli "+tc.command || !strings.Contains(got[0].Task, tc.text) || m.callCount != 0 {
+				t.Fatalf("wrong first step or lost goal: %+v", got)
+			}
+		})
+	}
+}
+
+func TestRealtimeVoiceReportedApps(t *testing.T) {
+	env := &PhoneEnvironment{ThirdPartyApps: []AvailableAppInfo{
+		{Name: "测试 Reader", Available: true}, {Name: "Unavailable"},
+		{Name: "Duplicate", Available: true}, {Name: "duplicate", Available: true},
+		{Name: "Bad;cmd", Available: true}, {Name: "Maps and Notes", Available: true},
+	}}
+	pb := &PhoneBridge{connected: true, phoneID: "a", hidConnectionPhone: "a", environment: env}
+	rt := &Runtime{tools: &ToolSet{phoneBridge: pb, tools: map[string]langtools.Tool{"shell": &ShellTool{}, "open_app": &stubTool{}}}}
+	for _, name := range []string{"测试", "Unavailable", "Duplicate", "Bad;cmd", "Maps and Notes"} {
+		if _, ok := rt.MatchVoiceTranscript("open " + name); ok {
+			t.Fatalf("unsafe or ambiguous app: %s", name)
+		}
+	}
+	a, ok := rt.MatchVoiceTranscript("打开测试 reader")
+	if !ok || a.Step == nil || !a.Step.Check(t.Context()) || a.Step.Command != rt.VoiceCommandKey("Open 测试 Reader") {
+		t.Fatal("reported display name did not match")
+	}
+	args := rt.voiceDeviceArgs(a.Step.Command)
+	if len(args) != 2 || args[1] != "测试 Reader" || directDeviceArgs(a.Step.Command) != nil {
+		t.Fatalf("wrong dispatch for reported name: %v", args)
+	}
+	pb.connected = false
+	if a.Step.Check(t.Context()) || rt.voiceDeviceArgs(a.Step.Command) != nil {
+		t.Fatal("disconnected phone supplied a launch name")
+	}
+}
+
 func TestRealtimeVoiceAppDispatch(t *testing.T) {
 	rt := &Runtime{tools: &ToolSet{tools: map[string]langtools.Tool{"shell": &ShellTool{}, "open_app": &stubTool{}}}}
 	for alias, target := range voiceAppNames {
 		action, ok := rt.MatchVoiceTranscript("打开" + alias + "。")
-		if !ok || action.Step == nil || action.Step.Continue || action.Step.Command != VoiceCommandKey("Open "+target) {
+		if !ok || action.Step == nil || action.Step.Continue || action.Step.Command != rt.VoiceCommandKey("Open "+target) {
 			t.Errorf("%q: transcript and delegated launch disagree for %q", alias, target)
 			continue
 		}
@@ -195,6 +309,34 @@ func TestRealtimeVoiceAppDispatch(t *testing.T) {
 		if directDeviceArgs(command) != nil {
 			t.Errorf("extended launch command was accepted: %s", command)
 		}
+	}
+}
+
+func TestRealtimeCaptionGuardsSingleStep(t *testing.T) {
+	for _, tc := range []struct{ caption, summary, operation string }{
+		{"点搜索然后返回", "点搜索", `{"type":"tap","element_id":17}`},
+		{"点搜索吗", "Tap Search", `{"type":"tap","element_id":17}`},
+		{"不要返回", "go back", `{"type":"back"}`},
+		{"Go home and open X", "go home", `{"type":"home"}`},
+		{"回到桌面", "返回", `{"type":"back"}`},
+		{"长按搜索", "点击搜索", `{"type":"tap","element_id":17}`},
+		{"上滑", "Swipe up", `{"type":"swipe","direction":"up"}`},
+	} {
+		t.Run(tc.caption, func(t *testing.T) {
+			shot := &stubTool{name: "screenshot", output: voiceTestFrame(t, image.Rectangle{})}
+			m := &scriptedModel{responses: []*llms.ContentResponse{contentResponse(`{"actions":[{"action":"create","kind":"gui","task":"full goal","operation":` + tc.operation + `}]}`)}}
+			rt := &Runtime{models: m, tools: &ToolSet{tools: map[string]langtools.Tool{
+				"shell": &ShellTool{}, "quick_action": &stubTool{}, "touch_gesture": &stubTool{}, "screenshot": shot,
+			}}}
+			ev := realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated, Delegation: &realtimevoice.Delegation{Objective: tc.summary, CallerText: tc.caption}}
+			a, err := rt.DecideRealtimeDelegation(t.Context(), ev, nil)
+			if err != nil || len(a) != 1 || a[0].Step != nil || len(shot.inputs) != 0 || m.callCount != 1 {
+				t.Fatalf("shortened request triggered a shortcut: %+v err=%v", a, err)
+			}
+			if !strings.Contains(m.messages[0][1].Parts[0].(llms.TextContent).Text, tc.caption) {
+				t.Fatal("the ordinary helper lost the caller's constraints")
+			}
+		})
 	}
 }
 
@@ -366,6 +508,11 @@ func TestRealtimeHelperFallback(t *testing.T) {
 		{"今天的点击量是多少", `{"type":"tap","element_id":17}`, "", false},
 		{"点一份外卖", `{"type":"tap","element_id":17}`, "", false},
 		{"点第二条然后打开详情", `{"type":"tap","element_id":17}`, "", false},
+		{"点搜索并返回", `{"type":"tap","element_id":17}`, "", false},
+		{"點搜尋和收藏", `{"type":"tap","element_id":17}`, "", false},
+		{"Who can go back", `{"type":"back"}`, "", false},
+		{"点3个文件", `{"type":"tap","element_id":17}`, "", false},
+		{"scroll down 2 screens", `{"type":"swipe","direction":"up"}`, "", false},
 		{"Could you tap 搜索", `{"type":"tap","element_id":17}`, "", true},
 		{"Press and hold the first photo", `{"type":"long_press","element_id":17}`, "", true},
 		{"不要返回", `{"type":"back"}`, "", false},
