@@ -84,9 +84,11 @@ and aborts pending list/detail requests when closed.
 
 **For you** in the chat toolbar opens the proactive feed. The dialog reads
 `GET /api/feed` in cursor order and refreshes on `feed.updated`, stream
-reconnection, and return to a visible tab. Closing it stops reads. Deleting
-one item or clearing the feed requires confirmation and cancels the associated
-pending notifications. These actions leave the conversation intact.
+reconnection, and return to a visible tab. Each page has a four-second timeout.
+If a refresh fails, the last complete list stays visible. Closing the dialog
+cancels the current read. Deleting one item or clearing the feed requires
+confirmation and cancels the associated pending notifications. These actions
+leave the conversation intact.
 
 File previews retain folder navigation and restore focus to the selected entry
 on Back. Images, audio, video, and PDFs use object URLs owned by the rendered

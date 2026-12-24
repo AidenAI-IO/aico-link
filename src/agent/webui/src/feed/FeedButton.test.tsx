@@ -11,6 +11,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Notifications } from "../notifications";
 import { createApplication } from "../runtime/application";
 import { FeedButton } from "./FeedButton";
+import { proactiveFeedAtom } from "./model";
 
 const flight = {
   id: "flight",
@@ -38,8 +39,49 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+it("times out each feed page independently and keeps the last complete list on failure", async () => {
+  vi.useFakeTimers();
+  const pageDelay = 2100;
+  let stall = false;
+  vi.stubGlobal("fetch", async (url: string, { signal }: RequestInit) => {
+    const next = url.includes("before=");
+    await new Promise<void>((resolve, reject) => {
+      if (!next || !stall) setTimeout(resolve, pageDelay);
+      signal?.addEventListener("abort", () => reject(new Error("Timed out")));
+    });
+    return json(
+      next ? { items: [show] } : { items: [flight], next_before: "a" },
+    );
+  });
+  const store = createStore();
+  const read = () => store.get(proactiveFeedAtom);
+  const stop = store.sub(proactiveFeedAtom, () => {});
+  try {
+    await vi.advanceTimersByTimeAsync(2 * pageDelay);
+    expect(read()).toMatchObject({
+      data: [flight, show],
+      error: "",
+      loading: false,
+    });
+
+    stall = true;
+    read().refresh();
+    await vi.advanceTimersByTimeAsync(pageDelay + 3999);
+    expect(read().loading).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(read()).toMatchObject({
+      data: [flight, show],
+      error: "Timed out",
+      loading: false,
+    });
+  } finally {
+    stop();
+  }
 });
 
 it("loads all pages only while open and preserves an expanded item on a feed event", async () => {

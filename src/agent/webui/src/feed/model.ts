@@ -19,10 +19,11 @@ interface FeedPage {
 
 // The board keeps at most 200 items. Read up to 100 per page and replace
 // the list together so a refresh also removes items deleted on another client.
-export const proactiveFeedAtom = queryAtom(async (signal) => {
+export const proactiveFeedAtom = queryAtom(async (signal, resetTimeout) => {
   const items = new Map<string, FeedItem>();
   let cursor = "";
   do {
+    if (cursor) resetTimeout();
     const before = cursor ? `&before=${encodeURIComponent(cursor)}` : "";
     const page = await requestJSON<FeedPage>(`/api/feed?limit=100${before}`, {
       signal,
