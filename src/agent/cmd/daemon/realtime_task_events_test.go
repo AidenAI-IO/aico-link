@@ -133,6 +133,40 @@ func TestRealtimeFunctionDelegation(t *testing.T) {
 	}
 }
 
+func TestRealtimeTranscriptFunctionEcho(t *testing.T) {
+	tasks := agenttask.NewManager(staticTaskRunner{})
+	tasks.Suspend()
+	t.Cleanup(tasks.Close)
+	busyTestTasks = tasks
+	t.Cleanup(func() { busyTestTasks = nil })
+	cfg := agent.DefaultConfig()
+	cfg.ConfigDir = t.TempDir()
+	setup := busySessionSetup{capabilities: realtimevoice.Capabilities{ExplicitToolContinuation: true}}
+	setup.router = &delegationTestModel{answer: func(string) string {
+		t.Error("a transcript echo reached the helper")
+		return `{"actions":[]}`
+	}}
+	setup.tools = agent.NewBuiltinToolSetFromConfig(cfg, agent.ProxyConfig{})
+	setup.tools.RegisterEnterTextTool(setup.router, cfg.DeviceTypeOrDefault)
+	s, _, done := setup.start(t, 5*time.Second)
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventTranscriptFinal, Role: "user", Text: "请打开微信。", TextSource: "audio", Final: true}
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted, ResponseID: "r"}
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventToolCall, ResponseID: "r", CallID: "echo", Name: "delegate", Arguments: `{"objective":"Open WeChat"}`}
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseDone, ResponseID: "r"}
+	select {
+	case <-s.created:
+	case err := <-done:
+		t.Fatalf("session ended: %v", err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("missing continuation after the echo receipt")
+	}
+	active := tasks.Active()
+	if len(s.toolResults) != 1 || len(active) != 1 || active[0].GoalRevision != 1 || active[0].FirstStep == nil ||
+		active[0].FirstStep.Command != "device-cli open WeChat" || active[0].Cause.CallID != "" {
+		t.Fatalf("expected one transcript step and one receipt: %+v", active)
+	}
+}
+
 func TestRealtimeFunctionProgressWaitsForIdleWithoutRequestingResponse(t *testing.T) {
 	q, err := eventqueue.Open("")
 	if err != nil {
@@ -306,7 +340,9 @@ func testLiveTaskDelivery(t *testing.T, provider string) {
 		}
 		return `{"actions":[{"action":"create","task":"prepare last month's report","kind":"background"}]}`
 	}}
-	runtime := agent.NewRuntimeWithDeps(cfg, model, nil, nil, agent.NewSkillIndex())
+	tools := agent.NewBuiltinToolSetFromConfig(cfg, agent.ProxyConfig{})
+	tools.RegisterEnterTextTool(model, cfg.DeviceTypeOrDefault)
+	runtime := agent.NewRuntimeWithDeps(cfg, model, nil, tools, agent.NewSkillIndex())
 	defer runtime.Close()
 	// Reopen a persisted conversation. Neither the restored question nor
 	// the old outcome should trigger a new response or commentary append.
@@ -336,7 +372,10 @@ func testLiveTaskDelivery(t *testing.T, provider string) {
 	}
 	finishReport := make(chan struct{})
 	tasks := agenttask.NewManager(userAgentRunnerFunc(func(ctx context.Context, prompt string) (string, error) {
-		if prompt == "Open Bilibili" {
+		if strings.HasPrefix(prompt, "打开短信。\n") {
+			return "Messages is open.", nil
+		}
+		if strings.HasPrefix(prompt, "Open Bilibili") {
 			observation, ok := agenttask.TaskObservationFromContext(ctx)
 			if !ok || observation.Task.Kind != agenttask.KindGUI {
 				t.Error("app launch was not routed to a device Worker")
@@ -556,8 +595,7 @@ func testLiveTaskDelivery(t *testing.T, provider string) {
 		}
 	}
 	if provider == "moss" {
-		// The provider's objective carries the action even when the displayed
-		// transcript misrecognizes the app name. Only the delegation starts work.
+		// An unrecognized app name leaves the provider's objective in charge.
 		send("input.transcript.done", map[string]any{"text": "你好，请打开比利比利。"})
 		send("session.delegation.created", map[string]any{
 			"delegation": map[string]string{"id": "launch-id", "target": "client"},
@@ -568,6 +606,30 @@ func testLiveTaskDelivery(t *testing.T, provider string) {
 			t.Fatalf("unexpected device result: %v", result)
 		}
 		waitForDelivery()
+	}
+
+	// The first utterance has no delegation until after the Worker reports.
+	// Its late echo must not launch a second task or consume a genuine repeat.
+	for i := range 2 {
+		if provider == "moss" {
+			send("input.transcript.done", map[string]any{"text": "打开短信。"})
+		} else {
+			start := 4100 + i*1300
+			send("session.input_transcript.delta", map[string]any{"delta": "打开", "start_ms": start, "end_ms": start + 100})
+			send("session.input_transcript.delta", map[string]any{"delta": "短信。", "start_ms": start + 100, "end_ms": start + 300})
+		}
+		accept("Messages is open.")
+		waitForDelivery()
+		if i == 0 {
+			switch provider {
+			case "moss":
+				send("session.delegation.created", map[string]any{"delegation_id": "echo", "objective": "Open Messages"})
+			case "qwen":
+				send("session.delegation.created", map[string]any{"delegation_id": "echo", "summary": "在当前设备上打开短信。"})
+			case "openai":
+				send("session.delegation.created", map[string]any{"delegation": map[string]string{"id": "echo", "target": "client"}, "offset_ms": 4500})
+			}
+		}
 	}
 
 	// End by delegation alone, without a fixed phrase, tool call, or
@@ -585,8 +647,8 @@ func testLiveTaskDelivery(t *testing.T, provider string) {
 		next("session.item.create")
 		send("session.delegation.created", map[string]any{"event_id": "finish", "delegation_id": "end", "summary": "wrap up our chat"})
 	case "openai":
-		send("session.input_transcript.delta", map[string]any{"delta": "wrap up our chat", "start_ms": 5000, "end_ms": 5500})
-		send("session.delegation.created", map[string]any{"delegation": map[string]string{"id": "end", "target": "client"}, "offset_ms": 5600})
+		send("session.input_transcript.delta", map[string]any{"delta": "wrap up our chat", "start_ms": 7000, "end_ms": 7500})
+		send("session.delegation.created", map[string]any{"delegation": map[string]string{"id": "end", "target": "client"}, "offset_ms": 7600})
 	}
 	if provider != "moss" {
 		next("session.close")
@@ -636,6 +698,75 @@ func (started voiceDispatchRunner) Run(ctx context.Context, task agenttask.Task,
 	}
 	<-ctx.Done()
 	return "", ctx.Err()
+}
+
+func TestRealtimeTranscriptStepAdmission(t *testing.T) {
+	cfg := agent.DefaultConfig()
+	cfg.ConfigDir = t.TempDir()
+	model := delegationTestModel{answer: func(string) string {
+		t.Fatal("transcript matching called the helper")
+		return ""
+	}}
+	tools := agent.NewBuiltinToolSetFromConfig(cfg, agent.ProxyConfig{})
+	tools.RegisterEnterTextTool(model, cfg.DeviceTypeOrDefault)
+	rt := agent.NewRuntimeWithDeps(cfg, model, nil, tools, agent.NewSkillIndex())
+	defer rt.Close()
+	tasks := agenttask.NewManager(staticTaskRunner{})
+	tasks.Suspend()
+	defer tasks.Close()
+	d := newRealtimeDelegations(&delegationTestSession{}, realtimeVoiceToolExecutor{runtime: rt, tasks: tasks, clientDelegation: true})
+	final := realtimevoice.Event{Kind: realtimevoice.EventTranscriptFinal, Role: "user", Final: true, TextSource: "audio", Text: "打开短信"}
+	for _, text := range []string{"不要打开短信", "打开短信吗？", "用户要求打开短信", "打开短信或者微信", "打开短信然后搜索小王", "点一下发送", "结束对话"} {
+		event := final
+		event.Text = text
+		d.startTranscriptStep(t.Context(), event)
+	}
+	for _, mutate := range []func(*realtimevoice.Event){
+		func(e *realtimevoice.Event) { e.Kind, e.Final = realtimevoice.EventTranscriptDelta, false },
+		func(e *realtimevoice.Event) { e.Role = "assistant" },
+		func(e *realtimevoice.Event) { e.TextSource = "text" },
+		func(e *realtimevoice.Event) { e.HistoryOnly = true },
+	} {
+		event := final
+		mutate(&event)
+		d.startTranscriptStep(t.Context(), event)
+	}
+	launch := realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated, Delegation: &realtimevoice.Delegation{ID: "early", Objective: "Open Messages"}}
+	// An unrelated ordinary delegation after a final does not reserve
+	// the next utterance. The following request arrives before any ASR.
+	if d.matchTranscriptStep(launch) || d.voiceStep.command != "" {
+		t.Fatal("a routed transcript reserved the next utterance")
+	}
+	launch.Delegation.ID = "before-asr"
+	if d.matchTranscriptStep(launch) {
+		t.Fatal("a delegation before ASR must use ordinary routing")
+	}
+	d.startTranscriptStep(t.Context(), final)
+	if active := tasks.Active(); len(active) != 0 {
+		t.Fatalf("unexpected action from an ineligible or already delegated transcript: %+v", active)
+	}
+	if _, err := tasks.CreateKind(agenttask.KindBackground, "time"); err != nil {
+		t.Fatal(err)
+	}
+	final.AudioTurn = 2
+	d.startTranscriptStep(t.Context(), final)
+	active := tasks.Active()
+	if len(active) != 2 || active[1].FirstStep == nil || active[1].FirstStep.Command != "device-cli open Messages" {
+		t.Fatalf("repeated utterance did not start alongside background work: %+v", active)
+	}
+	launch.AudioTurn, launch.Delegation.ID = 2, "late"
+	if !d.matchTranscriptStep(launch) || d.boundTaskID("late") != active[1].ID {
+		t.Fatal("late delegation did not inherit the running task")
+	}
+	final.AudioTurn, final.Text = 3, "打开微信"
+	d.startTranscriptStep(t.Context(), final)
+	if gui := tasks.Active()[1]; gui.ID != active[1].ID || gui.GoalRevision != 1 || gui.FirstStep == nil {
+		t.Fatal("new speech silently changed an occupied GUI task")
+	}
+	launch.Delegation.Supplement = true
+	if d.matchTranscriptStep(launch) {
+		t.Fatal("a supplement must go through the router")
+	}
 }
 
 func TestRealtimePhoneStepDuringBackgroundLookup(t *testing.T) {

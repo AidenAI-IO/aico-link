@@ -27,9 +27,11 @@ func CanStartVoiceStep(candidates []DelegationCandidate) bool {
 // locale does not determine what language the caller or provider uses.
 func (r *Runtime) canPlanVoiceStep(event realtimevoice.Event, candidates []DelegationCandidate) bool {
 	d := event.Delegation
-	if event.Kind != realtimevoice.EventDelegationCreated || d.Supplement || !CanStartVoiceStep(candidates) ||
-		strings.TrimSpace(d.Objective) == "" || utf8.RuneCountInString(d.Objective) > 120 ||
-		strings.IndexFunc(d.Objective, unicode.IsControl) >= 0 {
+	return event.Kind == realtimevoice.EventDelegationCreated && !d.Supplement && CanStartVoiceStep(candidates) && r.canUseVoiceRules(d.Objective)
+}
+
+func (r *Runtime) canUseVoiceRules(text string) bool {
+	if strings.TrimSpace(text) == "" || utf8.RuneCountInString(text) > 120 || strings.IndexFunc(text, unicode.IsControl) >= 0 {
 		return false
 	}
 	shell, _ := r.toolSnapshot().Get("shell")
@@ -125,11 +127,15 @@ func voiceAppName(target string) string {
 // switching a radio on or off.
 var voiceSettingsPage = regexp.MustCompile(`^(wi-fi|wifi|无线局域网|無線網路|bluetooth|蓝牙|藍牙|hotspot|个人热点|個人熱點|vpn|notifications|通知|display|显示与亮度|螢幕顯示與亮度|battery|电池|電池|privacy|隐私|隱私權|accessibility|辅助功能|輔助使用) *(设置|設定|settings)$`)
 
-func voiceLaunch(s string) (app string, more bool) {
+func voiceSummary(s string) (string, string) {
 	// Live providers may wrap a short command in a third-person summary.
 	// Match only explicit wrappers, never search for a verb inside a goal.
-	_, s = splitVoicePrefix(s, "用户希望", "用户要求", "用户请求", "用户想要", "用户想", "帮用户", "为用户",
+	return splitVoicePrefix(s, "用户希望", "用户要求", "用户请求", "用户想要", "用户想", "帮用户", "为用户",
 		"用戶希望", "用戶要求", "用戶請求", "幫用戶", "為用戶", "the user wants to", "the user asks to")
+}
+
+func voiceLaunch(s string) (app string, more bool) {
+	_, s = voiceSummary(s)
 	_, s = splitVoicePrefix(s, "在手机上", "在当前手机上", "在设备上", "在当前设备上", "在用户手机上",
 		"在手機上", "在目前裝置上", "在裝置上", "on the phone")
 	verb, target := splitVoicePrefix(s, "打开", "打開", "启动", "啟動", "开启", "開啟", "进入", "進入", "open", "launch", "start")
@@ -271,7 +277,7 @@ func (r *Runtime) voiceStep(command string, more bool) *agenttask.DeviceStep {
 	}}
 }
 
-func (r *Runtime) localVoiceAction(objective, s string) (DelegationAction, bool) {
+func localVoiceCommand(s string) (string, bool) {
 	cmd := voiceShortcut(s)
 	more := false
 	switch cmd {
@@ -285,6 +291,50 @@ func (r *Runtime) localVoiceAction(objective, s string) (DelegationAction, bool)
 	default:
 		cmd = "quick " + cmd
 	}
+	return cmd, more
+}
+
+// VoiceCommandKey compares a provider's summary with a local step. This
+// normalization never authorizes execution of the provider's text.
+func VoiceCommandKey(objective string) string {
+	if utf8.RuneCountInString(objective) > 120 || strings.IndexFunc(objective, unicode.IsControl) >= 0 {
+		return ""
+	}
+	_, s := voiceSummary(voicePhrase(objective))
+	cmd, more := localVoiceCommand(s)
+	if more {
+		return ""
+	}
+	if cmd == "" && voiceCanSuggest(s) {
+		if app := voiceHelperApp(s); app != "" {
+			cmd = "open " + app
+		}
+	}
+	if cmd == "" {
+		return ""
+	}
+	return "device-cli " + cmd
+}
+
+// MatchVoiceTranscript accepts only a self-contained instruction. Leave
+// reported speech, follow-up goals and all helper decisions to delegation.
+func (r *Runtime) MatchVoiceTranscript(text string) (DelegationAction, bool) {
+	if !r.canUseVoiceRules(text) {
+		return DelegationAction{}, false
+	}
+	s := voicePhrase(text)
+	if prefix, _ := voiceSummary(s); prefix != "" {
+		return DelegationAction{}, false
+	}
+	action, ok := r.localVoiceAction(text, s)
+	if !ok || action.Step.Continue {
+		return DelegationAction{}, false
+	}
+	return action, true
+}
+
+func (r *Runtime) localVoiceAction(objective, s string) (DelegationAction, bool) {
+	cmd, more := localVoiceCommand(s)
 	step := r.voiceStep(cmd, more)
 	if step == nil {
 		return DelegationAction{}, false

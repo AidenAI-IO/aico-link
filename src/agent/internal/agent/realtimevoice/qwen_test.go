@@ -263,13 +263,16 @@ func TestQwenLiveDuplexTranscriptOrder(t *testing.T) {
 		send(`{"type":"session.input_transcript.delta","delta":"微信"}`)
 		next(EventTranscriptDelta)
 		send(launch)
-		if d := next(EventDelegationCreated).Delegation; d.CallerText != "开微信" || d.Objective != "打开微信" {
+		early := next(EventDelegationCreated)
+		if d := early.Delegation; d.CallerText != "开微信" || d.Objective != "打开微信" {
 			t.Fatalf("delegation before caption completion: %+v", d)
 		}
 		send(`{"type":"session.input_transcript.delta","delta":"。"}`)
 		next(EventTranscriptDelta)
 		time.Sleep(time.Second)
-		next(EventTranscriptFinal)
+		if final := next(EventTranscriptFinal); !final.HistoryOnly || final.AudioTurn == 0 || final.AudioTurn != early.AudioTurn {
+			t.Fatalf("delegated speech could dispatch again: %+v", final)
+		}
 		send(launch)
 		if d := next(EventDelegationCreated).Delegation; d.CallerText != "" {
 			t.Fatalf("reused a consumed caption: %+v", d)
@@ -283,12 +286,14 @@ func TestQwenLiveDuplexTranscriptOrder(t *testing.T) {
 		first := next(EventResponseStarted).ResponseID
 		next(EventAudio)
 		send(`{"type":"session.output_transcript.delta","delta":"answer","start_ms":1500,"end_ms":1900}`)
-		if e := next(EventTranscriptFinal); e.Role != "user" || e.Text != "question" {
+		final := next(EventTranscriptFinal)
+		if e := final; e.Role != "user" || e.Text != "question" || e.HistoryOnly || e.AudioTurn == early.AudioTurn {
 			t.Fatalf("input = %+v", e)
 		}
 		next(EventTranscriptDelta)
 		send(launch)
-		if d := next(EventDelegationCreated).Delegation; d.CallerText != "question" {
+		late := next(EventDelegationCreated)
+		if d := late.Delegation; d.CallerText != "question" || late.AudioTurn != final.AudioTurn {
 			t.Fatalf("lost a recent caption after the reply started: %+v", d)
 		}
 		// The duplex downlink keeps sending PCM throughout the pause.
@@ -332,6 +337,13 @@ func TestQwenLiveDuplexTranscriptOrder(t *testing.T) {
 		send(launch)
 		if d := next(EventDelegationCreated).Delegation; d.CallerText != "" {
 			t.Fatalf("reused a stale caption: %+v", d)
+		}
+		send(`{"type":"session.input_transcript.delta","delta":"打开微信"}`)
+		next(EventTranscriptDelta)
+		close(s.events)
+		synctest.Wait()
+		if e := next(EventTranscriptFinal); !e.HistoryOnly {
+			t.Fatal("a disconnect made unfinished speech actionable")
 		}
 	})
 }

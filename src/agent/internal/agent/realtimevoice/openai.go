@@ -284,6 +284,7 @@ type liveTranscript struct {
 }
 
 type liveFragment struct {
+	audioTurn  uint64
 	role, text string
 	start, end int
 	typed      int
@@ -309,13 +310,15 @@ func (t *liveTranscript) append(f liveFragment) {
 	t.fragments = append(t.fragments, f)
 }
 
-func (t *liveTranscript) record(e Event) {
+// Report late input already covered by a previous delegation's offset.
+func (t *liveTranscript) record(e Event) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.append(liveFragment{role: e.Role, text: e.Text, start: e.AudioStartMS, end: e.AudioEndMS})
+	t.append(liveFragment{role: e.Role, text: e.Text, start: e.AudioStartMS, end: e.AudioEndMS, audioTurn: e.AudioTurn})
+	return e.Role == "user" && t.boundThroughMS > 0 && e.AudioStartMS <= t.boundThroughMS
 }
 
-func (t *liveTranscript) bind(pending pendingLiveDelegation) {
+func (t *liveTranscript) bind(pending pendingLiveDelegation) uint64 {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	e := pending.event
@@ -347,6 +350,10 @@ func (t *liveTranscript) bind(pending pendingLiveDelegation) {
 	t.boundThroughMS = max(t.boundThroughMS, e.AudioStartMS)
 	e.Delegation.Objective = strings.TrimSpace(caller.String())
 	e.Delegation.Context = history[max(0, len(history)-16):]
+	if lastCaller != nil {
+		return lastCaller.audioTurn
+	}
+	return 0
 }
 
 func (f liveFragment) startsTurn(previous *liveFragment) bool {

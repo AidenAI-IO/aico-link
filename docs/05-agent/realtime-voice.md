@@ -19,8 +19,8 @@ the adapter package must not be treated as an OpenAI-compatible wire protocol.
 
 Realtime audio understanding and user-facing transcription are separate
 outputs of the same provider session. The provider consumes microphone audio
-directly to produce a response; the final user transcript is used for Web
-history and is not sent back as a second text prompt.
+directly to produce a response. The client uses the final user transcript for
+Web history and local phone shortcuts without sending a second text prompt.
 
 GPT-Live, Qwen, xAI, Gemini, and Volcengine use their provider-native transcription paths. The
 ordinary `[stt]` configuration applies only to `input_mode = "stt"` and does
@@ -144,8 +144,23 @@ The client routes both forms through the same ordered queue.
 A provider cancelling a function call withdraws only pending routing, never
 a Worker already dispatched.
 
-For a new phone request with no editable GUI task or pending supplement,
-the router first checks the delegated objective against local rules.
+All realtime audio providers share the same local rules. A final user
+transcript such as “打开短信” can start a single phone action immediately,
+even if the provider never delegates. Qwen and GPT-Live send incremental
+captions. The adapter groups them until the first reply caption or a
+900 ms gap. Partial captions and text flushed on disconnect cannot start work.
+Typed chat, screen-dependent actions and multi-step goals still need delegation.
+
+The first matching request owns the action. A later native delegation for
+the same command can receive the running Worker's result. A matching
+`delegate` call receives its normal acknowledgement. Neither starts another
+Worker. Duplex providers associate captions by audio turn. Where that ID
+is unavailable, the client pairs a matching command once within five seconds.
+A fresh utterance can repeat the same command.
+
+An unmatched transcript never calls the helper on its own. For a new
+delegation with no editable GUI task or pending supplement, the router
+checks the delegated objective against the same rules.
 Background lookups can continue while a local command or a validated helper
 step runs on the phone. For example, asking for the time does not delay a
 subsequent “打开微信” once the lookup is running. The helper still sees
@@ -164,8 +179,8 @@ request and the Worker's first planning turn.
 Live models are asked to preserve short commands verbatim. Launch rules also
 recognize common summaries such as “在手机上打开微信”. For Qwen Live, a
 caller caption received within the last two seconds can block a direct
-launch if the app or follow-up intent disagrees with the summary. A caption
-is used at most once. Routing never waits for ASR or starts from a caption alone.
+launch if the app or follow-up intent disagrees with the summary. A delegation
+that arrives first can proceed without waiting for the final transcript.
 
 For other requests the [helper model](configuration.md#model_settingsmodel)
 chooses the actions, targets and Worker kind. It defaults to the main model.
@@ -252,14 +267,16 @@ voice model without backend-only memory tool instructions.
 
 The shared Live instructions describe the connected device and require
 delegation even for a single action such as opening an app. A transcript
-alone does not start a Worker or end the session. For Moss, check `agent.log` for
+alone never ends the session. For Moss, check `agent.log` for
 `Moss Live session.delegation.created` to distinguish a request received
 by the adapter from a spoken reply without a delegation.
 
 Look for `delegation_route` in `agent.log`. The `route` field identifies a
 local match (`local`), a validated helper operation (`helper_step`) or
 ordinary routing (`helper`). It records the selection before Worker checks.
-The event includes the delegation ID, candidate count, elapsed routing time
+For transcript shortcuts, look for `route=local reason=transcript` and the
+task ID. A matching provider echo logs `delegation_guard reason=transcript_echo`.
+For delegated requests, the event includes the delegation ID, candidate count, elapsed routing time
 (`helper_ms`, including any screenshot capture), action names and routing
 outcome (`applied`, `noop`, `ignored` or `failed`). The `reason` field
 distinguishes provider errors, timeouts, empty or truncated replies,

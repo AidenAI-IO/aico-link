@@ -218,6 +218,7 @@ type busySessionSetup struct {
 	ackTimeout   time.Duration
 	capabilities realtimevoice.Capabilities
 	router       *delegationTestModel
+	tools        *agent.ToolSet
 	audio        *watchdogAudio
 }
 
@@ -286,7 +287,7 @@ func (setup busySessionSetup) start(t *testing.T, timeout time.Duration, bridges
 	sink := busyTestSemanticSink
 	var runtime *agent.Runtime
 	if setup.router != nil {
-		runtime = agent.NewRuntimeWithDeps(cfg, setup.router, nil, nil, agent.NewSkillIndex())
+		runtime = agent.NewRuntimeWithDeps(cfg, setup.router, nil, setup.tools, agent.NewSkillIndex())
 		t.Cleanup(func() { runtime.Close() })
 	}
 	tasks := busyTestTasks

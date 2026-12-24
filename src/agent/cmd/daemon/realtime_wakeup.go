@@ -2420,6 +2420,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 		return nil
 	}
 	startChat := func(command realtimeChatCommand) error {
+		delegations.voiceStep = transcriptStep{}
 		activeChat = &command
 		currentTurnID = command.request.RequestID
 		if textOnly {
@@ -2864,6 +2865,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 				// event above keeps the lifecycle observable for providers that omit
 				// this frame, so do not publish a duplicate here.
 			case realtimevoice.EventSpeechStarted:
+				delegations.voiceStep = transcriptStep{}
 				consumeRealtimeReengagement(realtimeReengagement)
 				if semanticEmitter != nil {
 					semanticEmitter.invalidateOutput()
@@ -2949,6 +2951,11 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 						return fmt.Errorf("persist realtime user transcript: %w", err)
 					}
 					judgeInterruptedTaskUpdates(transcript)
+					if !textOnly && activeChat == nil && !voice.Muted() && !voice.Stopped() &&
+						activeNotificationToken == "" && !suppressedNotificationResponsePending && !responseSuppressed &&
+						!sleep.pending() && !cancelPending {
+						delegations.startTranscriptStep(ctx, event)
+					}
 					if info.Capabilities.InputTranscriptDisplayOnly {
 						continue
 					}
@@ -3091,6 +3098,9 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 			case realtimevoice.EventTranscriptDelta:
 				if event.Role != "assistant" {
 					if event.Role == "user" {
+						if event.AudioTurn == 0 && delegations.voiceStep.final {
+							delegations.voiceStep = transcriptStep{}
+						}
 						if !info.Capabilities.InputTranscriptDisplayOnly {
 							observeProviderUserTranscript()
 						}
@@ -3214,6 +3224,9 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 					event.Delegation.TurnID = lastTextTurnID
 				}
 				if event.Kind == realtimevoice.EventDelegationCreated {
+					if !textOnly && activeChat == nil && delegations.matchTranscriptStep(event) {
+						continue
+					}
 					noteDelegation(event)
 				}
 				previous := delegations.latestRequest
@@ -3235,13 +3248,17 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 				if existing, pending := foregroundTools[event.CallID]; pending && existing.call.ResponseID == event.ResponseID {
 					continue
 				}
+				var transcriptEcho bool
 				if !notification {
 					event.Delegation = functionDelegation(event, currentTurnID)
 					if event.Delegation != nil {
 						if delegations.seen[event.CallID] {
 							continue
 						}
-						noteDelegation(event)
+						transcriptEcho = !textOnly && activeChat == nil && delegations.matchTranscriptStep(event)
+						if !transcriptEcho {
+							noteDelegation(event)
+						}
 						sleep.abandon()
 					}
 				}
@@ -3251,13 +3268,17 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 				if info.Capabilities.ExplicitToolContinuation {
 					toolTracker.start(event.ResponseID)
 				}
-				if notification {
-					rejectRealtimeToolCall(toolCtx, event, toolResults, `{"error":"tools are disabled while delivering a voice notification"}`)
-				} else {
-					realtimeToolCallStarter(toolCtx, &delegations, event, toolResults, &foregroundToolCalls)
-				}
 				if semanticEmitter != nil {
 					semanticEmitter.emit(event)
+				}
+				if notification {
+					rejectRealtimeToolCall(toolCtx, event, toolResults, `{"error":"tools are disabled while delivering a voice notification"}`)
+				} else if transcriptEcho {
+					if err := finishTool(realtimeToolResult{call: event, output: `{"status":"accepted","action":"create"}`}); err != nil {
+						return err
+					}
+				} else {
+					realtimeToolCallStarter(toolCtx, &delegations, event, toolResults, &foregroundToolCalls)
 				}
 			case realtimevoice.EventToolCallCancelled:
 				if !info.Capabilities.ToolsSurviveInterruption && semanticEmitter != nil && turnState.acceptsResponseEvent(event.ResponseID) {
