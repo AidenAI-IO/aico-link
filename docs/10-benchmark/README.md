@@ -667,9 +667,11 @@ without a pull request:
 gh workflow run benchmark.yml --ref <branch> -f profile=baseline-gate
 ```
 
-Use the `model` dropdown when manually dispatching the workflow to select the
-Agent model for that run. Manual dispatch defaults to
-`deepseek/deepseek-v4.1-flash-1017`, which is also the model used by scheduled runs.
+Scheduled runs and PR benchmark commands use the `BENCHMARK_AGENT_MODEL`
+repository variable in GitHub Actions. Manual runs use the same variable
+when the `model` dropdown is set to `repository-default`. Select a specific
+model to override it for one run. If the variable is empty and no model
+is selected, configuration validation fails.
 Models with the `internal/` prefix, such as `internal/qwen3.6-35b`, use the
 OpenAI-compatible `openai` provider, the configured `BENCHMARK_JUDGE_BASE_URL`
 variable, and the `BENCHMARK_JUDGE_API_KEY` secret for Agent requests. The
@@ -684,7 +686,7 @@ the `AICO_` prefix; the workflow maps them to the runner variables documented
 below.
 
 - Variables: `BENCHMARK_REPEATS`, `BENCHMARK_AGENT_PROVIDER`,
-  `BENCHMARK_AGENT_BASE_URL`, `BENCHMARK_JUDGE_MODEL`,
+  `BENCHMARK_AGENT_MODEL`, `BENCHMARK_AGENT_BASE_URL`, `BENCHMARK_JUDGE_MODEL`,
   `BENCHMARK_JUDGE_BASE_URL`, `DAEMON_IMAGE`, `BENCHMARK_ANDROID_SERIAL`,
   `BENCHMARK_ANDROID_SDK_DIR`, `MOBILEGYM_PHONE_API_URL`,
   `LANGFUSE_BASE_URL`, `BENCHMARK_PHONE_ENVIRONMENT_URL`,
