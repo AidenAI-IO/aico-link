@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	gopty "github.com/aymanbagabas/go-pty"
 )
@@ -122,15 +123,19 @@ func directDeviceArgs(command string) []string {
 			return nil
 		}
 		return args
-	case "tap", "double-tap", "long-press", "move", "swipe", "open", "home", "back", "quick", "look":
+	case "tap", "double-tap", "long-press", "move", "swipe", "open", "home", "back", "quick", "look", "orientation-set", "orientation-probe":
 	default:
 		return nil
 	}
 	if args[0] == "look" && len(args) != 1 {
 		return nil // --save and regional captures belong to the CLI
 	}
+	allowMirrorOK := args[0] == "tap" || args[0] == "double-tap" || args[0] == "long-press"
 	for _, arg := range args[1:] {
 		if strings.HasPrefix(arg, "-") {
+			if allowMirrorOK && arg == "--mirror-ok" {
+				continue
+			}
 			return nil
 		}
 	}
@@ -410,6 +415,7 @@ func shellPollBackground(ctx context.Context, arguments map[string]interface{}) 
 	}
 
 	output, truncated := session.output.readUnread(maxBytes)
+	output = sanitizeShellOutput([]byte(output))
 	running := session.isRunning()
 	payload := map[string]interface{}{
 		"session_id":       session.id,
@@ -619,8 +625,8 @@ func shellRunForegroundCmd(ctx context.Context, command string, workdir string, 
 
 	select {
 	case runErr := <-waitDone:
-		stdoutStr := stdout.String()
-		stderrStr := stderr.String()
+		stdoutStr := sanitizeShellOutput(stdout.Bytes())
+		stderrStr := sanitizeShellOutput(stderr.Bytes())
 		if runErr != nil {
 			var parts []string
 			parts = append(parts, fmt.Sprintf("Error: %s", runErr.Error()))
@@ -690,7 +696,7 @@ func shellRunForegroundPTY(ctx context.Context, command string, workdir string, 
 		if copyErr != nil && runErr == nil {
 			runErr = copyErr
 		}
-		text := output.String()
+		text := sanitizeShellOutput(output.Bytes())
 		if text == "" {
 			text = "(no output)"
 		}
@@ -708,6 +714,21 @@ func shellRunForegroundPTY(ctx context.Context, command string, workdir string, 
 		<-copyDone
 		return "", ctx.Err()
 	}
+}
+
+func sanitizeShellOutput(raw []byte) string {
+	nul := bytes.IndexByte(raw, 0)
+	if nul < 0 {
+		return string(raw)
+	}
+	// Preserve complete text lines printed before binary content (for example
+	// `file bin; head bin`), then omit the binary payload so raw bytes do not
+	// pollute model context or logs.
+	prefix := raw[:bytes.LastIndexByte(raw[:nul], '\n')+1]
+	if !utf8.Valid(prefix) {
+		prefix = nil
+	}
+	return fmt.Sprintf("%s[binary output omitted: %d bytes containing NUL; inspect binaries with file, hexdump, or python]", prefix, len(raw)-len(prefix))
 }
 
 func shellStartPTYBackground(ctx context.Context, session *shellSession, arguments map[string]interface{}, execution shellExecutionConfig) error {

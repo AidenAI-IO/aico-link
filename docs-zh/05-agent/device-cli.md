@@ -18,9 +18,17 @@ device-cli swipe 500 800 500 300
 device-cli type --at 500 650 'Hello'  # tap the field, wait for it to settle, then type
 ```
 
-横纵坐标均归一化为 0–1000。CLI 先检查范围，再对小数四舍五入，例如 `493 766.5` 变为 `493 767`。时长仍须使用整数毫秒。一个前台 shell 最多执行 64 项设备操作，并附加一张最终截图。开启 UI Grounding 且检测器可用时，截图会包含带编号的框和归一化坐标。
+横屏 iPhone 使用触控板时，如果旋转方向尚未确认，请在偏离屏幕中心的位置选择一个目标，确保误触镜像位置 `(1000-x, 1000-y)` 也安全。对 `tap`、`double-tap` 或 `long-press` 添加 `--mirror-ok`。例如，在单独的前台 shell 中运行 `device-cli tap 200 500 --mirror-ok`。Agent 会跳过稳定性等待，尽快截图以保留短暂的界面反馈。
 
-如果 shell 发出了一次或多次界面操作，Agent 会在截取最终画面前检查一次画面稳定性。它使用与 `wait_for_stable_screen` 相同的帧比较算法：默认要求画面连续稳定 250 毫秒，轮询超时为 2 秒。如果画面持续变化，Agent 仍会返回截图，并提示画面可能仍在变化。如果无法轮询，则直接截图。画面稳定并不代表目标 App 已打开。只观察画面的 shell（`look` 或普通 `wait`）会跳过此检查。`wait --change` 有自己的轮询预算，shell 退出时不会再次等待稳定。成功点按后仍会单独暂停 50 毫秒，以控制连续输入的节奏。
+- 红圈处有反馈时，运行 `device-cli orientation-set expected`。
+- 蓝圈处有反馈时，运行 `device-cli orientation-set mirror`，再重试原操作。
+- 看不到反馈时，请换一个安全的目标。屏幕中心与镜像点重合，无法用于判断方向。
+
+也可在按下时会高亮的控件上运行 `device-cli orientation-probe X Y`，自动判断方向。仅确认方向或已确认方向后再次探测都不会发送触控输入，也不计入 `device_no_effect_limit`。
+
+横纵坐标均归一化为 0–1000。CLI 先检查范围，再对小数四舍五入，例如 `493 766.5` 变为 `493 767`。时长仍须使用整数毫秒。一个前台 shell 最多执行 64 项设备操作，并附加一张最终截图。除方向检查外，开启 UI Grounding 且检测器可用时，截图会包含带编号的框和归一化坐标。
+
+对于常规界面操作，Agent 会在截取最终画面前检查一次画面稳定性。它使用与 `wait_for_stable_screen` 相同的帧比较算法：默认要求画面连续稳定 250 毫秒，轮询超时为 2 秒。如果画面持续变化，Agent 仍会返回截图，并提示画面可能仍在变化。如果无法轮询，则直接截图。画面稳定并不代表目标 App 已打开。只观察画面的 shell（`look` 或普通 `wait`）会跳过此检查。`wait --change` 有自己的轮询预算，shell 退出时不会再次等待稳定。成功点按后仍会单独暂停 50 毫秒，以控制连续输入的节奏。
 
 在本地开发板上，Agent 在稳定性轮询前可等待最多 10 秒让 HDMI 锁定。执行 `type --at` 时，会在点按之前等待，避免 HDMI 协商占用点按后 1 秒的焦点等待时间。
 
@@ -42,6 +50,8 @@ device-cli type --at 500 650 'Hello'  # tap the field, wait for it to settle, th
 运行 `device-cli --help` 查看命令。将 `--help` 紧跟在命令、命令组或操作之后可查看对应语法，例如 `device-cli app contacts --help` 或 `device-cli app calendar create --help`。帮助写入标准输出，无需访问 daemon。命令被拒绝时，stderr 中也会附带最接近的用法，Agent 无需另外调用 `--help` 即可更正。要传入字面量 `--help`，使用 `device-cli type -- --help`、`device-cli type --at X Y -- --help`、`device-cli app type -- --help` 或 `device-cli app clipboard write -- --help`。
 
 ## 退出状态与标准输出
+
+如果 shell 输出中包含 NUL 字节，Agent 会保留首个 NUL 所在行之前完整有效的 UTF-8 文本行，并用提示替换其余内容。检查二进制文件时请先用 `file` 或 `hexdump` 转为文本。
 
 退出状态 `0` 表示命令成功。失败返回非零状态，并将错误写入标准错误。操作成功后仍可能需要检查画面。标准输出承载结果数据。
 

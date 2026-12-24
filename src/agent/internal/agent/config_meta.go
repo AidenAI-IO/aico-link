@@ -874,7 +874,7 @@ func ConfigMeta() ConfigMetadata {
 					{Key: "voice_progress_speech_enabled", Widget: WidgetBoolean, Default: defaults.VoiceProgressSpeechEnabledOrDefault(),
 						VisibleWhen: all(eq("agent.input_mode", "stt"))},
 					{Key: "max_iterations", Label: "Maximum tool-call iterations", Widget: WidgetNumber,
-						Help:    "Maximum number of model and tool loops for one task. -1 allows unlimited iterations.",
+						Help:    "With -1 or 0, direct runs have no iteration limit and Workers default to 120 iterations. A task can set its own limit.",
 						Default: defaults.MaxIterations},
 					{Key: "context_prune_threshold", Label: "Context prune threshold (fraction)", Widget: WidgetNumber,
 						Help:    "Fraction of the usable model input budget that triggers cleanup of stale state and older tool exchanges, including during one long-running tool loop, cleaning down to 6/7 of the trigger. Must be 0 or greater than 0 and less than 1; 0 uses 0.5. Capped at context_compaction_threshold so this cheap pass runs before the conversation summary.",

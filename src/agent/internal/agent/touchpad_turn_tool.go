@@ -16,7 +16,14 @@ const (
 	touchpadTurnCentreNote = `ok. This mirror_ok touch was at the screen centre, which is its own mirror (1000-x, 1000-y), so its reaction does not show the turn direction; do not call orientation_set for it. To check the direction, touch an off-centre point whose mirror is harmless, or use a tap_sequence that first taps the centre to reveal controls and then taps an off-centre one.`
 	// touchpadTurnPendingNote follows an unconfirmed landscape touch.
 	touchpadTurnPendingNote = `ok. This mirror_ok touch on the landscape iPhone checks its turn direction. The red ring marks where this touch was aimed; the blue ring marks its mirror (1000-x, 1000-y), where it lands if the phone is turned the other way. For a tap_sequence the rings mark its last tap. Find the touch's reaction in the screenshot. If it reacted at the red ring, call touch_gesture {"type":"orientation_set","landed":"expected"}. If it reacted at the blue ring, call {"type":"orientation_set","landed":"mirror"} and then redo the intended touch. If no reaction is visible, continue with taps whose mirror is also harmless.`
+	// Device CLI equivalents instruct the model with shell commands rather than direct JSON tool calls.
+	deviceCLITurnCentreNote  = `ok. This --mirror-ok touch was at the screen centre (500, 500), which is its own mirror (1000-x, 1000-y), so its reaction does not show the turn direction; do not run orientation-set for it. To check the direction, run device-cli tap X Y --mirror-ok on an off-centre point whose mirror is harmless (or chain device-cli tap 500 500 --mirror-ok && device-cli wait 1000 && device-cli tap X Y --mirror-ok).`
+	deviceCLITurnPendingNote = `ok. This --mirror-ok touch on the landscape iPhone checks its turn direction. The red ring marks where this touch was aimed; the blue ring marks its mirror (1000-x, 1000-y), where it lands if the phone is turned the other way. Find the touch's reaction in the screenshot. If it reacted at the red ring, run: device-cli orientation-set expected. If it reacted at the blue ring, run: device-cli orientation-set mirror, then redo the intended touch. If no reaction is visible, continue with --mirror-ok taps whose mirror is also harmless.`
 )
+
+func isDeviceCLICall(ctx context.Context) bool {
+	return ctx != nil && ctx.Value(deviceCLICaptureKey{}) != nil
+}
 
 // handleTouchpadTurn runs before every touch_gesture on the iOS touchpad. It
 // sets the turn for the latest screenshot and answers orientation_set and
@@ -67,12 +74,24 @@ func (t *TouchGestureTool) handleTouchpadTurn(ctx context.Context, input string)
 		if args.MirrorOK {
 			return "", false, true
 		}
+		if isDeviceCLICall(ctx) {
+			return toolErrorResultf(ctx, CodeInvalidArguments,
+				"not sent: the iPhone is in landscape and its turn direction is not confirmed, so this touch may land at its mirror (1000-x, 1000-y) instead. "+
+					"Check that the mirror point is also harmless and resend with --mirror-ok (for example: device-cli tap X Y --mirror-ok), or first tap an off-centre point whose mirror is harmless, "+
+					"or run device-cli orientation-probe X Y on a control that visibly highlights while pressed."), true, false
+		}
 		return toolErrorResultf(ctx, CodeInvalidArguments,
 			"not sent: the iPhone is in landscape and its turn direction is not confirmed, so this touch may land at its mirror (1000-x, 1000-y) instead. "+
 				"Check that the mirror point of every touched point is also harmless and resend with \"mirror_ok\":true, or first tap a point whose mirror is harmless; "+
 				"the screen centre (500,500) is its own mirror. When the target only appears after a tap, such as video controls that hide again, "+
 				"send both taps in one tap_sequence with \"mirror_ok\":true, for example points [{\"x\":500,\"y\":500}, target]."), true, false
 	default:
+		if isDeviceCLICall(ctx) {
+			return toolErrorResultf(ctx, CodeInvalidArguments,
+				"not sent: the iPhone is in landscape and its turn direction is not confirmed, so a %s would run mirrored. "+
+					"First confirm the direction with device-cli tap X Y --mirror-ok on an off-centre point whose mirror (1000-x, 1000-y) is harmless, "+
+					"then run device-cli orientation-set expected or device-cli orientation-set mirror (or run device-cli orientation-probe X Y on a control that visibly highlights while pressed).", gestureType), true, false
+		}
 		return toolErrorResultf(ctx, CodeInvalidArguments,
 			"not sent: the iPhone is in landscape and its turn direction is not confirmed, so a %s would run mirrored. "+
 				"First confirm the direction with a tap whose mirror (1000-x, 1000-y) is harmless, sent with \"mirror_ok\":true, then orientation_set.", gestureType), true, false
@@ -125,6 +144,10 @@ func (t *TouchGestureTool) probeTouchpadTurn(ctx context.Context, point *pointer
 		// The probe pressed with another turn; go back to the one in use.
 		t.turn.prepare()
 		logging.Warnf("agent", "touchpad_turn", "orientation probe failed: %v", err)
+		if isDeviceCLICall(ctx) {
+			return toolErrorResultf(ctx, CodeToolExecutionFailed,
+				"%v. Confirm the direction with device-cli tap X Y --mirror-ok instead, or probe a control that visibly highlights while pressed.", err)
+		}
 		return toolErrorResultf(ctx, CodeToolExecutionFailed,
 			"%v. Confirm the direction with an ordinary mirror_ok tap instead, or probe a control that visibly highlights while pressed.", err)
 	}

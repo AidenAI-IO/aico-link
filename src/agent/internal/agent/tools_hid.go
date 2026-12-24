@@ -485,9 +485,17 @@ func (t *TouchGestureTool) Call(ctx context.Context, input string) (string, erro
 	}
 	output, err := adapter.Call(ctx, input)
 	if err == nil && turnPending {
-		output = touchpadTurnPendingNote
-		if point, ok := turnCheckPoint(input); ok && point.X == 500 && point.Y == 500 {
-			output = touchpadTurnCentreNote
+		note, centreNote := touchpadTurnPendingNote, touchpadTurnCentreNote
+		point, ok := turnCheckPoint(input)
+		if cli, _ := ctx.Value(deviceCLICaptureKey{}).(*deviceCLICapture); cli != nil {
+			note, centreNote = deviceCLITurnPendingNote, deviceCLITurnCentreNote
+			if ok && cli.deferObservation {
+				cli.turnCheckPoint = &point
+			}
+		}
+		output = note
+		if ok && point.X == 500 && point.Y == 500 {
+			output = centreNote
 		}
 	}
 	return mapMNKAdapterResult(ctx, output, err)

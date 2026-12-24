@@ -298,20 +298,26 @@ func TestTerminationPolicyNeverRestrictsUITools(t *testing.T) {
 	}
 }
 
-// Identical screenshots repeated with nothing in between are still a loop.
-func TestTerminationPolicyWarnsForRepeatedIdenticalObservations(t *testing.T) {
+// Identical screenshots repeated with nothing in between are still a loop:
+// they warn first and eventually terminate if the model ignores the warning.
+func TestTerminationPolicyStopsRepeatedIdenticalObservations(t *testing.T) {
 	policy := NewTerminationPolicy(DefaultTerminationPolicyConfig())
 	screen := progressTestObservation(t)
 	warned := false
+	stopped := false
 	for i := 0; i < 10; i++ {
 		decision := policy.AfterToolCall("screenshot", `{}`, screen, false)
-		if decision.Stop {
-			t.Fatalf("repeated observation stopped the run: %+v", decision)
-		}
 		warned = warned || decision.Notice != ""
+		if decision.Stop {
+			if !warned || decision.Reason != StopReasonLoopDetected || i < 5 {
+				t.Fatalf("iteration %d: unexpected stop %+v (warned=%t)", i+1, decision, warned)
+			}
+			stopped = true
+			break
+		}
 	}
-	if !warned {
-		t.Fatal("expected a notice for identical screenshots")
+	if !stopped {
+		t.Fatal("expected repeated identical observations to stop after warnings")
 	}
 	fresh := NewTerminationPolicy(DefaultTerminationPolicyConfig())
 	for i := 0; i < 10; i++ {

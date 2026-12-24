@@ -25,14 +25,28 @@ device-cli swipe 500 800 500 300
 device-cli type --at 500 650 'Hello'  # tap the field, wait for it to settle, then type
 ```
 
+If an iPhone in landscape needs its touchpad direction confirmed, choose an
+off-center target whose mirror `(1000-x, 1000-y)` is also safe to touch. Add
+`--mirror-ok` to `tap`, `double-tap` or `long-press`. For example, run
+`device-cli tap 200 500 --mirror-ok` in its own foreground shell. The Agent
+skips the stability wait to capture brief visual feedback.
+
+- If the screen reacts at the red ring, run `device-cli orientation-set expected`.
+- If it reacts at the blue ring, run `device-cli orientation-set mirror` and retry the intended touch.
+- If there is no visible response, try another safe target. The center of the screen is its own mirror and cannot establish direction.
+
+For automatic detection, run `device-cli orientation-probe X Y` on a control
+that highlights while pressed. Setting the direction or probing an already
+confirmed direction sends no touch and does not count toward `device_no_effect_limit`.
+
 Coordinates are normalized to 0–1000 on both axes. The CLI checks the range
 before rounding decimals to the nearest integer (ties up): `493 766.5` becomes
 `493 767`. Durations still require integer milliseconds. A foreground shell can
 run up to 64 device operations and attaches one final screenshot, without a
-collage or action markers. When UI Grounding is enabled and the detector is
+collage. Outside a direction check, when UI Grounding is enabled and the detector is
 available, that screenshot carries numbered UI boxes and normalized coordinates.
 
-After a shell sends one or more UI actions, the Agent checks screen stability
+For ordinary UI actions, the Agent checks screen stability
 once, just before taking the final screenshot. It uses the same frame comparison
 as `wait_for_stable_screen`: by default the screen must stay quiet for 250 ms,
 with a 2-second polling timeout. If the screen keeps moving, the Agent still
@@ -111,6 +125,10 @@ without a separate `--help` call. To pass `--help` as literal text, use
 `device-cli app type -- --help`, or `device-cli app clipboard write -- --help`.
 
 ## Exit status and stdout
+
+If shell output contains a NUL byte, the Agent retains complete, valid UTF-8
+lines before the line containing the first NUL and replaces the rest with a notice.
+Use `file` or `hexdump` to inspect binary files as text.
 
 Exit status `0` means the command succeeded. Failures exit nonzero and report
 an error on stderr. A successful action may still need visual verification.

@@ -42,11 +42,38 @@ import (
 	langtools "github.com/tmc/langchaingo/tools"
 )
 
+const (
+	// Default safety ceilings for delegated Worker runs when neither the task
+	// nor operator configuration sets an explicit bound. Steer messages reset
+	// both budgets.
+	defaultWorkerMaxIterations = 120
+	defaultWorkerMaxSeconds    = 600.0
+)
+
 func effectiveMaxIterations(configured int) int {
 	if configured <= 0 {
 		return math.MaxInt
 	}
 	return configured
+}
+
+func effectiveWorkerMaxIterations(taskMax, configuredMax int) int {
+	if taskMax > 0 {
+		return taskMax
+	}
+	if configuredMax > 0 {
+		return configuredMax
+	}
+	return defaultWorkerMaxIterations
+}
+
+func effectiveWorkerTerminationPolicy(cfg TerminationPolicyConfig, taskTimeout time.Duration) TerminationPolicyConfig {
+	// The task manager already enforces explicit task timeouts, including
+	// longer deadlines for background work.
+	if cfg.enabled() && cfg.MaxSeconds == 0 && taskTimeout <= 0 {
+		cfg.MaxSeconds = defaultWorkerMaxSeconds
+	}
+	return cfg
 }
 
 const (
@@ -1372,8 +1399,10 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 	}
 
 	maxIterations := effectiveMaxIterations(cfg.MaxIterations)
-	if req.Worker != nil && req.Worker.MaxIterations > 0 {
-		maxIterations = req.Worker.MaxIterations
+	terminationCfg := cfg.TerminationPolicy
+	if req.Worker != nil {
+		maxIterations = effectiveWorkerMaxIterations(req.Worker.MaxIterations, cfg.MaxIterations)
+		terminationCfg = effectiveWorkerTerminationPolicy(terminationCfg, req.Worker.Timeout)
 	}
 
 	// Record tool count in metrics for observability
@@ -1526,7 +1555,7 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 	agentLoop.ScreenState = r.screenState
 	agentLoop.SteerRecorder = steerRecorder
 	agentLoop.ToolResultObserver = newScreenToolResultObserver(r.screenState)
-	agentLoop.TerminationPolicy = NewTerminationPolicy(cfg.TerminationPolicy)
+	agentLoop.TerminationPolicy = NewTerminationPolicy(terminationCfg)
 	agentLoop.DevicePlatform = r.devicePlatformFromState()
 	agentLoop.PointerMode = r.devicePointerModeFromState()
 	agentLoop.ContextBudgetGuard = contextBudget.guard

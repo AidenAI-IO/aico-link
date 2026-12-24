@@ -850,3 +850,51 @@ func TestShellKeySequence(t *testing.T) {
 		t.Fatalf("expected error for unknown key")
 	}
 }
+
+func TestSanitizeShellOutputOmitsBinaryWithNUL(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		raw  []byte
+		want string
+	}{
+		{name: "plain utf8", raw: []byte("提醒已设置\n"), want: "提醒已设置\n"},
+		{name: "ansi pty", raw: []byte("\x1b[32mok\x1b[0m\r\n"), want: "\x1b[32mok\x1b[0m\r\n"},
+		{name: "pure binary", raw: []byte{0x7f, 'E', 'L', 'F', 0x00, 0x01}, want: "[binary output omitted: 6 bytes containing NUL; inspect binaries with file, hexdump, or python]"},
+		{
+			name: "text lines before binary",
+			raw:  append([]byte("/usr/lib/aico/device-cli\nELF executable\n"), 0x7f, 'E', 'L', 'F', 0x00, 0x01),
+			want: "/usr/lib/aico/device-cli\nELF executable\n[binary output omitted: 6 bytes containing NUL; inspect binaries with file, hexdump, or python]",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := sanitizeShellOutput(tc.raw); got != tc.want {
+				t.Fatalf("sanitizeShellOutput() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDirectDeviceArgsSupportsLandscapeTurnCommands(t *testing.T) {
+	for _, cmd := range []string{
+		"device-cli tap 200 500 --mirror-ok",
+		"device-cli tap --mirror-ok 200 500",
+		"device-cli double-tap 200 500 --mirror-ok",
+		"device-cli long-press 200 500 --mirror-ok",
+		"device-cli orientation-set expected",
+		"device-cli orientation-set mirror",
+		"device-cli orientation-probe 200 500",
+	} {
+		if got := directDeviceArgs(cmd); len(got) == 0 {
+			t.Errorf("directDeviceArgs(%q) = nil, want parsed args", cmd)
+		}
+	}
+	for _, cmd := range []string{
+		"device-cli tap 200 500 --help",
+		"device-cli orientation-set bogus",
+		"device-cli swipe 100 100 200 200 --mirror-ok",
+	} {
+		if got := directDeviceArgs(cmd); got != nil {
+			t.Errorf("directDeviceArgs(%q) = %v, want nil", cmd, got)
+		}
+	}
+}

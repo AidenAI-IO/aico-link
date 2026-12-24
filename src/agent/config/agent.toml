@@ -34,7 +34,7 @@
 # Prompt appended after the built-in Agent instruction
 # prompt = ""
 
-# Maximum tool-call iterations
+# With -1 or 0, direct runs are unlimited and Workers default to 120 iterations.
 # max_iterations = -1
 
 # MCP Streamable HTTP endpoint on the Agent (:8080/mcp). Default true.
@@ -88,6 +88,7 @@
 # Tiered loop guard and termination policy. Zero-valued numeric fields use defaults.
 [conversation_settings.termination_policy]
 # enabled = true
+# With 0, only Workers without a task timeout get a default budget (600 seconds).
 # max_seconds = 0
 # device_no_effect_limit = 4
 # repeat_action_limit = 3

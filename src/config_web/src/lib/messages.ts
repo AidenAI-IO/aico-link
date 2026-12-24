@@ -620,7 +620,7 @@ export const messages: Record<string, Record<string, string>> = {
       'Appended after the built-in Agent instruction. Use it for device, project, or environment-specific requirements.',
     'config.fields.agent.max_iterations.label': 'Maximum tool-call iterations',
     'config.fields.agent.max_iterations.help':
-      'Maximum number of model and tool loops for one task. -1 allows unlimited iterations.',
+      'With -1 or 0, direct runs have no iteration limit and Workers default to 120 iterations. A task can set its own limit.',
     'config.fields.device.device_type.label': 'Device type',
     'config.fields.device.device_type.options.ios': 'iOS',
     'config.fields.device.device_type.options.android': 'Android',
@@ -1991,7 +1991,7 @@ export const messages: Record<string, Record<string, string>> = {
       '追加在 Agent 内置指令之后，适合填写设备、项目或环境专用要求。',
     'config.fields.agent.max_iterations.label': '最大工具调用轮数',
     'config.fields.agent.max_iterations.help':
-      '单个任务允许的模型与工具循环次数；设为 -1 表示不限制次数。',
+      '设为 -1 或 0 时，直接对话不限轮数，Worker 默认最多执行 120 轮。任务可以单独指定上限。',
     'config.fields.agent.locale.label': '语言区域',
     'config.fields.agent.timezone.label': '时区',
     'config.fields.agent.timezone.help': '用于 Agent 日期上下文和控制器 Shell 命令的时区。',

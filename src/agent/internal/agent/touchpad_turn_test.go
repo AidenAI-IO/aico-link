@@ -1,15 +1,22 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"image"
+	"strings"
 	"testing"
 
 	"aico-agent/internal/agent/mnk"
 	"aico-agent/internal/agent/screen"
+	langtools "github.com/tmc/langchaingo/tools"
 )
 
-type fakeTouchpadTurn struct{ turn mnk.TouchpadTurn }
+type fakeTouchpadTurn struct {
+	*mnk.MockProvider
+	turn mnk.TouchpadTurn
+}
 
 func (f *fakeTouchpadTurn) SetTouchpadTurn(turn mnk.TouchpadTurn) { f.turn = turn }
 func (f *fakeTouchpadTurn) TouchpadTurn() mnk.TouchpadTurn        { return f.turn }
@@ -83,5 +90,93 @@ func TestTouchpadTurnResetsOnAnyPortraitScreenshot(t *testing.T) {
 	state.UpdateScreenshot([]byte{0xff}, 1920, 1080)
 	if !c.prepare() || provider.turn != touchpadDefaultLandscapeTurn {
 		t.Fatalf("turn after a portrait screenshot = %v, want unconfirmed default", provider.turn)
+	}
+}
+
+func TestDeviceCLILandscapeTurnFlow(t *testing.T) {
+	state := &screen.ScreenState{}
+	shotJSON := terminationPolicyScreenshotObservation(t, 400, 200, image.Rectangle{})
+	visual, ok := parseScreenshotObservation(shotJSON)
+	if !ok {
+		t.Fatal("failed to parse test screenshot")
+	}
+	state.UpdateScreenshot(visual.ImageBytes, 400, 200)
+
+	provider := &fakeTouchpadTurn{MockProvider: mnk.NewMockProvider()}
+	turn := &touchpadTurnCorrector{
+		provider:    provider,
+		screen:      state,
+		orientation: func() (bool, error) { return true, nil },
+	}
+	touch := &TouchGestureTool{mnkProvider: provider, screen: state, turn: turn}
+	shot := &stubTool{name: "screenshot", output: shotJSON}
+	rt := &Runtime{
+		screenState: state,
+		tools: &ToolSet{
+			screen:       state,
+			mnkProvider:  provider,
+			touchpadTurn: turn,
+			tools: map[string]langtools.Tool{
+				"screenshot":    shot,
+				"touch_gesture": touch,
+				"quick_action":  &QuickActionTool{deviceTypeFn: func() string { return "iOS" }, touch: touch},
+			},
+		},
+	}
+	srv := &Server{runtime: rt}
+
+	// The original failure was a Home swipe followed by a blocked tap.
+	for _, args := range [][]string{{"home"}, {"tap", "200", "500"}} {
+		capture := &deviceCLICapture{deferObservation: true}
+		res, err := executeDeviceCLI(context.Background(), srv, args, capture)
+		if err != nil || !res.IsError || !strings.Contains(res.Error, "device-cli tap X Y --mirror-ok") {
+			t.Fatalf("unconfirmed %v = (%+v, %v), want CLI guidance", args, res, err)
+		}
+	}
+
+	// 2. tap --mirror-ok succeeds, returns CLI pending note, and draws red+blue rings on final frame.
+	cap2 := &deviceCLICapture{deferObservation: true}
+	res2, err := executeDeviceCLI(context.Background(), srv, []string{"tap", "200", "500", "--mirror-ok"}, cap2)
+	if err != nil || res2.IsError {
+		t.Fatalf("mirror-ok tap = (%+v, %v), want success", res2, err)
+	}
+	if !strings.Contains(res2.Output, "device-cli orientation-set expected") {
+		t.Fatalf("mirror-ok output = %q, want CLI orientation-set guidance", res2.Output)
+	}
+	if cap2.turnCheckPoint == nil || cap2.turnCheckPoint.X != 200 || cap2.turnCheckPoint.Y != 500 {
+		t.Fatalf("turn check point = %+v, want (200,500)", cap2.turnCheckPoint)
+	}
+	if err := cap2.finishShell(context.Background(), rt, true); err != nil {
+		t.Fatalf("finishShell() error = %v", err)
+	}
+	if bytes.Equal(cap2.frame.ImageBytes, cap2.progress.finalJPEG) {
+		t.Fatal("final model frame must carry red/blue mirror rings distinct from clean progress frame")
+	}
+
+	// 3. orientation-set mirror flips & confirms the direction and does not count as a UI touch.
+	cap3 := &deviceCLICapture{deferObservation: true}
+	res3, err := executeDeviceCLI(context.Background(), srv, []string{"orientation-set", "mirror"}, cap3)
+	if err != nil || res3.IsError {
+		t.Fatalf("orientation-set = (%+v, %v), want success", res3, err)
+	}
+	if len(cap3.calls) != 1 || cap3.calls[0].dispatchedUIAction() {
+		t.Fatalf("orientation-set must not count as a dispatched UI action: %+v", cap3.calls)
+	}
+	if got, want := provider.turn, oppositeTouchpadTurn(touchpadDefaultLandscapeTurn); got != want {
+		t.Fatalf("turn after orientation-set mirror = %v, want %v", got, want)
+	}
+
+	// A redundant probe does not send a press or count against the UI budget.
+	probe := &deviceCLICapture{deferObservation: true}
+	res, err := executeDeviceCLI(context.Background(), srv, []string{"orientation-probe", "200", "500"}, probe)
+	if err != nil || res.IsError || len(probe.calls) != 1 || probe.calls[0].dispatchedUIAction() {
+		t.Fatalf("redundant probe = (%+v, %v), evidence = %+v", res, err, probe.calls)
+	}
+
+	// 4. Subsequent plain tap succeeds now that orientation is confirmed.
+	cap4 := &deviceCLICapture{deferObservation: true}
+	res4, err := executeDeviceCLI(context.Background(), srv, []string{"tap", "200", "500"}, cap4)
+	if err != nil || res4.IsError {
+		t.Fatalf("confirmed plain tap = (%+v, %v), want success", res4, err)
 	}
 }
