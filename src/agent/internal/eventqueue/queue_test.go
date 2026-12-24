@@ -22,10 +22,8 @@ func TestQueueRecoversPendingAndDeduplicatesSettledEvents(t *testing.T) {
 	changed := q.Subscribe()
 	normal := Event{ID: "a", Kind: "test", Version: 1, Payload: []byte(`{}`)}
 	high := Event{ID: "b", Kind: "test", Version: 1, Priority: High, Payload: []byte(`{}`)}
-	for _, event := range []Event{normal, high, high} {
-		if err := q.Publish(event); err != nil {
-			t.Fatal(err)
-		}
+	if err := q.Publish(normal, normal, high, high); err != nil {
+		t.Fatal(err)
 	}
 	select {
 	case <-changed:
@@ -167,5 +165,31 @@ func TestQueueDirectorySyncFailurePreventsOverwriteFromOldSnapshot(t *testing.T)
 	}
 	if pending := q.ListPending(); len(pending) != 2 || pending[0].ID != a.ID || pending[1].ID != b.ID || string(q.Checkpoints()["producer"]) != "true" {
 		t.Fatalf("reopen did not preserve installed transaction: %+v", pending)
+	}
+}
+
+func TestQueueWithdrawBatchUsesOneCommit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.json")
+	q, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := Event{ID: "first", Kind: "test", Version: 1, Payload: []byte(`{}`)}
+	b := a
+	b.ID = "second"
+	if err := q.Publish(a, b); err != nil {
+		t.Fatal(err)
+	}
+	commits := 0
+	q.syncDirectory = func(dir *os.File) error { commits++; return dir.Sync() }
+	if err := q.Withdraw(a.ID, b.ID); err != nil {
+		t.Fatal(err)
+	}
+	q, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if commits != 1 || len(q.ListPending()) != 0 {
+		t.Fatalf("commits=%d pending=%v", commits, q.ListPending())
 	}
 }

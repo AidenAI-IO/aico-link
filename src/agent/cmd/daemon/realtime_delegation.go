@@ -135,7 +135,9 @@ func (d *realtimeDelegations) enqueue(ctx context.Context, wg *sync.WaitGroup, e
 		return
 	}
 	id := event.Delegation.ID
-	if id == "" || d.closed[id] || d.cancelling(id) {
+	// A delivered reply closes commentary, but its takeover may still wait.
+	cancelBound := event.Kind == realtimevoice.EventDelegationCancel && d.boundTaskID(id) != ""
+	if id == "" || (d.closed[id] && !cancelBound) || d.cancelling(id) {
 		return
 	}
 	if event.Kind == realtimevoice.EventDelegationCreated {
@@ -171,14 +173,27 @@ func (d *realtimeDelegations) start(wg *sync.WaitGroup) {
 	var tasks []agenttask.Task
 	if event.Kind == realtimevoice.EventDelegationCancel {
 		tasks = d.executor.tasks.Outstanding()
+		// A wait outlives its finished notification. Keep a bound wait even
+		// when it falls outside the recent candidates offered for new goals.
+		for _, task := range d.executor.tasks.Takeovers() {
+			if d.byTask[task.ID] == event.Delegation.ID {
+				tasks = slices.DeleteFunc(tasks, func(t agenttask.Task) bool { return t.ID == task.ID })
+				tasks = append(tasks, task)
+				break
+			}
+		}
 	} else {
 		tasks = d.executor.tasks.Updatable()
 	}
 	candidates := make([]agent.DelegationCandidate, 0, len(tasks))
 	for _, task := range tasks {
-		candidates = append(candidates, agent.DelegationCandidate{
+		candidate := agent.DelegationCandidate{
 			ID: task.ID, DelegationID: d.byTask[task.ID], Goal: task.Prompt, Status: task.Status, Kind: task.Kind,
-		})
+		}
+		if task.Takeover != nil && candidate.DelegationID == event.Delegation.ID && event.Kind == realtimevoice.EventDelegationCancel {
+			candidate.Status = agent.DelegationWaiting
+		}
+		candidates = append(candidates, candidate)
 	}
 	if event.Kind == realtimevoice.EventDelegationCreated {
 		// A takeover never expires, so offer only the latest ones.
@@ -385,18 +400,16 @@ func (d *realtimeDelegations) dispatch(ctx context.Context, event realtimevoice.
 		if op.Continues != "" && (op.Action != "create" || !waiting[op.Continues] || slices.Contains(settled, op.Continues)) {
 			return agenttask.Task{}, errInvalidDelegationPlan
 		}
+		if withdrawal && d.byTask[op.TaskID] != request.ID && (d.seen[request.ID] ||
+			(request.Objective == "" && request.Reason == "" && len(request.Context) == 0)) {
+			return agenttask.Task{}, errInvalidDelegationPlan
+		}
 		if op.Action == "cancel" && waiting[op.TaskID] && op.Task == "" && op.Kind == "" && !slices.Contains(settled, op.TaskID) {
 			settled = append(settled, op.TaskID)
 			continue
 		}
 		if op.Action == "cancel" {
 			if !known[op.TaskID] || op.Task != "" || op.Kind != "" {
-				return agenttask.Task{}, errInvalidDelegationPlan
-			}
-			// A provider withdrawing a bound request cannot redirect it to
-			// other work. An ID-only withdrawal must never be guessed.
-			if withdrawal && d.byTask[op.TaskID] != request.ID && (d.seen[request.ID] ||
-				(request.Objective == "" && request.Reason == "" && len(request.Context) == 0)) {
 				return agenttask.Task{}, errInvalidDelegationPlan
 			}
 			stops = append(stops, op.TaskID)
@@ -477,6 +490,8 @@ func (d *realtimeDelegations) report(ctx context.Context, task agenttask.Task, l
 	if id != "" {
 		d.closed[id] = true
 	}
-	delete(d.byTask, task.ID)
+	if task.Takeover == nil {
+		delete(d.byTask, task.ID)
+	}
 	return ids, nil
 }

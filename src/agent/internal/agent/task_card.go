@@ -2,7 +2,6 @@ package agent
 
 import (
 	"encoding/json"
-	"strings"
 	"time"
 
 	"aico-agent/internal/agenttask"
@@ -34,18 +33,7 @@ func (s *Server) PublishTaskCard(task agenttask.Task) {
 	}
 	if !final || store.messages[index].Status != string(task.Status) {
 		title := truncateRunes(task.Prompt, 100)
-		summary := task.Progress
-		if final {
-			summary = task.Result
-		}
-		if task.Error != "" {
-			summary = task.Error
-		}
-		if task.Takeover != nil {
-			summary = task.Takeover.Instruction
-		}
-		summary = truncateRunes(summary, 600)
-		data, _ := json.Marshal(map[string]any{"summary": summary, "handoff": task.Takeover != nil})
+		data, _ := json.Marshal(map[string]any{"summary": title, "handoff": task.Takeover != nil})
 		card := &Card{
 			CardID: id, Kind: "task", SchemaVersion: 1, TaskID: task.ID,
 			SourceTool: "task_manager", Locale: liveActivityLocale(s.runtime.ConfigSnapshot().LocaleOrDefault()),
@@ -53,7 +41,7 @@ func (s *Server) PublishTaskCard(task agenttask.Task) {
 		}
 		store.publish(ConversationMessage{ID: id, Card: card, Message: Message{
 			Type: "card", Source: "worker", Status: string(task.Status),
-			Timestamp: task.CreatedAt, Content: strings.TrimSpace(title + "\n" + summary),
+			Timestamp: task.CreatedAt, Content: title,
 		}}, final)
 	}
 }

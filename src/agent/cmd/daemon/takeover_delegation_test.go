@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 
 	"aico-agent/internal/agent"
@@ -23,9 +24,10 @@ func TestDelegationSettlesWaitingTakeover(t *testing.T) {
 		waiting int
 		active  int
 	}{
-		"continue":  {plan: func(id string) agent.DelegationAction { a := create; a.Continues = id; return a }, active: 1},
-		"drop":      {plan: func(id string) agent.DelegationAction { return agent.DelegationAction{Action: "cancel", TaskID: id} }},
-		"unrelated": {plan: func(string) agent.DelegationAction { return create }, waiting: 1, active: 1},
+		"continue":                     {plan: func(id string) agent.DelegationAction { a := create; a.Continues = id; return a }, active: 1},
+		"native cancel after delivery": {},
+		"drop":                         {plan: func(id string) agent.DelegationAction { return agent.DelegationAction{Action: "cancel", TaskID: id} }},
+		"unrelated":                    {plan: func(string) agent.DelegationAction { return create }, waiting: 1, active: 1},
 		"update": {plan: func(id string) agent.DelegationAction {
 			return agent.DelegationAction{Action: "update", TaskID: id, Task: "carry on"}
 		}, err: errInvalidDelegationPlan, waiting: 1},
@@ -77,10 +79,36 @@ func TestDelegationSettlesWaitingTakeover(t *testing.T) {
 			}
 			d := newRealtimeDelegations(&delegationTestSession{}, executor)
 			event := realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated, Delegation: &realtimevoice.Delegation{ID: "d", Objective: "go on"}}
-			_, err = d.dispatch(t.Context(), event, delegationResult{
-				actions:    []agent.DelegationAction{tc.plan(first.ID)},
-				candidates: []agent.DelegationCandidate{{ID: first.ID, Status: agent.DelegationWaiting}},
-			})
+			if name == "native cancel after delivery" {
+				task, _ := tasks.Query(first.ID)
+				d.byTask[first.ID] = "d"
+				d.seen["d"] = true
+				if _, err := d.report(t.Context(), task, "en"); err != nil {
+					t.Fatal(err)
+				}
+				if err := tasks.AckDelivery(q, agenttask.FinishedEventID(first.ID)); err != nil {
+					t.Fatal(err)
+				}
+				event.Kind = realtimevoice.EventDelegationCancel
+				event.Delegation.Objective = ""
+				var wg sync.WaitGroup
+				d.enqueue(t.Context(), &wg, event)
+				if len(d.pending) == 0 {
+					t.Fatal("cancel ignored")
+				}
+				result := <-d.results
+				wg.Wait()
+				// Supply the router decision, retaining the actual candidate snapshot.
+				result.err = nil
+				result.actions = []agent.DelegationAction{{Action: "cancel", TaskID: first.ID}}
+				_, _, err = d.apply(&wg, result)
+				wg.Wait()
+			} else {
+				_, err = d.dispatch(t.Context(), event, delegationResult{
+					actions:    []agent.DelegationAction{tc.plan(first.ID)},
+					candidates: []agent.DelegationCandidate{{ID: first.ID, Status: agent.DelegationWaiting}},
+				})
+			}
 			if !errors.Is(err, tc.err) || len(tasks.Takeovers()) != tc.waiting || len(tasks.Active()) != tc.active {
 				t.Fatalf("err = %v, waiting = %d, active = %d", err, len(tasks.Takeovers()), len(tasks.Active()))
 			}

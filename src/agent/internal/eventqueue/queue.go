@@ -152,17 +152,17 @@ func (q *Queue) publish(events []Event, key string, value json.RawMessage) error
 	}
 	next := q.state
 	next.Pending = slices.Clone(next.Pending)
-	added := false
+	added := make(map[string]bool, len(events))
 	for _, event := range events {
-		if q.known(event.ID) {
+		if added[event.ID] || q.known(event.ID) {
 			continue
 		}
-		added = true
+		added[event.ID] = true
 		next.Sequence++
 		event.Payload = slices.Clone(event.Payload)
 		next.Pending = append(next.Pending, Pending{Sequence: next.Sequence, Event: event})
 	}
-	if !added {
+	if len(added) == 0 {
 		return nil
 	}
 	if key != "" {
@@ -173,29 +173,46 @@ func (q *Queue) publish(events []Event, key string, value json.RawMessage) error
 
 func (q *Queue) Ack(id string) error { return q.settle(id) }
 
-// Withdraw retires an obsolete event without reporting it as delivered.
-func (q *Queue) Withdraw(id string) error { return q.settle(id) }
+// Withdraw retires obsolete events in one commit without reporting delivery.
+func (q *Queue) Withdraw(ids ...string) error { return q.settle(ids...) }
 
-func (q *Queue) settle(id string) error {
+func (q *Queue) settle(ids ...string) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if key := q.latestKey(id); key != "" {
-		delete(q.latest, key)
-		q.notify()
-		return nil
-	}
-	if q.writeErr != nil {
-		return q.writeErr
-	}
-	i := q.index(id)
-	if i < 0 {
-		return nil
-	}
 	next := q.state
-	next.Pending = slices.Delete(slices.Clone(next.Pending), i, i+1)
-	start := max(0, len(next.Settled)-(settledLimit-1))
-	next.Settled = append(slices.Clone(next.Settled[start:]), id)
-	return q.commit(next)
+	var latest []string
+	for _, id := range ids {
+		if key := q.latestKey(id); key != "" {
+			latest = append(latest, key)
+			continue
+		}
+		if q.writeErr != nil {
+			return q.writeErr
+		}
+		i := slices.IndexFunc(next.Pending, func(e Pending) bool { return e.ID == id })
+		if i < 0 {
+			continue
+		}
+		if len(next.Pending) == len(q.state.Pending) {
+			next.Pending = slices.Clone(next.Pending)
+			next.Settled = slices.Clone(next.Settled)
+		}
+		next.Pending = slices.Delete(next.Pending, i, i+1)
+		next.Settled = append(next.Settled, id)
+	}
+	if len(next.Pending) != len(q.state.Pending) {
+		next.Settled = next.Settled[max(0, len(next.Settled)-settledLimit):]
+		if err := q.commit(next); err != nil {
+			return err
+		}
+	}
+	for _, key := range latest {
+		delete(q.latest, key)
+	}
+	if len(latest) > 0 {
+		q.notify()
+	}
+	return nil
 }
 
 // Checkpoints returns producer state independently of event acknowledgement.

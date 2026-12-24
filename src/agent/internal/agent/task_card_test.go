@@ -2,7 +2,7 @@ package agent
 
 import (
 	"context"
-	"strings"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -30,11 +30,12 @@ func TestTaskCardLifecycle(t *testing.T) {
 	if _, err := tasks.Wait(ctx, task.ID); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []struct{ status, content string }{{"queued", "Find a cafe"}, {"running", "Find a cafe"}, {"running", "Checking hours"}, {"completed", "Open until six"}} {
+	for _, want := range []string{"queued", "running", "running", "completed"} {
 		select {
 		case update := <-updates:
 			row := update.Message
-			if row.Card == nil || row.TaskID != task.ID || row.Status != want.status || !strings.Contains(row.Content, want.content) {
+			var data struct{ Summary string }
+			if row.Card == nil || row.TaskID != task.ID || row.Status != want || row.Content != task.Prompt || json.Unmarshal(row.Card.Data, &data) != nil || data.Summary != task.Prompt {
 				t.Fatalf("want %+v, got %+v", want, row)
 			}
 		default:

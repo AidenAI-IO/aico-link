@@ -868,16 +868,10 @@ func (m *Manager) Cancel(taskID string) (Task, bool, error) {
 	var cancel context.CancelFunc
 	if item.task.Status.terminal() {
 		if m.deliveryQueue != nil {
-			if err := m.deliveryQueue.Withdraw(TakeoverEventID(taskID)); err != nil {
+			_, notificationCleared = m.pendingFinishes()[taskID]
+			if err := m.settleTakeoversLocked(taskID); err != nil {
 				m.mu.Unlock()
 				return Task{}, false, err
-			}
-			_, notificationCleared = m.pendingFinishes()[taskID]
-			if notificationCleared {
-				if err := m.deliveryQueue.Withdraw(FinishedEventID(taskID)); err != nil {
-					m.mu.Unlock()
-					return Task{}, false, err
-				}
 			}
 		} else {
 			notificationCleared = m.suppressTerminalNotificationLocked(taskID)
@@ -1007,12 +1001,12 @@ func (m *Manager) applyTaskChanges(stopIDs []string, updateID string, next *Requ
 	}
 	// Settle first: a failed write must not leave a request that can start
 	// the same work twice.
-	for _, id := range settled {
-		if err := m.settleTakeoverLocked(id); err != nil {
+	if len(settled) > 0 {
+		if err := m.settleTakeoversLocked(settled...); err != nil {
 			return Task{}, err
 		}
 		if next == nil {
-			task = waiting[id]
+			task = waiting[settled[len(settled)-1]]
 		}
 	}
 	for _, id := range stopIDs {
