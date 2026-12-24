@@ -214,14 +214,8 @@ func (t *HealthTool) Call(ctx context.Context, input string) (string, error) {
 // sendBridgeDataCommand sends a read command and returns the app's data object
 // with ok:true, or the app's structured error.
 func sendBridgeDataCommand(ctx context.Context, bridge *PhoneBridge, restorer *PhoneBridgeRestorer, cmd BridgeCommand) (string, error) {
-	resp, restored, err := sendRoutedBridgeCommand(ctx, bridge, restorer, cmd)
-	if err != nil {
-		te := NewToolError(CodeBridgeNotConnected, err.Error())
-		SetToolError(ctx, te)
-		return toolErrorString(te), nil
-	}
+	resp, restored := sendBridgeToolCommand(ctx, bridge, restorer, cmd)
 	if resp.Error != nil {
-		SetToolError(ctx, resp.Error)
 		return toolErrorString(resp.Error), nil
 	}
 	// A read that succeeds must carry data; ok alone would let the model
@@ -243,9 +237,5 @@ func sendBridgeDataCommand(ctx context.Context, bridge *PhoneBridge, restorer *P
 		SetToolError(ctx, te)
 		return toolErrorString(te), nil
 	}
-	result["ok"] = true
-	if restored {
-		result["restored_from_return_entry"] = true
-	}
-	return jsonString(result), nil
+	return bridgeDataSuccess(result, restored), nil
 }

@@ -4,6 +4,8 @@ import base64
 import io
 from typing import Any
 
+from screenshot_encoding import encode_provider_frame as _encode_provider_frame
+
 
 def bridge_ok(data: Any | None = None) -> dict[str, Any]:
     return {"ok": True, "data": {} if data is None else data}
@@ -48,6 +50,36 @@ def parse_initial_state(raw: Any) -> dict[str, Any] | None:
     return raw
 
 
+def observation_value(observation: Any, name: str) -> Any:
+    if isinstance(observation, dict):
+        value = observation.get(name)
+    else:
+        value = getattr(observation, name, None)
+    return value() if callable(value) else value
+
+
+def _observation_int(observation: Any, name: str) -> int | None:
+    value = observation_value(observation, name)
+    return int(value) if value is not None else None
+
+
+def encode_observation_screenshot(observation: Any) -> dict[str, Any]:
+    payload = observation_value(observation, "screenshot")
+    if payload is None:
+        payload = observation_value(observation, "screenshot_bytes")
+    if isinstance(payload, str):
+        payload = payload.encode("utf-8")
+    if not isinstance(payload, bytes):
+        raise ValueError("observation does not contain screenshot bytes")
+    mime_type = observation_value(observation, "mime_type")
+    if not mime_type:
+        fmt = _infer_pixel_format(payload)
+        mime_type = f"image/{fmt}" if fmt else "application/octet-stream"
+    width = _observation_int(observation, "width") or _observation_int(observation, "screenshot_width")
+    height = _observation_int(observation, "height") or _observation_int(observation, "screenshot_height")
+    return encode_screenshot(payload, mime_type=str(mime_type), width=width, height=height)
+
+
 def encode_screenshot(
     payload: bytes,
     mime_type: str = "application/octet-stream",
@@ -89,27 +121,17 @@ def encode_provider_frame(
         if dimensions is None:
             raise ValueError("cannot determine screenshot dimensions")
         width, height = dimensions
-    source_width = int(source_width or width)
-    source_height = int(source_height or height)
-    return {
-        "meta": {
-            "seq": int(seq),
-            "width": int(width),
-            "height": int(height),
-            "source_width": source_width,
-            "source_height": source_height,
-            "crop_x": 0,
-            "crop_y": 0,
-            "crop_width": int(width),
-            "crop_height": int(height),
-            "pixel_format": pixel_format,
-            "stride": 8 * width if pixel_format == "luma_grid" else 0,
-            "bytes": len(payload),
-            "stale": False,
-        },
-        "capture_info": {"capture_backend": backend},
-        "image": base64.b64encode(payload).decode("ascii"),
-    }
+    return _encode_provider_frame(
+        payload,
+        width=width,
+        height=height,
+        seq=seq,
+        backend=backend,
+        source_width=source_width,
+        source_height=source_height,
+        pixel_format=pixel_format,
+        stride=8 * width if pixel_format == "luma_grid" else 0,
+    )
 
 
 def encode_image_as_format(

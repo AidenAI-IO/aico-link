@@ -1036,26 +1036,35 @@ func TestNotificationLegacyPayloadStillSends(t *testing.T) {
 	}
 }
 
-func TestContactsUpdatePropagatesAppToolError(t *testing.T) {
+func TestContactsUpdatePropagatesBridgeAndAppErrors(t *testing.T) {
 	bridge := newTestPhoneBridgeWithApp(t, func(cmd BridgeCommand) BridgeCommandResponse {
 		return BridgeCommandResponse{
 			ID:    cmd.ID,
 			Error: NewToolError(CodePermissionDenied, "contacts permission denied"),
 		}
 	})
-	tool := NewContactsTool(bridge, nil)
-	ctx, _ := WithToolError(context.Background())
-
-	out, err := tool.Call(ctx, `{"action":"update","contact_id":"abc","name":"Alice"}`)
-	if err != nil {
-		t.Fatalf("Call returned err: %v", err)
-	}
-	te := ToolErrorFromContext(ctx)
-	if te == nil || te.Code != CodePermissionDenied {
-		t.Fatalf("expected permission_denied; got %+v output=%q", te, out)
-	}
-	if out != te.Message {
-		t.Fatalf("Call output (%q) must equal Error.Message (%q)", out, te.Message)
+	for _, tc := range []struct {
+		bridge *PhoneBridge
+		code   string
+	}{
+		{nil, CodeBridgeNotConnected},
+		{bridge, CodePermissionDenied},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			ctx, _ := WithToolError(context.Background())
+			tool := NewContactsTool(tc.bridge, nil)
+			out, err := tool.Call(ctx, `{"action":"update","contact_id":"abc","name":"Alice"}`)
+			if err != nil {
+				t.Fatalf("Call returned err: %v", err)
+			}
+			te := ToolErrorFromContext(ctx)
+			if te == nil || te.Code != tc.code {
+				t.Fatalf("expected %s; got %+v output=%q", tc.code, te, out)
+			}
+			if out != te.Message {
+				t.Fatalf("Call output (%q) must equal Error.Message (%q)", out, te.Message)
+			}
+		})
 	}
 }
 

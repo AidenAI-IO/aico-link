@@ -19,6 +19,15 @@ from http.server import BaseHTTPRequestHandler
 from typing import Any, Callable
 
 from mnk_provider import validate_insert_text
+from mobile_tool_validation import (
+    MAX_SWIPE_HOLD_MS,
+    MAX_SWIPE_STEPS,
+    decode_tool_input,
+    directional_swipe_end,
+    normalized_point_arg as _normalized_point_arg,
+    swipe_timing_options,
+    unknown_tool_fields,
+)
 
 from .adb import (
     ADBCommandError,
@@ -39,8 +48,6 @@ from .state import (
 
 DEFAULT_SWIPE_SPEED = 2500.0
 MAX_SWIPE_DURATION_MS = 10_000
-MAX_SWIPE_HOLD_MS = 10_000
-MAX_SWIPE_STEPS = 1_000
 ADB_RESERVED_QUICK_ACTIONS = {
     "browser_refresh",
     "browser_new_tab",
@@ -272,7 +279,7 @@ class ADBToolsAPIHandler:
             return
 
         # Decode input (matches Go agent's decodeToolInvokeInput)
-        raw_input = _decode_tool_input(request_body)
+        raw_input = decode_tool_input(request_body)
 
         # Parse input as JSON (tools expect JSON object input). keyboard_text
         # intentionally mirrors the Go tool's plain-text compatibility fallback.
@@ -384,7 +391,7 @@ class ADBToolsAPIHandler:
         — so the mouse/keyboard path passes False and agent-side post-action
         capture becomes the single screenshot authority.
         """
-        unknown = _unknown_tool_fields(tool_name, tool_input)
+        unknown = unknown_tool_fields(tool_name, tool_input)
         if unknown:
             return {"output": f"error: unknown fields: {unknown!r}", "is_error": True}
         if tool_name == "touch_gesture":
@@ -483,7 +490,7 @@ class ADBToolsAPIHandler:
                         y_key="end_y",
                     )
                     duration_ms = _duration_ms_arg(tool_input.get("duration_ms"), 700)
-                timing = _swipe_timing_options(tool_input)
+                timing = swipe_timing_options(tool_input)
                 x1, y1 = _to_pixels(start, width, height)
                 x2, y2 = _to_pixels(end, width, height)
                 def swipe() -> None:
@@ -948,32 +955,6 @@ class ADBToolsAPIHandler:
 # ---- shared helpers (mirroring mobilegym/bridge/tools_api.py) ---------------
 
 
-def _decode_tool_input(request_body: dict[str, Any]) -> str:
-    """Decode tool input from request body (matches Go decodeToolInvokeInput)."""
-    if "raw_input" in request_body and request_body["raw_input"] is not None:
-        return str(request_body["raw_input"])
-
-    if "input" in request_body:
-        input_value = request_body["input"]
-        if input_value is None or input_value == "":
-            return ""
-        if isinstance(input_value, str):
-            trimmed = input_value.strip()
-            if trimmed in ("", "null"):
-                return ""
-            # If it's a quoted string, unwrap it
-            if trimmed.startswith('"') and trimmed.endswith('"'):
-                try:
-                    return json.loads(trimmed)
-                except json.JSONDecodeError:
-                    pass
-            return trimmed
-        # input is already a dict/list, re-serialize it
-        return json.dumps(input_value)
-
-    return ""
-
-
 def _statusbar_with_fallback(device: Any, primary: Callable[[], None], fallback: Callable[[], None]) -> None:
     try:
         primary()
@@ -1009,16 +990,7 @@ def _resolve_swipe(
     if has_end:
         end = _normalized_point_arg(tool_input, field="end", x_key="end_x", y_key="end_y")
     else:
-        if not direction:
-            raise ValueError("end or direction is required for swipe")
-        if direction not in {"up", "down", "left", "right"}:
-            raise ValueError(f"unsupported swipe direction: {direction!r}; use up, down, left, or right")
-        travel = _distance_to_edge(start, direction)
-        if duration_ms is not None:
-            travel = speed * duration_ms / 1000
-        end = _direction_end(start, direction, travel)
-        if not 0 <= end["x"] <= 1000 or not 0 <= end["y"] <= 1000:
-            raise ValueError("speed and duration_ms move the swipe past the screen edge")
+        end = directional_swipe_end(start, direction, speed, duration_ms)
 
     distance = math.hypot(end["x"] - start["x"], end["y"] - start["y"])
     if distance == 0:
@@ -1052,27 +1024,6 @@ def _swipe_speed_arg(value: Any) -> float:
     return speed
 
 
-def _distance_to_edge(start: dict[str, float], direction: str) -> float:
-    return {
-        "up": start["y"],
-        "down": 1000 - start["y"],
-        "left": start["x"],
-        "right": 1000 - start["x"],
-    }[direction]
-
-
-def _direction_end(start: dict[str, float], direction: str, travel: float) -> dict[str, float]:
-    end = dict(start)
-    axis, sign = {
-        "up": ("y", -1),
-        "down": ("y", 1),
-        "left": ("x", -1),
-        "right": ("x", 1),
-    }[direction]
-    end[axis] += sign * travel
-    return end
-
-
 def _duration_ms_arg(value: Any, default: int, *, minimum: int = 1) -> int:
     """Clamp a caller-supplied duration to [minimum, MAX_ACTION_DURATION_MS].
 
@@ -1086,91 +1037,11 @@ def _duration_ms_arg(value: Any, default: int, *, minimum: int = 1) -> int:
     return max(minimum, min(MAX_ACTION_DURATION_MS, parsed))
 
 
-def _point_arg(
-    tool_input: dict[str, Any],
-    *,
-    field: str = "point",
-    x_key: str = "x",
-    y_key: str = "y",
-) -> dict[str, float]:
-    point = tool_input.get(field)
-    if isinstance(point, dict):
-        unknown = sorted(set(point) - {"x", "y"})
-        if unknown:
-            raise ValueError(f"unknown {field} fields: {unknown!r}")
-        if "x" not in point or "y" not in point:
-            raise ValueError(f"{field}.x and {field}.y are required")
-        return {"x": _finite_float(point["x"], f"{field}.x"), "y": _finite_float(point["y"], f"{field}.y")}
-    if isinstance(point, (list, tuple)):
-        if len(point) != 2:
-            raise ValueError(f"{field} must contain [x, y]")
-        return {"x": _finite_float(point[0], f"{field}[0]"), "y": _finite_float(point[1], f"{field}[1]")}
-
-    if x_key in tool_input and y_key in tool_input:
-        return {"x": _finite_float(tool_input[x_key], x_key), "y": _finite_float(tool_input[y_key], y_key)}
-
-    raise ValueError(f"{field} is required")
-
-
-def _normalized_point_arg(
-    tool_input: dict[str, Any],
-    *,
-    field: str = "point",
-    x_key: str = "x",
-    y_key: str = "y",
-) -> dict[str, float]:
-    """Return a strictly validated normalized 0-1000 point."""
-    point = _point_arg(tool_input, field=field, x_key=x_key, y_key=y_key)
-    if not 0.0 <= point["x"] <= 1000.0 or not 0.0 <= point["y"] <= 1000.0:
-        raise ValueError("coordinates must use the normalized 0-1000 scale")
-    return point
-
-
-def _unknown_tool_fields(tool_name: str, tool_input: dict[str, Any]) -> list[str]:
-    allowed = {
-        "touch_gesture": {
-            "type", "point", "start", "end", "x", "y", "start_x", "start_y",
-            "end_x", "end_y", "direction", "speed", "duration_ms", "hold_before_ms", "hold_after_ms",
-            "hold_ms", "pause_ms", "steps", "button",
-        },
-        "mouse_move": {"x", "y"},
-        "quick_action": {"action", "list", "alternative", "alternative_index"},
-    }.get(tool_name)
-    return [] if allowed is None else sorted(set(tool_input) - allowed)
-
-
-def _swipe_timing_options(tool_input: dict[str, Any]) -> dict[str, int]:
-    options: dict[str, int] = {}
-    for name in ("hold_before_ms", "hold_after_ms"):
-        value = tool_input.get(name)
-        if value is None:
-            continue
-        if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= MAX_SWIPE_HOLD_MS:
-            raise ValueError(f"{name} must be an integer in range [0, {MAX_SWIPE_HOLD_MS}]")
-        options[name] = value
-    value = tool_input.get("steps")
-    if value is not None:
-        if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= MAX_SWIPE_STEPS:
-            raise ValueError(f"steps must be an integer in range [1, {MAX_SWIPE_STEPS}]")
-        options["steps"] = value
-    return options
-
-
 def _to_pixels(point: dict[str, float], width: int, height: int) -> tuple[int, int]:
     """Convert a normalized 0-1000 point to device pixel coordinates."""
     x = min(width - 1, max(0, round(point["x"] / 1000.0 * width)))
     y = min(height - 1, max(0, round(point["y"] / 1000.0 * height)))
     return int(x), int(y)
-
-
-def _finite_float(value: Any, name: str) -> float:
-    try:
-        parsed = float(value)
-    except (TypeError, ValueError) as exc:
-        raise ValueError(f"{name} must be a number") from exc
-    if math.isnan(parsed) or math.isinf(parsed):
-        raise ValueError(f"{name} must be a finite number")
-    return parsed
 
 
 def _verify_adb_text_entry(

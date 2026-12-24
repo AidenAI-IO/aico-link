@@ -5,10 +5,10 @@ import threading
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from bridge_task_headers import BENCHMARK_TASK_ID_HEADER, benchmark_task_id_from_headers
+
 from .aico_app import AicoAppConfig, AicoAppSession
 from .input import SimulatorInput
-
-BENCHMARK_TASK_ID_HEADER = "benchmark-task-id"
 
 
 class BridgeEpisodeError(RuntimeError):
@@ -25,19 +25,6 @@ class MissingBenchmarkTaskIDError(ValueError):
 
 class NoBridgeEnvAvailableError(BridgeEpisodeError):
     pass
-
-
-def benchmark_task_id_from_headers(headers: Any) -> str:
-    if headers is None:
-        return ""
-    for name in (BENCHMARK_TASK_ID_HEADER, "x-benchmark-task-id"):
-        try:
-            value = headers.get(name)
-        except AttributeError:
-            value = None
-        if value:
-            return str(value).strip()
-    return ""
 
 
 class BridgeTaskRouter:

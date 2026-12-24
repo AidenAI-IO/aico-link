@@ -315,11 +315,20 @@ func (s *Server) queryWiFiStatusContext(ctx context.Context) map[string]any {
 }
 
 func (s *Server) observeWiFiStatusContext(ctx context.Context, probeTimeout, addressTimeout time.Duration) (map[string]any, bool) {
-	status := map[string]any{"connected": false, "ssid": "", "ip_address": "", "state": "DISCONNECTED", "detail": "", "observed_at_unix_us": time.Now().UnixMicro()}
-	readAddress := func() string {
-		addressCtx, cancel := context.WithTimeout(ctx, addressTimeout)
-		defer cancel()
-		return interfaceIPv4Context(addressCtx, s.options.WiFiInterface)
+	status := map[string]any{"connected": false, "ipv4_ready": false, "ssid": "", "ip_address": "", "state": "DISCONNECTED", "detail": "", "observed_at_unix_us": time.Now().UnixMicro()}
+	observeIPv4 := func(address string) {
+		if address == "" {
+			addressCtx, cancel := context.WithTimeout(ctx, addressTimeout)
+			defer cancel()
+			address = interfaceIPv4Context(addressCtx, s.options.WiFiInterface)
+		}
+		status["ip_address"] = address
+		if address == "" {
+			return
+		}
+		if routes, err := os.ReadFile("/proc/net/route"); err == nil {
+			status["ipv4_ready"] = wifiIPv4Ready(s.options.WiFiInterface, address, string(routes))
+		}
 	}
 	if commandExists("wpa_cli") {
 		result := runCommandContext(ctx, probeTimeout, nil, nil, "wpa_cli", "-i", s.options.WiFiInterface, "status")
@@ -332,10 +341,8 @@ func (s *Server) observeWiFiStatusContext(ctx context.Context, probeTimeout, add
 				status["detail"] = detail
 				status["state"], status["ssid"], status["ip_address"] = values["wpa_state"], ssid, values["ip_address"]
 				status["connected"] = values["wpa_state"] == "COMPLETED"
-				if status["connected"] == true && status["ip_address"] == "" {
-					status["ip_address"] = readAddress()
-				}
 				if status["connected"] == true {
+					observeIPv4(values["ip_address"])
 					if signal, ok := s.queryWiFiLinkSignalContext(ctx); ok {
 						status["signal_dbm"] = signal
 					}
@@ -362,7 +369,7 @@ func (s *Server) observeWiFiStatusContext(ctx context.Context, probeTimeout, add
 				}
 				status["ssid"] = ssid
 				status["connected"], status["state"] = true, "COMPLETED"
-				status["ip_address"] = readAddress()
+				observeIPv4("")
 			}
 			if signal, ok := parseWiFiSignalDBM(line); ok {
 				status["signal_dbm"] = signal
@@ -371,6 +378,30 @@ func (s *Server) observeWiFiStatusContext(ctx context.Context, probeTimeout, add
 		return status, status["connected"] == true || strings.TrimSpace(detail) == "Not connected."
 	}
 	return status, false
+}
+
+// Association can precede DHCP by several seconds after resume. A default
+// route on another interface (e.g. USB) does not make Wi-Fi ready.
+func wifiIPv4Ready(iface, address, routes string) bool {
+	if !net.ParseIP(address).To4().IsGlobalUnicast() {
+		return false
+	}
+	const (
+		routeUp     = 0x0001
+		routeReject = 0x0200
+	)
+	for line := range strings.SplitSeq(routes, "\n") {
+		fields := strings.Fields(line)
+		// /proc/net/route: Iface Destination Gateway Flags RefCnt Use Metric Mask ...
+		if len(fields) < 8 || fields[0] != iface || fields[1] != "00000000" || fields[7] != "00000000" {
+			continue
+		}
+		flags, err := strconv.ParseUint(fields[3], 16, 32)
+		if err == nil && flags&(routeUp|routeReject) == routeUp {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) queryWiFiLinkSignalContext(ctx context.Context) (float64, bool) {

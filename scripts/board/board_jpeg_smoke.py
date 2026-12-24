@@ -306,7 +306,7 @@ def run(args):
 
     def capture(label, variant, quality=80, sample=False, raw=False):
         name, options = variant
-        fields = dict(method="latest_frame", since_seq="0", timeout_ms=5000,
+        fields = dict(method="latest_frame", since_seq="0",
                       format="raw" if raw else "jpeg", quality=quality, **options)
         record = {"label": label, "variant": name, "request": fields, "ok": False}
         started = time.perf_counter()
