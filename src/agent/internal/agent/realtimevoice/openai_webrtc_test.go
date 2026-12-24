@@ -5,12 +5,15 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"aico-agent/internal/logging"
 
 	"github.com/pion/webrtc/v4"
 )
@@ -94,27 +97,9 @@ func TestOpenAILiveScreenVideo(t *testing.T) {
 		if cfg.Model != "gpt-live-1.2" || cfg.Delegation.Type != "client" || cfg.Audio.Format != nil || cfg.Audio.Output.Voice != "marin" || len(cfg.Input) != 1 || request.Transport.Type != "webrtc" || !strings.Contains(request.Transport.SDP, "a=sendonly") {
 			t.Error("invalid startup configuration or video direction")
 		}
-		if err := remote.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: request.Transport.SDP}); err != nil {
-			t.Error(err)
-			return
-		}
-		answer, err := remote.CreateAnswer(nil)
-		if err != nil {
-			t.Error(err)
-			return
-		}
-		gathered := webrtc.GatheringCompletePromise(remote)
-		if err = remote.SetLocalDescription(answer); err != nil {
-			t.Error(err)
-			return
-		}
-		select {
-		case <-gathered:
-		case <-ctx.Done():
-			return
-		}
+		sdp := answerLiveOffer(t, ctx, remote, request.Transport.SDP)
 		w.WriteHeader(http.StatusCreated)
-		_ = json.NewEncoder(w).Encode(map[string]any{"transport": map[string]string{"type": "webrtc", "sdp": remote.LocalDescription().SDP}})
+		_ = json.NewEncoder(w).Encode(map[string]any{"transport": map[string]string{"type": "webrtc", "sdp": sdp}})
 	}))
 	defer server.Close()
 	session, err := DefaultProviderRegistry().Open(ctx, "openai", ProviderConfig{Endpoint: server.URL + "/v1?model=old&route=test"}, SessionConfig{APIKey: "test", Model: "gpt-live-1.2", ScreenVideo: true, InitialMessages: []DelegationMessage{{Role: "user", Content: "history"}}}, DeviceMediaConfig{Input: AudioFormat{SampleRate: 16000}})
@@ -170,6 +155,304 @@ func TestOpenAILiveScreenVideo(t *testing.T) {
 			}
 			receivedResult = true
 		}
+	}
+}
+
+func answerLiveOffer(t *testing.T, ctx context.Context, remote *webrtc.PeerConnection, offer string) string {
+	t.Helper()
+	if err := remote.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: offer}); err != nil {
+		t.Error(err)
+		return ""
+	}
+	answer, err := remote.CreateAnswer(nil)
+	if err != nil {
+		t.Error(err)
+		return ""
+	}
+	gathered := webrtc.GatheringCompletePromise(remote)
+	if err = remote.SetLocalDescription(answer); err != nil {
+		t.Error(err)
+		return ""
+	}
+	select {
+	case <-gathered:
+		return remote.LocalDescription().SDP
+	case <-ctx.Done():
+		return ""
+	}
+}
+
+type skydiveSignal func(*http.Request) (*http.Response, error)
+
+func (f skydiveSignal) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+type skydiveTestInput struct {
+	calls chan string
+	held  []string
+}
+
+func (s *skydiveTestInput) Execute(cmd SkydiveCommand) error {
+	s.calls <- cmd.Type
+	switch cmd.Type {
+	case "computer.hold":
+		s.held = []string{cmd.Key}
+	case "computer.text":
+		if cmd.Text != "not a reply" {
+			return io.ErrUnexpectedEOF
+		}
+	case "computer.move":
+		if _, _, err := cmd.Resolve(0, 0); err != nil {
+			return ErrSkydiveCoordinates
+		}
+	case "computer.click":
+		if cmd.PointerTrace == nil {
+			return io.ErrClosedPipe
+		}
+		*cmd.PointerTrace = SkydivePointerTrace{
+			FrameSeq: "42", Width: 1920, Height: 1080,
+			ActiveX: 710, ActiveWidth: 500, ActiveHeight: 1080,
+			CursorX: 960, CursorY: 540,
+			Target: &SkydiveMappedPoint{PixelX: 677, PixelY: 1128},
+		}
+		return ErrSkydiveCoordinates
+	}
+	return nil
+}
+
+func (s *skydiveTestInput) Reset()                  { s.held = []string{} }
+func (s *skydiveTestInput) HeldModifiers() []string { return s.held }
+
+func TestSkydiveClampedPointDiagnostics(t *testing.T) {
+	cmd := SkydiveCommand{
+		Type:         "computer.move",
+		SkydivePoint: SkydivePoint{X: json.RawMessage("960"), Y: json.RawMessage("1063")},
+		PointerTrace: &SkydivePointerTrace{
+			FrameSeq: "41136", ActiveX: 722, ActiveY: 14, ActiveWidth: 475, ActiveHeight: 1028,
+			Target: &SkydiveMappedPoint{PixelX: 960, PixelY: 1063, NormalizedY: 1000, Valid: true},
+		},
+	}
+	fields := map[string]any{}
+	for _, f := range cmd.appendPointerFields(nil) {
+		fields[f.Key] = f.Value
+	}
+	if fields["pixel_y"] != 1063.0 || fields["overflow_y"] != 22.0 || fields["clamped_y"] != 1041.0 ||
+		fields["normalized_y"] != 1000.0 || fields["y_error"] != nil || fields["clamped_x"] != nil {
+		t.Fatalf("expected an adjusted y, not a rejected point: %v", fields)
+	}
+}
+
+func TestSkydiveRejection(t *testing.T) {
+	var commands skydiveCommands
+	events := commands.translate(nil, []byte(`{"type":"error","error":{"code":"client_upgrade_required","message":"Upgrade\nclient\u202e now","param":"session.computer.timing","extra":"private"}}`))
+	if len(events) != 1 || events[0].Kind != EventError || events[0].Error == nil {
+		t.Fatal("missing session rejection")
+	}
+	got := events[0].Error.Error()
+	if !strings.Contains(got, "client_upgrade_required") || !strings.Contains(got, "session.computer.timing") ||
+		!strings.Contains(got, "Upgrade client now") || strings.Contains(got, "private") {
+		t.Fatalf("unexpected rejection: %q", got)
+	}
+	client := &http.Client{Transport: skydiveSignal(func(*http.Request) (*http.Response, error) {
+		body := `{"error":{"code":"unauthorized","message":"Authorization: Bearer private","param":{"value":"private"}}}`
+		return &http.Response{StatusCode: 403, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
+	offer := liveOffer{client: client, endpoint: SkydiveEndpoint}
+	_, err := offer.exchangeSDP(t.Context(), "offer")
+	if err == nil || !strings.Contains(err.Error(), "403") || !strings.Contains(err.Error(), "unauthorized") || strings.Contains(err.Error(), "private") {
+		t.Fatalf("unexpected signaling error: %v", err)
+	}
+}
+
+func TestSkydiveSession(t *testing.T) {
+	var logs bytes.Buffer
+	restore := logging.SetOutput(&logs)
+	defer restore()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	remote, err := webrtc.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer remote.Close()
+	negotiated := true
+	dc, err := remote.CreateDataChannel("", &webrtc.DataChannelInit{Negotiated: &negotiated, ID: new(uint16)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dc.OnOpen(func() {
+		if err := dc.SendText(`{"type":"session.created","session":{"id":"sky"}}`); err != nil {
+			t.Error(err)
+		}
+	})
+	incoming := make(chan []byte, 4)
+	dc.OnMessage(func(m webrtc.DataChannelMessage) { incoming <- m.Data })
+	client := &http.Client{Transport: skydiveSignal(func(req *http.Request) (*http.Response, error) {
+		var offer struct {
+			Session struct {
+				Type, Context string
+				Computer      struct {
+					Reasoning string `json:"reasoning_effort"`
+					Timing    struct {
+						Freshness bool `json:"client_action_freshness"`
+						Monotonic bool `json:"client_monotonic"`
+					}
+				}
+			}
+			Transport struct {
+				DCID *int
+				SDP  string
+			}
+		}
+		if err := json.NewDecoder(req.Body).Decode(&offer); err != nil {
+			t.Fatal(err)
+		}
+		sdp := offer.Transport.SDP
+		if req.URL.String() != SkydiveEndpoint || offer.Session.Type != "skydive" || offer.Session.Context != "use the screen" ||
+			offer.Transport.DCID == nil || *offer.Transport.DCID != 0 || !strings.Contains(sdp, "opus/48000/2") || !strings.Contains(sdp, "H264/90000") {
+			t.Fatal("wrong Skydive offer")
+		}
+		computer := offer.Session.Computer
+		if computer.Reasoning != "low" || !computer.Timing.Freshness || !computer.Timing.Monotonic {
+			t.Fatal("incomplete Skydive client capabilities")
+		}
+		body, _ := json.Marshal(map[string]any{"transport": map[string]string{"sdp": answerLiveOffer(t, ctx, remote, sdp)}})
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(body))}, nil
+	})}
+	p := SkydiveProvider{Client: client}
+	device := &skydiveTestInput{calls: make(chan string, 8)}
+	session, err := p.Open(ctx, SessionConfig{Instructions: "use the screen", ScreenVideo: true, SkydiveInput: device})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	if err := session.(TextSession).SendText(ctx, "what is visible?"); err != nil {
+		t.Fatal(err)
+	}
+	receive := func() []byte {
+		select {
+		case data := <-incoming:
+			return data
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+			return nil
+		}
+	}
+	var input map[string]string
+	if err := json.Unmarshal(receive(), &input); err != nil || input["type"] != "input.text.append" || input["text"] != "what is visible?" || input["source"] != "typed" || input["submission_id"] == "" || input["event_id"] == "" {
+		t.Fatal("wrong typed submission")
+	}
+	if err := dc.SendText(`{"type":"computer.commands","updates":[
+		{"op":"begin","command_id":"a","command":{"type":"computer.ink"}},
+		{"op":"ready","command_id":"a","command":{"type":"computer.ink","tool":"text1","text":"a tree"}},
+		{"op":"ready","command_id":"a","command":{"type":"computer.ink","tool":"text1","text":"duplicate"}},
+		{"op":"ready","command_id":"b","command":{"type":"computer.text","text":"not a reply"}},
+		{"op":"ready","command_id":"c","command":{"type":"computer.hold","key":"ctrl"}}
+	]}`); err != nil {
+		t.Fatal(err)
+	}
+	var ack struct {
+		Type    string
+		Results []map[string]any
+		Held    []string `json:"held_modifiers"`
+	}
+	if err := json.Unmarshal(receive(), &ack); err != nil || ack.Type != "computer.command.results" || len(ack.Results) != 3 ||
+		ack.Results[0]["status"] != "succeeded" || ack.Results[1]["status"] != "succeeded" || len(ack.Held) != 1 || ack.Held[0] != "ctrl" {
+		t.Fatalf("incorrect command results: %+v", ack)
+	}
+	if err := dc.SendText(`{"type":"computer.commands","updates":[
+		{"op":"ready","command_id":"b","command":{"type":"computer.text","text":"not a reply"}},
+		{"op":"ready","command_id":"d","command":{"type":"computer.click","x":{"relative":-283},"y":1128}},
+		{"op":"ready","command_id":"e","command":{"type":"computer.press","key":"enter"}}
+	]}`); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(receive(), &ack); err != nil || len(ack.Results) != 2 || ack.Results[0]["command_id"] != "d" ||
+		ack.Results[0]["status"] != "failed" || ack.Results[1]["status"] != "failed" || len(ack.Held) != 0 {
+		t.Fatalf("failed device action not reflected in results: %+v", ack)
+	}
+	if len(device.calls) != 3 || <-device.calls != "computer.text" || <-device.calls != "computer.hold" || <-device.calls != "computer.click" {
+		t.Fatal("out-of-order, duplicated or dependent input")
+	}
+	if err := dc.SendText(`{"type":"computer.commands","updates":[
+		{"op":"ready","command_id":"f","command":{"type":"computer.move","x":{"relative":"sensitive"},"y":100}}
+	]}`); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(receive(), &ack); err != nil || len(ack.Results) != 1 || ack.Results[0]["status"] != "failed" {
+		t.Fatalf("malformed coordinate was not rejected: %+v", ack)
+	}
+	restore()
+	log := logs.String()
+	if strings.Contains(log, "not a reply") || strings.Contains(log, "a tree") || strings.Contains(log, "ctrl") || strings.Contains(log, "sensitive") ||
+		strings.Count(log, "type=computer.text ") != 1 || !strings.Contains(log, "type=computer.click status=failed") || !strings.Contains(log, "reason=prior_failure") {
+		t.Fatalf("missing, repeated or sensitive action diagnostics: %s", log)
+	}
+	for _, want := range []string{"frame_seq=42", "orientation=portrait", "x_mode=relative", "raw_x=-283", "raw_y=1128", "overflow_x=-33", "overflow_y=49", "y_error=out_of_bounds", "x_error=malformed"} {
+		if !strings.Contains(log, want) {
+			t.Fatalf("missing %s in coordinate diagnostics: %s", want, log)
+		}
+	}
+	if err := dc.SendText(`{"type":"session.closed"}`); err != nil {
+		t.Fatal(err)
+	}
+	var text string
+	for {
+		select {
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case e, ok := <-session.Events():
+			if !ok {
+				t.Fatal("session closed early")
+			}
+			switch e.Kind {
+			case EventTranscriptDelta:
+				text += e.Text
+			case EventResponseDone:
+				if text != "a tree" {
+					t.Fatalf("wrong or duplicate reply %q", text)
+				}
+				return
+			case EventToolCall, EventDelegationCreated:
+				t.Fatal("Skydive used the tool or delegation path")
+			}
+		}
+	}
+}
+
+func TestLiveMicrophonePreroll(t *testing.T) {
+	peer := &livePeer{done: make(chan struct{})}
+	peer.ReservePreroll(5 * time.Second)
+	var want, got bytes.Buffer
+	queue := func(i int) {
+		t.Helper()
+		pcm := bytes.Repeat([]byte{byte(i)}, liveMicFrameBytes)
+		want.Write(pcm)
+		if err := peer.SendAudio(t.Context(), pcm); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 250 {
+		queue(i)
+	}
+	var frame [liveMicFrameBytes]byte
+	for i := range 150 {
+		queue(i + 250) // live speech continues while the backlog drains
+		for range 3 {
+			more := peer.mic.readFrame(&frame)
+			got.Write(frame[:])
+			if !more {
+				break
+			}
+		}
+	}
+	if !bytes.Equal(want.Bytes(), got.Bytes()) || peer.mic.dropped != 0 || peer.mic.preroll != 0 {
+		t.Fatalf("lost or delayed speech: want=%d got=%d dropped=%d", want.Len(), got.Len(), peer.mic.dropped)
+	}
+	peer.ReservePreroll(time.Second)
+	queue(1)
+	peer.DiscardBufferedAudio()
+	if peer.mic.readFrame(&frame) || frame != [liveMicFrameBytes]byte{} || peer.mic.preroll != 0 {
+		t.Fatal("mute retained buffered speech")
 	}
 }
 

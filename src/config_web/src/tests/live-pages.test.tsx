@@ -358,6 +358,7 @@ describe('live React views', () => {
     expect(screen.getByRole('tab', { name: '实时模式' }).tabIndex).toBe(-1);
   });
   it.each([
+    { container: false, mode: 'skydive', label: 'Skydive' },
     { container: false, mode: 'realtime', label: '实时模式' },
     { container: true, mode: 'realtime', label: '实时模式' },
     { container: false, mode: 'stt', label: '经典模式' },
@@ -367,13 +368,20 @@ describe('live React views', () => {
     async ({ container, mode, label }) => {
       let config: Configuration = {
         agent: { input_mode: mode === 'stt' ? 'realtime' : 'stt' },
+        model: { provider: 'personal' },
+        model_providers: { personal: { type: 'openai-codex' } },
         voice_model: { provider: 'demo' },
         voice_model_providers: { demo: { type: 'qwen', has_api_key: true } },
         stt: { provider: 'speech' },
-        tts: { provider: 'voice' },
+        tts: { provider: 'classic-only-voice' },
+        tts_providers: { 'classic-only-voice': { type: 'ekho' } },
       };
       let finish!: (result: unknown) => void;
       const send = vi.fn(async (path: string, options?: RequestInit) => {
+        if (path === '/api/models/openai-codex/login') {
+          const body = JSON.parse(String(options?.body));
+          return { connected: body.action === 'status' && body.record === 'personal' };
+        }
         if (path === '/api/config/schema') return { sections: [] };
         if (path === '/api/config/plan')
           return new Promise((resolve) => {
@@ -394,7 +402,9 @@ describe('live React views', () => {
       await act(flush);
       expect(screen.queryByRole('button', { name: '应用' })).toBe(null);
       fireEvent.click(screen.getByRole('tab', { name: label }));
-      expect(send.mock.calls.some(([, options]) => options?.method)).toBe(false);
+      await act(flush);
+      expect(screen.queryByText(/classic-only-voice/) !== null).toBe(mode === 'stt');
+      expect(send.mock.calls.some(([, options]) => options?.method === 'PATCH')).toBe(false);
       const apply = screen.getByRole('button', { name: '应用' }) as HTMLButtonElement;
       fireEvent.click(apply);
       expect(apply.disabled).toBe(true);

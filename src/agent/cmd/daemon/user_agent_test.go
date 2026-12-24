@@ -168,6 +168,21 @@ func TestUserAgentRealtimeToolOwnership(t *testing.T) {
 	defer tasks.Close()
 	r.SetWorkerTasks(tasks, classicTaskTools(r, tasks)...)
 
+	t.Run("skydive", func(t *testing.T) {
+		sky := cfg
+		sky.InputMode = "skydive"
+		sky.VoiceModel.APIKey = "unused"
+		for _, textOnly := range []bool{false, true} {
+			session, executor := realtimeSessionSetup(sky, r, tasks, textOnly)
+			if executor.runtime != nil || executor.tasks != nil || executor.clientDelegation || len(session.Tools) != 0 {
+				t.Fatal("Skydive must not have a delegation path")
+			}
+			if session.APIKey != "" || sky.RealtimeVoiceOnly() || session.ScreenVideo == textOnly {
+				t.Fatal("Skydive must ignore stored voice credentials and share video only for live voice")
+			}
+		}
+	})
+
 	for _, provider := range []string{"moss", "qwen", "openai", "gemini", "speko", "xai", "volcengine"} {
 		t.Run(provider, func(t *testing.T) {
 			cfg.VoiceModelProviders = map[string]agent.VoiceModelProvider{"Voice": {Type: provider}}

@@ -169,9 +169,9 @@ func (s *Server) handleConfigTest(w http.ResponseWriter, r *http.Request) {
 		case !modePresent || mode == "":
 			add("input_mode", true, "unset (voice not configured; Web UI and HTTP API only)")
 		case strings.EqualFold(mode, "audio") || strings.EqualFold(mode, "text"):
-			add("input_mode", false, "invalid input_mode: "+mode+" (text and audio modes have been removed; use stt or realtime)")
+			add("input_mode", false, "invalid input_mode: "+mode+" (text and audio modes have been removed; use stt, realtime or skydive)")
 		default:
-			add("input_mode", mode == "stt" || mode == "realtime", fmt.Sprintf("got '%s', allowed: stt/realtime", mode))
+			add("input_mode", mode == "stt" || mode == "realtime" || mode == "skydive", fmt.Sprintf("got '%s', allowed: stt/realtime/skydive", mode))
 		}
 		if value, ok := numberValue("vad_speech_threshold"); !ok {
 			add("vad_speech_threshold", false, "not a number")

@@ -1479,7 +1479,7 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 	}
 	if streamCallbackHandler != nil && streamCallbackHandler.streamEmitter != nil {
 		contextRole := "backend"
-		if cfg.InputModeOrDefault() == "realtime" {
+		if cfg.UsesLiveSession() {
 			contextRole = "user"
 		}
 		emitAppendedStateEvents(
@@ -2204,7 +2204,7 @@ func (r *Runtime) WebContextDump() contextmanager.MessageListDump {
 	if r == nil {
 		return contextmanager.MessageListDump{}
 	}
-	if r.userController != nil || r.ConfigSnapshot().InputModeOrDefault() == "realtime" {
+	if r.userController != nil || r.ConfigSnapshot().UsesLiveSession() {
 		return r.UserContextDump()
 	}
 	return r.ContextDump()
@@ -2217,7 +2217,7 @@ func (r *Runtime) WebContextWindow(selectRange func(sessionID string, view []mes
 		return contextmanager.MessageListWindow{}
 	}
 	cfg := r.ConfigSnapshot()
-	realtime := r.userController != nil || cfg.InputModeOrDefault() == "realtime"
+	realtime := r.userController != nil || cfg.UsesLiveSession()
 	if !realtime && r.contextManager != nil {
 		return r.contextManager.MessageListWindow(selectRange)
 	}

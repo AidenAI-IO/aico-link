@@ -14,8 +14,76 @@ import (
 	"testing"
 	"time"
 
+	"aico-agent/internal/agent/realtimevoice"
+	"aico-agent/internal/useragent"
 	"github.com/tmc/langchaingo/llms"
 )
+
+func TestUserAgentSkydiveSubscription(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "agent.toml")
+	write := func(provider string) {
+		t.Helper()
+		data := `[voice_settings.mode]
+input_mode = "skydive"
+[voice_settings.realtime]
+api_key = "unused"
+endpoint = "wss://example.org"
+[model_settings.model]
+provider = "personal"
+[model_settings.providers.personal]
+type = "` + provider + `"
+`
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("openai")
+	if _, err := LoadRuntimeConfig(path); err == nil {
+		t.Fatal("an API-key provider must not enable Skydive")
+	}
+	write(CodexProvider)
+	cfg, err := LoadRuntimeConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if userAgentMode(cfg) != useragent.Skydive {
+		t.Fatal("missing OAuth must not fall back to Classic or Realtime")
+	}
+	client, err := cfg.SkydiveClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := client.Transport.(codexTransport)
+	var posts int
+	transport.base = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		posts++
+		if req.URL.String() != realtimevoice.SkydiveEndpoint || req.Header.Get("ChatGPT-Account-ID") != "personal" || !strings.HasPrefix(req.Header.Get("Authorization"), "Bearer test.") {
+			t.Fatal("incorrect signaling destination or account")
+		}
+		if !strings.HasSuffix(req.UserAgent(), " SkydiveEvents/1") || req.Header.Get("Accept") != "application/json" || req.Header.Get("oai-client-version") != "" {
+			t.Fatal("missing Skydive protocol identification or unexpected desktop version")
+		}
+		return &http.Response{StatusCode: 307, Header: http.Header{"Location": {"https://example.org"}}, Body: http.NoBody}, nil
+	})
+	client.Transport = transport
+	for _, plan := range []string{"", "free", "plus"} {
+		if plan != "" {
+			claims := `{"https://api.openai.com/auth":{"chatgpt_account_id":"personal","chatgpt_plan_type":"` + plan + `"}}`
+			access := "test." + base64.RawURLEncoding.EncodeToString([]byte(claims)) + ".signature"
+			if err := writeCodexTokens(codexPath(path), map[string]codexToken{"personal": {access, "refresh", time.Now().Add(time.Hour)}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		resp, err := client.Post(realtimevoice.SkydiveEndpoint, "application/json", nil)
+		if plan != "plus" {
+			if err == nil || posts != 0 {
+				t.Fatal("missing or free login reached signaling")
+			}
+		} else if err != nil || resp.StatusCode != 307 || posts != 1 {
+			t.Fatalf("subscription request failed or followed a redirect: %v", err)
+		}
+	}
+}
 
 func TestCodexRefreshAndResponses(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "agent.toml")

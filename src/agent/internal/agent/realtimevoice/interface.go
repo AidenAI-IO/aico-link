@@ -35,6 +35,8 @@ type SessionConfig struct {
 	// ScreenVideo requests a negotiated screen track, not image tool input.
 	ScreenVideo bool
 	Tools       []Tool
+	// Only supplied for an active Skydive screen stream. Not a model tool.
+	SkydiveInput SkydiveInput `json:"-"`
 }
 
 // AudioFormat describes the media exchanged with a realtime provider. The
@@ -196,6 +198,13 @@ func contextItemPayload(item ContextItem) map[string]any {
 // VideoSender receives one Annex B H.264 access unit per call.
 type VideoSender interface {
 	SendVideo(context.Context, []byte, time.Duration) error
+}
+
+// MicrophoneBuffer is optional for transports that pace queued input.
+// Preroll arrives before live capture, through the ordinary SendAudio path.
+type MicrophoneBuffer interface {
+	ReservePreroll(time.Duration)
+	DiscardBufferedAudio()
 }
 
 type Session interface {

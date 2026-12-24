@@ -2,6 +2,7 @@ package configupdate
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -744,6 +745,35 @@ use_backend_agent = false
 		if _, err := NewService().Plan(path, []byte(patch)); err == nil || !strings.Contains(err.Error(), "unknown config field") {
 			t.Fatalf("expected an unknown field error for %s, got %v", patch, err)
 		}
+	}
+}
+
+func TestUpdateSkydiveRequiresSelectedLogin(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "agent.toml")
+	source := `[model_settings.model]
+provider = "personal"
+[model_settings.providers.personal]
+type = "openai-codex"
+`
+	if err := os.WriteFile(path, []byte(source), 0600); err != nil {
+		t.Fatal(err)
+	}
+	service := NewService()
+	patch := []byte(`{"config":{"agent":{"input_mode":"skydive"}}}`)
+	if _, err := service.Plan(path, patch); err == nil {
+		t.Fatal("accepted Skydive before OAuth login")
+	}
+	payload := base64.RawURLEncoding.EncodeToString([]byte(`{"https://api.openai.com/auth":{"chatgpt_account_id":"account","chatgpt_plan_type":"plus"}}`))
+	tokens := `{"personal":{"access_token":"test.` + payload + `.signature","refresh_token":"example"}}`
+	if err := os.WriteFile(path+".codex.json", []byte(tokens), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Update(path, patch); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := agent.LoadRuntimeConfig(path)
+	if err != nil || cfg.InputModeOrDefault() != "skydive" {
+		t.Fatalf("Skydive did not survive reload: %v", err)
 	}
 }
 

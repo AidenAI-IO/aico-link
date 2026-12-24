@@ -79,7 +79,7 @@ func (c *inputLifecycle) runClassicTextReports(ctx context.Context) {
 				c.startVoice(c.cfg, c.dialog)
 			}
 		}
-		if c.tasks == nil || c.cfg.InputModeOrDefault() == "realtime" {
+		if c.tasks == nil || c.cfg.UsesLiveSession() {
 			c.mu.Unlock()
 			continue
 		}
@@ -573,7 +573,7 @@ func (c *inputLifecycle) settleClassicReport(ctx context.Context, delivery *real
 func (c *inputLifecycle) settleClassicReportLocked(delivery *realtimeTaskEvents, reports *classicReports, next *classicSpokenReport, err error, interrupted bool, words string) {
 	// A mode switch or history clear may have replaced the queue meanwhile;
 	// the new owner reads the events again.
-	if c.closed || c.quiescing.Load() || c.tasks != delivery.tasks || c.tasks.DeliveryQueue() != delivery.queue || c.cfg.InputModeOrDefault() == "realtime" {
+	if c.closed || c.quiescing.Load() || c.tasks != delivery.tasks || c.tasks.DeliveryQueue() != delivery.queue || c.cfg.UsesLiveSession() {
 		return
 	}
 	if interrupted {

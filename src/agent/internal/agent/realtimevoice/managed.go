@@ -111,6 +111,7 @@ type Conversation struct {
 	ToolResultSender               ToolResultSender
 	ImageToolResultSender          ImageToolResultSender
 	VideoSender                    VideoSender
+	MicrophoneBuffer               MicrophoneBuffer
 	ResponseContinuer              ResponseContinuer
 	TextSession                    TextSession
 	NotificationSender             NotificationSender
@@ -178,6 +179,7 @@ func newConversation(managed *managedSession, raw Session) *Conversation {
 	conversation.ToolResultSender, _ = raw.(ToolResultSender)
 	conversation.ImageToolResultSender, _ = raw.(ImageToolResultSender)
 	conversation.VideoSender, _ = raw.(VideoSender)
+	conversation.MicrophoneBuffer, _ = raw.(MicrophoneBuffer)
 	conversation.ResponseContinuer, _ = raw.(ResponseContinuer)
 	conversation.TextSession, _ = raw.(TextSession)
 	conversation.CommentarySender, _ = raw.(CommentarySender)
