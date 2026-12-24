@@ -249,6 +249,7 @@ type ModelProvider struct {
 }
 
 type Config struct {
+	codexPath              string
 	ModelProviderDefaulted bool `toml:"-" json:"-"` // Set by the editor loader when no provider selection is saved.
 
 	DeviceTypeOverride  string                        `toml:"-" json:"-"`                // Process-local CLI override retained across reloads.
@@ -822,6 +823,7 @@ func (h HIDConfig) InputBackendADB() bool {
 }
 
 type ModelConfig struct {
+	codex       codexAccount
 	Provider    string `toml:"provider"`
 	Model       string `toml:"model"`
 	HelperModel string `toml:"helper_model,omitempty"`
@@ -1137,6 +1139,9 @@ func resolveModelProvider(cfg *Config, m *ModelConfig) error {
 	// Check if this is a reference to a named provider in [model_providers]
 	if cfg.ModelProviders != nil {
 		if provider, exists := cfg.ModelProviders[providerRef]; exists {
+			if provider.UsesCodexLogin() {
+				m.codex = codexAccount{path: cfg.codexPath, record: providerRef}
+			}
 			return applyProviderToModel(provider, providerRef, m)
 		}
 	}
@@ -1432,6 +1437,9 @@ func decodeStoredConfig(path string, cfg *Config, cleanup *[]configdoc.Operation
 		return toml.MetaData{}, err
 	}
 	applyLegacyContextPruneThreshold(cfg)
+	if hasCodexProvider(cfg.ModelProviders) {
+		cfg.codexPath = codexPath(path)
+	}
 	return metadata, nil
 }
 

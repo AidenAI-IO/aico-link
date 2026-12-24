@@ -2,6 +2,7 @@ package configweb
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -10,9 +11,104 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"aico-agent/internal/agent"
+	"aico-agent/internal/configupdate"
 )
+
+func TestCodexDeviceLogin(t *testing.T) {
+	options := testOptions(t)
+	server, err := NewServer(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := server.APIHandler()
+	polls := 0
+	regionBlocked := true
+	server.mainModelsClient = &http.Client{Transport: decisionCatalogTransport(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Scheme != "https" || req.URL.Host != "auth.openai.com" {
+			t.Fatalf("unexpected upstream: %s", req.URL)
+		}
+		status := http.StatusOK
+		var body string
+		switch req.URL.Path {
+		case "/api/accounts/deviceauth/usercode":
+			body = `{"device_auth_id":"private-session","user_code":"ABCDE","interval":"5"}`
+			if regionBlocked {
+				status = http.StatusForbidden
+				body = `{"error":{"code":"unsupported_country_region_territory","message":"private diagnostic"}}`
+			}
+		case "/api/accounts/deviceauth/token":
+			polls++
+			if polls == 1 {
+				status = http.StatusForbidden
+			} else {
+				body = `{"authorization_code":"private-code","code_verifier":"private-verifier"}`
+			}
+		case "/oauth/token":
+			if req.PostFormValue("code") != "private-code" || req.PostFormValue("code_verifier") != "private-verifier" ||
+				req.PostFormValue("grant_type") != "authorization_code" || req.PostFormValue("redirect_uri") != "https://auth.openai.com/deviceauth/callback" {
+				t.Fatal("invalid grant")
+			}
+			claims := base64.RawURLEncoding.EncodeToString([]byte(`{"https://api.openai.com/auth":{"chatgpt_account_id":"account"}}`))
+			body = fmt.Sprintf(`{"access_token":"private.%s.sig","refresh_token":"private-refresh","expires_in":3600}`, claims)
+		default:
+			t.Fatalf("unexpected path %s", req.URL.Path)
+		}
+		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
+	post := func(action, session string, want int) map[string]any {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/api/models/openai-codex/login", strings.NewReader(
+			fmt.Sprintf(`{"action":%q,"record":"personal","session":%q}`, action, session)))
+		resp := httptest.NewRecorder()
+		handler.ServeHTTP(resp, req)
+		if resp.Code != want || strings.Contains(resp.Body.String(), "private") {
+			t.Fatalf("unexpected or sensitive response to %s, status %d", action, resp.Code)
+		}
+		return decodeJSON(t, resp)
+	}
+	if post("start", "", 502)["code"] != "unsupported_country_region_territory" || server.codexLogin != nil {
+		t.Fatal("a region rejection must be identified without starting a login session")
+	}
+	regionBlocked = false
+	start := post("start", "", 200)
+	if start["user_code"] != "ABCDE" {
+		t.Fatal("missing device code")
+	}
+	session := start["session"].(string)
+	post("poll", "another browser", 410)
+	post("poll", session, 200)
+	if polls != 0 {
+		t.Fatal("polled before provider interval")
+	}
+	for _, ready := range []bool{false, true} {
+		server.codexLogin.nextPoll = time.Time{}
+		if post("poll", session, 200)["ready"] != ready {
+			t.Fatal("incorrect device authorization state")
+		}
+	}
+	service := configupdate.NewService()
+	if _, err := service.Update(options.AgentConfigPath, []byte(`{"config":{"model_providers":{"personal":{"type":"openai-codex"}}}}`)); err != nil {
+		t.Fatal(err)
+	}
+	post("finish", session, 200)
+	post("finish", session, 410)
+	if post("status", "", 200)["connected"] != true || agent.HasCodexLogin(options.AgentConfigPath, "other") {
+		t.Fatal("login must be scoped to the saved provider")
+	}
+	data, err := os.ReadFile(options.AgentConfigPath)
+	if err != nil || strings.Contains(string(data), "private") {
+		t.Fatal("credentials must stay outside TOML")
+	}
+	if _, err := service.Update(options.AgentConfigPath, []byte(`{"config":{"model_providers":{"personal":null}}}`)); err != nil {
+		t.Fatal(err)
+	}
+	if post("status", "", 200)["connected"] != false {
+		t.Fatal("deleting the provider must sign out")
+	}
+}
 
 func TestMainModelCatalogUsesSelectedRecordAndFallsBack(t *testing.T) {
 	options := testOptions(t)

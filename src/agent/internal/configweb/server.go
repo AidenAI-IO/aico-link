@@ -80,6 +80,8 @@ type Server struct {
 	usbInternetClient        *http.Client
 	decisionModelsClient     *http.Client
 	mainModelsClient         *http.Client
+	codexMu                  sync.Mutex
+	codexLogin               *codexSession
 	usbInternetSetTime       func(context.Context, time.Time) error
 	tailscaleClient          tailscaleClient
 

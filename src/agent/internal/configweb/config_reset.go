@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -103,6 +104,10 @@ func (s *Server) handleConfigReset(w http.ResponseWriter, r *http.Request) {
 	// in-memory credential cannot outlive a successful config write — even when
 	// stripping the system env file fails.
 	credentialEnvCleared, stripErr := s.stripCredentialSystemEnv()
+	s.codexMu.Lock()
+	s.codexLogin = nil
+	stripErr = errors.Join(stripErr, agent.PruneCodexLogins(target, nil))
+	s.codexMu.Unlock()
 
 	revision := agent.ConfigRevision(resetData)
 	s.configMu.Lock()
@@ -131,7 +136,7 @@ func (s *Server) handleConfigReset(w http.ResponseWriter, r *http.Request) {
 			"persisted":               true,
 			"applied":                 applyErr == nil,
 			"agent_restart_scheduled": restartErr == nil,
-			"error":                   "configuration was reset, but credential environment could not be cleared: " + stripErr.Error(),
+			"error":                   "configuration was reset, but credentials could not be cleared: " + stripErr.Error(),
 			"credential_env_cleared":  false,
 			"revision":                revision,
 		})

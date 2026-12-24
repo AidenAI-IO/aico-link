@@ -38,6 +38,7 @@ type responsesDialect string
 
 const (
 	responsesDialectOpenAI     responsesDialect = "openai"
+	responsesDialectCodex      responsesDialect = CodexProvider
 	responsesDialectOpenRouter responsesDialect = "openrouter"
 	responsesDialectVolcengine responsesDialect = "volcengine"
 	responsesDialectDeepSeek   responsesDialect = "deepseek"
@@ -438,6 +439,21 @@ func (m *responsesModel) generateContentWithInput(ctx context.Context, input []r
 	// persists stateless Responses output for the next turn.
 	if m.dialect == responsesDialectDeepSeek {
 		payload.ParallelToolCalls = nil
+	}
+	if m.dialect == responsesDialectCodex {
+		// Codex requires SSE even for non-streaming callers (including config-test).
+		payload.Stream = true
+		payload.MaxOutputTokens = 0
+		var system []string
+		payload.Input = nil
+		for _, item := range input {
+			if text, ok := item.Content.(string); ok && item.Role == "system" {
+				system = append(system, text)
+				continue
+			}
+			payload.Input = append(payload.Input, item)
+		}
+		payload.Instructions = firstNonEmpty(strings.Join(system, "\n\n"), "You are a helpful assistant.")
 	}
 	// Ark supports its own object-shaped context_management edits, while
 	// OpenRouter is stateless. Neither uses the OpenAI compaction array

@@ -173,6 +173,12 @@ func (s *Server) handleConfigBackupImport(w http.ResponseWriter, r *http.Request
 		writeJSONError(w, http.StatusServiceUnavailable, "configuration backup could not be saved")
 		return
 	}
+	if err := agent.PruneCodexLogins(target, candidate.ModelProviders); err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+			"ok": false, "persisted": true, "applied": false, "error": "could not clear unused GPT subscription credentials",
+		})
+		return
+	}
 	if directory, openErr := os.Open(filepath.Dir(target)); openErr == nil {
 		_ = directory.Sync()
 		_ = directory.Close()

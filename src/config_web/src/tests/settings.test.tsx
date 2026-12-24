@@ -634,6 +634,69 @@ it.each(['click', 'keyboard'] as const)(
     model.dispose();
   },
 );
+it('saves a subscription record only after approval and opens the picker after token exchange', async () => {
+  vi.useFakeTimers();
+  const writes: unknown[] = [];
+  let starts = 0;
+  let polls = 0;
+  const { model, props, mount } = setup(async (path, options) => {
+    if (path === '/api/config/schema') return { sections: [] };
+    if (path === '/api/config/plan') return { apply: 'live' };
+    if (path === '/api/config' && options?.method === 'PATCH') {
+      const config = JSON.parse(String(options.body)).config;
+      writes.push(config);
+      return { config };
+    }
+    if (path === '/api/models/openai-codex/login') {
+      const { action, session } = JSON.parse(String(options?.body));
+      if (action === 'start') {
+        if (++starts === 1)
+          throw Object.assign(new Error('HTTP 502'), {
+            code: 'unsupported_country_region_territory',
+          });
+        return { session: 'test', user_code: 'ABC-123', interval: 5 };
+      }
+      if (action === 'status') return { connected: false };
+      expect(session).toBe('test');
+      if (action === 'poll') return { ready: ++polls === 2 };
+      expect(action).toBe('finish');
+      expect(writes).toEqual([{ model_providers: { 'openai-codex': { type: 'openai-codex' } } }]);
+      return { connected: true };
+    }
+    return {};
+  });
+  try {
+    mount(
+      <ProviderForm
+        props={props}
+        recordSection="model_providers"
+        type="openai-codex"
+        back="/model/providers"
+      />,
+    );
+    await act(flush);
+    expect(screen.queryByLabelText('API Key')).toBeNull();
+    expect(screen.queryByLabelText('Base URL')).toBeNull();
+    fireEvent.click(screen.getByText('Sign in with ChatGPT'));
+    await act(flush);
+    expect(screen.getByRole('alert').textContent).toMatch(/country or region/);
+    expect(writes).toEqual([]);
+    fireEvent.click(screen.getByText('Sign in with ChatGPT'));
+    await act(flush);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByText('ABC-123')).toBeTruthy();
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(writes).toEqual([]);
+    expect(props.navigate).not.toHaveBeenCalled();
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(props.navigate).toHaveBeenCalledWith('/model/models?provider=openai-codex', {
+      replace: true,
+    });
+  } finally {
+    model.dispose();
+    vi.useRealTimers();
+  }
+});
 it('omits blank stored secrets and follows schema visibility in provider forms', async () => {
   const writes: unknown[] = [];
   const { model, props, mount } = setup(

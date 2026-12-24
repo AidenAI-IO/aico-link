@@ -19,6 +19,7 @@ CLAUDE.md
 
 # Secrets
 agent.conf
+*.toml.codex.json*
 /key/
 /ota_ed25519_private_key.pem
 /ota_ed25519_public_key.pem
