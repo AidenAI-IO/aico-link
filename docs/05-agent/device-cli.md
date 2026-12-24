@@ -126,13 +126,18 @@ without a separate `--help` call. To pass `--help` as literal text, use
 
 ## Exit status and stdout
 
-If shell output contains a NUL byte, the Agent retains complete, valid UTF-8
-lines before the line containing the first NUL and replaces the rest with a notice.
-For a background shell, the notice appears once. Later polls still report the
-process status but return no further output from that session.
+If foreground shell output contains a NUL byte, the Agent keeps complete,
+valid UTF-8 lines before the first line containing NUL and replaces the rest
+with a notice.
+Use `file` or `hexdump` to inspect binary files as text.
+
+Background shells apply this filter only to unread output. An earlier poll
+may already have returned part of a line before the process writes a NUL on
+that line. The notice appears once. Later polls still report process status
+but return no further output from that session.
+
 Polls keep UTF-8 characters intact. If the first character exceeds the
 requested byte limit, the poll returns that whole character.
-Use `file` or `hexdump` to inspect binary files as text.
 
 Exit status `0` means the command succeeded. Failures exit nonzero and report
 an error on stderr. A successful action may still need visual verification.
