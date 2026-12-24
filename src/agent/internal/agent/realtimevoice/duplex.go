@@ -133,6 +133,9 @@ func forwardDuplexTurns(label string, timeline *liveTranscript, events <-chan Ev
 	defer inputTimer.Stop()
 	defer outputTimer.Stop()
 	var input, output strings.Builder
+	var recentInput string
+	var lastInputAt time.Time
+	var inputConsumed bool
 	var delegations []pendingLiveDelegation
 	var captionGrace <-chan time.Time
 	var responseID string
@@ -163,6 +166,7 @@ func forwardDuplexTurns(label string, timeline *liveTranscript, events <-chan Ev
 			emit(Event{Kind: EventTranscriptFinal, Role: "user", Text: input.String(), TextSource: "audio", Final: true,
 				ResponseID: anchor, AudioStartMS: inputStart, AudioEndMS: inputEnd})
 			input.Reset()
+			inputConsumed = false
 		}
 	}
 	finishOutput := func() {
@@ -213,6 +217,16 @@ func forwardDuplexTurns(label string, timeline *liveTranscript, events <-chan Ev
 					continue
 				}
 			}
+			if timeline == nil && (e.Kind == EventDelegationCreated || e.Kind == EventDelegationCancel) {
+				// Qwen supplies its own objective. Use only a recent, unconsumed
+				// caption for comparison, without waiting for late ASR.
+				if e.Kind == EventDelegationCreated && e.Delegation != nil && !e.Delegation.Supplement && time.Since(lastInputAt) < 2*time.Second {
+					e.Delegation.CallerText = recentInput
+				}
+				recentInput = ""
+				// Late punctuation must not make the same input fresh again.
+				inputConsumed = input.Len() != 0
+			}
 			if e.Role == "user" {
 				if input.Len() != 0 && afterGap(e.AudioStartMS, inputEnd) {
 					finishInput()
@@ -222,6 +236,13 @@ func forwardDuplexTurns(label string, timeline *liveTranscript, events <-chan Ev
 				}
 				inputEnd = e.AudioEndMS
 				input.WriteString(e.Text)
+				if timeline == nil && !inputConsumed {
+					lastInputAt = time.Now()
+					recentInput = ""
+					if input.Len() <= 480 {
+						recentInput = input.String()
+					}
+				}
 				inputTimer.Reset(quiet)
 			} else if e.Kind == EventAudio || e.Kind == EventTranscriptDelta {
 				if e.Kind == EventAudio {

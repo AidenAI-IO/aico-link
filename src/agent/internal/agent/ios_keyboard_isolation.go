@@ -28,6 +28,7 @@ type iosKeyboardIsolationBatchContextKey struct{}
 // does not take the HID gate until it starts operating the device.
 type iosKeyboardIsolationBatch struct {
 	controller *iosKeyboardIsolationController
+	gateHeld   bool
 	attached   bool
 }
 
@@ -189,10 +190,9 @@ func (c *iosKeyboardIsolationController) batchFromContext(ctx context.Context) *
 	return batch
 }
 
-// beginGUI is idempotent for nested tools. The caller owns the gate until
-// batch cleanup, even if cancellation arrives during USB re-enumeration.
-func (b *iosKeyboardIsolationBatch) beginGUI(ctx context.Context) error {
-	if b.attached || ctx.Err() != nil {
+// Reserve exclusive HID access without changing the USB profile.
+func (b *iosKeyboardIsolationBatch) reserve(ctx context.Context) error {
+	if b.gateHeld || ctx.Err() != nil {
 		return ctx.Err()
 	}
 	c := b.controller
@@ -203,8 +203,23 @@ func (b *iosKeyboardIsolationBatch) beginGUI(ctx context.Context) error {
 		c.release()
 		return err
 	}
+	b.gateHeld = true
+	return nil
+}
+
+// beginGUI is idempotent for nested tools. The caller owns the gate until
+// batch cleanup, even if cancellation arrives during USB re-enumeration.
+func (b *iosKeyboardIsolationBatch) beginGUI(ctx context.Context) error {
+	if b.attached {
+		return ctx.Err()
+	}
+	if err := b.reserve(ctx); err != nil {
+		return err
+	}
+	c := b.controller
 	if err := c.switchProfile("attach"); err != nil {
 		// A half-done switch may have left the keyboard linked.
+		b.gateHeld = false
 		defer c.release()
 		return errors.Join(err, c.detachLocked())
 	}
@@ -228,8 +243,10 @@ func (c *iosKeyboardIsolationController) withBatch(ctx context.Context, action f
 	batch := &iosKeyboardIsolationBatch{controller: c}
 	batchCtx := context.WithValue(ctx, iosKeyboardIsolationBatchContextKey{}, batch)
 	defer func() {
-		if batch.attached {
+		if batch.gateHeld {
 			defer c.release()
+		}
+		if batch.attached {
 			err = errors.Join(err, c.detachLocked())
 		}
 	}()
@@ -273,6 +290,13 @@ func (c *iosKeyboardIsolationController) withPointerCall(ctx context.Context, ac
 
 // Standalone pointer streams can span multiple calls; never reset USB between samples.
 func (c *iosKeyboardIsolationController) withPointerAction(ctx context.Context, action func(context.Context) error) error {
+	// The detached touchpad profile already supports pointer input.
+	if batch := c.batchFromContext(ctx); batch != nil && batch.gateHeld {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return action(ctx)
+	}
 	return c.withDevices(ctx, func() error { return action(ctx) })
 }
 

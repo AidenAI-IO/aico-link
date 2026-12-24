@@ -9,6 +9,7 @@ import (
 
 	"aico-agent/internal/agent/realtimevoice"
 	"aico-agent/internal/agenttask"
+	"aico-agent/internal/logging"
 )
 
 // Match the delegation's current objective in either language. The reply
@@ -37,7 +38,7 @@ func voicePhrase(raw string) string {
 	}, strings.Join(strings.Fields(raw), " "))
 	s = strings.TrimRight(s, "。.!，, ")
 	for range 2 {
-		prefix, rest := splitVoicePrefix(s, "请帮我", "請幫我", "麻烦帮我", "麻煩幫我", "帮我", "幫我", "麻烦", "麻煩",
+		prefix, rest := splitVoicePrefix(s, "请帮我", "請幫我", "麻烦帮我", "麻煩幫我", "帮我", "幫我", "麻烦你", "麻煩你", "麻烦", "麻煩",
 			"给我", "給我", "我想", "我要", "请", "請", "好的", "好", "嗯",
 			"hey aico", "ok aico", "okay aico", "aico", "please", "okay", "ok", "hey")
 		if prefix == "" {
@@ -98,8 +99,12 @@ var voiceAppNames = map[string]string{
 
 func voiceAppName(target string) string {
 	_, target = splitVoicePrefix(target, "一下", "一个", "一個", "下", "the")
-	for _, suffix := range []string{"吧", "一下", "应用", "應用", "软件", "軟體", " app"} {
+	for _, suffix := range []string{"吧", "一下", "应用程序", "應用程式", "应用", "應用", "软件", "軟體", " app"} {
 		target = strings.TrimSpace(strings.TrimSuffix(target, suffix))
+	}
+	// Chinese captions often join the name and "App" without a space.
+	if c, _ := utf8.DecodeRuneInString(target); unicode.Is(unicode.Han, c) {
+		target = strings.TrimSuffix(target, "app")
 	}
 	return voiceAppNames[target]
 }
@@ -110,10 +115,21 @@ func voiceAppName(target string) string {
 var voiceSettingsPage = regexp.MustCompile(`^(wi-fi|wifi|无线局域网|無線網路|bluetooth|蓝牙|藍牙|hotspot|个人热点|個人熱點|vpn|notifications|通知|display|显示与亮度|螢幕顯示與亮度|battery|电池|電池|privacy|隐私|隱私權|accessibility|辅助功能|輔助使用) *(设置|設定|settings)$`)
 
 func voiceLaunch(s string) (app string, more bool) {
+	// Live providers may wrap a short command in a third-person summary.
+	// Match only explicit wrappers, never search for a verb inside a goal.
+	_, s = splitVoicePrefix(s, "用户希望", "用户要求", "用户请求", "用户想要", "用户想", "帮用户", "为用户",
+		"用戶希望", "用戶要求", "用戶請求", "幫用戶", "為用戶", "the user wants to", "the user asks to")
+	_, s = splitVoicePrefix(s, "在手机上", "在当前手机上", "在设备上", "在当前设备上", "在用户手机上",
+		"在手機上", "在目前裝置上", "在裝置上", "on the phone")
 	verb, target := splitVoicePrefix(s, "打开", "打開", "启动", "啟動", "开启", "開啟", "进入", "進入", "open", "launch", "start")
 	if verb == "" {
+		if verb, target := splitVoicePrefix(s, "开", "開", "回到", "你回到", "切换到", "切換到"); verb != "" {
+			return voiceAppName(target), false
+		}
 		return "", false
 	}
+	_, target = splitVoicePrefix(target, "手机上的", "手機上的", "设备上的", "裝置上的")
+	target = strings.TrimSuffix(strings.TrimSuffix(target, " on the phone"), " on my phone")
 	if app = voiceAppName(target); app != "" {
 		return app, false
 	}
@@ -230,7 +246,17 @@ func (r *Runtime) voiceStep(command string, more bool) *agenttask.DeviceStep {
 	}
 	phone := tools.phoneBridge.HIDConnectionPhoneID()
 	return &agenttask.DeviceStep{Command: command, Continue: more, Check: func(context.Context) bool {
-		return r.toolSnapshot() == tools && r.devicePlatformFromState() == platform && tools.phoneBridge.HIDConnectionPhoneID() == phone
+		switch {
+		case r.toolSnapshot() != tools:
+			logging.Infof("agent", "realtime", "delegation_guard reason=tools_changed")
+		case r.devicePlatformFromState() != platform:
+			logging.Infof("agent", "realtime", "delegation_guard reason=platform_changed")
+		case tools.phoneBridge.HIDConnectionPhoneID() != phone:
+			logging.Infof("agent", "realtime", "delegation_guard reason=phone_changed")
+		default:
+			return true
+		}
+		return false
 	}}
 }
 

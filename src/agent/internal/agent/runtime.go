@@ -1173,8 +1173,7 @@ func (r *Runtime) runOwned(ctx context.Context, req RunRequest) (result RunResul
 	if err := runCtx.Err(); err != nil {
 		return RunResult{Preempted: true}, err
 	}
-	guiSession := req.Worker != nil && req.Worker.Kind == agenttask.KindGUI
-	return r.withIOSKeyboardIsolationRun(runCtx, guiSession, func(isolationCtx context.Context) (RunResult, error) {
+	return r.withIOSKeyboardIsolationRun(runCtx, req.Worker, func(isolationCtx context.Context) (RunResult, error) {
 		if req.OnRunActive != nil {
 			req.OnRunActive(isolationCtx)
 		}
@@ -1188,7 +1187,7 @@ func (r *Runtime) runOwned(ctx context.Context, req RunRequest) (result RunResul
 
 func (r *Runtime) withIOSKeyboardIsolationRun(
 	ctx context.Context,
-	guiSession bool,
+	worker *agenttask.Request,
 	action func(context.Context) (RunResult, error),
 ) (result RunResult, runErr error) {
 	tools := r.toolSnapshot()
@@ -1197,8 +1196,16 @@ func (r *Runtime) withIOSKeyboardIsolationRun(
 	}
 	controller := tools.iosKeyboardIsolation
 	runErr = controller.withBatch(ctx, func(batchCtx context.Context) error {
-		if guiSession {
-			if err := controller.batchFromContext(batchCtx).beginGUI(batchCtx); err != nil {
+		if worker != nil && worker.Kind == agenttask.KindGUI {
+			batch := controller.batchFromContext(batchCtx)
+			// Attaching the keyboard re-enumerates USB and can invalidate
+			// the phone identity or screenshot before the first step runs.
+			// Reserve HID now and let keyboard tools attach on demand.
+			if worker.FirstStep != nil {
+				if err := batch.reserve(batchCtx); err != nil {
+					return err
+				}
+			} else if err := batch.beginGUI(batchCtx); err != nil {
 				return err
 			}
 		}

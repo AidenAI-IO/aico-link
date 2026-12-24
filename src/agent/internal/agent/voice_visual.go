@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"time"
 
+	"aico-agent/internal/logging"
 	"github.com/tmc/langchaingo/llms"
 )
 
@@ -142,5 +143,11 @@ func (f *voiceFrame) gesture(op voiceOperation) (string, func(context.Context) b
 	if op.Type == "long_press" {
 		verb = "long-press"
 	}
-	return fmt.Sprintf("%s %d %d", verb, x, y), func(ctx context.Context) bool { return f.unchanged(ctx, x, y) }
+	return fmt.Sprintf("%s %d %d", verb, x, y), func(ctx context.Context) bool {
+		if !f.unchanged(ctx, x, y) {
+			logging.Infof("agent", "realtime", "delegation_guard reason=visual_unverified")
+			return false
+		}
+		return true
+	}
 }

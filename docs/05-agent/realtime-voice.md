@@ -154,8 +154,14 @@ request and the Worker's first planning turn.
 | --- | --- | --- |
 | “返回上一頁”, “Go home”, “打开控制中心” | Use the active platform shortcut. App switcher and notification center are also supported. | Verify the result. |
 | “往下翻一页”, “Scroll down” | Swipe up once to advance the content. “Swipe down” moves the finger down. | Verify the result. |
-| “Open 微信”, “請打開 WeChat” | Launch an exact app alias through `open_app`. | Check the app that appeared. System search may need additional inputs and model calls. |
+| “开微信”, “麻烦你打开微信”, “Open 微信”, “請打開 WeChat” | Launch an exact app alias through `open_app`. | Check the app that appeared. System search may need additional inputs and model calls. |
 | “打开微信，然后找到张三”, “Open Wi-Fi settings” | Launch WeChat or Settings. | Keep the full objective and let the Worker navigate from the observed screen. |
+
+Live models are asked to preserve short commands verbatim. Launch rules also
+recognize common summaries such as “在手机上打开微信”. For Qwen Live, a
+caller caption received within the last two seconds can block a direct
+launch if the app or follow-up intent disagrees with the summary. A caption
+is used at most once. Routing never waits for ASR or starts from a caption alone.
 
 For other requests the [helper model](configuration.md#model_settingsmodel)
 chooses the actions, targets and Worker kind. It defaults to the main model.
@@ -181,6 +187,11 @@ frame. A changed target or an observation older than six seconds triggers
 fresh inspection and normal planning. A goal change discards the proposed
 input. After a single input that may have reached the phone, the Worker
 receives the result for verification with further tool calls disabled.
+
+On iOS with keyboard isolation, the Worker reserves exclusive HID access
+before checking a planned step. A direct bridge launch or pointer gesture
+can run without a USB profile switch. Keyboard input such as typing in
+Spotlight attaches the keyboard on demand.
 
 One objective can stop several tasks and optionally create or revise one goal.
 For example, “stop the search and open Maps instead” produces a cancellation
@@ -250,6 +261,10 @@ outcome (`applied`, `noop`, `ignored` or `failed`). The `reason` field
 distinguishes provider errors, timeouts, empty or truncated replies,
 malformed JSON, invalid schemas, invalid plans and task manager rejections.
 These events omit conversation text, task goals and raw model responses.
+Check `delegation_guard` for a conflicting launch caption (`launch_mismatch`),
+a changed device or backend (`phone_changed`, `platform_changed`, `tools_changed`)
+or a failed screen check (`visual_unverified`). The Worker logs
+`delegation_step fallback=look` when it discards a planned input and inspects the screen.
 A failed submission says nothing about the outcome of earlier work;
 the Worker reports its own result separately.
 

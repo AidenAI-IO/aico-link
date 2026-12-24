@@ -365,6 +365,9 @@ type Delegation struct {
 	ID string `json:"delegation_id"`
 	// Local chat attribution, not a provider event ID or input to the router.
 	TurnID string `json:"-"`
+	// A recent Qwen caption can veto a conflicting shortcut. It cannot
+	// initiate work or replace the provider's objective.
+	CallerText string `json:"-"`
 	// Metadata-only delegations have no separate cancellation event. The
 	// router must infer the requested action from fresh caller input.
 	FromTranscript bool `json:"from_transcript,omitempty"`

@@ -513,7 +513,7 @@ func TestRuntimeDoesNotForceDeviceMemoryRecallForRelevantQuestion(t *testing.T) 
 	}
 }
 
-// A GUI Worker attaches the keyboard before running any tools,
+// A GUI Worker without a planned step attaches the keyboard before running any tools,
 // keeps it for nested composite tools, and detaches it when the run ends,
 // also when the run is canceled (the user stops the task).
 func TestRuntimeIOSKeyboardAttachedForWholeRun(t *testing.T) {
@@ -523,7 +523,7 @@ func TestRuntimeIOSKeyboardAttachedForWholeRun(t *testing.T) {
 		runtime := &Runtime{tools: &ToolSet{iosKeyboardIsolation: controller}}
 		ctx, cancel := context.WithCancel(context.Background())
 
-		_, err := runtime.withIOSKeyboardIsolationRun(ctx, true, func(runCtx context.Context) (RunResult, error) {
+		_, err := runtime.withIOSKeyboardIsolationRun(ctx, &agenttask.Request{Kind: agenttask.KindGUI}, func(runCtx context.Context) (RunResult, error) {
 			events = append(events, "start")
 			if err := controller.withKeyboard(runCtx, false, keyboardAction(&events, "type")); err != nil {
 				return RunResult{}, err

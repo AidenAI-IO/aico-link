@@ -257,6 +257,23 @@ func TestQwenLiveDuplexTranscriptOrder(t *testing.T) {
 			}
 		}
 		const silence = `{"type":"session.output_audio.delta","delta":"AAAAAA=="}`
+		const launch = `{"type":"session.delegation.created","delegation_id":"launch","summary":"打开微信"}`
+		send(`{"type":"session.input_transcript.delta","delta":"开"}`)
+		next(EventTranscriptDelta)
+		send(`{"type":"session.input_transcript.delta","delta":"微信"}`)
+		next(EventTranscriptDelta)
+		send(launch)
+		if d := next(EventDelegationCreated).Delegation; d.CallerText != "开微信" || d.Objective != "打开微信" {
+			t.Fatalf("delegation before caption completion: %+v", d)
+		}
+		send(`{"type":"session.input_transcript.delta","delta":"。"}`)
+		next(EventTranscriptDelta)
+		time.Sleep(time.Second)
+		next(EventTranscriptFinal)
+		send(launch)
+		if d := next(EventDelegationCreated).Delegation; d.CallerText != "" {
+			t.Fatalf("reused a consumed caption: %+v", d)
+		}
 		send(silence)
 		send(`{"type":"session.input_transcript.delta","delta":"question","start_ms":1000,"end_ms":1400}`)
 		next(EventTranscriptDelta)
@@ -270,6 +287,10 @@ func TestQwenLiveDuplexTranscriptOrder(t *testing.T) {
 			t.Fatalf("input = %+v", e)
 		}
 		next(EventTranscriptDelta)
+		send(launch)
+		if d := next(EventDelegationCreated).Delegation; d.CallerText != "question" {
+			t.Fatalf("lost a recent caption after the reply started: %+v", d)
+		}
 		// The duplex downlink keeps sending PCM throughout the pause.
 		for range 2 {
 			time.Sleep(500 * time.Millisecond)
@@ -305,5 +326,12 @@ func TestQwenLiveDuplexTranscriptOrder(t *testing.T) {
 		}
 		next(EventResponseStarted)
 		next(EventTranscriptDelta)
+		time.Sleep(3 * time.Second)
+		next(EventTranscriptFinal)
+		next(EventResponseDone)
+		send(launch)
+		if d := next(EventDelegationCreated).Delegation; d.CallerText != "" {
+			t.Fatalf("reused a stale caption: %+v", d)
+		}
 	})
 }

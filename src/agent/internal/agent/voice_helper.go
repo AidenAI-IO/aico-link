@@ -67,6 +67,17 @@ func voiceCanSuggest(s string) bool {
 	return false
 }
 
+// Match a complete alias after the launch verb, even if the helper
+// translated the app name or removed a polite introduction.
+func voiceHelperApp(phrase string) string {
+	loc := voiceNavigationCues["open_app"].FindStringIndex(phrase)
+	if loc == nil {
+		return ""
+	}
+	target := strings.TrimSpace(phrase[loc[1]:])
+	return voiceAppName(strings.TrimSuffix(strings.TrimSuffix(target, " please"), " application"))
+}
+
 func (r *Runtime) helperVoiceStep(raw *json.RawMessage, frame *voiceFrame, phrase string) *agenttask.DeviceStep {
 	if raw == nil {
 		return nil
@@ -111,12 +122,7 @@ func (r *Runtime) helperVoiceStep(raw *json.RawMessage, frame *voiceFrame, phras
 			}
 			op.Action = ""
 		case "open_app":
-			// Match a complete alias from the request, even if the Helper
-			// translated the app name or removed a polite introduction.
-			loc := voiceNavigationCues["open_app"].FindStringIndex(phrase)
-			target := strings.TrimSpace(phrase[loc[1]:])
-			target = strings.TrimSuffix(strings.TrimSuffix(target, " please"), " application")
-			if app := voiceAppNames[strings.ToLower(strings.TrimSpace(op.App))]; app != "" && voiceAppName(target) == app {
+			if app := voiceAppNames[strings.ToLower(strings.TrimSpace(op.App))]; app != "" && voiceHelperApp(phrase) == app {
 				cmd = "open " + app
 			}
 			op.App = ""

@@ -110,6 +110,15 @@ func TestRealtimePhoneCommands(t *testing.T) {
 		{"Go back to the previous screen and open Maps", ""},
 		{"好，回主屏幕", "home"},
 		{"帮我打开 WeChat 吧", "open WeChat"},
+		{"开微信。", "open WeChat"},
+		{"麻烦你打开微信。", "open WeChat"},
+		{"你回到微信。", "open WeChat"},
+		{"用户希望在当前设备上打开微信应用程序。", "open WeChat"},
+		{"请在手机上打开短信App。", "open Messages"},
+		{"在手機上開小紅書。", "open RedNote"},
+		{"Open WeChat on the phone.", "open WeChat"},
+		{"打开宝。", ""}, {"不要开微信", ""}, {"你回到微信支付", ""},
+		{"如果在手机上打开短信", ""}, {"用户要求先打开微信再回桌面", ""},
 		{"請打開一下相機", "open Camera"},
 		{"Okay Aico, open the Photos app", "open Photos"},
 		{"Open 微信", "open WeChat"},
@@ -155,6 +164,33 @@ func TestRealtimePhoneCommands(t *testing.T) {
 	}
 }
 
+func TestRealtimeLaunchCaptionAgreement(t *testing.T) {
+	for _, tc := range []struct {
+		caption, summary string
+		direct           bool
+	}{
+		{"开微信。", "在手机上打开微信应用", true},
+		{"Open WeChat", "打开手机上的微信", true},
+		{"", "打开微信", true},
+		{"打开宝。", "打开微信", false},
+		{"不要打开微信", "打开微信", false},
+		{"打开短信", "Could you open WeChat please", false},
+		{"打开微信，然后找张三", "打开微信", false},
+	} {
+		t.Run(tc.caption, func(t *testing.T) {
+			m := &scriptedModel{responses: []*llms.ContentResponse{contentResponse(`{"actions":[{"action":"create","kind":"gui","task":"verify intent","operation":{"type":"open_app","app":"WeChat"}}]}`)}}
+			rt := &Runtime{models: m, tools: &ToolSet{tools: map[string]langtools.Tool{"shell": &ShellTool{}, "open_app": &stubTool{}}}}
+			ev := realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated, Delegation: &realtimevoice.Delegation{
+				Objective: tc.summary, CallerText: tc.caption,
+			}}
+			a, err := rt.DecideRealtimeDelegation(t.Context(), ev, nil)
+			if err != nil || len(a) != 1 || a[0].Local != tc.direct || (a[0].Step != nil) != tc.direct || (m.callCount == 0) != tc.direct {
+				t.Fatalf("routing: %v calls=%d err=%v", a, m.callCount, err)
+			}
+		})
+	}
+}
+
 func TestDecodeDelegationActionsRequiresExplicitNoop(t *testing.T) {
 	for _, tc := range []struct {
 		content, stop, failure string
@@ -177,6 +213,60 @@ func TestDecodeDelegationActionsRequiresExplicitNoop(t *testing.T) {
 		} else if err == nil || DelegationFailureReason(err) != tc.failure || actions != nil {
 			t.Errorf("%q (%s): actions=%#v err=%v, want %s", tc.content, tc.stop, actions, err, tc.failure)
 		}
+	}
+}
+
+func TestRealtimeWorkerIOSPlannedInput(t *testing.T) {
+	for _, tc := range []struct{ name, command, want string }{
+		{"direct", "打开微信", "open"},
+		{"search", "打开微信", "open attach type detach"},
+		{"pointer", "左滑", "swipe"},
+		{"different phone", "打开微信", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var events []string
+			c := newTestIOSKeyboardIsolationController(&events)
+			bridge := &PhoneBridge{hidConnected: true, hidConnectionPhone: "original"}
+			c.notifyReenumeration = func(context.Context) error {
+				bridge.mu.Lock()
+				defer bridge.mu.Unlock()
+				bridge.applyHIDConnectionStateLocked(false, true)
+				return nil
+			}
+			open := &stubTool{name: "open_app", callFn: func(ctx context.Context, _ string) (string, error) {
+				events = append(events, "open")
+				if tc.name == "search" {
+					return "ok", c.withKeyboard(ctx, false, keyboardAction(&events, "type"))
+				}
+				return "ok", nil
+			}}
+			touch := &stubTool{name: "touch_gesture", callFn: func(ctx context.Context, _ string) (string, error) {
+				return "ok", newIOSKeyboardIsolationProfileGate(c).WithPointer(ctx, keyboardAction(&events, "swipe"))
+			}}
+			shot := &stubTool{name: "screenshot", output: voiceTestFrame(t, image.Rectangle{})}
+			m := &scriptedModel{responses: []*llms.ContentResponse{contentResponse("Checked.")}}
+			rt := NewRuntimeWithDeps(withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}}),
+				&testModelResolver{model: m}, NewMemoryManager(""), &ToolSet{
+					iosKeyboardIsolation: c, phoneBridge: bridge, tools: map[string]langtools.Tool{
+						"shell": &ShellTool{}, "open_app": open, "touch_gesture": touch, "screenshot": shot,
+					}}, NewSkillIndex())
+			t.Cleanup(func() { _ = rt.Close() })
+			ev := realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated, Delegation: &realtimevoice.Delegation{Objective: tc.command}}
+			actions, err := rt.DecideRealtimeDelegation(t.Context(), ev, nil)
+			if err != nil || len(actions) != 1 || actions[0].Step == nil {
+				t.Fatalf("routing: %v %v", actions, err)
+			}
+			if tc.name == "different phone" {
+				bridge.mu.Lock()
+				bridge.hidConnectionPhone = "other"
+				bridge.mu.Unlock()
+			}
+			task := agenttask.Request{Kind: agenttask.KindGUI, Prompt: actions[0].Task, FirstStep: actions[0].Step}
+			_, err = rt.RunWorker(t.Context(), "task-ios", RunRequest{Input: task.Prompt, Worker: &task})
+			if err != nil || strings.Join(events, " ") != tc.want || m.callCount != 1 || (len(m.tools[0]) != 0) != (tc.want == "") {
+				t.Fatalf("events=%v, want %q, model turns=%d, err=%v", events, tc.want, m.callCount, err)
+			}
+		})
 	}
 }
 

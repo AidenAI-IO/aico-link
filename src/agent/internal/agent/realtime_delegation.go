@@ -9,6 +9,7 @@ import (
 
 	"aico-agent/internal/agent/realtimevoice"
 	"aico-agent/internal/agenttask"
+	"aico-agent/internal/logging"
 	"github.com/tmc/langchaingo/llms"
 )
 
@@ -65,6 +66,21 @@ func (r *Runtime) DecideRealtimeDelegation(ctx context.Context, event realtimevo
 	}
 	eligible := r.canPlanVoiceStep(event, candidates)
 	phrase := voicePhrase(event.Delegation.Objective)
+	if eligible && event.Delegation.CallerText != "" {
+		// Do not turn a conflicting or incomplete caption into a direct
+		// launch, even if the helper later suggests the same app.
+		app, more := voiceLaunch(phrase)
+		if app == "" {
+			app = voiceHelperApp(phrase)
+		}
+		if app != "" {
+			spoken, rest := voiceLaunch(voicePhrase(event.Delegation.CallerText))
+			if app != spoken || more != rest {
+				eligible = false
+				logging.Infof("agent", "realtime", "delegation_guard reason=launch_mismatch")
+			}
+		}
+	}
 	if eligible {
 		if action, ok := r.localVoiceAction(event.Delegation.Objective, phrase); ok {
 			return []DelegationAction{action}, nil
