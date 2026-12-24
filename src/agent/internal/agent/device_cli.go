@@ -738,8 +738,9 @@ func (c *deviceCLICapture) invoke(ctx context.Context, s *Server, call devicecli
 			report(RunEvent{Type: runEventToolProgress, ToolName: call.Tool, ProgressKey: progress.Key})
 		})
 	}
-	// Only the latest action can explain the final screenshot. A successful
-	// turn check records its point in TouchGestureTool.Call.
+	// A new turn check records its point in TouchGestureTool.Call. Keep the
+	// previous point only if we know no new input was sent.
+	previousPoint := c.turnCheckPoint
 	if call.Tool != "screenshot" {
 		c.turnCheckPoint = nil
 	}
@@ -761,6 +762,9 @@ func (c *deviceCLICapture) invoke(ctx context.Context, s *Server, call devicecli
 		if json.Unmarshal([]byte(result.Output), &probe) == nil {
 			evidence.NotDispatched = !probe.Probed
 		}
+	}
+	if err == nil && evidence.NotDispatched {
+		c.turnCheckPoint = previousPoint
 	}
 	if result.ToolError != nil {
 		evidence.ErrorCode = result.ToolError.Code

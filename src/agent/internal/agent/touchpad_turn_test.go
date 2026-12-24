@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"image"
 	"strings"
 	"testing"
@@ -129,8 +130,8 @@ func TestDeviceCLILandscapeTurnFlow(t *testing.T) {
 	for _, args := range [][]string{{"home"}, {"tap", "200", "500"}} {
 		capture := &deviceCLICapture{deferObservation: true}
 		res, err := executeDeviceCLI(context.Background(), srv, args, capture)
-		if err != nil || !res.IsError || !strings.Contains(res.Error, "device-cli tap X Y --mirror-ok") {
-			t.Fatalf("unconfirmed %v = (%+v, %v), want CLI guidance", args, res, err)
+		if err != nil || !res.IsError || !actionNotDispatched(res.ToolError) || !strings.Contains(res.Error, "device-cli tap X Y --mirror-ok") {
+			t.Fatalf("unconfirmed %v = (%v, %v), want unsent action with CLI guidance", args, res.ToolError, err)
 		}
 	}
 
@@ -146,7 +147,15 @@ func TestDeviceCLILandscapeTurnFlow(t *testing.T) {
 	if cap2.turnCheckPoint == nil || cap2.turnCheckPoint.X != 200 || cap2.turnCheckPoint.Y != 500 {
 		t.Fatalf("turn check point = %+v, want (200,500)", cap2.turnCheckPoint)
 	}
-	if err := cap2.finishShell(context.Background(), rt, true); err != nil {
+	// A rejected second tap in the same shell leaves the first tap visible.
+	blocked, err := executeDeviceCLI(context.Background(), srv, []string{"tap", "250", "500"}, cap2)
+	if err != nil || !blocked.IsError || len(cap2.calls) != 2 || !cap2.calls[1].NotDispatched {
+		t.Fatalf("blocked tap = (%v, %v), calls = %+v", blocked.ToolError, err, cap2.calls)
+	}
+	if point := cap2.turnCheckPoint; point == nil || point.X != 200 || point.Y != 500 {
+		t.Fatalf("point after blocked tap = %+v, want (200,500)", point)
+	}
+	if err := cap2.finishShell(context.Background(), rt, false); err != nil {
 		t.Fatalf("finishShell() error = %v", err)
 	}
 	if bytes.Equal(cap2.frame.ImageBytes, cap2.progress.finalJPEG) {
@@ -178,5 +187,13 @@ func TestDeviceCLILandscapeTurnFlow(t *testing.T) {
 	res4, err := executeDeviceCLI(context.Background(), srv, []string{"tap", "200", "500"}, cap4)
 	if err != nil || res4.IsError {
 		t.Fatalf("confirmed plain tap = (%+v, %v), want success", res4, err)
+	}
+
+	// A failure after possible dispatch must invalidate the earlier markers.
+	rt.tools.tools["touch_gesture"] = &stubTool{name: "touch_gesture", err: errors.New("lost acknowledgement")}
+	capture := &deviceCLICapture{deferObservation: true, turnCheckPoint: &touchGesturePostMarkerInfo{X: 200, Y: 500}}
+	failed, err := executeDeviceCLI(context.Background(), srv, []string{"tap", "250", "500"}, capture)
+	if err != nil || !failed.IsError || capture.turnCheckPoint != nil {
+		t.Fatalf("failed tap = (%v, %v), stale point = %+v", failed.ToolError, err, capture.turnCheckPoint)
 	}
 }

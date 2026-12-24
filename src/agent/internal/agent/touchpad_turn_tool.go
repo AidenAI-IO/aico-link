@@ -75,7 +75,7 @@ func (t *TouchGestureTool) handleTouchpadTurn(ctx context.Context, input string)
 			return "", false, true
 		}
 		if isDeviceCLICall(ctx) {
-			return toolErrorResultf(ctx, CodeInvalidArguments,
+			return actionNotDispatchedErrorf(ctx, CodeInvalidArguments,
 				"not sent: the iPhone is in landscape and its turn direction is not confirmed, so this touch may land at its mirror (1000-x, 1000-y) instead. "+
 					"Check that the mirror point is also harmless and resend with --mirror-ok (for example: device-cli tap X Y --mirror-ok), or first tap an off-centre point whose mirror is harmless, "+
 					"or run device-cli orientation-probe X Y on a control that visibly highlights while pressed."), true, false
@@ -87,7 +87,7 @@ func (t *TouchGestureTool) handleTouchpadTurn(ctx context.Context, input string)
 				"send both taps in one tap_sequence with \"mirror_ok\":true, for example points [{\"x\":500,\"y\":500}, target]."), true, false
 	default:
 		if isDeviceCLICall(ctx) {
-			return toolErrorResultf(ctx, CodeInvalidArguments,
+			return actionNotDispatchedErrorf(ctx, CodeInvalidArguments,
 				"not sent: the iPhone is in landscape and its turn direction is not confirmed, so a %s would run mirrored. "+
 					"First confirm the direction with device-cli tap X Y --mirror-ok on an off-centre point whose mirror (1000-x, 1000-y) is harmless, "+
 					"then run device-cli orientation-set expected or device-cli orientation-set mirror (or run device-cli orientation-probe X Y on a control that visibly highlights while pressed).", gestureType), true, false

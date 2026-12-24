@@ -724,9 +724,11 @@ func sanitizeShellOutput(raw []byte) string {
 	// Preserve complete text lines printed before binary content (for example
 	// `file bin; head bin`), then omit the binary payload so raw bytes do not
 	// pollute model context or logs.
-	prefix := raw[:bytes.LastIndexByte(raw[:nul], '\n')+1]
-	if !utf8.Valid(prefix) {
-		prefix = nil
+	var prefix []byte
+	for line := range bytes.Lines(raw[:nul]) {
+		if line[len(line)-1] == '\n' && utf8.Valid(line) {
+			prefix = append(prefix, line...)
+		}
 	}
 	return fmt.Sprintf("%s[binary output omitted: %d bytes containing NUL; inspect binaries with file, hexdump, or python]", prefix, len(raw)-len(prefix))
 }

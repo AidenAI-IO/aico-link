@@ -861,6 +861,11 @@ func TestSanitizeShellOutputOmitsBinaryWithNUL(t *testing.T) {
 		{name: "ansi pty", raw: []byte("\x1b[32mok\x1b[0m\r\n"), want: "\x1b[32mok\x1b[0m\r\n"},
 		{name: "pure binary", raw: []byte{0x7f, 'E', 'L', 'F', 0x00, 0x01}, want: "[binary output omitted: 6 bytes containing NUL; inspect binaries with file, hexdump, or python]"},
 		{
+			name: "valid lines around invalid UTF-8 before binary",
+			raw:  []byte("ready\n\xff\n继续\npayload\x00"),
+			want: "ready\n继续\n[binary output omitted: 10 bytes containing NUL; inspect binaries with file, hexdump, or python]",
+		},
+		{
 			name: "text lines before binary",
 			raw:  append([]byte("/usr/lib/aico/device-cli\nELF executable\n"), 0x7f, 'E', 'L', 'F', 0x00, 0x01),
 			want: "/usr/lib/aico/device-cli\nELF executable\n[binary output omitted: 6 bytes containing NUL; inspect binaries with file, hexdump, or python]",

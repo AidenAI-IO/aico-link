@@ -369,6 +369,12 @@ func (p *TerminationPolicy) AfterToolCall(toolName, input, observation string, i
 	}
 	p.lastToolName = strings.TrimSpace(toolName)
 	signature := toolCallSignature(toolName, input)
+	screen, hasScreenshot := extractScreenshotImage(observation)
+	// Text alone cannot establish whether a UI action changed the screen.
+	if isLoopRestrictedActionTool(toolName) {
+		p.resetTextRepeatStreak()
+		return p.afterUIAction(signature, screen)
+	}
 	resultHash := observationProgressHash(toolName, observation)
 	// Artifact recovery often alternates a query with reading its saved output.
 	// Compare the raw result across those command shapes; changing a slice bound
@@ -390,15 +396,6 @@ func (p *TerminationPolicy) AfterToolCall(toolName, input, observation string, i
 	} else {
 		p.artifactResultHash = ""
 		p.artifactResultStreak = 0
-	}
-	screen, hasScreenshot := extractScreenshotImage(observation)
-	// The guard only catches obvious loops; whether an action worked is for
-	// the model to judge from the screenshot. A UI action with a screenshot
-	// is therefore judged by the UI loop check alone and never adds to the
-	// stall score.
-	if hasScreenshot && screen != nil && isLoopRestrictedActionTool(toolName) {
-		p.resetTextRepeatStreak()
-		return p.afterUIAction(signature, screen)
 	}
 	// Any other screenshot is new information unless it is identical to the
 	// previous one.
@@ -458,7 +455,7 @@ func (p *TerminationPolicy) AfterToolCall(toolName, input, observation string, i
 // Anything else, including a different action on an unchanged screen, is
 // left to the model.
 func (p *TerminationPolicy) afterUIAction(signature string, screen image.Image) TerminationDecision {
-	repeated := signature != "" && signature == p.lastUIActionSig &&
+	repeated := screen != nil && signature != "" && signature == p.lastUIActionSig &&
 		p.lastUIActionScreen != nil && screenshotsIdentical(p.lastUIActionScreen, screen)
 	p.lastUIActionSig = signature
 	p.lastUIActionScreen = screen
@@ -812,7 +809,7 @@ func absDiffUint64(a, b uint64) uint64 {
 
 func isLoopRestrictedActionTool(name string) bool {
 	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "keyboard_tap", "mouse_move", "mouse_scroll", "touch_gesture",
+	case "keyboard_tap", "keyboard_text", "mouse_move", "mouse_scroll", "touch_gesture",
 		"quick_action", "enter_text",
 		toolSearchLaunchApp, toolOpenApp, toolOpenURL, toolBridgeOpenApp:
 		return true
