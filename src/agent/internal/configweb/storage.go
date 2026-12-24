@@ -163,7 +163,12 @@ func (s *Server) handleConfigBackupImport(w http.ResponseWriter, r *http.Request
 		writeJSONError(w, http.StatusServiceUnavailable, "agent configuration path is unavailable")
 		return
 	}
-	current, currentErr := agent.LoadResolvedConfig(target)
+	// Keep the provider map during recovery even when the old settings fail
+	// validation. Invalid settings still require storage to be reapplied.
+	current, currentErr := agent.LoadResolvedConfigForUpdate(target)
+	if currentErr == nil {
+		currentErr = current.Validate()
+	}
 	candidate, err := validateAgentConfigBackup(filepath.Dir(target), data, mode)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid configuration backup: "+err.Error())
