@@ -275,6 +275,7 @@ func (t *CalendarTool) query(ctx context.Context, args calendarArgs) (string, er
 	if data.Events == nil {
 		data.Events = []map[string]interface{}{}
 	}
+	previewCalendar(ctx, data.Events)
 	return bridgeDataSuccess(map[string]any{"events": data.Events}, restored), nil
 }
 

@@ -413,3 +413,72 @@ it("falls back to text for unsupported task card versions", () => {
   expect(screen.getByText("Plain fallback")).toBeTruthy();
   expect(screen.queryByRole("button", { name: /Unsupported/ })).toBeNull();
 });
+
+it("opens a result directly from conversation history", async () => {
+  const { fileStackAtom } = await import("../files/model");
+  const file = {
+    name: "Sales.html",
+    size: 100,
+    download_url: "/share/Sales.html",
+  };
+  const view = mount([
+    {
+      ...message("r", "card", "Sales"),
+      kind: "result",
+      schema_version: 1,
+      title: "Sales",
+      data: { view: "file", file },
+    },
+  ]);
+  fireEvent.click(screen.getByRole("button", { name: /Sales/ }));
+  expect(view.store.get(fileStackAtom)[0]).toMatchObject({
+    ...file,
+    fullscreen: true,
+  });
+});
+
+it("pages through every picture of a result, starting at the one opened", async () => {
+  const { galleryAtom } = await import("./overlays");
+  const images = Array.from({ length: 6 }, (_, i) => ({
+    file: { name: `${i}.png`, size: 1, download_url: `/share/${i}.png` },
+  }));
+  const view = mount([
+    {
+      ...message("p", "card", "0.png"),
+      kind: "result",
+      schema_version: 1,
+      data: { view: "images", images },
+    },
+  ]);
+  expect(screen.getByText("+2")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /picture 4 \/ 6/ }));
+  expect(view.store.get(galleryAtom)).toMatchObject({ index: 3 });
+  expect(view.store.get(galleryAtom)?.images).toHaveLength(6);
+});
+
+it("opens a chart full screen and closes it with Escape", () => {
+  mount([
+    {
+      ...message("c", "card", "steps"),
+      kind: "result",
+      schema_version: 1,
+      title: "steps",
+      data: {
+        view: "bar",
+        unit: "count",
+        points: [
+          { label: "2026-12-22", value: 4000 },
+          { label: "2026-12-23", value: 9000 },
+        ],
+      },
+    },
+  ]);
+  fireEvent.click(screen.getByRole("button", { name: /full screen Steps/ }));
+  const dialog = screen.getByRole("dialog", { name: "Steps" });
+  fireEvent.keyDown(dialog.querySelector("svg[role=img]")!, {
+    key: "ArrowLeft",
+  });
+  expect(dialog.querySelector(".result-value")?.textContent).toContain("4,000");
+  fireEvent.keyDown(dialog, { key: "Escape" });
+  expect(screen.queryByRole("dialog", { name: "Steps" })).toBeNull();
+});

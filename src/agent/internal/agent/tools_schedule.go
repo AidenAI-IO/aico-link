@@ -132,7 +132,9 @@ func (t *ScheduleTool) Call(ctx context.Context, input string) (string, error) {
 	var result any
 	switch args.Action {
 	case "list":
-		result, _ = t.manager.List()
+		rows, _ := t.manager.List()
+		previewSchedule(ctx, rows)
+		result = rows
 	case "cancel":
 		r, err := t.manager.Cancel(ctx, args.ID)
 		if err != nil {

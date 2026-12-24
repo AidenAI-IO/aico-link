@@ -92,11 +92,12 @@ func normalizeKind(kind Kind) (Kind, error) {
 
 type Task struct {
 	Request
-	ID       string `json:"id"`
-	Status   Status `json:"status"`
-	Result   string `json:"result,omitempty"`
-	Progress string `json:"progress,omitempty"`
-	Error    string `json:"error,omitempty"`
+	ID       string    `json:"id"`
+	Status   Status    `json:"status"`
+	Result   string    `json:"result,omitempty"`
+	Progress string    `json:"progress,omitempty"`
+	Error    string    `json:"error,omitempty"`
+	Previews []Preview `json:"-"`
 	// Takeover is set when the run completed by handing over to the user.
 	Takeover *Takeover `json:"takeover,omitempty"`
 	// Err keeps the runner's error so in-process producers can classify a
@@ -375,6 +376,9 @@ func (m *Manager) observeLocked(item *entry, phase string, cause ...Cause) {
 	m.recordPhaseLocked(item, phase)
 	if phase == "queued" || phase == "running" || phase == "goal_updated" || phase == "cancelling" || phase == "terminal" {
 		m.publishCardLocked(item)
+		if phase == "terminal" {
+			item.task.Previews = nil
+		}
 	}
 	m.observationSequence++
 	observation := Observation{Task: item.task, Phase: phase, GoalRevision: item.goalRevision,
@@ -1465,6 +1469,8 @@ func (m *Manager) runTask(taskID string) {
 		runCtx = context.WithValue(runCtx, stepRecorderContextKey{}, func(step Step) {
 			m.recordStep(taskID, step)
 		})
+		previews := new(PreviewBuffer)
+		runCtx = context.WithValue(runCtx, previewKey{}, previews)
 		var takeover *Takeover
 		runCtx = context.WithValue(runCtx, takeoverRecorderContextKey{}, func(declared Takeover) {
 			takeover = &declared
@@ -1505,6 +1511,9 @@ func (m *Manager) runTask(taskID string) {
 			m.finishLocked(item, StatusFailed, "", err.Error())
 			m.mu.Unlock()
 			return
+		}
+		if takeover == nil {
+			item.task.Previews = previews.snapshot()
 		}
 		item.task.Takeover = takeover
 		m.finishLocked(item, StatusCompleted, limitText(result, maxResultRunes), "")

@@ -43,5 +43,8 @@ func (s *Server) PublishTaskCard(task agenttask.Task) {
 			Type: "card", Source: "worker", Status: string(task.Status),
 			Timestamp: task.CreatedAt, Content: title,
 		}}, final)
+		if final && task.Status == agenttask.StatusCompleted {
+			publishResultCards(store, task, card.Locale)
+		}
 	}
 }
