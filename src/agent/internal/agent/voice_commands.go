@@ -1,0 +1,258 @@
+package agent
+
+import (
+	"context"
+	"regexp"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"aico-agent/internal/agent/realtimevoice"
+	"aico-agent/internal/agenttask"
+)
+
+// Match the delegation's current objective in either language. The reply
+// locale does not determine what language the caller or provider uses.
+func (r *Runtime) canPlanVoiceStep(event realtimevoice.Event, candidates []DelegationCandidate) bool {
+	d := event.Delegation
+	if event.Kind != realtimevoice.EventDelegationCreated || d.Supplement || len(candidates) != 0 ||
+		strings.TrimSpace(d.Objective) == "" || utf8.RuneCountInString(d.Objective) > 120 ||
+		strings.IndexFunc(d.Objective, unicode.IsControl) >= 0 {
+		return false
+	}
+	shell, _ := r.toolSnapshot().Get("shell")
+	if _, ok := shell.(*ShellTool); !ok {
+		return false
+	}
+	platform := r.devicePlatformFromState()
+	return platform == "ios" || platform == "android"
+}
+
+func voicePhrase(raw string) string {
+	s := strings.Map(func(c rune) rune {
+		if c >= '！' && c <= '～' {
+			c -= '！' - '!'
+		}
+		return unicode.ToLower(c)
+	}, strings.Join(strings.Fields(raw), " "))
+	s = strings.TrimRight(s, "。.!，, ")
+	for range 2 {
+		prefix, rest := splitVoicePrefix(s, "请帮我", "請幫我", "麻烦帮我", "麻煩幫我", "帮我", "幫我", "麻烦", "麻煩",
+			"给我", "給我", "我想", "我要", "请", "請", "好的", "好", "嗯",
+			"hey aico", "ok aico", "okay aico", "aico", "please", "okay", "ok", "hey")
+		if prefix == "" {
+			break
+		}
+		s = rest
+	}
+	return s
+}
+
+// Require a word boundary for English verbs. Chinese verbs can run
+// straight into an app name, including one spelled in Latin characters.
+func splitVoicePrefix(s string, prefixes ...string) (string, string) {
+	for _, prefix := range prefixes {
+		rest, ok := strings.CutPrefix(s, prefix)
+		if !ok || rest == "" {
+			continue
+		}
+		if c, _ := utf8.DecodeRuneInString(rest); prefix[0] < utf8.RuneSelf && !strings.ContainsRune(" ,:，：", c) {
+			continue
+		}
+		return prefix, strings.TrimLeft(rest, " ，,:：")
+	}
+	return "", s
+}
+
+// Only these canonical, single-token names may reach device-cli. Shared
+// aliases make both "Open 微信" and "打开 WeChat" independent of locale.
+var voiceAppNames = map[string]string{
+	"微信": "WeChat", "wechat": "WeChat", "weixin": "WeChat",
+	"小红书": "RedNote", "小紅書": "RedNote", "rednote": "RedNote", "xiaohongshu": "RedNote",
+	"抖音": "Douyin", "douyin": "Douyin", "tiktok": "TikTok",
+	"淘宝": "Taobao", "淘寶": "Taobao", "taobao": "Taobao",
+	"美团": "Meituan", "美團": "Meituan", "meituan": "Meituan",
+	"拼多多": "Pinduoduo", "pinduoduo": "Pinduoduo", "pdd": "Pinduoduo",
+	"微博": "Weibo", "weibo": "Weibo", "知乎": "Zhihu", "zhihu": "Zhihu", "qq": "QQ",
+	"支付宝": "Alipay", "支付寶": "Alipay", "alipay": "Alipay",
+	"哔哩哔哩": "Bilibili", "嗶哩嗶哩": "Bilibili", "b站": "Bilibili", "bilibili": "Bilibili",
+	"设置": "Settings", "設定": "Settings", "系统设置": "Settings", "系統設定": "Settings", "settings": "Settings", "system settings": "Settings",
+	"相机": "Camera", "相機": "Camera", "照相机": "Camera", "照相機": "Camera", "camera": "Camera",
+	"相册": "Photos", "相冊": "Photos", "照片": "Photos", "图库": "Photos", "圖庫": "Photos", "photos": "Photos",
+	"计算器": "Calculator", "計算機": "Calculator", "calculator": "Calculator", "calc": "Calculator",
+	"时钟": "Clock", "時鐘": "Clock", "clock": "Clock",
+	"地图": "Maps", "地圖": "Maps", "maps": "Maps",
+	"备忘录": "Notes", "備忘錄": "Notes", "notes": "Notes",
+	"日历": "Calendar", "行事曆": "Calendar", "calendar": "Calendar",
+	"短信": "Messages", "簡訊": "Messages", "messages": "Messages", "imessage": "Messages",
+	"通讯录": "Contacts", "聯絡人": "Contacts", "联系人": "Contacts", "contacts": "Contacts",
+	"邮件": "Mail", "郵件": "Mail", "mail": "Mail", "天气": "Weather", "天氣": "Weather", "weather": "Weather",
+	"文件": "Files", "檔案": "Files", "files": "Files", "快捷指令": "Shortcuts", "捷徑": "Shortcuts", "shortcuts": "Shortcuts",
+	"提醒事项": "Reminders", "提醒事項": "Reminders", "reminders": "Reminders",
+	"safari": "Safari", "chrome": "Chrome", "chatgpt": "ChatGPT",
+	"youtube": "YouTube", "油管": "YouTube", "instagram": "Instagram", "ig": "Instagram",
+	"telegram": "Telegram", "电报": "Telegram", "電報": "Telegram", "whatsapp": "WhatsApp",
+	"spotify": "Spotify", "gmail": "Gmail", "discord": "Discord", "netflix": "Netflix",
+	"facebook": "Facebook", "messenger": "Messenger", "slack": "Slack", "reddit": "Reddit", "zoom": "Zoom",
+}
+
+func voiceAppName(target string) string {
+	_, target = splitVoicePrefix(target, "一下", "一个", "一個", "下", "the")
+	for _, suffix := range []string{"吧", "一下", "应用", "應用", "软件", "軟體", " app"} {
+		target = strings.TrimSpace(strings.TrimSuffix(target, suffix))
+	}
+	return voiceAppNames[target]
+}
+
+// Aico can launch Settings, but needs the Worker to navigate to a subpage.
+// Require an explicit settings noun to distinguish opening a page from
+// switching a radio on or off.
+var voiceSettingsPage = regexp.MustCompile(`^(wi-fi|wifi|无线局域网|無線網路|bluetooth|蓝牙|藍牙|hotspot|个人热点|個人熱點|vpn|notifications|通知|display|显示与亮度|螢幕顯示與亮度|battery|电池|電池|privacy|隐私|隱私權|accessibility|辅助功能|輔助使用) *(设置|設定|settings)$`)
+
+func voiceLaunch(s string) (app string, more bool) {
+	verb, target := splitVoicePrefix(s, "打开", "打開", "启动", "啟動", "开启", "開啟", "进入", "進入", "open", "launch", "start")
+	if verb == "" {
+		return "", false
+	}
+	if app = voiceAppName(target); app != "" {
+		return app, false
+	}
+	if voiceSettingsPage.MatchString(target) {
+		return "Settings", true
+	}
+	// Only split an explicit launch followed by in-app work. Never
+	// interpret a longer app name, alternative or condition as a prefix.
+	for _, sep := range []string{"然后", "然後", "接着", "接著", " and then ", " then ", " and ", "，", ","} {
+		name, rest, ok := strings.Cut(target, sep)
+		if !ok {
+			continue
+		}
+		app = voiceAppName(strings.TrimRight(name, " ,，"))
+		if app == "" {
+			continue
+		}
+		verb, arg := splitVoicePrefix(strings.TrimSpace(rest), "搜索", "搜尋", "查找", "找到", "查看", "找", "search", "find", "look up")
+		if verb != "" && arg != "" {
+			return app, true
+		}
+	}
+	return "", false
+}
+
+func voiceShortcut(s string) string {
+	switch s {
+	case "返回", "后退", "後退", "返回上一页", "返回上一頁", "上一页", "上一頁", "back", "go back", "previous page":
+		return "back"
+	case "回桌面", "回到桌面", "返回桌面", "回主屏", "回到主屏", "回主屏幕", "返回主屏幕", "回到主屏幕", "回主螢幕", "回到主螢幕", "回到手机桌面",
+		"home", "go home", "home screen", "go to home screen", "go to the home screen":
+		return "home"
+	case "打开多任务", "打開多工", "打开最近任务", "show recent apps", "open app switcher":
+		return "app_switch"
+	case "打开通知中心", "打開通知中心", "打开通知栏", "open notification center", "show notifications":
+		return "notification_center"
+	case "打开控制中心", "打開控制中心", "open control center":
+		return "control_center"
+	}
+	return ""
+}
+
+func voiceSwipe(s string) (direction, distance string) {
+	for _, suffix := range []string{"一点", "一點", " a little", " slightly"} {
+		if prefix, ok := strings.CutSuffix(s, suffix); ok {
+			s, distance = prefix, "short"
+			break
+		}
+	}
+	s = strings.TrimSuffix(strings.TrimSuffix(s, "一下"), "一次")
+	switch s {
+	case "向下滚动", "向下滾動", "往下滚动", "往下滾動", "往下滚", "往下滾", "往下滑", "下滑", "往下翻", "往下翻一页", "往下翻一頁",
+		"翻下一页", "翻下一頁", "下一页", "下一頁", "scroll down", "page down", "swipe up", "手指向上滑", "向上滑":
+		return "up", distance
+	case "向上滚动", "向上滾動", "往上滚动", "往上滾動", "往上滚", "往上滾", "往上滑", "上滑", "往上翻", "往上翻一页", "往上翻一頁",
+		"翻上一页", "翻上一頁", "scroll up", "page up", "swipe down", "手指向下滑", "向下滑":
+		return "down", distance
+	case "左滑", "向左滑", "往左滑", "swipe left":
+		return "left", distance
+	case "右滑", "向右滑", "往右滑", "swipe right":
+		return "right", distance
+	}
+	return "", ""
+}
+
+func swipeCommand(direction, distance string) string {
+	start, end := "750", "250"
+	switch distance {
+	case "", "normal":
+	case "short":
+		start, end = "600", "400"
+	default:
+		return ""
+	}
+	if direction == "right" || direction == "down" {
+		start, end = end, start
+	}
+	switch direction {
+	case "up", "down":
+		return "swipe 500 " + start + " 500 " + end
+	case "left", "right":
+		return "swipe " + start + " 500 " + end + " 500"
+	}
+	return ""
+}
+
+func (r *Runtime) voiceStep(command string, more bool) *agenttask.DeviceStep {
+	if command == "" {
+		return nil
+	}
+	command = "device-cli " + command
+	args := directDeviceArgs(command)
+	tools := r.toolSnapshot()
+	platform := r.devicePlatformFromState()
+	if tools == nil || len(args) == 0 {
+		return nil
+	}
+	tool := "touch_gesture"
+	switch args[0] {
+	case "open":
+		tool = "open_app"
+	case "quick", "home", "back":
+		tool = "quick_action"
+		id := args[len(args)-1]
+		_, binding, ok := globalQuickActions.lookup(id, platform)
+		if !ok || bindingStatus(binding) != quickActionStatusActive {
+			return nil
+		}
+	}
+	if _, ok := tools.Get(tool); !ok {
+		return nil
+	}
+	phone := tools.phoneBridge.HIDConnectionPhoneID()
+	return &agenttask.DeviceStep{Command: command, Continue: more, Check: func(context.Context) bool {
+		return r.toolSnapshot() == tools && r.devicePlatformFromState() == platform && tools.phoneBridge.HIDConnectionPhoneID() == phone
+	}}
+}
+
+func (r *Runtime) localVoiceAction(objective, s string) (DelegationAction, bool) {
+	cmd := voiceShortcut(s)
+	more := false
+	switch cmd {
+	case "":
+		if app, remainder := voiceLaunch(s); app != "" && (!remainder || !voiceUnsafeShortcut.MatchString(s)) {
+			cmd, more = "open "+app, remainder
+		} else {
+			cmd = swipeCommand(voiceSwipe(s))
+		}
+	case "home", "back":
+	default:
+		cmd = "quick " + cmd
+	}
+	step := r.voiceStep(cmd, more)
+	if step == nil {
+		return DelegationAction{}, false
+	}
+	task := objective + "\nPerform the requested action once. Verify its effect from the resulting screen and report any uncertainty. Do not repeat an input that may have been sent."
+	if more {
+		task = objective + "\nAfter confirming the requested app is visible, continue with the remaining goal. Do not repeat a successful launch."
+	}
+	return DelegationAction{Action: "create", Kind: "gui", Task: task, Step: step, Local: true}, true
+}

@@ -95,8 +95,9 @@ timeout, and session release are logged separately for diagnosing busy reports.
 [All realtime providers](realtime-voice.md) use client delegation. GPT-Live,
 Qwen Live and Moss Live emit native events and receive no tools. Gemini, xAI,
 Volcengine and Speko receive only `delegate(objective, context?)`. The daemon
-routes both forms in order through the helper model. It chooses the Worker
-kind and target for new work, corrections and explicit cancellations.
+routes both forms in order. Local rules can start an independent GUI task.
+The helper model handles other requests and can supply a single operation
+for a new GUI task, including a tap on a visible target.
 The voice model never calls a task-management tool. Realtime appends new
 GUI goals to the current editable GUI task. The latest delegation receives
 progress and the combined result. The router logs this as `actions=update`
@@ -220,7 +221,7 @@ created -> queued -> running -> completed
                  -> cancelled
 ```
 
-Producers submit an `agenttask.Request` with a kind, system prompt, description, and tools. They can also supply private input material and model budgets. Tools can carry an executable implementation bound to a working copy, or name a registered runtime tool. In Realtime the helper model selects the kind. In Classic the foreground chooses the kind through the optional `kind` argument of `create_agent_task`. Use `gui` (the default) for phone or connected-device actions and `background` for device-free lookups, calculations or standalone Aico speaker volume requests. Neither can request `recap`.
+Producers submit an `agenttask.Request` with a kind, system prompt, description, and tools. They can also supply private input material and model budgets. Tools can carry an executable implementation bound to a working copy, or name a registered runtime tool. Realtime assigns local phone commands to GUI Workers and lets the helper model select the kind for other requests. In Classic the foreground chooses the kind through the optional `kind` argument of `create_agent_task`. Use `gui` (the default) for phone or connected-device actions and `background` for device-free lookups, calculations or standalone Aico speaker volume requests. Neither can request `recap`.
 
 A GUI task created by the foreground carries no tool list or system prompt: its worker builds the GUI definition from the connected device, the current configuration, and the tool catalog each time it runs. Background work is queued with its complete definition: the background system prompt, the permitted tools registered at that time, and the current local time as task material. Tools are queued by name and resolved when the work runs. The background definition allows lookup and read-only recall tools (`aico_status`, `web_search`, `web_scraper`, `weather`, `wikipedia`, `recall_memory`, `recall_session_chunks`, `skill_list`, `skill_read`) plus `audio_volume`. This tool reads or changes Aico's own playback volume through `audio_service` without waiting for the GUI device lock. Phone, app and call volume still require GUI work.
 

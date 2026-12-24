@@ -32,7 +32,8 @@ MCP, memory, scheduling, and configuration tools that are available on the
 current platform. This catalog is resolved by `Runtime.runTools()` so hardware
 and bridge changes are reflected at the next run.
 
-All Realtime providers delegate through the helper model. GPT-Live, Qwen Live
+All Realtime providers share the [client delegation router](realtime-voice.md).
+It checks local phone commands before calling the helper model. GPT-Live, Qwen Live
 and Moss Live use native events with no foreground tools. Gemini, xAI,
 Volcengine and Speko receive only the `delegate` function.
 

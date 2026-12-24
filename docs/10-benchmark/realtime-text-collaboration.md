@@ -54,7 +54,8 @@ The runner starts the daemon with `-benchmark-realtime-text`. In this mode the
 daemon:
 
 - uses the production routing path: GPT-Live and Qwen Live use native events;
-  function-based providers use `delegate`. The helper model routes both. Workers use
+  function-based providers use `delegate`. Both paths check local phone commands
+  before calling the helper model. Workers use
   the main model;
 - requests text-only output from Qwen and xAI. GPT-Live and native-audio
   Gemini Live models are scored from their output transcripts;

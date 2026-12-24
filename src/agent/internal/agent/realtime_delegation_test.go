@@ -1,10 +1,150 @@
 package agent
 
 import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"image"
+	"strings"
 	"testing"
 
+	"aico-agent/internal/agent/realtimevoice"
+	"aico-agent/internal/agenttask"
 	"github.com/tmc/langchaingo/llms"
+	langtools "github.com/tmc/langchaingo/tools"
 )
+
+func voiceTestFrame(t *testing.T, changed image.Rectangle) string {
+	t.Helper()
+	data, err := lumaFrameJPEG(tapSequenceTestFrame(32, changed), image.Rect(0, 0, 400, 800))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return jsonString(screenshotResult{Width: 400, Height: 800, Format: "jpeg", Data: base64.StdEncoding.EncodeToString(data),
+		Grounding: &screenshotGrounding{Elements: []uiGroundingElement{{ID: 17, Center: [2]float64{800, 350}}}}})
+}
+
+func TestRealtimeVisualDelegation(t *testing.T) {
+	for _, tc := range []struct{ objective, operation, want string }{
+		{"點右上角的 Search", `{"type":"tap","element_id":17}`, "device-cli tap 800 350"},
+		{"Long press the first photo", `{"type":"long_press","point":{"x":800,"y":350}}`, "device-cli long-press 800 350"},
+		{"长按第二条", `{"type":"tap","element_id":17}`, ""},
+		{"tap Search", `{"type":"long_press","element_id":17}`, ""},
+		{"tap Search", `{"type":"tap","element_id":2}`, ""},
+		{"tap Search", `{"type":"tap","point":{"x":800}}`, ""},
+		{"tap Search", `{"type":"tap","point":{"x":1001,"y":350}}`, ""},
+		{"tap Search", `{"type":"tap","point":{"x":800,"y":350},"element_id":17}`, ""},
+		{"tap Search", `{"type":"tap","element_id":17,"command":"other"}`, ""},
+	} {
+		shot := &stubTool{name: "screenshot", output: voiceTestFrame(t, image.Rectangle{})}
+		m := &scriptedModel{responses: []*llms.ContentResponse{contentResponse(`{"actions":[{"action":"create","kind":"gui","task":"inspect result","operation":` + tc.operation + `}]}`)}}
+		rt := &Runtime{models: m, tools: &ToolSet{tools: map[string]langtools.Tool{"screenshot": shot, "shell": &ShellTool{}, "touch_gesture": &stubTool{}}}}
+		event := realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated, Delegation: &realtimevoice.Delegation{Objective: tc.objective}}
+		actions, err := rt.DecideRealtimeDelegation(t.Context(), event, nil)
+		if err != nil || len(actions) != 1 || len(m.messages) != 1 || len(m.messages[0][1].Parts) < 2 {
+			t.Fatalf("expected one visual decision for %q: %v", tc.objective, err)
+		}
+		step := actions[0].Step
+		if tc.want == "" {
+			if step != nil {
+				t.Errorf("accepted invalid target %s", tc.operation)
+			}
+			continue
+		}
+		if step == nil || step.Command != tc.want || !step.Check(t.Context()) {
+			t.Fatalf("expected %q, got %+v", tc.want, step)
+		}
+	}
+}
+
+func TestRealtimeVisualWorker(t *testing.T) {
+	for _, changed := range []bool{false, true} {
+		cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}})
+		shot := &stubTool{name: "screenshot", output: voiceTestFrame(t, image.Rectangle{})}
+		touch := &stubTool{name: "touch_gesture", output: "ok"}
+		m := &scriptedModel{responses: []*llms.ContentResponse{
+			contentResponse(`{"actions":[{"action":"create","kind":"gui","task":"Tap the second result once","operation":{"type":"tap","element_id":17}}]}`),
+			contentResponse("Cannot confirm the result."),
+		}}
+		rt := NewRuntimeWithDeps(cfg, &testModelResolver{model: m}, NewMemoryManager(""), &ToolSet{tools: map[string]langtools.Tool{
+			"shell": &ShellTool{}, "screenshot": shot, "touch_gesture": touch,
+		}}, NewSkillIndex())
+		t.Cleanup(func() { _ = rt.Close() })
+		ev := realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated, Delegation: &realtimevoice.Delegation{Objective: "点第二条搜索结果", FromTranscript: true}}
+		actions, err := rt.DecideRealtimeDelegation(t.Context(), ev, nil)
+		if err != nil || len(actions) != 1 || actions[0].Step == nil {
+			t.Fatalf("routing: %v %v", actions, err)
+		}
+		if changed {
+			shot.output = voiceTestFrame(t, image.Rect(300, 260, 340, 300))
+		}
+		task := agenttask.Request{Kind: agenttask.KindGUI, Prompt: actions[0].Task, FirstStep: actions[0].Step}
+		_, err = rt.RunWorker(t.Context(), "task-tap", RunRequest{Input: task.Prompt, Worker: &task})
+		if err != nil || m.callCount != 2 {
+			t.Fatalf("model turns=%d err=%v", m.callCount, err)
+		}
+		if changed {
+			if len(touch.inputs) != 0 || len(m.tools[1]) == 0 {
+				t.Fatal("changed target must return control to the Worker without tapping")
+			}
+		} else if len(touch.inputs) != 1 || !strings.Contains(touch.inputs[0], `"x":800`) || len(m.tools[1]) > 0 || len(shot.inputs) != 3 {
+			t.Fatalf("expected one guarded tap and verification, got %v captures=%d", touch.inputs, len(shot.inputs))
+		}
+	}
+}
+
+func TestRealtimePhoneCommands(t *testing.T) {
+	for _, tc := range []struct {
+		speech, command string
+	}{
+		{"請幫我返回上一頁。", "back"},
+		{"Go Home!", "home"},
+		{"好，回主屏幕", "home"},
+		{"帮我打开 WeChat 吧", "open WeChat"},
+		{"請打開一下相機", "open Camera"},
+		{"Okay Aico, open the Photos app", "open Photos"},
+		{"Open 微信", "open WeChat"},
+		{"打开小紅書，然后搜索猫", "open RedNote"},
+		{"Open 微信 and find 张三", "open WeChat"},
+		{"打開藍牙設定", "open Settings"},
+		{"open Wi-Fi settings", "open Settings"},
+		{"打开通知中心", "quick notification_center"},
+		{"Scroll down", "swipe 500 750 500 250"},
+		{"往下滾動一點", "swipe 500 600 500 400"},
+		{"翻上一页", "swipe 500 250 500 750"},
+		{"Swipe down", "swipe 500 250 500 750"},
+		{"不要返回", ""}, {"“返回”是什么意思", ""}, {"don't open 微信", ""},
+		{"返回上一頁兩次", ""}, {"open WeChat or Maps", ""}, {"打开微信支付", ""},
+		{"打开微信，然后不要打开，改成支付宝", ""}, {"做完再打开微信", ""},
+		{"打开微信，然后搜索什么", ""}, {"打开蓝牙", ""},
+	} {
+		t.Run(tc.speech, func(t *testing.T) {
+			m := &scriptedModel{responses: []*llms.ContentResponse{contentResponse(`{"actions":[]}`)}}
+			rt := &Runtime{models: m, tools: &ToolSet{tools: map[string]langtools.Tool{
+				"shell": &ShellTool{deviceCLI: true}, "quick_action": &stubTool{}, "touch_gesture": &stubTool{}, "open_app": &stubTool{},
+			}}}
+			event := realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated, Delegation: &realtimevoice.Delegation{Objective: tc.speech}}
+			actions, err := rt.DecideRealtimeDelegation(t.Context(), event, nil)
+			if tc.command == "" {
+				if err != nil || len(actions) != 0 || m.callCount != 1 {
+					t.Fatalf("expected ordinary routing, got %v, %v", actions, err)
+				}
+				return
+			}
+			if err != nil || len(actions) != 1 || actions[0].Step == nil || actions[0].Step.Command != "device-cli "+tc.command || m.callCount != 0 || !strings.Contains(actions[0].Task, tc.speech) {
+				t.Fatalf("unexpected routing for %q: %+v err=%v", tc.speech, actions, err)
+			}
+			continuation := strings.Contains(tc.speech, "搜索") || strings.Contains(tc.speech, "find") || tc.command == "open Settings"
+			if actions[0].Step.Continue != continuation {
+				t.Fatalf("unexpected continuation for %q", tc.speech)
+			}
+			actions, err = rt.DecideRealtimeDelegation(t.Context(), event, []DelegationCandidate{{ID: "busy", Kind: agenttask.KindGUI}})
+			if err != nil || len(actions) != 0 || m.callCount != 1 {
+				t.Fatal("active work must go through ordinary routing")
+			}
+		})
+	}
+}
 
 func TestDecodeDelegationActionsRequiresExplicitNoop(t *testing.T) {
 	for _, tc := range []struct {
@@ -28,5 +168,103 @@ func TestDecodeDelegationActionsRequiresExplicitNoop(t *testing.T) {
 		} else if err == nil || DelegationFailureReason(err) != tc.failure || actions != nil {
 			t.Errorf("%q (%s): actions=%#v err=%v, want %s", tc.content, tc.stop, actions, err, tc.failure)
 		}
+	}
+}
+
+func TestRealtimeWorkerExecutesFirstStepOnceBeforeVerification(t *testing.T) {
+	cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}})
+	quick := &stubTool{name: "quick_action", output: "input-dispatched"}
+	shot := &stubTool{name: "screenshot", callFn: func(context.Context, string) (string, error) {
+		if len(quick.inputs) == 0 {
+			t.Error("unnecessary startup capture before a planned Back")
+		}
+		return "", errors.New("screen unavailable")
+	}}
+	m := &scriptedModel{responses: []*llms.ContentResponse{contentResponse("Unable to confirm page.")}}
+	rt := NewRuntimeWithDeps(cfg, &testModelResolver{model: m}, NewMemoryManager(""), &ToolSet{tools: map[string]langtools.Tool{
+		"shell": &ShellTool{}, "quick_action": quick, "screenshot": shot,
+	}}, NewSkillIndex())
+	t.Cleanup(func() { _ = rt.Close() })
+	event := realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated, Delegation: &realtimevoice.Delegation{Objective: "返回"}}
+	actions, err := rt.DecideRealtimeDelegation(t.Context(), event, nil)
+	if err != nil || len(actions) != 1 {
+		t.Fatalf("routing: %v %v", actions, err)
+	}
+	task := agenttask.Request{Kind: agenttask.KindGUI, Prompt: actions[0].Task, FirstStep: actions[0].Step}
+	_, err = rt.RunWorker(t.Context(), "task-back", RunRequest{Input: task.Prompt, Worker: &task})
+	if err != nil || len(quick.inputs) != 1 || !strings.Contains(quick.inputs[0], "back") || len(m.messages) != 1 || len(m.tools[0]) != 0 || !runtimeModelCallToolResponseContains(m.messages[0], "input-dispatched") {
+		t.Fatalf("inputs=%v model turns=%d err=%v", quick.inputs, len(m.messages), err)
+	}
+	// A provider can still return a tool call when no tools were offered.
+	m.responses = append(m.responses, toolCallResponse("replay", "shell", `{"command":"device-cli back"}`))
+	_, err = rt.RunWorker(t.Context(), "task-replay", RunRequest{Input: task.Prompt, Worker: &task})
+	if err == nil || len(quick.inputs) != 2 || m.callCount != 2 {
+		t.Fatalf("unexpected replay: inputs=%v model turns=%d err=%v", quick.inputs, m.callCount, err)
+	}
+}
+
+type textOnlyRouter struct {
+	scriptedModel
+	rejected bool
+}
+
+func (m *textOnlyRouter) GenerateContent(ctx context.Context, messages []llms.MessageContent, opts ...llms.CallOption) (*llms.ContentResponse, error) {
+	if len(messages[1].Parts) > 1 {
+		m.rejected = true
+		return nil, errors.New("image input unsupported")
+	}
+	return m.scriptedModel.GenerateContent(ctx, messages, opts...)
+}
+
+func TestRealtimeHelperFallback(t *testing.T) {
+	for _, tc := range []struct {
+		speech, operation, command string
+		rejected                   bool
+	}{
+		{"Could you scroll down just a bit", `{"type":"swipe","direction":"up","distance":"short"}`, "device-cli swipe 500 600 500 400", false},
+		{"回到手机的主画面", `{"type":"home"}`, "device-cli home", false},
+		{"长按文件", `{"type":"tap","point":{"x":10,"y":20}}`, "", true},
+		{"点确认付款", `{"type":"tap","point":{"x":10,"y":20}}`, "", false},
+		{"点同意", `{"type":"tap","element_id":17}`, "", false},
+		{"Double tap Search", `{"type":"tap","element_id":17}`, "", false},
+		{"Summarize the press release", `{"type":"tap","element_id":17}`, "", false},
+		{"今天的点击量是多少", `{"type":"tap","element_id":17}`, "", false},
+		{"点一份外卖", `{"type":"tap","element_id":17}`, "", false},
+		{"点第二条然后打开详情", `{"type":"tap","element_id":17}`, "", false},
+		{"Could you tap 搜索", `{"type":"tap","element_id":17}`, "", true},
+		{"Press and hold the first photo", `{"type":"long_press","element_id":17}`, "", true},
+		{"不要返回", `{"type":"back"}`, "", false},
+		{"他刚说‘go back’", `{"type":"back"}`, "", false},
+		{"打开微信支付", `{"type":"open_app","app":"WeChat"}`, "", false},
+		{"open the Calendar application", `{"type":"open_app","app":"Photos"}`, "", false},
+		{"open the Calendar application", `{"type":"open_app","app":"Calendar"}`, "device-cli open Calendar", false},
+		{"scroll down two pages", `{"type":"swipe","direction":"up"}`, "", false},
+		{"How do I tap search", `{"type":"tap","element_id":17}`, "", false},
+		{"what time is it", `{"type":"back"}`, "", false},
+		{"现在几点了", `{"type":"back"}`, "", false},
+		{"tap search and send", `{"type":"home"}`, "", false},
+		{"open a chat", `{"type":"open_app","app":"WeChat; echo injected"}`, "", false},
+		{"go to recent apps", `{"type":"quick_action","action":"send"}`, "", false},
+	} {
+		t.Run(tc.speech, func(t *testing.T) {
+			m := &textOnlyRouter{}
+			m.responses = []*llms.ContentResponse{contentResponse(`{"actions":[{"action":"create","kind":"gui","task":"full goal","operation":` + tc.operation + `}]}`)}
+			shot := &stubTool{name: "screenshot", output: jsonString(screenshotResult{Width: 5, Height: 6, Data: "AQID"})}
+			rt := &Runtime{models: m, tools: &ToolSet{tools: map[string]langtools.Tool{
+				"shell": &ShellTool{}, "quick_action": &stubTool{}, "touch_gesture": &stubTool{}, "open_app": &stubTool{}, "screenshot": shot,
+			}}}
+			ev := realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated, Delegation: &realtimevoice.Delegation{Objective: tc.speech}}
+			actions, err := rt.DecideRealtimeDelegation(t.Context(), ev, nil)
+			if err != nil || len(actions) != 1 || actions[0].Task != "full goal" || m.rejected != tc.rejected {
+				t.Fatalf("lost normal routing: %+v, image attempted=%v err=%v", actions, m.rejected, err)
+			}
+			got := ""
+			if actions[0].Step != nil {
+				got = actions[0].Step.Command
+			}
+			if got != tc.command {
+				t.Errorf("got %q, want %q", got, tc.command)
+			}
+		})
 	}
 }

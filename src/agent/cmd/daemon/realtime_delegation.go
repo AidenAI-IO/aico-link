@@ -31,7 +31,7 @@ func delegationTool() realtimevoice.Tool {
 }
 
 // The provider owns the call ID. Never take a task ID, action or kind from
-// function arguments: the helper selects those against the current snapshot.
+// function arguments. The client routes against the current snapshot.
 func functionDelegation(call realtimevoice.Event, turnID string) *realtimevoice.Delegation {
 	var args struct {
 		Objective string `json:"objective"`
@@ -53,8 +53,8 @@ type pendingDelegation struct {
 	ctx context.Context // A provider may withdraw a function call before dispatch.
 }
 
-// The session loop owns routing order and all mutations. Only the model call
-// runs off-loop, so audio continues and the next decision sees the last change.
+// The session loop owns routing order and all mutations. Read-only routing
+// runs off-loop so audio continues and the next decision sees the last change.
 type realtimeDelegations struct {
 	session  realtimevoice.CommentarySender
 	executor realtimeVoiceToolExecutor
@@ -95,7 +95,15 @@ func (r delegationResult) log(event realtimevoice.Event, outcome, reason string)
 	if outcome == "failed" {
 		level = logging.Warn
 	}
+	source := "helper"
+	if len(r.actions) == 1 && r.actions[0].Step != nil {
+		source = "helper_step"
+		if r.actions[0].Local {
+			source = "local"
+		}
+	}
 	_ = logging.LogEvent(level, "agent", "realtime", "delegation_route",
+		logging.Field{Key: "route", Value: source},
 		logging.Field{Key: "delegation_id", Value: event.Delegation.ID},
 		logging.Field{Key: "kind", Value: event.Kind},
 		logging.Field{Key: "function_call", Value: event.CallID != ""},
@@ -268,7 +276,9 @@ func (r delegationResult) receipt(event realtimevoice.Event, task agenttask.Task
 	}
 	if names[len(names)-1] == "create" {
 		// Keep the task link for reconnects without exposing IDs or
-		// the helper's rewritten instructions in the wire receipt.
+		// the helper's rewritten instructions in the wire receipt. Only
+		// the queued task needs to retain the screenshot guard.
+		task.FirstStep = nil
 		receipt.created = &task
 	}
 	return receipt
@@ -388,6 +398,9 @@ func (d *realtimeDelegations) dispatch(ctx context.Context, event realtimevoice.
 			req, err := d.executor.taskRequest(op.Kind, op.Task)
 			if err != nil {
 				return agenttask.Task{}, errInvalidDelegationPlan
+			}
+			if len(result.actions) == 1 && !request.Supplement && req.Kind == agenttask.KindGUI && len(result.candidates) == 0 {
+				req.FirstStep = op.Step
 			}
 			next = &req
 		case op.Action == "update" && known[op.TaskID]:

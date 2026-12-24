@@ -13,10 +13,13 @@ import (
 )
 
 type DelegationAction struct {
-	Action string `json:"action"`
-	TaskID string `json:"task_id"`
-	Task   string `json:"task"`
-	Kind   string `json:"kind"`
+	Operation *json.RawMessage      `json:"operation,omitempty"`
+	Local     bool                  `json:"-"`
+	Step      *agenttask.DeviceStep `json:"-"`
+	Action    string                `json:"action"`
+	TaskID    string                `json:"task_id"`
+	Task      string                `json:"task"`
+	Kind      string                `json:"kind"`
 }
 
 type DelegationCandidate struct {
@@ -49,14 +52,22 @@ func DelegationFailureReason(err error) string {
 	}
 }
 
-// DecideRealtimeDelegation uses the helper model, without tools or the Worker's
-// private context. Only the session loop may apply the returned decision.
+// DecideRealtimeDelegation first matches independent phone commands. The
+// helper can inspect one current frame, never the Worker's private history.
+// Only the session loop may apply the returned decision.
 func (r *Runtime) DecideRealtimeDelegation(ctx context.Context, event realtimevoice.Event, candidates []DelegationCandidate) ([]DelegationAction, error) {
 	if r == nil || r.models == nil {
 		return nil, delegationFailure("no_model")
 	}
-	if event.Delegation.FromTranscript && event.Delegation.Objective == "" {
+	if event.Delegation == nil || event.Delegation.FromTranscript && event.Delegation.Objective == "" {
 		return nil, delegationFailure("missing_transcript")
+	}
+	eligible := r.canPlanVoiceStep(event, candidates)
+	phrase := voicePhrase(event.Delegation.Objective)
+	if eligible {
+		if action, ok := r.localVoiceAction(event.Delegation.Objective, phrase); ok {
+			return []DelegationAction{action}, nil
+		}
 	}
 	input, err := json.Marshal(map[string]any{"request": event.Delegation, "candidates": candidates})
 	if err != nil {
@@ -85,17 +96,50 @@ The objective is the latest caller transcript, not a provider-written task. It c
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	resp, err := workflowModel(r.models).GenerateContent(ctx, []llms.MessageContent{
-		llms.TextParts(llms.ChatMessageTypeSystem, prompt),
-		llms.TextParts(llms.ChatMessageTypeHuman, string(input)),
-	}, llms.WithJSONMode())
-	if err != nil {
-		return nil, err
+	msg := llms.TextParts(llms.ChatMessageTypeHuman, string(input))
+	eligible = eligible && voiceCanSuggest(phrase)
+	visual := eligible && voiceVisualCue.MatchString(phrase)
+	var frame *voiceFrame
+	if visual {
+		frame = r.voiceObservation(ctx)
+		eligible = frame != nil
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
+	basePrompt := prompt
+	if frame != nil {
+		frame.attach(&msg)
+		prompt += voiceStepPrompt + voiceTargetPrompt
+	} else if eligible {
+		prompt += voiceStepPrompt
 	}
-	return decodeDelegationActions(resp)
+	helper := workflowModel(r.models)
+	route := func(system string, user llms.MessageContent) ([]DelegationAction, error) {
+		resp, err := helper.GenerateContent(ctx, []llms.MessageContent{
+			llms.TextParts(llms.ChatMessageTypeSystem, system), user,
+		}, llms.WithJSONMode())
+		if err != nil {
+			return nil, err
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return decodeDelegationActions(resp)
+	}
+	actions, err := route(prompt, msg)
+	if err != nil && frame != nil && ctx.Err() == nil {
+		// A text-only Helper must still be able to submit the normal task.
+		eligible = false
+		actions, err = route(basePrompt, llms.TextParts(llms.ChatMessageTypeHuman, string(input)))
+	}
+	if eligible && len(actions) == 1 {
+		a := &actions[0]
+		if a.Action == "create" && a.Kind == "gui" && a.TaskID == "" && a.Task != "" {
+			a.Step = r.helperVoiceStep(a.Operation, frame, phrase)
+		}
+	}
+	for i := range actions {
+		actions[i].Operation = nil
+	}
+	return actions, err
 }
 
 func decodeDelegationActions(resp *llms.ContentResponse) ([]DelegationAction, error) {

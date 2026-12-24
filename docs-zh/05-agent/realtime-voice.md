@@ -118,8 +118,35 @@ audio → speech_started → speech_stopped → input_committed → transcript_f
 所有 Realtime 提供商都使用客户端委派。GPT-Live、Qwen Live 和 Moss Live 使用原生事件，不提供工具。
 Gemini、xAI、Volcengine 和 Speko 仅提供 `delegate(objective, context?)` **一个函数**，
 两个参数均为字符串。守护进程使用提供商的调用 ID 将函数调用转换为委派。
-由辅助模型而非语音模型决定操作、目标任务和 Worker 类型。
+两种委派都由客户端通过同一个队列按顺序处理。
 提供商取消函数调用只会撤回尚未执行的路由，不会停止已经派发的 Worker。
+
+收到独立的新手机操作请求时，如果没有可修改的任务，且本次请求不是补充信息，路由器会先用本地规则匹配当前目标。
+匹配支持简体中文、繁体中文、英文和中英混说，不受回复语言限制。
+命中后直接创建 GUI 任务，跳过辅助模型请求和 Worker 的首轮规划。
+
+| 请求 | 第一步 | 后续处理 |
+| --- | --- | --- |
+| “返回上一頁”、“Go home”、“打开控制中心” | 调用当前平台可用的快捷操作，也支持多任务和通知中心。 | 核验操作结果。 |
+| “往下翻一页”、“Scroll down” | 手指上滑一次，查看下方内容。“Swipe down”表示手指下滑。 | 核验操作结果。 |
+| “Open 微信”、“請打開 WeChat” | 精确匹配应用别名，通过 `open_app` 启动应用。 | 检查实际打开的应用。系统搜索可能需要额外的输入和模型调用。 |
+| “打开微信，然后找到张三”、“Open Wi-Fi settings” | 先打开微信或设置。 | 保留完整目标，由 Worker 根据实际画面继续操作。 |
+
+其他请求由[辅助模型](configuration.md#model_settingsmodel)决定操作、目标任务和 Worker 类型。
+辅助模型默认使用主模型。可选的固定选项决策模型不参与委派路由。
+对于独立的 GUI 请求，辅助模型可以在创建任务时附带一个可选的 `operation`。
+客户端校验操作参数并在本地构造设备命令。纠正、取消和补充请求沿用常规路由。
+命中否定、备选、重复操作或提交付款等敏感操作规则时，不直接执行。
+
+对于“点第二条搜索结果”或“Long press the first photo”这类请求，即使语音提供商没有接收视频，
+路由器也可能将**当前手机截图发给辅助模型**。启用且可用时，[UI Grounding](ui-grounding.md)
+会给截图加上编号框。辅助模型按照画面选择目标的实际框编号，也可给出 0–1000 范围内的坐标。
+列表中的序号不等于框编号。无法截图或辅助模型拒绝图片时，在同一超时预算内继续用文本路由。
+没有提供操作或操作无效时，完整任务由 Worker 处理。
+
+Worker 取得设备使用权后才执行输入。点按或长按前，先用新画面核对设备、截图尺寸和裁剪范围、
+页面布局及目标区域。目标发生变化或原截图超过六秒时，Worker 会重新查看画面并按常规流程规划。
+目标变更会丢弃旧操作。单步输入可能已送达手机后，Worker 只核验结果，不能再次调用工具。
 
 一次委派可以停止多项任务，再按需新建或修改一项目标。例如，“停止搜索，改为打开地图”
 会先取消搜索再新建任务，而不是改写搜索目标。辅助模型返回有序的 `actions` 数组。
@@ -162,14 +189,13 @@ Live 共用的会话指令会说明设备操作能力，要求即使是打开应
 单凭转写不会启动 Worker，也不会结束会话。排查 Moss 时，可在 `agent.log` 中查找
 `Moss Live session.delegation.created`，判断适配器是否收到委派，还是模型只做了语音回复。
 
-在 `agent.log` 中查找 `delegation_route` 可查看委派 ID、候选任务数、辅助模型耗时
-（`helper_ms`）、操作名称和路由结果（`applied`、`noop`、`ignored` 或 `failed`）。
+在 `agent.log` 中查找 `delegation_route`。`route` 字段记录 Worker 执行前选中的路径，
+包括本地匹配（`local`）、辅助模型给出且通过校验的单步操作（`helper_step`）和常规路由（`helper`）。
+该事件还记录委派 ID、候选任务数、路由耗时（`helper_ms`，含可能的截图耗时）、
+操作名称和路由结果（`applied`、`noop`、`ignored` 或 `failed`）。
 `reason` 字段区分提供商错误、超时、空响应、输出截断、JSON 语法错误、响应结构错误、
 无效操作计划及任务管理器拒绝等情况。这些事件不记录对话内容、任务目标或模型原始响应。
 新请求提交失败并不代表之前的任务失败，Worker 会单独报告执行结果。
-
-[辅助模型](configuration.md#model_settingsmodel) 负责所有 Live 委派路由决策。
-默认使用主模型，而非用于固定选项的可选决策模型。更换辅助模型不会改变 Worker 的执行模型。
 
 所有 Realtime 提供商都会把结束当前对话作为独立请求委派，与任务操作分开。只有新的
 委派被路由为 `end_conversation` 时，才会触发这种
@@ -204,7 +230,7 @@ OpenAI 的[客户端委派](https://developers.openai.com/api/docs/guides/live-d
 Qwen 在 `session.update` 中请求 `delegation: {"type":"client"}`，等收到
 `session.updated` 后再发送音频。Moss 使用 `attach_session` 并检查
 `session_attached.data.delegation`。收到
-`session.delegation.created` 后，辅助模型根据目标、近期对话和可更新的任务，决定停止哪些任务、
+`session.delegation.created` 后，路由器根据目标、近期对话和可更新的任务，决定停止哪些任务、
 新建 Worker 任务或完整替换某项任务的目标。收到 `session.delegation.cancelled`
 （也接受 `session.delegation.cancel`）后，辅助模型选择要停止的任务。守护进程会拒绝
 无效的目标，不会猜测。决策按顺序执行，不阻塞音频。修改目标会保留 Worker 任务 ID，

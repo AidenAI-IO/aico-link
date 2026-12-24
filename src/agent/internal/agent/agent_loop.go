@@ -13,9 +13,11 @@ import (
 	"aico-agent/internal/agent/messages"
 	"aico-agent/internal/agent/model"
 	"aico-agent/internal/agent/screen"
+	"aico-agent/internal/agenttask"
 	"aico-agent/internal/logging"
 	"aico-agent/internal/util"
 
+	"github.com/google/uuid"
 	"github.com/tmc/langchaingo/agents"
 	"github.com/tmc/langchaingo/callbacks"
 	"github.com/tmc/langchaingo/chains"
@@ -120,6 +122,8 @@ const (
 )
 
 type AgentLoop struct {
+	firstStep  *agenttask.DeviceStep
+	verifyOnly bool
 	// True when the model supplied a final answer within the run budget.
 	modelCompleted   bool
 	Model            model.Model
@@ -184,6 +188,9 @@ func (req RunRequest) runAgentSession(ctx context.Context, loop AgentLoop, worke
 	loop.SteerProvider = req.SteerProvider
 	loop.FinalSteerProvider = req.FinalSteerProvider
 	loop.SteerWaiter = req.SteerWaiter
+	if req.Worker != nil && req.Worker.Kind == agenttask.KindGUI {
+		loop.firstStep = req.Worker.FirstStep
+	}
 	if req.onWorkerTurn != nil {
 		loop.onWorkerRequest = func(exec *executor.LLMExecutor, opts []llms.CallOption) {
 			req.onWorkerTurn(newWorkerProgressTurn(workerModel, exec.ForkMessages(), opts))
@@ -334,7 +341,9 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 		}
 	}
 	turnOptions := append([]llms.CallOption{}, callOptions...)
-	turnOptions = append(turnOptions, llms.WithTools(parser.toolsAsLLM()))
+	if !l.verifyOnly {
+		turnOptions = append(turnOptions, llms.WithTools(parser.toolsAsLLM()))
+	}
 	if err := l.guardContextBudgetBeforeLLM(ctx, llmExecutor, turnOptions); err != nil {
 		return "", iterationContinue, err
 	}
@@ -372,27 +381,38 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 			defer close(done)
 		}
 	}
-	if handler, ok := l.CallbacksHandler.(streamingReasoningHandler); ok && handler.StreamingReasoningEnabled() {
-		handler.ResetStreamingReasoning(ctx)
+	// Route a validated first input through the exact same parser, tool hooks,
+	// history and observation path as a planned call, without a model turn.
+	var contentResp *llms.ContentResponse
+	var err error
+	var singleInput bool
+	if iteration == 1 && l.firstStep != nil {
+		contentResp, singleInput = l.initialDeviceCall(llmCtx, toolSpecs)
 	}
-	if handler, ok := l.CallbacksHandler.(modelTurnStartHandler); ok {
-		window := llmExecutor.ContextManager().MessageListWindow(func(_ string, view []messages.Message) (int, int) {
-			start := len(view)
-			for start > 0 {
-				role := view[start-1].Role
-				if role == messages.MessageRoleAssistant || role == messages.MessageRoleToolCall {
-					break
+	preplanned := contentResp != nil
+	if !preplanned {
+		if handler, ok := l.CallbacksHandler.(streamingReasoningHandler); ok && handler.StreamingReasoningEnabled() {
+			handler.ResetStreamingReasoning(ctx)
+		}
+		if handler, ok := l.CallbacksHandler.(modelTurnStartHandler); ok {
+			window := llmExecutor.ContextManager().MessageListWindow(func(_ string, view []messages.Message) (int, int) {
+				start := len(view)
+				for start > 0 {
+					role := view[start-1].Role
+					if role == messages.MessageRoleAssistant || role == messages.MessageRoleToolCall {
+						break
+					}
+					start--
 				}
-				start--
-			}
-			return start, len(view)
-		})
-		handler.HandleModelTurnStart(ctx, modelInputObservesScreen(window.Messages))
+				return start, len(view)
+			})
+			handler.HandleModelTurnStart(ctx, modelInputObservesScreen(window.Messages))
+		}
+		if l.onWorkerRequest != nil {
+			l.onWorkerRequest(llmExecutor, turnOptions)
+		}
+		contentResp, err = llmExecutor.GenerateContent(contextWithRawHTTPLog(llmCtx), turnOptions...)
 	}
-	if l.onWorkerRequest != nil {
-		l.onWorkerRequest(llmExecutor, turnOptions)
-	}
-	contentResp, err := llmExecutor.GenerateContent(contextWithRawHTTPLog(llmCtx), turnOptions...)
 	if err != nil {
 		l.abortStreamingResponse(ctx)
 		if ctx.Err() != nil {
@@ -459,7 +479,9 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 		l.abortStreamingResponse(ctx)
 		return "", iterationContinue, err
 	}
-	l.finishStreamingResponse(ctx)
+	if !preplanned {
+		l.finishStreamingResponse(ctx)
+	}
 	historyResp := contentResp
 	if len(contentResp.Choices) > 0 && contentResp.Choices[0] != nil {
 		// Classify on visible text before publishing it: a turn whose content
@@ -589,6 +611,9 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 		return "", iterationRestartBudget, nil
 	}
 
+	if l.verifyOnly {
+		return "", iterationContinue, errors.New("expected verification after a single device input")
+	}
 	action := actions[0]
 	toolCallMessage := messages.ConvertChoiceToContextManagerMessage(choiceWithOnlyToolCall(*historyResp.Choices[0], action.ToolID))
 	var after AfterToolCallHook
@@ -623,6 +648,11 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 		Callback:       l.CallbacksHandler,
 		ResultObserver: l.ToolResultObserver,
 	})
+	if singleInput && toolExecution.ActionCompleted {
+		// The next model turn can inspect the result but must not replay
+		// a possibly committed gesture, including on a device timeout.
+		l.verifyOnly = true
+	}
 	name := toolExecution.Call.Spec.Name
 	// Evaluate the raw device frame before assembling the model's screenshot caption.
 	decision := policy.afterExecution(&toolExecution)
@@ -808,7 +838,7 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 		return l.finishStopDecision(ctx, policy, decision)
 	}
 	l.applyLoopGuardDecision(decision)
-	if memoryTurn {
+	if memoryTurn || preplanned {
 		return "", iterationUncharged, nil
 	}
 	if l.onWorkerRequest != nil && !state.workerProgressReminded && (iteration >= 2 || time.Since(iterationStartTime) >= 10*time.Second) {
@@ -816,6 +846,32 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 		return "", iterationContinue, l.remindWorkerProgress(ctx)
 	}
 	return "", iterationContinue, nil
+}
+
+func (l *AgentLoop) initialDeviceCall(ctx context.Context, specs *ToolSpecs) (*llms.ContentResponse, bool) {
+	step := l.firstStep
+	spec, ok := specs.Lookup("shell")
+	if !ok || directDeviceArgs(step.Command) == nil || step.Check == nil {
+		return nil, false
+	}
+	shell, ok := spec.Tool.(*ShellTool)
+	if !ok || !shell.deviceCLI || shell.execution.deviceCLIDisabled != "" || ctx.Err() != nil {
+		return nil, false
+	}
+	command := step.Command
+	if !step.Check(ctx) {
+		// Rebuild the missing starting observation and let the Worker
+		// plan from the current screen. Never submit the stale input.
+		command = "device-cli look"
+		logging.Infof("agent", "realtime", "delegation_step fallback=look")
+	}
+	if obs, ok := agenttask.TaskObservationFromContext(ctx); ctx.Err() != nil || ok && (obs.GoalRevision != 1 || obs.Task.Status != agenttask.StatusRunning) {
+		return nil, false
+	}
+	call := llms.ToolCall{ID: "call_" + uuid.NewString(), Type: "function", FunctionCall: &llms.FunctionCall{
+		Name: "shell", Arguments: jsonString(map[string]string{"command": command}),
+	}}
+	return &llms.ContentResponse{Choices: []*llms.ContentChoice{{ToolCalls: []llms.ToolCall{call}}}}, command == step.Command && !step.Continue
 }
 
 func (l *AgentLoop) guardContextBudgetBeforeLLM(ctx context.Context, llmExecutor *executor.LLMExecutor, options []llms.CallOption) error {
@@ -982,6 +1038,7 @@ func (l *AgentLoop) persistSteer(ctx context.Context, executor *executor.LLMExec
 	// Normalize once so the model context, the recorded steer, and the emitted
 	// event all carry the same text. Whitespace-only input would otherwise reach
 	// the model as an empty message while being recorded as the placeholder.
+	l.verifyOnly = false
 	steer.Content = steerHumanMessageContent(steer)
 
 	// Persist the interrupt notice and new instruction together. The

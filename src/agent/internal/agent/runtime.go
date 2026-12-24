@@ -1462,6 +1462,7 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 	}
 	// append user message to context manager
 	userMessage := userMessageFromInput(cm, turnInput.InputText, turnInput.Attachments)
+	userMessage.Preplanned = req.Worker != nil && req.Worker.Kind == agenttask.KindGUI && req.Worker.FirstStep != nil
 	var turn []messages.Message
 	var settleFailures func()
 	if req.Worker == nil && r.userController != nil {
@@ -1735,18 +1736,21 @@ func (r *Runtime) stateHook(manager *contextmanager.ContextManager, memoryDocsUp
 		// captured, so it only adds latency when it is the slower of the two.
 		// A turn with the user's own image takes no screenshot but still gets
 		// the memory recall from the same request.
-		turn := r.startTurnDecision(manager, message.Content)
-		// A user turn carries a fresh screenshot, grounded when UI Grounding
-		// is on, unless the user attached an image of their own or the
-		// decision model is sure the screen is not needed.
 		var attachment *messages.Attachment
 		var grounding *screenshotGrounding
-		if !messageHasImageAttachment(message) {
-			attachment, grounding = r.captureStateScreenshot(manager, func() bool {
-				return !turn().SkipScreenshot
-			})
+		var recalled string
+		// A preplanned input has its own freshness check and post-action
+		// observation. Do not run a second grounding pass before dispatch.
+		if !message.Preplanned {
+			turn := r.startTurnDecision(manager, message.Content)
+			if !messageHasImageAttachment(message) {
+				attachment, grounding = r.captureStateScreenshot(manager, func() bool {
+					return !turn().SkipScreenshot
+				})
+			}
+			recalled = recalledMemoriesText(turn().Recalled)
 		}
-		recalled := recalledMemoriesText(turn().Recalled)
+		message.Preplanned = false
 		entries := r.stateManager.GetAllStates()
 		// format state entries into a list
 		// example:
@@ -1871,6 +1875,10 @@ func (r *Runtime) readStateScreenshot(ctx context.Context, tool langtools.Tool, 
 		}
 		defer release()
 	}
+	return readDeviceScreenshot(ctx, tool, ground)
+}
+
+func readDeviceScreenshot(ctx context.Context, tool langtools.Tool, ground bool) (string, error) {
 	if fastTool, ok := tool.(interface {
 		CallWithoutStartupWait(context.Context, bool) (string, error)
 	}); ok {

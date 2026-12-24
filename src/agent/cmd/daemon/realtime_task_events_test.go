@@ -216,15 +216,17 @@ func TestRealtimeFunctionWithdrawalBeforeDispatch(t *testing.T) {
 		if len(tasks.Active()) > 0 {
 			return `{"actions":[]}`
 		}
-		return `{"actions":[{"action":"create","kind":"gui","task":"open Maps"}]}`
+		return `{"actions":[{"action":"create","kind":"gui","task":"open Maps","operation":{"type":"open_app","app":"Maps"}}]}`
 	}}
-	runtime := agent.NewRuntimeWithDeps(cfg, model, nil, nil, agent.NewSkillIndex())
+	tools := agent.NewBuiltinToolSetFromConfig(cfg, agent.ProxyConfig{})
+	tools.RegisterEnterTextTool(model, cfg.DeviceTypeOrDefault)
+	runtime := agent.NewRuntimeWithDeps(cfg, model, nil, tools, agent.NewSkillIndex())
 	defer runtime.Close()
 	d := newRealtimeDelegations(nil, realtimeVoiceToolExecutor{runtime: runtime, tasks: tasks})
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	enqueue := func(ctx context.Context, id string) {
-		call := realtimevoice.Event{Kind: realtimevoice.EventToolCall, Name: "delegate", Arguments: `{"objective":"open Maps"}`, CallID: id}
+		call := realtimevoice.Event{Kind: realtimevoice.EventToolCall, Name: "delegate", Arguments: `{"objective":"could you open Maps"}`, CallID: id}
 		call.Delegation = functionDelegation(call, "turn")
 		startRealtimeToolCall(ctx, &d, call, nil, &wg)
 	}
@@ -246,6 +248,9 @@ func TestRealtimeFunctionWithdrawalBeforeDispatch(t *testing.T) {
 	if strings.Contains(receipt.output, tasks.Active()[0].ID) || strings.Contains(receipt.output, "open Maps") {
 		t.Fatal("function receipt exposed the Worker ID or rewritten prompt")
 	}
+	if step := tasks.Active()[0].FirstStep; step == nil || step.Command != "device-cli open Maps" {
+		t.Fatalf("missing queued Helper operation: %+v", step)
+	}
 	enqueue(t.Context(), "repeat")
 	end, receipt, err := d.apply(&wg, <-d.results)
 	if err != nil || end || receipt == nil || receipt.isError || receipt.created != nil || receipt.output != `{"status":"noop"}` || len(tasks.Active()) != 1 {
@@ -259,7 +264,7 @@ func TestRealtimeFunctionWithdrawalBeforeDispatch(t *testing.T) {
 	if err != nil || receipt == nil || receipt.isError || receipt.created != nil || !strings.Contains(receipt.output, `"action":"update"`) {
 		t.Fatalf("appended goal should return an update, not a second creation: %+v, %v", receipt, err)
 	}
-	if active := tasks.Active(); len(active) != 1 || active[0].ID != guiID || !strings.Contains(active[0].Prompt, "open Maps") || !strings.Contains(active[0].Prompt, "stop navigation") {
+	if active := tasks.Active(); len(active) != 1 || active[0].ID != guiID || active[0].FirstStep != nil || !strings.Contains(active[0].Prompt, "open Maps") || !strings.Contains(active[0].Prompt, "stop navigation") {
 		t.Fatalf("queued GUI goal was not extended: %+v", active)
 	}
 	call = realtimevoice.Event{Kind: realtimevoice.EventToolCall, Name: "delegate", Arguments: `{"objective":"replace Maps"}`, CallID: "replace"}

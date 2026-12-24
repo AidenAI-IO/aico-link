@@ -140,9 +140,47 @@ All Realtime providers use client delegation. GPT-Live, Qwen Live and Moss Live
 emit native events without tools. Gemini, xAI, Volcengine and Speko expose
 **one function**, `delegate(objective, context?)`. Both arguments are strings.
 The daemon converts the call into a delegation using the provider call ID.
-The helper chooses the actions, targets and Worker kind, not the voice model.
+The client routes both forms through the same ordered queue.
 A provider cancelling a function call withdraws only pending routing, never
 a Worker already dispatched.
+
+For a new phone request with no editable task or pending supplement, the
+router first checks the current objective against local rules. Simplified
+Chinese, Traditional Chinese, English and mixed commands work independently
+of the reply language. A match creates a GUI task and skips both the helper
+request and the Worker's first planning turn.
+
+| Request | First operation | What follows |
+| --- | --- | --- |
+| “返回上一頁”, “Go home”, “打开控制中心” | Use the active platform shortcut. App switcher and notification center are also supported. | Verify the result. |
+| “往下翻一页”, “Scroll down” | Swipe up once to advance the content. “Swipe down” moves the finger down. | Verify the result. |
+| “Open 微信”, “請打開 WeChat” | Launch an exact app alias through `open_app`. | Check the app that appeared. System search may need additional inputs and model calls. |
+| “打开微信，然后找到张三”, “Open Wi-Fi settings” | Launch WeChat or Settings. | Keep the full objective and let the Worker navigate from the observed screen. |
+
+For other requests the [helper model](configuration.md#model_settingsmodel)
+chooses the actions, targets and Worker kind. It defaults to the main model.
+The optional fixed-choice decision model has no delegation role. For an
+independent GUI request the helper can include one optional `operation` in
+its create action. The client validates the operation and builds the device
+command locally. Corrections, cancellations and supplements use ordinary
+routing. Known negations, alternatives, repeated inputs and sensitive actions
+such as submitting a payment are excluded from direct input.
+
+For a request such as “点第二条搜索结果” or “Long press the first photo”, the
+router can send a current **phone screenshot to the helper** even when the
+voice provider receives no video. It includes numbered boxes when
+[UI Grounding](ui-grounding.md) is available and enabled. The helper selects
+the visible target by its actual box ID or by a point in the 0–1000 coordinate
+range. A list position does not identify a box. If capture is unavailable or
+the helper rejects the image, routing continues with text within the same
+timeout. Missing or invalid operations leave the full task with the Worker.
+
+The Worker owns the device during input. Before a tap or long press it checks
+the device, screenshot geometry, layout and target region against a fresh
+frame. A changed target or an observation older than six seconds triggers
+fresh inspection and normal planning. A goal change discards the proposed
+input. After a single input that may have reached the phone, the Worker
+receives the result for verification with further tool calls disabled.
 
 One objective can stop several tasks and optionally create or revise one goal.
 For example, “stop the search and open Maps instead” produces a cancellation
@@ -203,18 +241,17 @@ alone does not start a Worker or end the session. For Moss, check `agent.log` fo
 `Moss Live session.delegation.created` to distinguish a request received
 by the adapter from a spoken reply without a delegation.
 
-Look for `delegation_route` in `agent.log` to see the delegation ID,
-candidate count, helper latency (`helper_ms`), action names and routing
+Look for `delegation_route` in `agent.log`. The `route` field identifies a
+local match (`local`), a validated helper operation (`helper_step`) or
+ordinary routing (`helper`). It records the selection before Worker checks.
+The event includes the delegation ID, candidate count, elapsed routing time
+(`helper_ms`, including any screenshot capture), action names and routing
 outcome (`applied`, `noop`, `ignored` or `failed`). The `reason` field
 distinguishes provider errors, timeouts, empty or truncated replies,
 malformed JSON, invalid schemas, invalid plans and task manager rejections.
 These events omit conversation text, task goals and raw model responses.
 A failed submission says nothing about the outcome of earlier work;
 the Worker reports its own result separately.
-
-The [helper model](configuration.md#model_settingsmodel) makes all Live routing
-decisions. It defaults to the main model, not the optional fixed-choice
-decision model. Selecting a different helper does not change Worker execution.
 
 All Realtime providers delegate a request to end the current conversation
 separately from task work. Only a new delegation routed to
@@ -260,7 +297,7 @@ Typed input uses its own sequence, independent of audio offsets.
 Qwen requests `delegation: {"type":"client"}` in `session.update` and waits for
 `session.updated` before streaming. Moss uses `attach_session` and checks
 `session_attached.data.delegation`.
-For `session.delegation.created`, the helper model reads the objective, recent
+For `session.delegation.created`, the router reads the objective, recent
 conversation, and editable goals. It can stop selected tasks, create a Worker
 or update one with a complete replacement goal. For `session.delegation.cancelled`
 (also accepted as `session.delegation.cancel`), it selects outstanding work to
