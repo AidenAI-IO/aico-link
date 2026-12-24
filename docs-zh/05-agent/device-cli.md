@@ -51,7 +51,7 @@ device-cli type --at 500 650 'Hello'  # tap the field, wait for it to settle, th
 
 ## 退出状态与标准输出
 
-如果前台 shell 输出中包含 NUL 字节，Agent 会保留首个 NUL 所在行之前完整有效的 UTF-8 文本行，并用提示替换其余内容。检查二进制文件时请先用 `file` 或 `hexdump` 转为文本。
+如果前台 shell 输出中包含 NUL 字节，Agent 会保留首个 NUL 所在行之前完整有效的 UTF-8 文本行，并用提示替换其余内容。使用 `file` 识别文件类型，使用 `hexdump -C` 以十六进制和 ASCII 格式查看文件内容。
 
 后台 shell 只对未读输出应用这一过滤规则。进程在某一行写入 NUL 之前，先前的轮询可能已经返回了该行的部分内容。提示只显示一次。后续轮询仍会报告进程状态，但不会再返回该会话的输出。
 

@@ -129,7 +129,8 @@ without a separate `--help` call. To pass `--help` as literal text, use
 If foreground shell output contains a NUL byte, the Agent keeps complete,
 valid UTF-8 lines before the first line containing NUL and replaces the rest
 with a notice.
-Use `file` or `hexdump` to inspect binary files as text.
+Use `file` to identify the file type and `hexdump -C` to inspect the contents
+in hexadecimal and ASCII.
 
 Background shells apply this filter only to unread output. An earlier poll
 may already have returned part of a line before the process writes a NUL on
