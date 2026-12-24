@@ -221,3 +221,44 @@ func TestWithdrawalSyncFailurePreservesHandoffOnReopen(t *testing.T) {
 		t.Fatal("withdrawal and handoff did not survive together")
 	}
 }
+
+func TestClaimSyncFailureAllowsTerminalPublication(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.json")
+	q, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := q.SaveCheckpoint("handoff", []byte(`"answer"`)); err != nil {
+		t.Fatal(err)
+	}
+	stale := q.snapshotOwner
+	signal := q.Subscribe()
+	fault := errors.New("claim directory sync failed")
+	q.syncDirectory = func(*os.File) error { return fault }
+	if claimed, err := q.ClaimCheckpoint("handoff"); !claimed || err != nil {
+		t.Fatalf("claim: %t, %v", claimed, err)
+	}
+	if !errors.Is(stale.writeErr, fault) {
+		t.Fatal("old owner was not frozen")
+	}
+	select {
+	case <-signal:
+	default:
+		t.Fatal("claim did not wake subscribers")
+	}
+	q.syncDirectory = (*os.File).Sync
+	if claimed, err := q.ClaimCheckpoint("handoff"); claimed || err != nil {
+		t.Fatalf("duplicate claim: %t, %v", claimed, err)
+	}
+	result := Event{ID: "finished", Kind: "task.finished", Version: 1, Payload: []byte(`{}`)}
+	if err := q.Publish(result); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pending := reopened.ListPending(); len(pending) != 1 || pending[0].ID != result.ID || reopened.Checkpoints()["handoff"] != nil {
+		t.Fatalf("unexpected recovered state: %+v", pending)
+	}
+}

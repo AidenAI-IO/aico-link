@@ -208,14 +208,11 @@ type continuation struct {
 
 func claimContinuation(q *eventqueue.Queue) error {
 	claimed, err := q.ClaimCheckpoint(continuationKey)
-	if !claimed {
-		if err != nil {
-			return err
-		}
-		return ErrTakeoverSettled
-	}
 	if err != nil {
-		logging.Errorf("agent", "tasks", "Claimed continuation, queue needs reopening: %v", err)
+		return err
+	}
+	if !claimed {
+		return ErrTakeoverSettled
 	}
 	return nil
 }

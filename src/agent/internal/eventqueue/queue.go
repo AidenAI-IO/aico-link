@@ -48,17 +48,23 @@ type state struct {
 // Queue has one process owner. Subscribers observe changes and the foreground
 // owns delivery scheduling. An empty path creates a volatile queue for tests.
 type Queue struct {
-	mu            sync.Mutex
-	path          string
-	state         state
+	mu sync.Mutex
+	*snapshotOwner
 	latest        map[string]Pending // Replaceable events never enter the durable snapshot.
 	changed       chan struct{}
 	syncDirectory func(*os.File) error
-	writeErr      error
+}
+
+// Keep the queue handle stable for subscribers and producers when replacing
+// a frozen snapshot owner. Access is serialized by Queue.mu.
+type snapshotOwner struct {
+	path     string
+	state    state
+	writeErr error
 }
 
 func Open(path string) (*Queue, error) {
-	q := &Queue{path: path, changed: make(chan struct{}), syncDirectory: (*os.File).Sync}
+	q := &Queue{snapshotOwner: &snapshotOwner{path: path}, changed: make(chan struct{}), syncDirectory: (*os.File).Sync}
 	if path == "" {
 		return q, nil
 	}
@@ -230,9 +236,8 @@ func (q *Queue) Checkpoints() map[string]json.RawMessage {
 	return out
 }
 
-// ClaimCheckpoint removes a handoff before starting its work. If rename
-// succeeded, the installed file no longer contains the handoff: the caller
-// owns it even if directory sync failed. Further writes remain frozen.
+// ClaimCheckpoint removes a handoff before starting its work. Never dispatch
+// a claim unless the queue can accept the eventual result.
 func (q *Queue) ClaimCheckpoint(key string) (bool, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -244,8 +249,18 @@ func (q *Queue) ClaimCheckpoint(key string) (bool, error) {
 	}
 	next := q.state
 	next.setCheckpoint(key, nil)
-	err := q.commit(next)
-	return err == nil || q.writeErr != nil, err
+	if err := q.commit(next); err != nil {
+		if q.writeErr == nil {
+			return false, err
+		}
+		// Rename installed the claim and removed the only recovery record.
+		// Under the single-writer lock, next is exactly the installed snapshot.
+		// Adopt it with a fresh owner rather than risk losing the claim to a
+		// second I/O failure reading it back. The stale owner stays frozen.
+		q.snapshotOwner = &snapshotOwner{path: q.path, state: next}
+		q.notify()
+	}
+	return true, nil
 }
 
 func (q *Queue) SaveCheckpoint(key string, value json.RawMessage) error {
