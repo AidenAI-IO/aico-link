@@ -26,7 +26,6 @@ const (
 func FinishedEventID(taskID string) string { return EventFinished + "/" + taskID }
 
 type FinishedEvent struct {
-	Cards    []Card `json:"cards,omitempty"`
 	Task     Task   `json:"task"`
 	Revision uint64 `json:"goal_revision"`
 }
@@ -40,9 +39,9 @@ func (m *Manager) SetDeliveryQueue(queue *eventqueue.Queue) error {
 	// restart device work or leave an undeliverable event in the queue.
 	if queue != nil {
 		for _, pending := range queue.ListPending() {
-			if pending.Kind == EventFinished && m.cardSink != nil {
-				if payload, ok := decodeFinish(pending.Event); ok {
-					m.cardSink(payload.Task, payload.Cards)
+			if m.cardSink != nil && pending.Kind == EventFinished {
+				if task, ok := DecodeFinished(pending.Event); ok {
+					m.cardSink(task)
 				}
 			}
 			if pending.Kind == "task.user_action_required" {
@@ -177,19 +176,15 @@ func (m *Manager) ResolveProgress(event eventqueue.Event) (Task, bool) {
 	return item.task, true
 }
 
-func finishedEvent(task Task, cards ...Card) eventqueue.Event {
-	version := uint16(1)
-	if len(cards) > 0 {
-		version = 2
-	}
-	payload, err := json.Marshal(FinishedEvent{Cards: cards, Task: task, Revision: task.GoalRevision})
+func finishedEvent(task Task) eventqueue.Event {
+	payload, err := json.Marshal(FinishedEvent{Task: task, Revision: task.GoalRevision})
 	if err != nil {
 		panic(err) // Task snapshots contain only JSON values.
 	}
 	return eventqueue.Event{
 		ID:         FinishedEventID(task.ID),
 		Kind:       EventFinished,
-		Version:    version,
+		Version:    1,
 		OccurredAt: task.UpdatedAt,
 		Payload:    payload,
 	}
@@ -216,7 +211,7 @@ func (m *Manager) PublishScheduledResult(queue *eventqueue.Queue, task Task) {
 // Persist the terminal snapshot before exposing it. If the queue is detached
 // during a retry, settle in memory rather than writing across a history clear.
 func (m *Manager) persistFinishLocked(item *entry, task Task) {
-	events := []eventqueue.Event{finishedEvent(task, item.cards...)}
+	events := []eventqueue.Event{finishedEvent(task)}
 	if task.Takeover != nil {
 		events = append(events, takeoverEvent(task))
 	}
@@ -261,32 +256,13 @@ func (m *Manager) persistResultLocked(id string, persist func() error) {
 	}()
 }
 
-func decodeFinish(event eventqueue.Event) (FinishedEvent, bool) {
-	var payload FinishedEvent
-	if event.Kind != EventFinished || (event.Version != 1 && event.Version != 2) || json.Unmarshal(event.Payload, &payload) != nil ||
-		payload.Task.ID == "" || event.ID != FinishedEventID(payload.Task.ID) || !payload.Task.Status.terminal() {
-		return FinishedEvent{}, false
-	}
-	if event.Version == 1 || payload.Task.Status != StatusCompleted || payload.Task.Takeover != nil {
-		payload.Cards = nil
-	}
-	payload.Task.GoalRevision = payload.Revision
-	return payload, true
-}
-
-// DecodeFinished projects a queue record for the voice frontend. Task recovery
-// uses the original written answer, not the short spoken notification.
 func DecodeFinished(event eventqueue.Event) (Task, bool) {
-	payload, ok := decodeFinish(event)
-	if !ok {
+	var payload FinishedEvent
+	if event.Kind != EventFinished || event.Version != 1 || json.Unmarshal(event.Payload, &payload) != nil ||
+		payload.Task.ID == "" || event.ID != FinishedEventID(payload.Task.ID) || !payload.Task.Status.terminal() {
 		return Task{}, false
 	}
-	if len(payload.Cards) > 0 {
-		payload.Task.Result = "Details are shown on the card."
-		if payload.Cards[0].Locale == "zh-CN" {
-			payload.Task.Result = "详情已显示在卡片上。"
-		}
-	}
+	payload.Task.GoalRevision = payload.Revision
 	return payload.Task, true
 }
 
@@ -296,8 +272,8 @@ func (m *Manager) pendingFinishes() map[string]Task {
 	}
 	pending := make(map[string]Task)
 	for _, event := range m.deliveryQueue.ListPending() {
-		if payload, ok := decodeFinish(event.Event); ok {
-			pending[payload.Task.ID] = payload.Task
+		if task, ok := DecodeFinished(event.Event); ok {
+			pending[task.ID] = task
 		}
 	}
 	return pending

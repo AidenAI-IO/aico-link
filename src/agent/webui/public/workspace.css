@@ -4205,13 +4205,6 @@ body.voice-mode .conversation {
   padding: 16px;
   overflow-wrap: anywhere;
 }
-.result-card h4 {
-  margin: 0 0 8px;
-}
-.result-card section {
-  padding: 10px 0;
-  border-top: 1px solid color-mix(in srgb, currentColor 12%, transparent);
-}
 .result-card .task-preview {
   width: min(21rem, 100%);
   padding: 14px 16px;

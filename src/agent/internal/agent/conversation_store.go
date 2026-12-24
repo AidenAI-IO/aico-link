@@ -17,7 +17,6 @@ import (
 	"github.com/google/uuid"
 
 	"aico-agent/internal/agent/messages"
-	"aico-agent/internal/agenttask"
 	"aico-agent/internal/stream"
 )
 
@@ -25,7 +24,7 @@ import (
 // model context, compaction, retries and context-session rotation. A draft and
 // its final message always update the same ID in the same list position.
 type ConversationMessage struct {
-	*agenttask.Card
+	*Card
 	Message
 	ID       string `json:"id"`
 	BeforeID string `json:"before_id,omitempty"`

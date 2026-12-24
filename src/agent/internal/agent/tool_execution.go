@@ -206,9 +206,6 @@ func executeToolCall(ctx context.Context, execution ToolCallExecution) ToolCallE
 	}
 
 	result = runAfterToolCallHook(ctx, execution, call, result)
-	if result.Error == nil {
-		captureCard(ctx, action.ToolID, spec.Name, input, output)
-	}
 	emitToolResult(ctx, execution.Callback, call, result)
 	return resultForToolCall(call, result, nil, !actionNotDispatched(result.Error))
 }

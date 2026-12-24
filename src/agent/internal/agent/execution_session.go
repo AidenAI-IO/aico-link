@@ -256,11 +256,8 @@ func (r *Runtime) WorkerTasks() *agenttask.Manager {
 // Recap and background work run in an in-memory conversation and do not take
 // the Worker lane, which serializes device work. Only GUI work, or a request
 // without a Worker definition, gets an execution session.
-func (r *Runtime) RunWorker(ctx context.Context, taskID string, req RunRequest) (answer RunResult, runErr error) {
+func (r *Runtime) RunWorker(ctx context.Context, taskID string, req RunRequest) (RunResult, error) {
 	if req.Worker != nil && !req.Worker.Silent && req.Worker.Kind != agenttask.KindRecap {
-		cards := &resultCards{locale: liveActivityLocale(r.ConfigSnapshot().LocaleOrDefault())}
-		ctx = context.WithValue(ctx, resultCardsKey{}, cards)
-		defer func() { agenttask.RecordCards(ctx, cards.build(taskID, answer.Output)) }()
 		req.onWorkerTurn = func(turn workerProgressTurn) { r.workerProgress.set(taskID, turn) }
 		defer r.workerProgress.retain(taskID)
 	}

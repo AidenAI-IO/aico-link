@@ -42,7 +42,7 @@ import {
   conversationLiveAtom,
   conversationPrependAtom,
 } from "./store";
-import { ResultCard } from "./ResultCard";
+import { TaskCard } from "./TaskCard";
 import { TakeoverCard } from "./TakeoverCard";
 import { ToolGroup } from "./ToolGroup";
 import { ConversationScroll, useRevealedMessage } from "./useRevealedMessage";
@@ -359,7 +359,7 @@ export function Conversation() {
                   message={item.message}
                 />
               ) : item.message.type === "card" ? (
-                <ResultCard
+                <TaskCard
                   key={messageIdentity(item.message)}
                   message={item.message}
                 />

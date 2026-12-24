@@ -380,7 +380,7 @@ func (c *inputLifecycle) Start(cfg agent.Config) error {
 // maintenance, so it is attached and suspended here but never closed.
 func (c *inputLifecycle) startTasks(cfg agent.Config) error {
 	tasks := newAgentTaskManager(c.runtime, c.server.BackgroundTaskActivity())
-	tasks.SetCardSink(c.server.PublishCards)
+	tasks.SetCardSink(c.server.PublishTaskCard)
 	if err := attachDeliveryQueue(tasks, cfg.ConfigDir); err != nil {
 		tasks.Suspend()
 		return err

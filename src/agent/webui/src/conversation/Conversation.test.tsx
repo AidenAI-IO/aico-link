@@ -398,27 +398,18 @@ it("keeps one clickable task preview without progress or result text", () => {
   expect(view.store.get(selectedTaskAtom)).toBe("t1");
 });
 
-it("shows structured results alongside text and falls back for unknown versions", () => {
-  const card = {
-    ...message("one", "card", "Calendar"),
-    kind: "calendar_events",
-    schema_version: 1,
-    title: "Calendar",
-    data: { events: [{ title: "Team lunch" }] },
-  };
+it("falls back to text for unsupported task card versions", () => {
   mount([
-    card,
     {
-      ...card,
-      id: "two",
+      ...message("one", "card", "Plain fallback"),
+      kind: "task",
       schema_version: 2,
+      task_id: "t1",
+      status: "completed",
       title: "Unsupported",
-      content: "Plain fallback",
+      data: { handoff: false },
     },
-    message("text", "assistant", "One appointment."),
   ]);
-  expect(screen.getByText("Team lunch")).toBeTruthy();
-  expect(screen.queryByText("Unsupported")).toBeNull();
   expect(screen.getByText("Plain fallback")).toBeTruthy();
-  expect(screen.getByText("One appointment.")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /Unsupported/ })).toBeNull();
 });
