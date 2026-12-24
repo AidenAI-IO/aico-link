@@ -170,8 +170,8 @@ background task and creates a GUI goal instead. A bound provider supplement
 can only update its original task, not change its kind.
 Explicitly cancelled tasks cannot receive additions.
 If the previous task finished during routing, the new goal starts on its own.
-Background lookups and standalone Aico speaker volume requests run
-independently of GUI work. The helper defaults volume requests to Aico's
+Background lookups, standalone Aico speaker volume requests and work that needs
+only phone data the user connected in the Aico App run independently of GUI work. The helper defaults volume requests to Aico's
 speaker unless the user or context indicates another target. Phone, app
 and call volume requests use GUI work. When nothing should change,
 the helper can return `{"actions":[]}`. Live sends
