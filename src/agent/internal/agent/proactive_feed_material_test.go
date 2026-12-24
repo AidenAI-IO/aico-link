@@ -356,13 +356,18 @@ func TestFeedCollectorKeepsRecordsOverTheLimitNewForTheNextEvaluation(t *testing
 func TestFeedCollectorReachesEveryMemoryHoweverItRanks(t *testing.T) {
 	ctx := context.Background()
 	longTerm := NewLongTermMemoryStore(filepath.Join(t.TempDir(), "long_term"))
-	total := 210
+	const total = 210
+	remaining := make(map[string]bool, total)
 	for i := range total {
-		if _, err := longTerm.AddMemory(ctx, MemoryItem{ID: fmt.Sprintf("m%03d", i), Type: "fact", Content: fmt.Sprintf("Saved plan number %d.", i), EvidenceExcerpts: []string{"e"}}); err != nil {
+		id, err := longTerm.AddMemory(ctx, MemoryItem{ID: fmt.Sprintf("m%03d", i), Type: "fact", Content: fmt.Sprintf("Saved plan number %d.", i), EvidenceExcerpts: []string{"e"}})
+		if err != nil {
 			t.Fatal(err)
 		}
+		remaining[id] = true
 	}
-	m, err := feedCollector{longTerm: longTerm, location: time.UTC}.collect(ctx, feedRequest(time.Now().UTC()))
+	collector := feedCollector{longTerm: longTerm, location: time.UTC}
+	req := feedRequest(time.Now().UTC())
+	m, err := collector.collect(ctx, req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -375,20 +380,21 @@ func TestFeedCollectorReachesEveryMemoryHoweverItRanks(t *testing.T) {
 	if seen != feedRecordChangeLimit {
 		t.Fatalf("recorded %d memories as seen, want only the %d shown", seen, feedRecordChangeLimit)
 	}
-	// Every record is either shown or left new; none is skipped for good.
-	req := feedRequest(time.Now().UTC())
-	req.previous = m.progress
-	shown := seen
-	for shown < total {
-		next, err := feedCollector{longTerm: longTerm, location: time.UTC}.collect(ctx, req)
+	for len(m.MemoryChanges) > 0 {
+		for _, record := range m.MemoryChanges {
+			if !remaining[record.ID] {
+				t.Fatalf("duplicate or unexpected memory ID %q", record.ID)
+			}
+			delete(remaining, record.ID)
+		}
+		req.previous = m.progress
+		m, err = collector.collect(ctx, req)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(next.MemoryChanges) == 0 {
-			t.Fatalf("stopped after %d of %d memories", shown, total)
-		}
-		shown += len(next.MemoryChanges)
-		req.previous.Records = next.progress.Records
+	}
+	if len(remaining) != 0 {
+		t.Fatalf("collector missed %d of %d memories", len(remaining), total)
 	}
 }
 
