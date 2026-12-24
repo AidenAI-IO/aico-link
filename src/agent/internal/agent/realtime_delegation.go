@@ -63,7 +63,7 @@ func (r *Runtime) DecideRealtimeDelegation(ctx context.Context, event realtimevo
 	if event.Delegation == nil || event.Delegation.FromTranscript && event.Delegation.Objective == "" {
 		return nil, delegationFailure("missing_transcript")
 	}
-	eligible := r.canPlanVoiceStep(event, candidates)
+	eligible := r.canPlanVoiceStep(event, candidates) && !r.ConfigSnapshot().Benchmark.RealtimeText
 	phrase := voicePhrase(event.Delegation.Objective)
 	if eligible {
 		if action, ok := r.localVoiceAction(event.Delegation.Objective, phrase); ok {
