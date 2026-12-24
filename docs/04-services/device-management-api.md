@@ -305,7 +305,7 @@ serving previously migrated audio.
 ## Wi-Fi Task Lifecycle
 
 `GET /api/network/wifi/status` returns `wifi` (saved profiles with redacted
-proxy URLs) and `wifi_status` (current `connected`, `ssid`, `state`,
+proxy URLs) and `wifi_status` (current `connected`, `ipv4_ready`, `ssid`, `state`,
 `ip_address`, optional `signal_dbm`, and `observed_at_unix_us`, the device's
 Unix timestamp in microseconds when the primary probe completed). The aggregate
 snapshot carries the same timestamp so clients can compare radio observations
@@ -322,6 +322,11 @@ including when the proxy profile file cannot be read.
 Radio association and the task outcome are separate: `connected` reflects
 association, while task success also requires address acquisition and
 persistence. A newly associated SSID may not be saved until its task succeeds.
+After wake, `connected` can be true several seconds before `ipv4_ready`.
+The latter requires association, a non-link-local unicast IPv4 address, and
+an active IPv4 default route on the Wi-Fi interface itself. It does not
+test DNS or Internet access. A LAN-only network can remain associated
+without a default route.
 
 `PUT /api/network/wifi/connection` returns HTTP 202 with a `task_id` immediately.
 The task has a 120-second total deadline covering candidate application,

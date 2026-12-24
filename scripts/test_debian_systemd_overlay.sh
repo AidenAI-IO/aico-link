@@ -226,8 +226,8 @@ grep -q 'mkdir -p /userdata/agent/log' \
     "${OVERLAY}/usr/lib/aico/aico-userdata-migrate"
 
 grep -qx 'DHCP=yes' "${OVERLAY}/etc/systemd/network/20-wlan0.network"
-grep -qx 'IgnoreCarrierLoss=3s' "${OVERLAY}/etc/systemd/network/20-wlan0.network" \
-    || fail "wlan0 must keep its DHCP address across a roaming carrier gap"
+grep -qx 'IgnoreCarrierLoss=5min' "${OVERLAY}/etc/systemd/network/20-wlan0.network" \
+    || fail "wlan0 must allow five minutes of carrier loss for roaming and deep sleep"
 roaming_settings=$(grep -Ev '^[[:space:]]*(#|$)' "${OVERLAY}/etc/aico/wifi-roaming.conf" || true)
 [ "${roaming_settings}" = 'bgscan="simple:30:-70:3600"' ] \
     || fail "wifi-roaming.conf must hold exactly the signal-based background scan policy"
