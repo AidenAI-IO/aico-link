@@ -449,3 +449,30 @@ cannot retire a newer one or the final result.
 Text outside the tags on a final turn is the answer. A Worker that
 [needs the user to act](human-handoff.md) ends with instructions, not a pause.
 Upgrading retires old action prompts and checkpoints without resuming them.
+
+## System result cards
+
+Web and mobile clients read `type: "card"` rows from the normal conversation
+history and stream, not from EventQueue. Upsert by `card_id` on replay. Each
+row carries `task_id`, `source_tool`, `locale`, `created_at`, `title`, `kind`,
+`schema_version`, and `data`. Show `content` as plain text instead
+of rendering an unknown kind or schema version. Version 1 supports:
+
+| Kind | Data | Actions |
+| --- | --- | --- |
+| `health_summary` | `from`, `to`, `granularity`, `metrics`, `unavailable` from the phone query | None |
+| `calendar_events` | `events[]` with title, start/end times and optional location | None |
+| `task` | Top-level `status`; `data.summary` and `data.handoff` | Web UI: open details; confirm before stopping a running task |
+
+A non-silent Worker task gets one preview when queued. Update that row in
+place, showing only creation time, status and one line of task intent. Keep
+progress and results out of the preview. A handoff keeps its separate
+interactive request. Scheduled plans have no dedicated chat cards or controls.
+Treat cards as private conversation data and clear them with conversation history.
+
+For successful tasks without handoff, `finish.present` selects additional
+health or calendar results by tool call ID in display order. Omit it to show
+the latest successful query per tool. An empty list suppresses these extra
+cards, not the task preview. Only finishes with additional cards use
+`task.finished` v2 (`cards[]`). The voice consumer gets a short notice
+instead of the card data; the written task result remains available.

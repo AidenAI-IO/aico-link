@@ -14,6 +14,7 @@ import {
   conversationLiveAtom,
   conversationPrependAtom,
 } from "./store";
+import { selectedTaskAtom } from "../tasks/model";
 import type { ConversationMessage } from "./types";
 
 const message = (
@@ -364,4 +365,60 @@ describe("React conversation", () => {
     ]);
     expect(conversation.scrollTop).toBe(2000);
   });
+});
+
+it("keeps one clickable task preview without progress or result text", () => {
+  const card = {
+    ...message("one", "card", "Find a cafe"),
+    kind: "task",
+    schema_version: 1,
+    title: "Find a cafe\nCheck opening hours",
+    task_id: "t1",
+    status: "queued",
+    data: { summary: "" },
+  };
+  const view = mount([card]);
+  const preview = screen.getByText("Find a cafe");
+  expect(screen.getByRole("status").textContent).toBe("Queued");
+  expect(screen.getByRole("time").getAttribute("datetime")).toBe(
+    card.timestamp,
+  );
+  view.update([
+    { ...card, status: "running", data: { summary: "Checking hours" } },
+  ]);
+  expect(screen.getByRole("status").textContent).toBe("Working");
+  expect(screen.queryByText("Checking hours")).toBeNull();
+  view.update([
+    { ...card, status: "completed", data: { summary: "Open until six" } },
+  ]);
+  expect(screen.getByText("Find a cafe")).toBe(preview);
+  expect(screen.getByRole("status").textContent).toBe("Done");
+  expect(screen.queryByText("Open until six")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /Find a cafe/ }));
+  expect(view.store.get(selectedTaskAtom)).toBe("t1");
+});
+
+it("shows structured results alongside text and falls back for unknown versions", () => {
+  const card = {
+    ...message("one", "card", "Calendar"),
+    kind: "calendar_events",
+    schema_version: 1,
+    title: "Calendar",
+    data: { events: [{ title: "Team lunch" }] },
+  };
+  mount([
+    card,
+    {
+      ...card,
+      id: "two",
+      schema_version: 2,
+      title: "Unsupported",
+      content: "Plain fallback",
+    },
+    message("text", "assistant", "One appointment."),
+  ]);
+  expect(screen.getByText("Team lunch")).toBeTruthy();
+  expect(screen.queryByText("Unsupported")).toBeNull();
+  expect(screen.getByText("Plain fallback")).toBeTruthy();
+  expect(screen.getByText("One appointment.")).toBeTruthy();
 });

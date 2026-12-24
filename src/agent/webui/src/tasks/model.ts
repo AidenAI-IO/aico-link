@@ -26,6 +26,7 @@ export interface Timeline {
   omitted?: number;
 }
 export interface TaskDetail {
+  archived?: boolean;
   task: Task;
   timeline?: Timeline;
 }

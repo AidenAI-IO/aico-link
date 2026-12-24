@@ -106,3 +106,126 @@ func TestWorkerFinishHandsOverToTheUser(t *testing.T) {
 		})
 	}
 }
+
+func TestWorkerResultCards(t *testing.T) {
+	cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}, Instruction: "Answer directly."})
+	model := &scriptedModel{responses: []*llms.ContentResponse{
+		toolCallResponse("health", toolBridgeHealth, `{"metrics":["steps"]}`),
+		toolCallResponse("calendar", toolBridgeCalendar, `{"action":"query"}`),
+		toolCallResponse("done", toolFinish, `{"result":"12345 steps","outcome":"done","present":["health","health","unknown"]}`),
+	}}
+	rt := NewRuntimeWithDeps(cfg, &testModelResolver{model: model}, NewMemoryManager(""), &ToolSet{tools: map[string]langtools.Tool{}}, NewSkillIndex())
+	t.Cleanup(func() { _ = rt.Close() })
+	tasks := rt.TaskManager()
+	q, err := eventqueue.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{}
+	path := t.TempDir() + "/messages.jsonl"
+	s.conversationOnce.Do(func() { s.conversation = newTestConversationStore(t, path, func(err error) { t.Error(err) }) })
+	tasks.SetCardSink(s.PublishCards)
+	if err := tasks.SetDeliveryQueue(q); err != nil {
+		t.Fatal(err)
+	}
+	task, err := tasks.Submit(agenttask.Request{Kind: agenttask.KindBackground, SystemPrompt: "Work.", Prompt: "Show steps and check calendar", Tools: []agenttask.Tool{
+		agenttask.Bind(&staticTool{name: toolBridgeHealth, output: `{"ok":true,"metrics":{"steps":{"total":12345},"extra":"private"}}`}),
+		agenttask.Bind(&staticTool{name: toolBridgeCalendar, output: `{"ok":true,"events":[]}`}),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	done, err := tasks.Wait(ctx, task.ID)
+	if err != nil || done.Result != "12345 steps" {
+		t.Fatalf("done=%+v err=%v", done, err)
+	}
+	pending := q.ListPending()
+	if len(pending) != 1 || pending[0].Version != 2 {
+		t.Fatalf("pending=%v", pending)
+	}
+	voice, ok := agenttask.DecodeFinished(pending[0].Event)
+	if !ok || voice.Result == "" || strings.Contains(voice.Result, "12345") {
+		t.Fatalf("voice=%+v", voice)
+	}
+	if err := tasks.SetDeliveryQueue(q); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.conversation.persistence.flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	store := newTestConversationStore(t, path, nil)
+	if len(store.messages) != 2 || store.messages[0].Card == nil || store.messages[0].Kind != "task" || store.messages[0].Status != "completed" || store.messages[1].Card == nil {
+		t.Fatalf("rows=%+v", store.messages)
+	}
+	row := store.messages[1]
+	if row.Type != "card" || row.Kind != "health_summary" || row.TaskID != task.ID || !strings.Contains(string(row.Data), "12345") || strings.Contains(string(row.Data), "private") {
+		t.Errorf("card=%+v", row.Card)
+	}
+	if err := store.reset(); err != nil {
+		t.Fatal(err)
+	}
+	restored := &Server{}
+	restored.conversationOnce.Do(func() { restored.conversation = store })
+	tasks.SetCardSink(restored.PublishCards)
+	if err := tasks.SetDeliveryQueue(q); err != nil {
+		t.Fatal(err)
+	}
+	if len(store.messages) != 0 || len(newTestConversationStore(t, path, nil).messages) != 0 {
+		t.Fatal("card restored after clear")
+	}
+}
+
+func TestResultCardDefaults(t *testing.T) {
+	c := &resultCards{locale: "en-US"}
+	ctx := context.WithValue(t.Context(), resultCardsKey{}, c)
+	captureCard(ctx, "old", toolBridgeCalendar, `{"action":"query"}`, `{"ok":true,"events":[{"title":"old"}]}`)
+	captureCard(ctx, "new", toolBridgeCalendar, `{"action":"query"}`, `{"ok":true,"events":[{"title":"new"}]}`)
+	captureCard(ctx, "bad", toolBridgeCalendar, `{"action":"query"}`, `{"ok":false}`)
+	cards := c.build("task", "Saved")
+	if len(cards) != 1 || !strings.Contains(string(cards[0].Data), "new") {
+		t.Fatalf("expected latest successful query: %+v", cards)
+	}
+	captureCard(ctx, "done", toolFinish, `{"outcome":"done","present":[]}`, "Saved")
+	if got := c.build("task", "Saved"); len(got) != 0 {
+		t.Fatalf("explicit empty selection produced %d cards", len(got))
+	}
+}
+
+func TestTaskCardLifecycle(t *testing.T) {
+	s := &Server{}
+	store := s.rawConversation()
+	updates := make(chan conversationUpdate, 10)
+	store.subscribers[updates] = struct{}{}
+	runner := &scriptedTaskRunner{runs: make(chan scriptedRun, 1)}
+	tasks := agenttask.NewManager(runner)
+	defer tasks.Close()
+	tasks.SetCardSink(s.PublishCards)
+	task, err := tasks.Create("Find a cafe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := runner.next(t)
+	agenttask.StepRecorderFromContext(run.ctx)(agenttask.ProgressStep("Checking hours"))
+	run.done <- "Open until six"
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	if _, err := tasks.Wait(ctx, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []struct{ status, content string }{{"queued", "Find a cafe"}, {"running", "Find a cafe"}, {"running", "Checking hours"}, {"completed", "Open until six"}} {
+		select {
+		case update := <-updates:
+			row := update.Message
+			if row.Card == nil || row.TaskID != task.ID || row.Status != want.status || !strings.Contains(row.Content, want.content) {
+				t.Fatalf("want %+v, got %+v", want, row)
+			}
+		default:
+			t.Fatalf("missing update: %+v", want)
+		}
+	}
+	if len(store.messages) != 1 {
+		t.Fatalf("got %d task rows", len(store.messages))
+	}
+}

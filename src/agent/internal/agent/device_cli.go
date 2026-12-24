@@ -727,6 +727,10 @@ func (c *deviceCLICapture) invoke(ctx context.Context, s *Server, call devicecli
 	if result.ToolError != nil {
 		evidence.ErrorCode = result.ToolError.Code
 	}
+	if !evidence.IsError && ctx.Value(resultCardsKey{}) != nil {
+		id, _ := ctx.Value(benchmarkToolCallContextKey{}).(string)
+		captureCard(ctx, id, call.Tool, jsonString(call.Input), result.Output)
+	}
 	c.calls = append(c.calls, evidence)
 	if report != nil {
 		c.activitySucceeded = !evidence.IsError

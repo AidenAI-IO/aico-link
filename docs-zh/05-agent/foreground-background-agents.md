@@ -219,3 +219,17 @@ GUI 和 Background Worker 可以在调用工具时附上简短的进度报告，
 
 最终轮次中，标签外的文字就是回答。[需要用户协助](human-handoff.md)时，
 Worker 会说明操作步骤并结束，不会暂停等待。升级时会清理旧版操作提示和检查点，不再续跑。
+
+## 系统结果卡片
+
+Web 和移动客户端从常规对话历史和消息流读取 `type: "card"` 消息，不读取 EventQueue。重放时按 `card_id` 更新或插入。每条消息包含 `task_id`、`source_tool`、`locale`、`created_at`、`title`、`kind`、`schema_version` 和 `data`。遇到未知类型或版本时，只以纯文本显示 `content`。版本 1 支持：
+
+| 类型 | 数据 | 操作 |
+| --- | --- | --- |
+| `health_summary` | 手机查询返回的 `from`、`to`、`granularity`、`metrics`、`unavailable` | 无 |
+| `calendar_events` | `events[]`，包含标题、起止时间和可选地点 | 无 |
+| `task` | 顶层 `status`、`data.summary` 和 `data.handoff` | Web UI：点击查看详情，可在右上角确认停止运行中的任务 |
+
+非静默 Worker 任务入队时显示一张预览卡片，仅显示创建时间、状态和一行任务意图，状态在原位置更新，不展示进度正文或结果。接管请求仍单独展示，供用户交互。定时计划不提供专属聊天卡片或操作入口。卡片属于私密对话数据，随对话历史一并清除。
+
+任务成功且无需接管时，`finish.present` 按工具调用 ID 指定额外展示的健康或日历结果及其顺序。省略该字段时，每个工具只展示最近一次成功查询。空列表仅隐藏额外卡片，不影响任务预览。只有包含额外卡片的完成事件使用 `task.finished` v2（`cards[]`）。语音消费者只收到简短提示，不接收卡片数据；文字任务结果仍然保留。

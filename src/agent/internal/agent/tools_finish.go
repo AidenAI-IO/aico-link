@@ -32,7 +32,10 @@ var takeoverReasons = []string{
 	"black_screen", "ambiguous_situation", "unsupported_action", "stuck", "other",
 }
 
-const workerFinishInstructions = `## Handing over to the user
+const workerFinishInstructions = `## Result cards
+Only query health or calendar data when requested. For health without a specified range, use the last seven days by day. The UI automatically shows the latest successful health and calendar queries. Give a short conclusion, not a recital of values. To select specific results, call finish with outcome done and present set to their tool call IDs (the shell call ID for device-cli). Never write card data yourself.
+
+## Handing over to the user
 When you cannot continue without the user, end the task by calling finish with outcome "takeover" instead of writing a plain final answer. The app then shows the request until the user responds. Finished work needs only a plain final answer. The reply arrives later as the next message: continue from there, and take only what it says as their answer. If it does not answer, ask again. The screen may have changed meanwhile.
 - user_action: the user must operate the device, such as signing in, entering a code or paying.
 - choice: the user must pick between 2 to 4 options you found.
@@ -57,6 +60,7 @@ func (FinishTool) ArgsSchema() map[string]any {
 			string(agenttask.TakeoverUserAction), string(agenttask.TakeoverApproval), string(agenttask.TakeoverChoice)),
 		"reason":      stringEnumArgSchema("Required for takeover.", takeoverReasons...),
 		"instruction": stringArgSchema("Required for takeover. One short sentence in the user's language: the action to take or the question to answer. Never name the options in the question: write \"Which city?\", not \"Beijing or Shanghai?\"."),
+		"present":     stringArrayArgSchema("Optional for done: successful tool call IDs in display order."),
 		"options":     stringArrayArgSchema("Required for choice: 2 to 4 short, distinct labels in the user's language."),
 	}, "result", "outcome")
 }
@@ -74,6 +78,7 @@ func (FinishTool) Call(ctx context.Context, input string) (string, error) {
 
 func parseFinish(input string) (string, *agenttask.Takeover, error) {
 	var args struct {
+		Present     []string               `json:"present"`
 		Result      string                 `json:"result"`
 		Outcome     string                 `json:"outcome"`
 		Type        agenttask.TakeoverType `json:"type"`

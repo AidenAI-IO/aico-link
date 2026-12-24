@@ -290,6 +290,7 @@ func (m *Manager) ObservationSnapshot(taskID string) Observation {
 }
 
 type entry struct {
+	cards  []Card
 	done   chan struct{}
 	task   Task
 	cancel context.CancelFunc
@@ -318,6 +319,7 @@ const (
 type Manager struct {
 	runner        Runner
 	deliveryQueue *eventqueue.Queue
+	cardSink      func(Task, []Card)
 	now           func() time.Time
 
 	ctx       context.Context
@@ -358,6 +360,9 @@ func (m *Manager) SetEventSink(sink stream.EventSink) {
 
 func (m *Manager) observeLocked(item *entry, phase string, cause ...Cause) {
 	m.recordPhaseLocked(item, phase)
+	if phase == "queued" || phase == "running" || phase == "goal_updated" || phase == "cancelling" || phase == "terminal" {
+		m.publishCardsLocked(item)
+	}
 	m.observationSequence++
 	observation := Observation{Task: item.task, Phase: phase, GoalRevision: item.goalRevision,
 		AppliedRevision: item.appliedRevision, Sequence: m.observationSequence, StreamSink: m.streamSink}
@@ -633,6 +638,7 @@ func (m *Manager) recordStep(taskID string, step Step) {
 		item.task.Progress = text
 		item.task.UpdatedAt = m.now().UTC()
 		m.publishProgressLocked(item)
+		m.publishCardsLocked(item)
 	}
 	m.recordStepLocked(taskID, step)
 }
@@ -1452,6 +1458,8 @@ func (m *Manager) runTask(taskID string) {
 		runCtx = context.WithValue(runCtx, stepRecorderContextKey{}, func(step Step) {
 			m.recordStep(taskID, step)
 		})
+		var cards []Card
+		runCtx = context.WithValue(runCtx, cardRecorderKey{}, func(c []Card) { cards = c })
 		var takeover *Takeover
 		runCtx = context.WithValue(runCtx, takeoverRecorderContextKey{}, func(declared Takeover) {
 			takeover = &declared
@@ -1494,6 +1502,9 @@ func (m *Manager) runTask(taskID string) {
 			return
 		}
 		item.task.Takeover = takeover
+		if takeover == nil && !item.silent && !item.task.Silent && item.task.Kind != KindRecap && m.cardSink != nil && len(cards) > 0 {
+			item.cards = cards
+		}
 		m.finishLocked(item, StatusCompleted, limitText(result, maxResultRunes), "")
 		m.mu.Unlock()
 		return
@@ -1534,6 +1545,7 @@ func (m *Manager) applyFinishLocked(item *entry, task Task) {
 	item.finishing = false
 	item.pendingSteer = nil
 	m.observeLocked(item, "terminal")
+	item.cards = nil
 	if m.deliveryQueue == nil {
 		m.terminalSeq++
 		if !item.silent {
