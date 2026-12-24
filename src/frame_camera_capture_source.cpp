@@ -3,6 +3,7 @@
 #include "rk628_hdmi_mode.h"
 #include "frame_service_defaults.h"
 #include "frame_layout.h"
+#include "lt7911d_frame_guard.h"
 #include "frame_jpeg_encoder.h"
 #include <algorithm>
 #include <chrono>
@@ -309,8 +310,14 @@ bool FrameCameraCaptureSource::open() {
                    "attempt=%llu video_device=%s subdev=%s pixel_format=%s",
                    static_cast<unsigned long long>(open_attempt),
                    device_name_.c_str(), subdev_device_.c_str(), config_.pixel_format);
+    CameraConfig capture_config = config_;
+    fixed_lt7911d_ = is_lt7911d_bridge(bridge_name) && downsample_nv16_ &&
+        Lt7911dFrameGuard::fixed_profile(subdev_device_.c_str());
+    // The first frame after receiver restart is often the cleanest. The
+    // fixed board validates it directly. Keep explicit service warm-ups.
+    if (fixed_lt7911d_) capture_config.skip_frames = 0;
     errno = 0;
-    const bool opened = camera_.init(config_);
+    const bool opened = camera_.init(capture_config);
     const int init_errno = opened ? 0 : errno;
     const uint64_t elapsed_ms = static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -381,7 +388,8 @@ bool FrameCameraCaptureSource::capture(CapturedFrame* frame) {
 
     VideoFrame video_frame{};
     std::vector<uint8_t> buffer;
-    if (!camera_.capture_frame_timeout(video_frame, buffer, 500, downsample_nv16_)) {
+    if (!camera_.capture_frame_timeout(video_frame, buffer, fixed_lt7911d_ ? 700 : 500,
+                                       downsample_nv16_)) {
         log_signal_snapshot("capture_failed", errno);
         return false;
     }
@@ -397,9 +405,10 @@ bool FrameCameraCaptureSource::capture_stream(CapturedFrame* frame) {
     VideoFrame video_frame{};
     // The receiver may have reset its lock registers by the end of a
     // 500 ms timeout. Sample only on a gap, never on healthy frames.
-    const int first_wait = signal_baseline_valid_ ? 120 : 500;
+    // Give fixed-mode CSI a bounded interval to reacquire a complete frame.
+    const int first_wait = fixed_lt7911d_ ? 1400 : (signal_baseline_valid_ ? 120 : 500);
     if (!camera_.get_frame_timeout(video_frame, first_wait)) {
-        if (first_wait == 500 || errno != ETIMEDOUT) {
+        if (first_wait >= 500 || errno != ETIMEDOUT) {
             log_signal_snapshot("capture_failed", errno);
             return false;
         }
@@ -424,6 +433,9 @@ bool FrameCameraCaptureSource::capture_stream(CapturedFrame* frame) {
 }
 
 bool FrameCameraCaptureSource::pause_for_rearm() {
+    // Only the fixed profile guarantees the same format across a gap.
+    // The manager permits one rearm after a previously successful frame.
+    if (fixed_lt7911d_) return pause();
     if (!signal_baseline_valid_) return false;
     const auto start = std::chrono::steady_clock::now();
     if (!pause()) return false;

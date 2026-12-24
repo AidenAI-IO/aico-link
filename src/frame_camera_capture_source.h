@@ -31,6 +31,7 @@ private:
     std::string device_name_;
     std::string requested_format_;
     bool downsample_nv16_;
+    bool fixed_lt7911d_ = false;
     std::string output_format_;
     std::string subdev_device_;
     std::string edid_path_;

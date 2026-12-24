@@ -1,6 +1,8 @@
 #include "doctest.h"
 #include "frame_layout.h"
+#include "lt7911d_frame_guard.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <limits>
 #include <vector>
@@ -97,4 +99,33 @@ TEST_CASE("compact_nv12 rejects invalid or incomplete layouts") {
     CHECK_FALSE(compact_nv12(source.data(), source.size(), 4, 4,
                              std::numeric_limits<uint32_t>::max(), &compact));
     CHECK_FALSE(compact_nv12(source.data(), source.size(), 4, 2, 4, nullptr));
+}
+
+TEST_CASE("fixed LT7911D rejects partial NV16 DMA even when bytesused is full") {
+    using Guard = aico::Lt7911dFrameGuard;
+    const size_t plane = Guard::kPlane;
+    std::vector<uint8_t> data(plane * 2, 128);
+    CHECK_FALSE(Guard::prepare(nullptr, data.size()));
+    CHECK_FALSE(Guard::prepare(data.data(), data.size() - 1));
+    REQUIRE(Guard::prepare(data.data(), data.size()));
+    CHECK_FALSE(Guard::complete(data.data(), data.size(), 1000, 17500));
+    std::fill(data.begin(), data.begin() + plane, 16);
+    CHECK_FALSE(Guard::complete(data.data(), data.size(), 1000, 17500));
+    std::fill(data.begin() + plane, data.end(), 128);
+    CHECK(Guard::complete(data.data(), data.size(), 1000, 17500));
+    REQUIRE(Guard::prepare(data.data(), data.size()));
+    std::fill(data.begin() + plane, data.end(), 128);
+    CHECK_FALSE(Guard::complete(data.data(), data.size(), 1000, 17500));
+}
+
+TEST_CASE("fixed LT7911D accepts fresh solid screens and rejects stale or truncated buffers") {
+    using Guard = aico::Lt7911dFrameGuard;
+    std::vector<uint8_t> data(Guard::kPlane * 2, 0);
+    CHECK(Guard::complete(data.data(), data.size(), 1000, 17667));
+    CHECK_FALSE(Guard::complete(data.data(), data.size() - 1, 1000, 17667));
+    CHECK_FALSE(Guard::complete(nullptr, data.size(), 1000, 17667));
+    CHECK_FALSE(Guard::complete(data.data(), data.size(), 0, 16667));
+    CHECK_FALSE(Guard::complete(data.data(), data.size(), 20000, 10000));
+    CHECK_FALSE(Guard::complete(data.data(), data.size(), 1000, 9000));
+    CHECK_FALSE(Guard::complete(data.data(), data.size(), 1000, 34333));
 }

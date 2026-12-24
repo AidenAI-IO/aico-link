@@ -1,6 +1,7 @@
 #include "aico_sdk.h"
 #include "aico_log.h"
 #include "frame_layout.h"
+#include "lt7911d_frame_guard.h"
 #include "rockit_system.h"
 
 #include <algorithm>
@@ -1266,6 +1267,7 @@ public:
     CameraConfig config;
     VideoStreamCallback callback;
     int skip_frames_remaining = 0;
+    bool guard_fixed_nv16 = false;
 
     int video_fd = -1;
     bool is_mplane = false;
@@ -1309,6 +1311,15 @@ public:
         if (is_mplane) {
             buf.m.planes = planes;
             buf.length = VIDEO_MAX_PLANES;
+        }
+        return enqueue(buf);
+    }
+
+    bool enqueue(struct v4l2_buffer& buf) {
+        if (guard_fixed_nv16 &&
+            !Lt7911dFrameGuard::prepare(buffers[buf.index].start, buffers[buf.index].length)) {
+            errno = EIO;
+            return false;
         }
         return xioctl(video_fd, VIDIOC_QBUF, &buf) == 0;
     }
@@ -1365,7 +1376,7 @@ public:
 
     void cleanup_device() {
         if (frame_held) {
-            if (xioctl(video_fd, VIDIOC_QBUF, &held_buffer) < 0) {
+            if (!enqueue(held_buffer)) {
                 AICO_LOG_ERROR("camera", "held_frame_release_failed", "error=%s",
                                 strerror(errno));
             }
@@ -1440,9 +1451,32 @@ public:
             errno = EPIPE;
             return false;
         }
+        using Clock = std::chrono::steady_clock;
+        const auto deadline = guard_fixed_nv16 && timeout_ms >= 0
+            ? Clock::now() + std::chrono::milliseconds(timeout_ms)
+            : Clock::time_point::max();
+        unsigned int rejected = 0;
         while (true) {
-            if (!wait_for_ready(timeout_ms)) {
-                return false;
+            int wait_ms = timeout_ms;
+            if (guard_fixed_nv16 && timeout_ms > 0) {
+                const auto now = Clock::now();
+                if (now >= deadline) {
+                    errno = ETIMEDOUT;
+                    return false;
+                }
+                const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    deadline - now);
+                wait_ms = std::max(1, static_cast<int>(remaining.count()));
+            }
+            // On a lost frame boundary CIF can stop dequeuing altogether.
+            // Re-arm early enough to retry within the same timed request.
+            const bool detect_gap = guard_fixed_nv16 && wait_ms > 120;
+            if (!wait_for_ready(detect_gap ? 120 : wait_ms)) {
+                if (!detect_gap || errno != ETIMEDOUT || Clock::now() >= deadline)
+                    return false;
+                if (!stop_streaming() || !start_streaming()) return false;
+                rejected = 0;
+                continue;
             }
 
             struct v4l2_buffer raw_buffer;
@@ -1479,17 +1513,38 @@ public:
                                         negotiated_size_image,
                                         &payload_bounds) ||
                 payload_bounds.payload_length > std::numeric_limits<uint32_t>::max()) {
-                if (xioctl(video_fd, VIDIOC_QBUF, &raw_buffer) < 0) {
+                if (!enqueue(raw_buffer)) {
                     return false;
                 }
                 errno = EIO;
                 return false;
             }
 
-            if (skip_frames_remaining > 0) {
-                --skip_frames_remaining;
-                if (xioctl(video_fd, VIDIOC_QBUF, &raw_buffer) < 0) {
+            bool discard = skip_frames_remaining > 0;
+            if (discard) --skip_frames_remaining;
+            if (guard_fixed_nv16 && !discard) {
+                const uint64_t start_us = static_cast<uint64_t>(raw_buffer.timestamp.tv_sec) *
+                    1000000ULL + raw_buffer.timestamp.tv_usec;
+                const uint64_t now_us = std::chrono::duration_cast<std::chrono::microseconds>(
+                    Clock::now().time_since_epoch()).count();
+                discard = data_offset != 0 || (raw_buffer.flags & V4L2_BUF_FLAG_ERROR) ||
+                    !Lt7911dFrameGuard::complete(buffers[raw_buffer.index].start,
+                                                payload_bounds.payload_length, start_us, now_us);
+                if (discard) ++rejected;
+            }
+            if (discard) {
+                if (!enqueue(raw_buffer)) {
                     return false;
+                }
+                if (rejected && timeout_ms == 0) {
+                    errno = EAGAIN;
+                    return false;
+                }
+                // Re-arm after about 120 ms of rejected 60 Hz frames.
+                // Keep the existing mappings and the original wait deadline.
+                if (rejected >= 7 && Clock::now() < deadline) {
+                    if (!stop_streaming() || !start_streaming()) return false;
+                    rejected = 0;
                 }
                 continue;
             }
@@ -1529,7 +1584,7 @@ public:
                 callback(frame_info);
             }
 
-            if (frame_held && xioctl(video_fd, VIDIOC_QBUF, &held_buffer) < 0) {
+            if (frame_held && !enqueue(held_buffer)) {
                 AICO_LOG_ERROR("camera", "buffer_requeue_failed", "error=%s",
                                 strerror(errno));
             }
@@ -1710,6 +1765,10 @@ bool CameraCapture::init(const CameraConfig& config) {
         errno = EINVAL;
         return fail();
     }
+
+    impl_->guard_fixed_nv16 = actual_format == V4L2_PIX_FMT_NV16 &&
+        impl_->config.width == 1920 && impl_->config.height == 1080 &&
+        impl_->negotiated_stride == 1920 && Lt7911dFrameGuard::fixed_profile(subdev);
 
     struct v4l2_requestbuffers req;
     memset(&req, 0, sizeof(req));
@@ -2012,7 +2071,7 @@ void CameraCapture::release_frame() {
         return;
     }
 
-    if (xioctl(impl_->video_fd, VIDIOC_QBUF, &impl_->held_buffer) < 0) {
+    if (!impl_->enqueue(impl_->held_buffer)) {
         AICO_LOG_ERROR("camera", "frame_release_failed", "error=%s", strerror(errno));
     }
     impl_->frame_held = false;
