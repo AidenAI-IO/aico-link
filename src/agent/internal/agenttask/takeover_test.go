@@ -3,6 +3,7 @@ package agenttask
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -225,12 +226,14 @@ func TestRecoveryReleasesReplacedWaiters(t *testing.T) {
 func TestReattachRunsOnlyContinuationsTheUserDidNotCancel(t *testing.T) {
 	for name, tc := range map[string]struct {
 		cancel    func(*Manager, string)
+		detached  func(*Manager) // Runs between Suspend and the next queue.
 		runs      int
 		announced bool
 	}{
-		"suspended": {func(*Manager, string) {}, 1, true},
-		"cancelled": {func(m *Manager, id string) { _, _ = m.CancelUnfinished(id) }, 0, true},
-		"stop all":  {func(m *Manager, _ string) { m.CancelAll() }, 0, false},
+		"suspended":                {runs: 1, announced: true},
+		"cancelled":                {cancel: func(m *Manager, id string) { _, _ = m.CancelUnfinished(id) }, announced: true},
+		"stop all":                 {cancel: func(m *Manager, _ string) { m.CancelAll() }},
+		"stop all while suspended": {detached: func(m *Manager) { m.CancelAll() }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "events.json")
@@ -276,8 +279,13 @@ func TestReattachRunsOnlyContinuationsTheUserDidNotCancel(t *testing.T) {
 			if _, err := m.Update(next.ID, "download both statements"); err == nil {
 				t.Fatal("accepted a goal that a restart would lose")
 			}
-			tc.cancel(m, next.ID)
+			if tc.cancel != nil {
+				tc.cancel(m, next.ID)
+			}
 			m.Suspend()
+			if tc.detached != nil {
+				tc.detached(m)
+			}
 			if err := os.Remove(path); err != nil {
 				t.Fatal(err)
 			}
@@ -310,4 +318,60 @@ func TestReattachRunsOnlyContinuationsTheUserDidNotCancel(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Suspend waits for running work. A claim retried meanwhile must not use up the
+// record of a continuation that Suspend already stopped.
+func TestClaimRetryDuringSuspendKeepsTheAnswer(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.json")
+	synctest.Test(t, func(t *testing.T) {
+		q, err := eventqueue.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		old := Task{ID: "original", Request: Request{Kind: KindBackground, Prompt: "download statement"}, Takeover: &Takeover{Type: TakeoverUserAction, Instruction: "Sign in."}}
+		if err := q.Publish(takeoverEvent(old)); err != nil {
+			t.Fatal(err)
+		}
+		release := make(chan struct{})
+		m := NewManager(runnerFunc(func(context.Context) { <-release }))
+		defer m.Close()
+		if err := m.SetDeliveryQueue(q); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.Create("slow to stop"); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		// Fail only the first claim, before its rename.
+		blocked := false
+		m.SetLifecycleObserver(func(_ Task, phase string) {
+			if phase == "queued" && !blocked {
+				blocked = true
+				if err := errors.Join(os.Rename(path, path+".saved"), os.Mkdir(path, 0700)); err != nil {
+					t.Error(err)
+				}
+			}
+		})
+		if _, err := m.ContinueTakeover(old.ID, "signed in", Cause{}, func(kind Kind, prompt string) Request {
+			return Request{Kind: kind, Prompt: prompt}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := errors.Join(os.Remove(path), os.Rename(path+".saved", path)); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan struct{})
+		go func() { defer close(done); m.Suspend() }()
+		time.Sleep(3 * time.Second)
+		close(release)
+		<-done
+		reopened, err := eventqueue.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if reopened.Checkpoints()[continuationKey] == nil {
+			t.Fatal("the claim retry used up the accepted answer")
+		}
+	})
 }

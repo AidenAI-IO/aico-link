@@ -1073,6 +1073,10 @@ func (m *Manager) CancelAll() []Task {
 		if item.task.Silent {
 			continue
 		}
+		if item.suspended {
+			// The next queue must not resume it either.
+			item.suspended, item.silent = false, true
+		}
 		if !item.task.Status.terminal() {
 			item.silent = true
 			if stop := m.cancelLocked(item); stop != nil {
