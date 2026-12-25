@@ -598,6 +598,29 @@ func directBridgeOpenAppTarget(output string) string {
 	return strings.TrimSpace(out.Target)
 }
 
+// confirmedOpenAppTarget identifies an open_app call whose launch is already
+// confirmed without another screenshot/VLM pass: either a direct Phone Bridge
+// launch or a system-search launch whose internal VLM confirmed the app opened
+// with no blocking popup over it.
+func confirmedOpenAppTarget(output string) string {
+	if target := directBridgeOpenAppTarget(output); target != "" {
+		return target
+	}
+	var out struct {
+		OK     bool     `json:"ok"`
+		Target string   `json:"target"`
+		Steps  []string `json:"steps"`
+		Popup  any      `json:"popup"`
+	}
+	if json.Unmarshal([]byte(strings.TrimSpace(output)), &out) != nil || !out.OK || out.Popup != nil {
+		return ""
+	}
+	if !slices.Contains(out.Steps, "app open confirmed") {
+		return ""
+	}
+	return strings.TrimSpace(out.Target)
+}
+
 func isDeterministicNavOrSwipeCall(call deviceCLIToolEvidence) bool {
 	switch call.Tool {
 	case "quick_action":
@@ -630,6 +653,17 @@ func (c *deviceCLICapture) finishShell(ctx context.Context, r *Runtime, succeede
 		c.drag.cleanup(ctx)
 		c.drag.release = nil
 	}
+	deterministic := succeeded && ctx.Value(deterministicStepKey{}) == true &&
+		len(c.calls) == 1 && !c.calls[0].IsError && !c.calls[0].NotDispatched
+	// Confirmed single-step app launches (direct Phone Bridge URL-scheme opens
+	// or search_launch_app with internal VLM confirmation and no popup) do not
+	// need a post-action screenshot or a cold HDMI stability warm-up.
+	if deterministic && c.calls[0].Tool == "open_app" && confirmedOpenAppTarget(c.directOutput) != "" {
+		r.waitReference.Store(nil)
+		logging.Infof("agent", "device_cli", "observation_timing: wait_ms=0 screenshot_ms=0 prepare_ms=0 grounding_ms=0 compress_ms=0 total_ms=0 skipped=deterministic")
+		c.drag.release = nil
+		return nil
+	}
 	tools := r.toolSnapshot()
 	if c.changeWait == nil && slices.ContainsFunc(c.calls, deviceCLIToolEvidence.dispatchedUIAction) {
 		defer beginStabilityCapture(ctx, tools.ScreenProvider(), true)()
@@ -640,19 +674,14 @@ func (c *deviceCLICapture) finishShell(ctx context.Context, r *Runtime, succeede
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	deterministic := succeeded && ctx.Value(deterministicStepKey{}) == true &&
-		len(c.calls) == 1 && !c.calls[0].IsError && !c.calls[0].NotDispatched
 	if deterministic {
-		bridgeOpened := c.calls[0].Tool == "open_app" && directBridgeOpenAppTarget(c.directOutput) != "" && (!settled.OK || settled.Stable)
 		gestureMoved := isDeterministicNavOrSwipeCall(c.calls[0]) && settled.OK && settled.Stable &&
 			settled.IgnoredMotionBlocks == 0 && settled.FramesDiffered != nil && *settled.FramesDiffered
-		if bridgeOpened || gestureMoved {
-			if settled.OK {
-				c.frame.Result.ScreenStable = &settled.Stable
-				c.frame.Result.StableWaitMs = &settled.ElapsedMs
-				if settled.FramesDiffered != nil && settled.IgnoredMotionBlocks == 0 {
-					c.frame.Result.FramesDiffered = settled.FramesDiffered
-				}
+		if gestureMoved {
+			c.frame.Result.ScreenStable = &settled.Stable
+			c.frame.Result.StableWaitMs = &settled.ElapsedMs
+			if settled.FramesDiffered != nil && settled.IgnoredMotionBlocks == 0 {
+				c.frame.Result.FramesDiffered = settled.FramesDiffered
 			}
 			r.waitReference.Store(nil)
 			logging.Infof("agent", "device_cli", "observation_timing: wait_ms=%d screenshot_ms=0 prepare_ms=0 grounding_ms=0 compress_ms=0 total_ms=%d skipped=deterministic",

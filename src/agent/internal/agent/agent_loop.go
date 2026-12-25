@@ -964,7 +964,7 @@ func deterministicFirstStepAnswer(execution *ToolCallExecutionResult) string {
 	}
 	call := calls[0]
 	if call.Tool == "open_app" {
-		if target := directBridgeOpenAppTarget(execution.Result.Output); target != "" {
+		if target := confirmedOpenAppTarget(execution.Result.Output); target != "" {
 			return fmt.Sprintf("Opened %s.", target)
 		}
 		return ""

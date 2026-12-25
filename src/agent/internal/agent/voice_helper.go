@@ -11,7 +11,7 @@ import (
 )
 
 const voiceStepPrompt = `
-Only for a new, independent GUI request that ONE operation completely satisfies, you may include an optional "operation" object on the single create action. Keep the complete task and verification instructions even when supplying it. Omit it for repeats, corrections, conditions, multiple steps, unclear intent, sensitive or irreversible actions (including sending, deleting, confirming, permissions or payment).
+Only for a new, independent GUI request that ONE operation completely satisfies, you may include an optional "operation" object on the single create action. Keep the complete task and verification instructions even when supplying it. Omit it for corrections, conditions, multiple steps, multi-count loops, unclear intent, sensitive or irreversible actions (including sending, deleting, confirming, permissions or payment). A single explicit repeat of one safe action (e.g. "再往下滑一屏", "scroll down again") is allowed when no other task is running.
 Available operations: {"type":"back"}, {"type":"home"}, {"type":"quick_action","action":"app_switch"|"notification_center"|"control_center"}, {"type":"open_app","app":"exact app name"}, {"type":"swipe","direction":"up"|"down"|"left"|"right","distance":"normal"|"short"}. Direction is finger travel, so scrolling down content is a swipe up. Never guess. Do not include commands or tool arguments.`
 
 const voiceTargetPrompt = `
@@ -69,7 +69,8 @@ func trimLeadingRepeat(s string) string {
 
 func voiceSingleClause(s string) bool {
 	s = trimLeadingRepeat(s)
-	return !voiceUnsafeShortcut.MatchString(s) && !voiceCompound.MatchString(strings.ReplaceAll(s, "press and hold", "long press"))
+	normalized := strings.ReplaceAll(strings.ReplaceAll(s, "press and hold", "long press"), "再次", "")
+	return !voiceUnsafeShortcut.MatchString(s) && !voiceCompound.MatchString(normalized)
 }
 
 func voiceCanSuggest(s string) bool {

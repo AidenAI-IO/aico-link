@@ -82,11 +82,20 @@ func (r *Runtime) DecideRealtimeDelegationWithPreview(ctx context.Context, event
 	eligible := r.canPlanVoiceStep(event, candidates) && !request.CallerTooLong
 	phrase := voicePhrase(request.Objective)
 	var caption string
-	if eligible && request.CallerText != "" && !request.FromTranscript && (voiceCanSuggest(phrase) || r.isLocalVoiceCommand(phrase)) {
+	if eligible && request.CallerText != "" && !request.FromTranscript && (voiceCanSuggest(phrase) || r.isLocalVoiceCommand(phrase) || voiceSummaryCommand(phrase) != "") {
 		// A provider summary may omit a condition, a second action or a
-		// negation. Keep the original goal for normal planning on conflict.
+		// negation. Keep the original goal for normal planning on conflict,
+		// without rejecting an unfinished partial caption prefix.
 		caller := voicePhrase(request.CallerText)
-		if !r.canUseVoiceRules(request.CallerText) || !r.voiceGoalsAgree(caller, phrase) {
+		mismatch := !r.canUseVoiceRules(request.CallerText)
+		if !mismatch {
+			if request.CallerPartial {
+				mismatch = r.voicePartialConflicts(caller, phrase)
+			} else {
+				mismatch = !r.voiceGoalsAgree(caller, phrase)
+			}
+		}
+		if mismatch {
 			eligible = false
 			logging.Infof("agent", "realtime", "delegation_guard reason=caption_mismatch")
 			caption = request.CallerText
@@ -98,6 +107,13 @@ func (r *Runtime) DecideRealtimeDelegationWithPreview(ctx context.Context, event
 				action.Task = voiceStepTask(request.CallerText, true)
 			}
 			return []DelegationAction{action}, nil
+		}
+		if !request.FromTranscript {
+			if cmd := voiceSummaryCommand(phrase); cmd != "" {
+				if step := r.voiceStep(cmd, false); step != nil {
+					return []DelegationAction{{Action: "create", Kind: "gui", Task: voiceStepTask(request.Objective, false), Step: step, Local: true}}, nil
+				}
+			}
 		}
 	}
 	payload := map[string]any{"request": &request, "candidates": candidates}

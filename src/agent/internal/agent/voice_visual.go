@@ -81,7 +81,7 @@ func (r *Runtime) visualDelegationFrame(ctx context.Context, preview *VoicePrevi
 			return nil
 		case f := <-preview.frame:
 			if f != nil && time.Since(f.at) < voiceFrameTTL && f.tools == r.toolSnapshot() &&
-				f.phone == f.tools.phoneBridge.HIDConnectionPhoneID() && f.platform == r.devicePlatformFromState() &&
+				!voicePhoneChanged(f.phone, f.tools.phoneBridge) && f.platform == r.devicePlatformFromState() &&
 				r.groundVoiceFrame(ctx, f) {
 				logging.Infof("agent", "realtime", "delegation_preview reused=true age_ms=%d", time.Since(f.at).Milliseconds())
 				return f
@@ -130,7 +130,7 @@ func (r *Runtime) captureVoiceFrame(ctx context.Context, ground bool) *voiceFram
 	if grounder, ok := tool.(screenshotResultGrounder); ok && wantGround {
 		grounder.groundResult(ctx, &shot)
 	}
-	if ctx.Err() != nil || phone != tools.phoneBridge.HIDConnectionPhoneID() || platform != r.devicePlatformFromState() {
+	if ctx.Err() != nil || voicePhoneChanged(phone, tools.phoneBridge) || platform != r.devicePlatformFromState() {
 		return nil
 	}
 	return &voiceFrame{shot: shot, plain: v.ImageBytes, at: at, tools: tools, phone: phone, platform: platform}
@@ -160,7 +160,7 @@ func (r *Runtime) groundVoiceFrame(ctx context.Context, f *voiceFrame) bool {
 		}
 	}
 	return ctx.Err() == nil && f.tools == r.toolSnapshot() &&
-		f.phone == f.tools.phoneBridge.HIDConnectionPhoneID() && f.platform == r.devicePlatformFromState()
+		!voicePhoneChanged(f.phone, f.tools.phoneBridge) && f.platform == r.devicePlatformFromState()
 }
 
 func (f *voiceFrame) attach(msg *llms.MessageContent) {
@@ -193,7 +193,7 @@ func (f *voiceFrame) target(op voiceOperation) (int, int, bool) {
 }
 
 func (f *voiceFrame) unchanged(ctx context.Context, x, y int) bool {
-	if time.Since(f.at) > voiceFrameMaxAge || f.phone != f.tools.phoneBridge.HIDConnectionPhoneID() {
+	if time.Since(f.at) > voiceFrameMaxAge || voicePhoneChanged(f.phone, f.tools.phoneBridge) {
 		return false
 	}
 	tool, ok := f.tools.Get("screenshot")
@@ -228,7 +228,7 @@ func (f *voiceFrame) unchanged(ctx context.Context, x, y int) bool {
 	center := image.Pt((x*(a.Width-1)+500)/1000, (y*(a.Height-1)+500)/1000)
 	radius := max(4, int(float64(a.Width)*tapSequenceTargetPatchFraction+0.5))
 	return lumaPatchDiff(old, now, center, radius, tapSequenceTargetShiftPixels) <= tapSequenceTargetChangeThreshold &&
-		ctx.Err() == nil && f.phone == f.tools.phoneBridge.HIDConnectionPhoneID()
+		ctx.Err() == nil && !voicePhoneChanged(f.phone, f.tools.phoneBridge)
 }
 
 func (f *voiceFrame) gesture(op voiceOperation) (string, func(context.Context) bool) {

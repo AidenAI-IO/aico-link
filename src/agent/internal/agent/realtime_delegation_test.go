@@ -686,9 +686,10 @@ func TestRealtimeWorkerDeterministicCompletion(t *testing.T) {
 		{"back unsettled transition", "返回", false, "", unsettled, 1, 1},
 		{"swipe moved and settled", "往下滑", false, "", settledMoved, 0, 0},
 		{"swipe unchanged screen", "往下滑", false, "", settledUnchanged, 1, 1},
-		{"bridge open settled", "打开微信", false, `{"ok":true,"method":"open_app","target":"WeChat"}`, settledUnchanged, 0, 0},
-		{"bridge open unsettled splash", "打开微信", false, `{"ok":true,"method":"open_app","target":"WeChat"}`, unsettled, 1, 1},
-		{"search open fallback", "打开微信", false, `{"ok":true,"target":"WeChat","steps":["spotlight"]}`, settledMoved, 1, 1},
+		{"bridge open skips cold wait", "打开微信", false, `{"ok":true,"method":"open_app","target":"WeChat"}`, unsettled, 0, 0},
+		{"search open confirmed skips verify", "打开微信", false, `{"ok":true,"target":"WeChat","steps":["opened system search","app open confirmed"]}`, settledUnchanged, 0, 0},
+		{"search open with popup verifies", "打开微信", false, `{"ok":true,"target":"WeChat","steps":["app open confirmed"],"popup":{"kind":"permission","summary":"allow"}}`, settledMoved, 1, 1},
+		{"search open unconfirmed fallback", "打开微信", false, `{"ok":true,"target":"WeChat","steps":["spotlight"]}`, settledMoved, 1, 1},
 		{"visual tap moved and settled", "点第二条搜索结果", true, "", settledMoved, 1, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

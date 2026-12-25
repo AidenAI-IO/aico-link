@@ -427,10 +427,10 @@ func voiceSwipe(s string) (direction, distance string) {
 	}
 	s = strings.TrimSuffix(strings.TrimSuffix(s, "一下"), "一次")
 	switch s {
-	case "向下滚动", "向下滾動", "往下滚动", "往下滾動", "往下滚", "往下滾", "往下滑", "下滑", "往下翻", "往下翻一页", "往下翻一頁",
+	case "向下滚动", "向下滾動", "往下滚动", "往下滾動", "往下滚", "往下滾", "往下滑", "往下滑一屏", "下滑", "下滑一屏", "往下翻", "往下翻一页", "往下翻一頁",
 		"翻下一页", "翻下一頁", "下一页", "下一頁", "scroll down", "page down", "swipe up", "手指向上滑", "向上滑":
 		return "up", distance
-	case "向上滚动", "向上滾動", "往上滚动", "往上滾動", "往上滚", "往上滾", "往上滑", "上滑", "往上翻", "往上翻一页", "往上翻一頁",
+	case "向上滚动", "向上滾動", "往上滚动", "往上滾動", "往上滚", "往上滾", "往上滑", "往上滑一屏", "上滑", "上滑一屏", "往上翻", "往上翻一页", "往上翻一頁",
 		"翻上一页", "翻上一頁", "scroll up", "page up", "swipe down", "手指向下滑", "向下滑":
 		return "down", distance
 	case "左滑", "向左滑", "往左滑", "往左切一屏", "向左切一屏", "左切一屏", "往左切换一屏", "向左切换一屏",
@@ -462,6 +462,18 @@ func swipeCommand(direction, distance string) string {
 		return "swipe " + start + " 500 " + end + " 500"
 	}
 	return ""
+}
+
+// voicePhoneChanged reports whether a planned step's target phone switched or
+// disconnected. After USB re-enumeration (for example iOS keyboard detach),
+// hidConnectionPhone temporarily clears and is repopulated by the next
+// companion poll; learning an identity from empty is not a phone switch.
+func voicePhoneChanged(planned string, pb *PhoneBridge) bool {
+	current := pb.HIDConnectionPhoneID()
+	if current == planned {
+		return false
+	}
+	return planned != ""
 }
 
 func (r *Runtime) voiceStep(command string, more bool) *agenttask.DeviceStep {
@@ -498,7 +510,7 @@ func (r *Runtime) voiceStep(command string, more bool) *agenttask.DeviceStep {
 			logging.Infof("agent", "realtime", "delegation_guard reason=tools_changed")
 		case r.devicePlatformFromState() != platform:
 			logging.Infof("agent", "realtime", "delegation_guard reason=platform_changed")
-		case tools.phoneBridge.HIDConnectionPhoneID() != phone:
+		case voicePhoneChanged(phone, tools.phoneBridge):
 			logging.Infof("agent", "realtime", "delegation_guard reason=phone_changed")
 		case dynamic && r.reportedVoiceApp(args[1]) != args[1]:
 			logging.Infof("agent", "realtime", "delegation_guard reason=app_unavailable")
@@ -549,6 +561,7 @@ func (r *Runtime) VoiceCommandKey(objective string) string {
 }
 
 var (
+	voiceLocationPrefix    = regexp.MustCompile(`^在[^\s，,。；;]{1,24}?(页面|頁面|界面|列表|首页|首頁|屏幕|螢幕|里|裡|中|上) *`)
 	voiceSummarySwipeDown  = regexp.MustCompile(`(向下|往下)(滑动|滑動|滑|滚动|滾動|滚|滾|翻页|翻頁|翻)|(^|[^往向])下滑|手指向上滑|\b(scroll down|page down|swipe up)\b`)
 	voiceSummarySwipeUp    = regexp.MustCompile(`(向上|往上)(滚动|滾動|滚|滾|翻页|翻頁|翻)|往上滑|(^|[^往向])上滑|手指向下滑|\b(scroll up|page up|swipe down)\b`)
 	voiceSummarySwipeLeft  = regexp.MustCompile(`(向左|往左)(滑动|滑動|滑|切一屏|切换一屏|切換一屏|翻一页|翻一頁)|(^|[^往向])左滑|\bswipe left\b`)
@@ -557,12 +570,17 @@ var (
 	voiceSummaryBack       = regexp.MustCompile(`(返回|退回|回到)(上一页|上一頁|上一界面|上一屏|上一级|上一級)|\b(go back|previous screen|previous page)\b`)
 	voiceSummaryHome       = regexp.MustCompile(`(回|返回)(到)?.*(桌面|主屏|主螢幕|主画面|主畫面)|\b(home screen|go home)\b`)
 	voiceSummaryOpenVerb   = regexp.MustCompile(`打开|打開|启动|啟動|开启|開啟|进入|進入|\b(open|launch|start)\b`)
+	voiceSummaryNonAction  = regexp.MustCompile(`检查|檢查|核实|核實|判断|判斷|是否|有没有|有沒有|到底|最底|顶部|最顶|末尾|尽头|一直|直到|为止|為止|全部|所有|已经|已經|刚刚|剛剛|刚才|剛才|\b(check|verify|whether|already|until|bottom|top|all)\b`)
 )
 
-// Match paraphrased single-clause provider summaries (for example "在当前页面向下滑动")
-// strictly for deduplicating an already-dispatched local transcript step.
+// Match paraphrased single-clause provider summaries (for example "在当前页面向下滑动"
+// or "在小红书首页再往下滑一屏") for deduplication, caption agreement and safe
+// single-step navigation/swipe execution.
 func voiceSummaryCommand(s string) string {
-	if !voiceSingleClause(s) || voiceVisualCue.MatchString(s) || voiceSummaryOpenVerb.MatchString(s) {
+	_, s = voiceSummary(s)
+	s = strings.TrimSpace(voiceLocationPrefix.ReplaceAllString(s, ""))
+	if !voiceSingleClause(s) || voiceVisualCue.MatchString(s) || voiceSummaryOpenVerb.MatchString(s) ||
+		voiceFollowUp.MatchString(s) || voiceSummaryNonAction.MatchString(s) {
 		return ""
 	}
 	var dir string
@@ -652,10 +670,33 @@ func (r *Runtime) voiceGoalsAgree(caller, summary string) bool {
 	}
 	spoken, rest := r.voiceObjectiveCommand(caller)
 	planned, more := r.voiceObjectiveCommand(summary)
+	if planned == "" && !more {
+		planned = voiceSummaryCommand(summary)
+	}
 	if spoken != "" || planned != "" {
 		return spoken == planned && rest == more
 	}
 	return voiceVisualCue.MatchString(caller) && voiceVisualCue.MatchString(summary) &&
 		voiceSingleClause(caller) && voiceSingleClause(summary) &&
 		voiceLongPress.MatchString(caller) == voiceLongPress.MatchString(summary)
+}
+
+// voicePartialConflicts vetoes a provider summary only when an in-progress ASR
+// caption already shows an unsafe/compound marker, reported speech, or a
+// conflicting command/visual intent. An unfinished prefix (such as "往下") does
+// not contradict a complete provider delegation that arrived ahead of final ASR.
+func (r *Runtime) voicePartialConflicts(caller, summary string) bool {
+	if prefix, _ := voiceSummary(caller); prefix != "" {
+		return true
+	}
+	if !voiceSingleClause(caller) {
+		return true
+	}
+	if spoken, _ := r.voiceObjectiveCommand(caller); spoken != "" {
+		return !r.voiceGoalsAgree(caller, summary)
+	}
+	if voiceVisualCue.MatchString(caller) {
+		return !r.voiceGoalsAgree(caller, summary)
+	}
+	return false
 }
