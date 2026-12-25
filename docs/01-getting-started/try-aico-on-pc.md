@@ -48,7 +48,10 @@ that builds or selects an `aico-link` image, starts an environment bridge, and
 runs the image with one click. The bridge types are:
 
 - **No device**: chat only;
-- **MobileGym simulator**: a simulated Android phone accessed through the MobileGym API;
+- **MobileGym simulator**: a simulated Android phone. In the instance settings,
+  enter the required **MobileGym phone API URL** (the API root without `/v1`)
+  and the **MobileGym API key**. Launcher keeps the key in memory until it exits.
+  Alternatively, set `MOBILEGYM_API_KEY` before launching;
 - **Android (ADB)**: a phone, emulator, or VM through `adb`;
 - **Host desktop**: this computer's screen, mouse, and keyboard (macOS and
   Linux);
