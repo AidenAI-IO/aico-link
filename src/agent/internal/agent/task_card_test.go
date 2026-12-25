@@ -160,7 +160,7 @@ func TestWorkerResultPreviews(t *testing.T) {
 			t.Fatalf("%d rows, want %d", rows, want)
 		}
 		data := string(row.Data)
-		if row.Kind != "result" || strings.Contains(data, "private") || strings.Contains(data, "report.html") == private || strings.Contains(data, "420") != private {
+		if row.Kind != "result" || strings.Contains(data, "private") || strings.Contains(data, "report.html") == private || strings.Contains(data, `"value":420`) != private {
 			t.Fatal(data)
 		}
 	}
