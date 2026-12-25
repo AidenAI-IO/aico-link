@@ -69,9 +69,6 @@ func voicePhrase(raw string) string {
 		}
 		s = rest
 	}
-	if rest, ok := strings.CutSuffix(s, " please"); ok && rest != "" {
-		s = strings.TrimRight(rest, " ,，")
-	}
 	return s
 }
 
@@ -353,7 +350,32 @@ func (r *Runtime) exactVoiceAppWithDeviceQualifier(target string) string {
 	trimmed := strings.TrimSpace(voiceDeviceQualifier.ReplaceAllString(target, ""))
 	trimmed = strings.TrimSpace(voiceDeviceSuffixEN.ReplaceAllString(trimmed, ""))
 	if trimmed != "" && trimmed != target {
-		return r.exactVoiceApp(trimmed)
+		if app := r.exactVoiceApp(trimmed); app != "" {
+			return app
+		}
+	}
+	// Strip trailing polite/repeat suffixes only after the complete target
+	// fails to match any built-in or phone-reported app (e.g. "Home Please",
+	// "Home Again").
+	for _, candidate := range []string{target, trimmed} {
+		for _, suffix := range []string{" please", " again"} {
+			if stripped, ok := strings.CutSuffix(candidate, suffix); ok {
+				stripped = strings.TrimRight(stripped, " ,，")
+				if stripped == "" {
+					continue
+				}
+				if app := r.exactVoiceApp(stripped); app != "" {
+					return app
+				}
+				stripped = strings.TrimSpace(voiceDeviceQualifier.ReplaceAllString(stripped, ""))
+				stripped = strings.TrimSpace(voiceDeviceSuffixEN.ReplaceAllString(stripped, ""))
+				if stripped != "" {
+					if app := r.exactVoiceApp(stripped); app != "" {
+						return app
+					}
+				}
+			}
+		}
 	}
 	return ""
 }
@@ -423,7 +445,7 @@ func (r *Runtime) leadingVoiceApp(target string) string {
 }
 
 func voiceShortcut(s string) string {
-	s = trimLeadingRepeat(s)
+	s = trimTrailingRepeatAndPolite(trimLeadingRepeat(s))
 	switch s {
 	case "返回", "后退", "後退", "返回上一页", "返回上一頁", "返回上一个页面", "返回上一個頁面", "返回上一页面", "返回上一頁面",
 		"回到上一页", "回到上一頁", "回到上一个页面", "回到上一個頁面", "回到上一页面", "回到上一頁面",
@@ -464,7 +486,7 @@ var (
 var voiceSwipeSuffixEN = regexp.MustCompile(`(?: (?:one|a) (?:page|screen))?(?: on (?:the|this|my) (?:current )?(?:screen|page|phone|device))?$`)
 
 func voiceSwipe(s string) (direction, distance string) {
-	s = trimLeadingRepeat(s)
+	s = trimTrailingRepeatAndPolite(trimLeadingRepeat(s))
 	s = strings.TrimSpace(voiceSwipeSuffixEN.ReplaceAllString(s, ""))
 	for _, suffix := range []string{"一点", "一點", " just a bit", " a little bit", " a little", " a bit", " slightly"} {
 		if prefix, ok := strings.CutSuffix(s, suffix); ok {
@@ -625,7 +647,10 @@ var (
 // or "在小红书首页再往下滑一屏") for deduplication, caption agreement and safe
 // single-step navigation/swipe execution.
 func voiceSummaryCommand(s string) string {
-	s = stripVoiceContext(s)
+	if voiceHasUnsafeContext(s) {
+		return ""
+	}
+	s = trimTrailingRepeatAndPolite(stripVoiceContext(s))
 	if !voiceSingleClause(s) || isVoiceVisualCue(s) || voiceSummaryOpenVerb.MatchString(s) ||
 		voiceFollowUp.MatchString(s) || voiceSummaryNonAction.MatchString(s) {
 		return ""

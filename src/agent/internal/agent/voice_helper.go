@@ -65,12 +65,14 @@ var voiceNavigationCues = map[string]*regexp.Regexp{
 	"open_app":            regexp.MustCompile(`打开|打開|启动|啟動|开启|開啟|进入|進入|回到|返回到|切回|切换回|切换到|切換回|切換到|\b(open|launch|start|switch back to|switch to|return to|go back to)\b`),
 	"swipe":               regexp.MustCompile(`滚|滾|滑|翻页|翻頁|切一屏|切换一屏|切換一屏|\b(swipe|scroll|page)\b`),
 }
-var voiceUnsafeShortcut = regexp.MustCompile(`[?？“”‘’「」"'\n]|吗|嗎|怎么|怎麼|什么|什麼|哪里|哪裡|多少|谁|誰|为何|為何|不要|别|別|不用|不想|取消|停止|如果|假如|或者|还是|還是|改成|改为|改為` +
+var voiceUnsafeText = regexp.MustCompile(`[?？\n]|吗|嗎|怎么|怎麼|什么|什麼|哪里|哪裡|多少|谁|誰|为何|為何|不要|别|別|不用|不想|取消|停止|如果|假如|或者|还是|還是|改成|改为|改為` +
 	`|发送|發送|删除|刪除|支付([^宝寶]|$)|付款|转账|轉帳|确认|確認|确定|確定|同意|授权|授權|允许|允許|购买|購買|下单|下單|提交|密码|密碼|清空|外卖|外送|点击[量率]|點擊[量率]` +
 	`|([一二三四五六七八九十两兩半0-9]+ *(秒|分钟|分鐘|小时|小時|天|点|點) *(后|後|以后|以後|之后|之後)|等(一?下|会儿|會兒|一会|一會)|稍后|稍後|过一会|過一會|过会儿|過會兒|待会|待會|一会儿|一會兒|定时|定時|分钟后|分鐘後|秒后|秒後|小时后|小時後)` +
 	`|([二三四五六七八九十两兩2-9]|[1-9][0-9]+) *(次|页|頁|屏|遍|下)|(^|[^第0-9])([二三四五六七八九十两兩2-9]|[1-9][0-9]+) *(条|條|个|個)|([2-9]|[1-9][0-9]+) *(screen|page|message|item|photo|file|button|time)s?\b|\b(two|three|four|five|six|seven|eight|nine|ten) (screen|page|message|item|photo|file|button|time)s?\b` +
 	`|\b(what|how|why|where|who|when|no|not|never|dont|instead|cancel|stop|if|unless|or|after|before|later|delay|schedule|remind|double|twice|times|pages|screens)\b|\bin (?:[0-9]+|a|an|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty|half an) (second|minute|hour|day)s?\b|\b(wait a (sec|second|minute|moment)|in a (moment|while|bit))\b` +
-	`|\b(send|delete|remove|pay|purchase|buy|transfer|confirm|accept|agree|authorize|allow|submit|password|press release)\b`)
+	`|\b(send|delet(?:e|ion|ing)|remove|pay(?:ment|ing)?|purchase|buy|transfer|confirm(?:ation|ing)?|accept|agree|approv(?:e|al)|authoriz(?:e|ation)|allow|submit|password|press release)\b`)
+var voiceUnsafeQuotes = regexp.MustCompile(`[“”‘’「」"']`)
+var voiceUnsafeShortcut = regexp.MustCompile(voiceUnsafeQuotes.String() + `|` + voiceUnsafeText.String())
 var voiceCompound = regexp.MustCompile(`然后|然後|接着|接著|再|顺便|順便|同时|同時|并|並|和|[;；,，、]|\b(and|then|also)\b`)
 var voiceQuotedTarget = regexp.MustCompile(`((?:点|點|点击|點擊|点一下|點一下|长按|長按|按住|按一下|关闭|關閉|关掉|關掉|开启|開啟|打开|打開|进入|進入|切换|切換|展开|展開|收起|选择|選擇|tap|click|long[ -]press|press and hold|select|turn (?:on|off)|switch (?:on|off)|toggle|close|dismiss)[^\s?？“”‘’「」"'\n;；,，、]{0,12} *)[“‘「"']([^?？“”‘’「」"'\n]{1,32})[”’」"']`)
 
@@ -79,9 +81,9 @@ var voiceQuotedTarget = regexp.MustCompile(`((?:点|點|点击|點擊|点一下|
 // paired with a swipe cue; never strip questions, searches, or action clauses.
 var voiceSwipeViewTail = regexp.MustCompile(`(?:[，,]\s*(?:以|来|來)?(?:查看|浏览|瀏覽|看)(?:更早|更多|下面|下方|上面|上方|后面|後面|前面|下一[页頁屏条條]|上一[页頁屏条條]|较早|較早|后续|後續|其他|其余|其餘)[^\s?？“”‘’「」"'\n;；,，、]{0,12}|,?\s*to\s+(?:view|see|browse)\s+(?:more|earlier|older|newer|previous|next)\b[^?\n;,]{0,24})$`)
 
-// trimLeadingRepeat removes a repeat marker (e.g. 再往下滑, 继续往下滑,
-// scroll down again, keep scrolling down) without relaxing mid-sentence
-// compound detection (e.g. 打开微信再回桌面).
+// trimLeadingRepeat removes only leading repeat markers (e.g. 再往下滑,
+// 继续往下滑, keep scrolling down) without touching trailing words that may
+// belong to a phone-reported app name (e.g. "Home Again").
 func trimLeadingRepeat(s string) string {
 	for _, prefix := range []string{"继续", "繼續", "再"} {
 		if rest, ok := strings.CutPrefix(s, prefix); ok {
@@ -98,12 +100,26 @@ func trimLeadingRepeat(s string) string {
 		{"continue swiping ", "swipe "},
 	} {
 		if rest, ok := strings.CutPrefix(s, pair[0]); ok && rest != "" {
-			s = pair[1] + rest
-			break
+			return pair[1] + rest
 		}
 	}
-	if rest, ok := strings.CutSuffix(s, " again"); ok && rest != "" {
-		s = strings.TrimSpace(rest)
+	return s
+}
+
+// trimTrailingRepeatAndPolite removes trailing English "please"/"again" for
+// non-app navigation and swipe commands, where no app name can be shadowed.
+func trimTrailingRepeatAndPolite(s string) string {
+	for range 2 {
+		trimmed := s
+		for _, suffix := range []string{" please", " again"} {
+			if rest, ok := strings.CutSuffix(trimmed, suffix); ok && rest != "" {
+				trimmed = strings.TrimRight(rest, " ,，")
+			}
+		}
+		if trimmed == s {
+			break
+		}
+		s = trimmed
 	}
 	return s
 }
@@ -173,7 +189,19 @@ func (r *Runtime) isVoiceScreenTapIntent(caller, summary string) bool {
 	return r.isVoiceScreenControlAction(summary) || r.isVoiceScreenControlAction(caller)
 }
 
+// voiceHasUnsafeContext checks the text before location stripping so sensitive
+// context inside a location phrase (e.g. "In the delete confirmation dialog,
+// tap OK") cannot be bypassed, while allowing benign quoted labels in the
+// location prefix (e.g. "在微信的“发现”页面中").
+func voiceHasUnsafeContext(s string) bool {
+	_, body := voiceSummary(s)
+	return voiceUnsafeText.MatchString(body)
+}
+
 func voiceSingleClause(s string) bool {
+	if voiceHasUnsafeContext(s) {
+		return false
+	}
 	s = trimLeadingRepeat(normalizeVoiceVisualPhrase(s))
 	normalized := strings.ReplaceAll(strings.ReplaceAll(s, "press and hold", "long press"), "再次", "")
 	return !voiceUnsafeShortcut.MatchString(s) && !voiceCompound.MatchString(normalized)
@@ -203,9 +231,14 @@ func (r *Runtime) voiceHelperApp(phrase string) string {
 		return ""
 	}
 	target := strings.TrimSpace(phrase[loc[1]:])
-	target = strings.TrimSuffix(strings.TrimSuffix(target, " please"), " application")
-	target = strings.TrimSpace(voiceDeviceSuffixEN.ReplaceAllString(target, ""))
-	return r.exactVoiceAppWithDeviceQualifier(target)
+	if app := r.exactVoiceAppWithDeviceQualifier(target); app != "" {
+		return app
+	}
+	trimmed := strings.TrimSpace(strings.TrimSuffix(target, " application"))
+	if trimmed != target {
+		return r.exactVoiceAppWithDeviceQualifier(trimmed)
+	}
+	return ""
 }
 
 func voiceRequestedSwipe(s string) (direction, distance string) {
@@ -253,6 +286,9 @@ func swipeMatchesRequest(op voiceOperation, phrase, caller string) bool {
 
 func (r *Runtime) helperVoiceStep(raw *json.RawMessage, frame *voiceFrame, phrase, caller string) *agenttask.DeviceStep {
 	if raw == nil {
+		return nil
+	}
+	if voiceHasUnsafeContext(phrase) || (caller != "" && voiceHasUnsafeContext(caller)) {
 		return nil
 	}
 	var op voiceOperation

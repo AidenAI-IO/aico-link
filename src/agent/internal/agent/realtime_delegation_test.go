@@ -359,6 +359,8 @@ func TestRealtimeVoiceReportedApps(t *testing.T) {
 		{Name: "Duplicate", Available: true}, {Name: "duplicate", Available: true},
 		{Name: "Bad;cmd", Available: true}, {Name: "Maps and Notes", Available: true},
 		{Name: "和平精英", Available: true},
+		{Name: "Home Please", Available: true},
+		{Name: "Home Again", Available: true},
 	}}
 	pb := &PhoneBridge{connected: true, phoneID: "a", hidConnectionPhone: "a", environment: env}
 	rt := &Runtime{tools: &ToolSet{phoneBridge: pb, tools: map[string]langtools.Tool{"shell": &ShellTool{}, "open_app": &stubTool{}}}}
@@ -374,6 +376,14 @@ func TestRealtimeVoiceReportedApps(t *testing.T) {
 	// Words such as 和 inside a real display name are not compound markers.
 	if peace, ok := rt.MatchVoiceTranscript("打开和平精英"); !ok || peace.Step.Command != "device-cli open 和平精英" {
 		t.Fatalf("reported name with a marker word did not match: %#v", peace.Step)
+	}
+	// Trailing "please"/"again" must resolve against reported apps before stripping.
+	for _, name := range []string{"Home Please", "Home Again"} {
+		got, ok := rt.MatchVoiceTranscript("Open " + name)
+		want := "device-cli open '" + name + "'"
+		if !ok || got.Step == nil || got.Step.Command != want || rt.VoiceCommandKey("Open "+name) != want {
+			t.Fatalf("reported name %q was shadowed by suffix stripping: got=%#v key=%q", name, got.Step, rt.VoiceCommandKey("Open "+name))
+		}
 	}
 	args := rt.voiceDeviceArgs(a.Step.Command)
 	if len(args) != 2 || args[1] != "测试 Reader" || directDeviceArgs(a.Step.Command) != nil {
@@ -738,6 +748,9 @@ func TestRealtimeHelperFallback(t *testing.T) {
 		{"Take me to the home screen", `{"type":"home"}`, "device-cli home", false},
 		{"长按文件", `{"type":"tap","point":{"x":10,"y":20}}`, "", true},
 		{"点确认付款", `{"type":"tap","point":{"x":10,"y":20}}`, "", false},
+		{"In the delete confirmation dialog, tap OK", `{"type":"tap","element_id":17}`, "", false},
+		{"In the confirmation dialog, tap OK", `{"type":"tap","element_id":17}`, "", false},
+		{"在确认支付弹窗中，点击确定", `{"type":"tap","element_id":17}`, "", false},
 		{"点同意", `{"type":"tap","element_id":17}`, "", false},
 		{"Double tap Search", `{"type":"tap","element_id":17}`, "", false},
 		{"Summarize the press release", `{"type":"tap","element_id":17}`, "", false},
