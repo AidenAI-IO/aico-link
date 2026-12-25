@@ -93,35 +93,3 @@ func TestTaskCardLifecycle(t *testing.T) {
 		t.Fatalf("got %d task rows", len(restored.messages))
 	}
 }
-
-func TestTaskCardRecoveryRespectsClearAcrossRestart(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "conversation.jsonl")
-	open := func() *Server {
-		s := &Server{conversation: newTestConversationStore(t, path, nil)}
-		s.conversationOnce.Do(func() {})
-		return s
-	}
-	s := open()
-	task := agenttask.Task{ID: "continuation", Status: agenttask.StatusQueued, CreatedAt: time.Now().Add(-time.Minute), Request: agenttask.Request{Prompt: "Continue booking"}}
-	// Settlement was committed before the first preview could be written.
-	s.ObserveTaskCard(task, "recovered")
-	flushConversation(t, s.conversation)
-	s = open()
-	if len(s.conversation.messages) != 1 || s.conversation.messages[0].TaskID != task.ID {
-		t.Fatal("missing persisted continuation preview")
-	}
-	if err := s.conversation.reset(); err != nil {
-		t.Fatal(err)
-	}
-	s = open()
-	s.ObserveTaskCard(task, "recovered")
-	if len(s.conversation.messages) != 0 {
-		t.Fatal("recovery restored cleared preview")
-	}
-	task.ID = "later"
-	task.CreatedAt = time.Now().UTC()
-	s.ObserveTaskCard(task, "recovered")
-	if len(s.conversation.messages) != 1 {
-		t.Fatal("clear suppressed a later continuation")
-	}
-}

@@ -14,12 +14,12 @@ import (
 )
 
 // attachDeliveryQueue opens the persisted realtime event queue for task results.
-func attachDeliveryQueue(tasks *agenttask.Manager, runtime *agent.Runtime, configDir string) error {
+func attachDeliveryQueue(tasks *agenttask.Manager, configDir string) error {
 	queue, err := eventqueue.Open(agentpath.RealtimeEventQueueFile(configDir))
 	if err != nil {
 		return fmt.Errorf("open event queue: %w", err)
 	}
-	if err := tasks.AttachDeliveryQueue(queue, runtime.TaskRequest); err != nil {
+	if err := tasks.SetDeliveryQueue(queue); err != nil {
 		return fmt.Errorf("attach task delivery queue: %w", err)
 	}
 	return nil

@@ -869,7 +869,7 @@ func TestLiveActivitySettledOutcomeIsFinal(t *testing.T) {
 // yields to running work and newer outcomes, and ends when it is settled.
 func TestLiveActivityShowsWaitingWork(t *testing.T) {
 	manager := NewLiveActivityManager(LiveActivityConfig{}, "zh-CN", newTestLogger())
-	manager.StartTask("waiting", "Clean up", "phone")
+	manager.StartTask("waiting", "Clean up")
 	manager.CompleteTask("waiting", "Ready to delete.")
 	manager.SetWaiting([]agenttask.Task{{ID: "waiting", Request: agenttask.Request{Prompt: "Clean up"}, UpdatedAt: time.Now(),
 		Takeover: &agenttask.Takeover{Type: agenttask.TakeoverApproval, Instruction: "Delete 12 photos?"}}})
@@ -886,9 +886,6 @@ func TestLiveActivityShowsWaitingWork(t *testing.T) {
 		t.Fatalf("state = %+v", state)
 	}
 	manager.ReleaseSettled()
-	if other := manager.SnapshotActiveForPhone("other"); other != nil {
-		t.Fatalf("wrong phone: %+v", other)
-	}
 	shown("waiting", LiveActivityStageWaitingUser)
 	manager.StartTask("other", "Weather")
 	shown("other", LiveActivityStageThinking)
