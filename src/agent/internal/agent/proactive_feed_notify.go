@@ -92,6 +92,9 @@ func (s *proactiveFeedService) deliver(ctx context.Context, cfg Config) {
 	woke := s.mcuWake
 	s.mcuWake = false
 	s.mu.Unlock()
+	if err := s.store.SkipStaleNotifications(); err != nil {
+		s.warn("skip stale notifications: %v", err)
+	}
 	due := s.store.DueNotifications()
 	if len(due) == 0 {
 		return
@@ -162,6 +165,9 @@ func (s *proactiveFeedService) deliver(ctx context.Context, cfg Config) {
 	if !cfg.ProactiveFeed.EnabledOrDefault() {
 		s.info("feed disabled before its notification; %d item(s) stay pending", len(due))
 		return
+	}
+	if err := s.store.SkipStaleNotifications(); err != nil {
+		s.warn("skip stale notifications: %v", err)
 	}
 	due = s.stillPending(due)
 	// The user may have opened the App during the route wait or refresh.
@@ -251,7 +257,7 @@ func (s *proactiveFeedService) stillPending(items []feed.Item) []feed.Item {
 	now := s.now()
 	current := make([]feed.Item, 0, len(items))
 	for _, item := range items {
-		if stored, ok := s.store.Get(item.ID); ok && stored.Notification.Status == feed.NotifyPending && !stored.NotifyAt.After(now) {
+		if stored, ok := s.store.Get(item.ID); ok && stored.Notification.Status == feed.NotifyPending && !stored.NotifyAt.After(now) && !stored.NotificationStale(now) {
 			current = append(current, stored)
 		}
 	}

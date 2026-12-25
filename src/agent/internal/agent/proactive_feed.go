@@ -379,7 +379,24 @@ func (s *proactiveFeedService) commitEvaluation(generation uint64, now time.Time
 	if generation != s.generation {
 		return
 	}
-	published, failed, discovered := 0, 0, false
+	published, removed, failed, discovered := 0, 0, 0, false
+	// Apply removals before publishing so freed slots are available before
+	// PublishFrom enforces MaxItems capacity pruning.
+	for _, id := range work.removed {
+		base := work.existingByID(id)
+		if base == nil {
+			continue
+		}
+		ok, err := s.store.RemoveFrom(*base)
+		if err != nil {
+			s.warn("remove %s: %v", id, err)
+			failed++
+			continue
+		}
+		if ok {
+			removed++
+		}
+	}
 	for _, item := range work.staged {
 		item.Trigger, item.RunID = work.trigger, work.runID
 		// A refresh can finish after the evaluation took its snapshot. Keep
@@ -409,7 +426,7 @@ func (s *proactiveFeedService) commitEvaluation(generation uint64, now time.Time
 		state.LastTickAt = now
 		state.RecheckAt = now.Add(feed.FollowUpDelay)
 		s.saveStateLocked(state)
-		s.warn("evaluation kept for retry: published=%d failed=%d", published, failed)
+		s.warn("evaluation kept for retry: published=%d removed=%d failed=%d", published, removed, failed)
 		return
 	}
 	key := material.key()
@@ -432,7 +449,11 @@ func (s *proactiveFeedService) commitEvaluation(generation uint64, now time.Time
 	}
 	state.Failures, state.FailedMaterial = 0, ""
 	s.saveStateLocked(state)
-	s.info("evaluation finished: published=%d recheck=%s", published, formatOptionalTime(state.RecheckAt))
+	if removed > 0 {
+		s.info("evaluation finished: published=%d removed=%d recheck=%s", published, removed, formatOptionalTime(state.RecheckAt))
+	} else {
+		s.info("evaluation finished: published=%d recheck=%s", published, formatOptionalTime(state.RecheckAt))
+	}
 }
 
 func formatOptionalTime(at time.Time) string {

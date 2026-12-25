@@ -240,7 +240,7 @@ func latestToolResultArtifactPath(messageList []llms.MessageContent) string {
 	return ""
 }
 
-func TestAgentLoopWarnsDuringRecursiveArtifactRecovery(t *testing.T) {
+func TestAgentLoopWarnsThenStopsRecursiveArtifactRecovery(t *testing.T) {
 	rawOutput := strings.Repeat("Guangzhou attraction result ", 100)
 	if len(rawOutput) >= toolResultInlineMaxBytes || tokencounter.EstimateTextTokens(rawOutput) >= toolResultInlineMaxTokens {
 		t.Fatal("test result must be context-large rather than intrinsically large")
@@ -264,8 +264,8 @@ func TestAgentLoopWarnsDuringRecursiveArtifactRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run() error = %v", err)
 	}
-	if !strings.Contains(answer, string(StopReasonBudgetExceeded)) || tool.calls != 8 {
-		t.Fatalf("answer = %q, shell calls = %d, want all eight calls before the iteration budget stops the run", answer, tool.calls)
+	if !strings.Contains(answer, string(StopReasonLoopDetected)) || tool.calls != 7 {
+		t.Fatalf("answer = %q, shell calls = %d, want the initial query and six repeated reads before the loop guard stops the run", answer, tool.calls)
 	}
 	warned := false
 	for _, message := range manager.MessageListDump().Messages {
