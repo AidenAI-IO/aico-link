@@ -30,6 +30,12 @@ func actionNotDispatched(err *ToolError) bool {
 	return err != nil && err.Details[actionDispatchedDetail] == false
 }
 
+func actionNotDispatchedErrorf(ctx context.Context, code, format string, args ...any) string {
+	te := NewToolErrorWithDetails(code, fmt.Sprintf(format, args...), map[string]any{actionDispatchedDetail: false})
+	SetToolError(ctx, te)
+	return toolErrorString(te)
+}
+
 type postActionScreenshotResult struct {
 	screenshotResult
 	ActionOutput  string   `json:"action_output"`

@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	gopty "github.com/aymanbagabas/go-pty"
 )
@@ -102,7 +103,7 @@ func (t *ShellTool) ArgsSchema() map[string]any {
 		"keys":       stringArrayArgSchema(`Key sequence names for send_keys, e.g. "enter", "ctrl+c", or "tab".`),
 		"rows":       minIntegerArgSchema("PTY row count for start or resize.", 1),
 		"cols":       minIntegerArgSchema("PTY column count for start or resize.", 1),
-		"bytes":      rangedIntegerArgSchema("Maximum output bytes to return for poll (default 12000).", 1, shellMaxPollBytes),
+		"bytes":      rangedIntegerArgSchema("Output byte limit for poll (default 12000). A single UTF-8 character can exceed a smaller limit.", 1, shellMaxPollBytes),
 	})
 }
 
@@ -122,15 +123,19 @@ func directDeviceArgs(command string) []string {
 			return nil
 		}
 		return args
-	case "tap", "double-tap", "long-press", "move", "swipe", "open", "home", "back", "quick", "look":
+	case "tap", "double-tap", "long-press", "move", "swipe", "open", "home", "back", "quick", "look", "orientation-set", "orientation-probe":
 	default:
 		return nil
 	}
 	if args[0] == "look" && len(args) != 1 {
 		return nil // --save and regional captures belong to the CLI
 	}
+	allowMirrorOK := args[0] == "tap" || args[0] == "double-tap" || args[0] == "long-press"
 	for _, arg := range args[1:] {
 		if strings.HasPrefix(arg, "-") {
+			if allowMirrorOK && arg == "--mirror-ok" {
+				continue
+			}
 			return nil
 		}
 	}
@@ -409,8 +414,8 @@ func shellPollBackground(ctx context.Context, arguments map[string]interface{}) 
 		maxBytes = shellMaxPollBytes
 	}
 
-	output, truncated := session.output.readUnread(maxBytes)
 	running := session.isRunning()
+	output, truncated := session.output.readUnread(maxBytes, running)
 	payload := map[string]interface{}{
 		"session_id":       session.id,
 		"running":          running,
@@ -619,8 +624,8 @@ func shellRunForegroundCmd(ctx context.Context, command string, workdir string, 
 
 	select {
 	case runErr := <-waitDone:
-		stdoutStr := stdout.String()
-		stderrStr := stderr.String()
+		stdoutStr := sanitizeShellOutput(stdout.Bytes())
+		stderrStr := sanitizeShellOutput(stderr.Bytes())
 		if runErr != nil {
 			var parts []string
 			parts = append(parts, fmt.Sprintf("Error: %s", runErr.Error()))
@@ -690,7 +695,7 @@ func shellRunForegroundPTY(ctx context.Context, command string, workdir string, 
 		if copyErr != nil && runErr == nil {
 			runErr = copyErr
 		}
-		text := output.String()
+		text := sanitizeShellOutput(output.Bytes())
 		if text == "" {
 			text = "(no output)"
 		}
@@ -708,6 +713,26 @@ func shellRunForegroundPTY(ctx context.Context, command string, workdir string, 
 		<-copyDone
 		return "", ctx.Err()
 	}
+}
+
+func sanitizeShellOutput(raw []byte) string {
+	nul := bytes.IndexByte(raw, 0)
+	if nul < 0 {
+		return string(raw)
+	}
+	prefix := shellCompleteTextLines(raw[:nul])
+	return fmt.Sprintf("%s[binary output omitted: %d bytes containing NUL; inspect binaries with file, hexdump, or python]", prefix, len(raw)-len(prefix))
+}
+
+// Keep complete UTF-8 lines preceding the line containing the first NUL.
+func shellCompleteTextLines(raw []byte) []byte {
+	var prefix []byte
+	for line := range bytes.Lines(raw) {
+		if line[len(line)-1] == '\n' && utf8.Valid(line) {
+			prefix = append(prefix, line...)
+		}
+	}
+	return prefix
 }
 
 func shellStartPTYBackground(ctx context.Context, session *shellSession, arguments map[string]interface{}, execution shellExecutionConfig) error {

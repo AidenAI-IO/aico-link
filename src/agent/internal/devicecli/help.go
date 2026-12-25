@@ -10,7 +10,8 @@ var commandUsage = []string{
 	"look [--region X1 Y1 X2 Y2] [--save] [--dir DIRECTORY]",
 	"wait [--change] [milliseconds]",
 	"home", "back", "enter",
-	"tap X Y", "double-tap X Y", "long-press X Y",
+	"tap X Y [--mirror-ok]", "double-tap X Y [--mirror-ok]", "long-press X Y [--mirror-ok]",
+	"orientation-set expected|mirror", "orientation-probe X Y",
 	"swipe X1 Y1 X2 Y2 [milliseconds]", "drag X1 Y1 X2 Y2",
 	"drag-start X Y", "drag-release X Y", "type [--at X Y] TEXT", "key KEY [KEY ...]",
 	"app type TEXT", "app clipboard read", "app clipboard write TEXT",
@@ -52,7 +53,11 @@ var helpNotes = map[string]string{
 	"look":               "Attach the screen to the shell result at shell exit; --region also attaches a detail crop. --save (or --dir) saves a JPEG (default directory /tmp) and prints its path instead. Region coordinates are normalized to 0–1000.",
 	"type":               "Enter text in the focused field through native insertion when available, otherwise the companion clipboard when usable, otherwise device input; native and clipboard entry verify the field. --at X Y taps the field first and waits for it to settle (at most 1 second).",
 	"wait":               "Fixed delay: 0–30000 ms, default 2000 ms. With --change this is a maximum polling time: wait for a meaningful screen change to settle and print changed, stable, timed_out, elapsed_ms, samples and an optional reason as JSON. Zero samples means change is unknown. An Agent shell attaches one final screenshot. Standalone --change compares against its first fresh sample.",
-	"tap":                "Coordinates are normalized to 0–1000. Wait 50 ms after a successful tap.",
+	"tap":                "Coordinates are normalized to 0–1000. Wait 50 ms after a successful tap. Pass --mirror-ok when checking an unconfirmed landscape iPhone turn direction and the mirror point (1000-x, 1000-y) is also harmless.",
+	"double-tap":         "Coordinates are normalized to 0–1000. Pass --mirror-ok when checking an unconfirmed landscape iPhone turn direction and the mirror point (1000-x, 1000-y) is also harmless.",
+	"long-press":         "Coordinates are normalized to 0–1000. Pass --mirror-ok when checking an unconfirmed landscape iPhone turn direction and the mirror point (1000-x, 1000-y) is also harmless.",
+	"orientation-set":    "Confirm or flip the landscape iPhone turn direction after observing a --mirror-ok touch: expected when it reacted at the red ring, mirror when it reacted at the blue ring.",
+	"orientation-probe":  "Press a control that visibly highlights while pressed to detect the landscape iPhone turn direction automatically.",
 	"key":                "All keys are pressed together as one chord: key meta+a or key meta a. Use separate key commands for a sequence. Use key '+' for a literal plus.",
 	"quick":              "Use a semantic action such as app_switch, dismiss_panel, copy, or paste.",
 }
@@ -82,7 +87,7 @@ func CommandHelp(args []string) (text string, requested bool) {
 		name := usage
 		words := strings.Fields(usage)
 		for i, word := range words {
-			if strings.HasPrefix(word, "[") || strings.HasPrefix(word, "--") || word == strings.ToUpper(word) {
+			if strings.HasPrefix(word, "[") || strings.HasPrefix(word, "--") || strings.Contains(word, "|") || word == strings.ToUpper(word) {
 				name = strings.Join(words[:i], " ")
 				break
 			}
