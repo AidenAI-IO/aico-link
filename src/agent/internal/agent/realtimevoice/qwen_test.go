@@ -267,6 +267,32 @@ func TestQwenLiveClientSession(t *testing.T) {
 	}
 }
 
+func TestQwenClosedDelegationMatching(t *testing.T) {
+	for _, tc := range []struct {
+		fields  string
+		matched bool
+	}{
+		{`"client_event_id":"e2",`, true},
+		{`"delegation_id":"d2",`, true},
+		{`"client_event_id":"unknown",`, false},
+		{`"client_event_id":"e2","delegation_id":"d1",`, false},
+		{"", false},
+	} {
+		s := &qwenSession{unacked: []qwenUpdate{
+			{eventID: "e1", delegationID: "d1", status: "in_progress"},
+			{eventID: "e2", delegationID: "d2", status: "in_progress"},
+		}}
+		events := s.translate([]byte(`{"type":"error",` + tc.fields + `"error":{"message":"This delegation is closed"}}`))
+		if tc.matched {
+			if len(events) != 0 || len(s.unacked) != 1 || s.unacked[0].eventID != "e1" || !s.expired["d2"] || s.expired["d1"] {
+				t.Fatalf("%s: wrong delegation closed: %v, pending %v", tc.fields, s.expired, s.unacked)
+			}
+		} else if len(events) != 1 || events[0].Kind != EventError || len(s.unacked) != 2 || len(s.expired) != 0 {
+			t.Fatalf("%s: unmatched rejection changed pending updates or hid the error", tc.fields)
+		}
+	}
+}
+
 func TestQwenLiveDuplexTranscriptOrder(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := &qwenSession{duplexSession: &duplexSession{

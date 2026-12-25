@@ -278,7 +278,9 @@ Qwen closes a delegation that has waited about two minutes. It may then tell
 the user the lookup timed out, although the Worker is still running. The only
 signal is an error on the next update. The adapter keeps the session open,
 sends the result again without a delegation ID or `error` field, and drops
-progress updates for that delegation.
+progress updates for that delegation. If the rejection cannot be matched to
+one delegation, the adapter reports the error rather than guessing which
+result to resend.
 
 Speaking over a reply stops playback without cancelling delegated work.
 

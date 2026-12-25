@@ -37,9 +37,8 @@ const (
 
 var toolResultArtifactFilePattern = regexp.MustCompile(`(^|[/\\])tool-results([/\\])tr_[A-Za-z0-9][A-Za-z0-9_-]*\.data([^A-Za-z0-9_.-]|$)`)
 
-// urlQueryPattern matches the query string of a web address. Search engines and
-// share links put a fresh token there on every request.
-var urlQueryPattern = regexp.MustCompile(`(https?://[^\s?"'<>|\\]+)\?[^\s"'<>|]*`)
+// Match search result links without consuming fragments or JSON delimiters.
+var urlQueryPattern = regexp.MustCompile(`(https?://[^\s?#"'<>|\\]+)\?[^\s#"'<>|\\]*`)
 
 // StopReason explains why the agent loop stopped or intervened.
 type StopReason string
@@ -688,9 +687,19 @@ func observationProgressHash(toolName, observation string) string {
 	if _, ok := extractScreenshotData(observation); ok {
 		return "screen:jpeg"
 	}
-	// The same page fetched twice is not new information just because its links
-	// carry new tokens.
-	observation = urlQueryPattern.ReplaceAllString(observation, "$1")
+	if toolName == "web_search" {
+		// Ignore rotating link tokens, not distinct pages or resource IDs.
+		observation = urlQueryPattern.ReplaceAllStringFunc(observation, func(link string) string {
+			path, query, _ := strings.Cut(link, "?")
+			params := slices.DeleteFunc(strings.Split(query, "&"), func(param string) bool {
+				return strings.HasPrefix(param, "m=") || strings.HasPrefix(param, "token=")
+			})
+			if len(params) == 0 {
+				return path
+			}
+			return path + "?" + strings.Join(params, "&")
+		})
+	}
 	hash := fnv.New64a()
 	_, _ = hash.Write([]byte(strings.ToLower(strings.TrimSpace(toolName))))
 	_, _ = hash.Write([]byte{0})

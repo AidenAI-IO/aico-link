@@ -113,7 +113,7 @@ type qwenSession struct {
 	// The service closes a delegation it has waited on for about two minutes,
 	// but only says so by rejecting the next update.
 	updatesMu sync.Mutex
-	unacked   []qwenUpdate    // in the order sent, which is the order answered
+	unacked   []qwenUpdate    // pending receipts, in enqueue order
 	expired   map[string]bool // delegation IDs the service has closed
 }
 
@@ -222,12 +222,26 @@ func (s *qwenSession) takeUnacked(eventID string) (qwenUpdate, bool) {
 // the service has closed. The session itself is healthy, so a result is sent
 // again without the delegation and progress is dropped. It reports whether the
 // rejection was handled.
-func (s *qwenSession) recoverClosedDelegation(message string) (bool, error) {
+func (s *qwenSession) recoverClosedDelegation(message, clientEventID, delegationID string) (bool, error) {
 	if !strings.Contains(strings.ToLower(message), "delegation is closed") {
 		return false, nil
 	}
 	s.updatesMu.Lock()
-	i := slices.IndexFunc(s.unacked, func(update qwenUpdate) bool { return update.delegationID != "" })
+	// Some rejections have no IDs. Only fall back to queue order within
+	// one delegation; guessing across Workers could resend the wrong result.
+	i := -1
+	for j, pending := range s.unacked {
+		if pending.delegationID == "" || (clientEventID != "" && pending.eventID != clientEventID) ||
+			(delegationID != "" && pending.delegationID != delegationID) {
+			continue
+		}
+		if i == -1 {
+			i = j
+		} else if pending.delegationID != s.unacked[i].delegationID {
+			s.updatesMu.Unlock()
+			return false, nil
+		}
+	}
 	if i < 0 {
 		s.updatesMu.Unlock()
 		return false, nil
@@ -339,7 +353,7 @@ func (s *qwenSession) translate(body []byte) []Event {
 	case "session.closed":
 		return []Event{{Kind: EventClosed}}
 	case "error":
-		if handled, err := s.recoverClosedDelegation(frame.Error.Message); err != nil {
+		if handled, err := s.recoverClosedDelegation(frame.Error.Message, frame.ClientEventID, frame.DelegationID); err != nil {
 			return []Event{{Kind: EventError, Error: fmt.Errorf("qwen live: resend result: %w", err)}}
 		} else if handled {
 			return nil

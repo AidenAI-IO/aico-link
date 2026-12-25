@@ -41,6 +41,19 @@ func TestTerminationPolicyRepeatedShellWarnsThenTerminates(t *testing.T) {
 	}
 }
 
+func TestSearchLinkProgress(t *testing.T) {
+	hash := func(query string) string {
+		return observationProgressHash("web_search", "Result | https://example.com/link?"+query)
+	}
+	first := hash("m=one&id=1&page=2&token=a")
+	if first != hash("m=two&id=1&page=2&token=b") {
+		t.Fatal("rotating search tokens counted as progress")
+	}
+	if first == hash("id=2&page=2") || first == hash("id=1&page=3") {
+		t.Fatal("different search targets counted as the same result")
+	}
+}
+
 func TestTerminationPolicyDetectsAlternatingCalls(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -51,9 +64,9 @@ func TestTerminationPolicyDetectsAlternatingCalls(t *testing.T) {
 		{"two calls with different results", 2, func(i, period int) string { return fmt.Sprintf("page %d", i%period) }, true},
 		{"two calls with the same result", 2, func(int, int) string { return "(no output)" }, true},
 		{"four calls", 4, func(i, period int) string { return fmt.Sprintf("page %d", i%period) }, true},
-		{"two searches with new link tokens", 2, func(i, period int) string {
+		{"shell links with different tokens", 2, func(i, period int) string {
 			return fmt.Sprintf("Result %d | https://example.com/link?m=token%d", i%period, i)
-		}, true},
+		}, false},
 		{"polling with new results", 2, func(i, _ int) string { return fmt.Sprintf("progress %d%%", i) }, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
