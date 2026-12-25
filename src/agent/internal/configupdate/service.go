@@ -242,6 +242,9 @@ func (s *Service) update(path string, patchJSON []byte, commit bool) (Result, er
 	if err := candidate.ValidateVoiceProviders(); err != nil {
 		return Result{}, invalidConfigUpdate(fmt.Errorf("validate voice providers: %w", err))
 	}
+	if err := candidate.ValidateSkydiveLogin(resolvedPath, renames["model_providers"]); err != nil {
+		return Result{}, invalidConfigUpdate(err)
+	}
 	apply, applyReasons := agent.ConfigApplyLevel(current, candidate)
 	if !commit {
 		return newResult(candidate, changed, apply, applyReasons, false, agent.ConfigRevision(original)), nil

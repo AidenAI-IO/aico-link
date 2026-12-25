@@ -87,7 +87,7 @@ func TestRealtimeScreenVideoSubscription(t *testing.T) {
 	deadline := time.Now().Add(4 * time.Second)
 	_ = listener.SetDeadline(deadline)
 	sink := make(screenVideoSink, 1)
-	stop := startRealtimeScreenVideo(t.Context(), socket, sink, nil)
+	stop := startRealtimeScreenVideo(t.Context(), socket, sink, nil, nil)
 	defer stop()
 	conn, err := listener.Accept()
 	if err != nil {

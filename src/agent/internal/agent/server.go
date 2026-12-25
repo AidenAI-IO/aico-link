@@ -4682,7 +4682,7 @@ func (s *Server) webHistoryWindow(selectRange func(sessionID string, view []mess
 	window := s.runtime.WebContextWindow(selectRange)
 	result := make([]Message, 0, len(window.Messages))
 	role := "backend"
-	if s.runtime.userController != nil || s.runtime.ConfigSnapshot().InputModeOrDefault() == "realtime" {
+	if s.runtime.userController != nil || s.runtime.ConfigSnapshot().UsesLiveSession() {
 		role = "user"
 	}
 	for i, item := range window.Messages {
@@ -4834,7 +4834,7 @@ func (s *Server) webAudioInputMode() string {
 	switch s.runtime.ConfigSnapshot().InputModeOrDefault() {
 	case "stt":
 		return "stt"
-	case "realtime":
+	case "realtime", "skydive":
 		return "text"
 	default:
 		if s.sttClientSnapshot() != nil {

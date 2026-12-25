@@ -28,6 +28,8 @@ type AudioFormat struct {
 // RecordStartResult contains the session ID for a recording session
 type RecordStartResult struct {
 	SessionID uint64 `json:"session_id"`
+	// Preroll is audio already captured while the browser was connecting.
+	Preroll time.Duration `json:"-"`
 }
 
 // AudioChunkResult contains PCM data from a recording session

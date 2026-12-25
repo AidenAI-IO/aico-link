@@ -793,7 +793,7 @@ func ConfigMeta() ConfigMetadata {
 						Enum:    enumOptions(SupportedTimezones()...),
 						Default: defaults.TimezoneOrDefault()},
 					{Key: "input_mode", Widget: WidgetSelect,
-						Enum:    enumOptions("realtime", "stt"),
+						Enum:    enumOptions("realtime", "stt", "skydive"),
 						Default: defaultInputMode},
 					{Key: "tap_wakeup_enabled", Label: "Double-tap wakeup", Widget: WidgetBoolean,
 						Help:    "Double-tap the button to wake Aico.",
