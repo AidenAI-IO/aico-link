@@ -208,7 +208,7 @@ func (m *Manager) claimContinuationLocked(item *entry) {
 	queue := m.deliveryQueue
 	item.claiming = true
 	m.persistTaskLocked(item.task.ID, func() error {
-		if m.deliveryQueue != queue || m.tasks[item.task.ID] != item {
+		if m.deliveryQueue != queue || m.tasks[item.task.ID] != item || !item.claiming {
 			return nil
 		}
 		claimed, err := queue.ClaimCheckpoint(continuationKey)

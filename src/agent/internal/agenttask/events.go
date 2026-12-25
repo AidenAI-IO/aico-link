@@ -82,9 +82,17 @@ func (m *Manager) AttachDeliveryQueue(queue *eventqueue.Queue, build func(Kind, 
 		return errQueueFull
 	}
 	m.deliveryQueue = queue
-	if recovered.Task.ID != "" {
+	if id := recovered.Task.ID; id != "" {
+		old := m.tasks[id]
 		m.enqueueLocked(recovered.Task, true)
-		m.claimContinuationLocked(m.tasks[recovered.Task.ID])
+		item := m.tasks[id]
+		if old != nil && !old.suspended && (old.finishing || old.task.Status.terminal()) {
+			// The user cancelled this before its record could be removed.
+			item.claiming, item.silent = true, old.silent
+			m.cancelLocked(item)
+		} else {
+			m.claimContinuationLocked(item)
+		}
 	}
 	if queue == nil {
 		return nil
@@ -113,6 +121,7 @@ func (m *Manager) Suspend() {
 		if item.task.Status.terminal() {
 			continue
 		}
+		item.suspended = !item.finishing
 		if stop := m.cancelLocked(item); stop != nil {
 			stop()
 		}
@@ -250,9 +259,16 @@ func (m *Manager) persistFinishLocked(item *entry, task Task) {
 			return nil
 		}
 		if queue != nil && m.deliveryQueue == queue {
-			// Cancellation must not leave a recoverable continuation behind.
 			if item.claiming {
-				return errors.New("waiting for continuation claim")
+				if item.suspended {
+					// Keep the accepted answer for the next queue.
+					return errors.New("waiting for continuation claim")
+				}
+				// Cancellation must not leave a recoverable continuation behind.
+				if err := queue.RetireCheckpoint(continuationKey); err != nil {
+					return err
+				}
+				item.claiming = false
 			}
 			if !item.silent {
 				if err := queue.Publish(events...); err != nil {

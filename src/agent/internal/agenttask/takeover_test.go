@@ -219,3 +219,91 @@ func TestRecoveryReleasesReplacedWaiters(t *testing.T) {
 		}
 	})
 }
+
+// A continuation whose record could not be removed is still on disk when the
+// queue reopens. It must run only if Suspend stopped it, not the user.
+func TestReattachRunsOnlyContinuationsTheUserDidNotCancel(t *testing.T) {
+	for name, tc := range map[string]struct {
+		cancel    func(*Manager, string)
+		runs      int
+		announced bool
+	}{
+		"suspended": {func(*Manager, string) {}, 1, true},
+		"cancelled": {func(m *Manager, id string) { _, _ = m.CancelUnfinished(id) }, 0, true},
+		"stop all":  {func(m *Manager, _ string) { m.CancelAll() }, 0, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "events.json")
+			open := func() *eventqueue.Queue {
+				t.Helper()
+				q, err := eventqueue.Open(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return q
+			}
+			q := open()
+			old := Task{ID: "original", Request: Request{Kind: KindBackground, Prompt: "download statement"}, Takeover: &Takeover{Type: TakeoverUserAction, Instruction: "Sign in."}}
+			if err := q.Publish(takeoverEvent(old)); err != nil {
+				t.Fatal(err)
+			}
+			runner := &fakeRunner{started: make(chan string, 2), result: "done"}
+			m := NewManager(runner)
+			defer m.Close()
+			if err := m.SetDeliveryQueue(q); err != nil {
+				t.Fatal(err)
+			}
+			// Block every rename once the answer has been accepted.
+			blocked := false
+			m.SetLifecycleObserver(func(_ Task, phase string) {
+				if phase != "queued" || blocked {
+					return
+				}
+				blocked = true
+				if err := os.Rename(path, path+".saved"); err != nil {
+					t.Error(err)
+				}
+				if err := os.Mkdir(path, 0700); err != nil {
+					t.Error(err)
+				}
+			})
+			build := func(kind Kind, prompt string) Request { return Request{Kind: kind, Prompt: prompt} }
+			next, err := m.ContinueTakeover(old.ID, "signed in", Cause{}, build)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.cancel(m, next.ID)
+			m.Suspend()
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(path+".saved", path); err != nil {
+				t.Fatal(err)
+			}
+			q = open()
+			if q.Checkpoints()[continuationKey] == nil {
+				t.Fatal("setup: the record was removed while writes were blocked")
+			}
+			if err := m.AttachDeliveryQueue(q, build); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			task, err := m.Wait(ctx, next.ID)
+			want := StatusCancelled
+			if tc.runs > 0 {
+				want = StatusCompleted
+			}
+			if err != nil || task.Status != want || len(runner.started) != tc.runs {
+				t.Fatalf("status = %s, runs = %d, err = %v; want %s, %d", task.Status, len(runner.started), err, want, tc.runs)
+			}
+			reopened := open()
+			if reopened.Checkpoints()[continuationKey] != nil {
+				t.Fatal("the continuation can still be recovered")
+			}
+			if got := len(reopened.ListPending()) == 1; got != tc.announced {
+				t.Fatalf("announced = %t, want %t", got, tc.announced)
+			}
+		})
+	}
+}

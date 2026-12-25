@@ -298,8 +298,10 @@ type entry struct {
 	cancel context.CancelFunc
 	// silent marks a task the user stopped as a whole: its cancellation
 	// is not announced to the foreground.
-	silent          bool
-	claiming        bool
+	silent   bool
+	claiming bool
+	// suspended marks a task stopped by Suspend, not by the user.
+	suspended       bool
 	finishing       bool
 	inFlight        bool
 	goalRevision    uint64

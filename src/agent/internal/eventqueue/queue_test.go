@@ -270,3 +270,76 @@ func TestClaimWaitsForDirectorySyncBeforeDispatch(t *testing.T) {
 		t.Fatalf("unexpected recovered state: %+v", pending)
 	}
 }
+
+func TestUnconfirmedClaimSurvivesRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.json")
+	open := func() *Queue {
+		t.Helper()
+		q, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return q
+	}
+	q := open()
+	if err := q.SaveCheckpoint("handoff", []byte(`"answer"`)); err != nil {
+		t.Fatal(err)
+	}
+	fault := errors.New("sync failed")
+	q.syncDirectory = func(*os.File) error { return fault }
+	for range 2 {
+		if claimed, err := q.ClaimCheckpoint("handoff"); claimed || !errors.Is(err, fault) {
+			t.Fatalf("unconfirmed claim: %t, %v", claimed, err)
+		}
+		if string(open().Checkpoints()["handoff"]) != `"answer"` {
+			t.Fatal("restart lost an answer that never ran")
+		}
+	}
+	// The record can be claimed once by the restarted owner.
+	q = open()
+	if claimed, err := q.ClaimCheckpoint("handoff"); !claimed || err != nil {
+		t.Fatalf("claim after restart: %t, %v", claimed, err)
+	}
+	if open().Checkpoints()["handoff"] != nil {
+		t.Fatal("confirmed claim left a second dispatch behind")
+	}
+}
+
+func TestRetiredCheckpointStaysRemovedWithoutSync(t *testing.T) {
+	for _, claimFirst := range []bool{false, true} {
+		path := filepath.Join(t.TempDir(), "events.json")
+		q, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := q.SaveCheckpoint("handoff", []byte(`"answer"`)); err != nil {
+			t.Fatal(err)
+		}
+		fault := errors.New("sync failed")
+		q.syncDirectory = func(*os.File) error { return fault }
+		if claimFirst {
+			if _, err := q.ClaimCheckpoint("handoff"); !errors.Is(err, fault) {
+				t.Fatal(err)
+			}
+		}
+		for range 2 {
+			if err := q.RetireCheckpoint("handoff"); !errors.Is(err, fault) {
+				t.Fatalf("claimed=%t: unconfirmed retirement returned %v", claimFirst, err)
+			}
+			reopened, err := Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if reopened.Checkpoints()["handoff"] != nil {
+				t.Fatalf("claimed=%t: restart recovered cancelled work", claimFirst)
+			}
+		}
+		q.syncDirectory = (*os.File).Sync
+		if err := q.RetireCheckpoint("handoff"); err != nil {
+			t.Fatal(err)
+		}
+		if err := q.Publish(Event{ID: "finished", Kind: "test", Version: 1, Payload: []byte(`{}`)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

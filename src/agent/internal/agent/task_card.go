@@ -29,8 +29,9 @@ func (s *Server) RepairTaskCards(queue *eventqueue.Queue) {
 	}
 }
 
-// ObserveTaskCard runs under the manager lock. Recovery may precede the first
-// preview write, but must never undo a later conversation clear.
+// ObserveTaskCard runs under the manager lock. A recovered task may still need
+// its first preview. That cannot undo a conversation clear, because every clear
+// resets the event queue, and its recovery records, before the conversation.
 func (s *Server) ObserveTaskCard(task agenttask.Task, phase string) {
 	if task.ID == "" || task.Silent || task.Kind == agenttask.KindRecap {
 		return
@@ -48,11 +49,6 @@ func (s *Server) ObserveTaskCard(task agenttask.Task, phase string) {
 	title := truncateRunes(task.Prompt, 100)
 	if !exists {
 		if phase != "created" && phase != "recovered" {
-			return
-		}
-		// Only recovery can replay work from before a clear. The clock may have
-		// stepped back since then, so never compare it for a new task.
-		if phase == "recovered" && !store.clearedAt.IsZero() && !task.CreatedAt.After(store.clearedAt) {
 			return
 		}
 	} else {

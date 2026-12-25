@@ -53,7 +53,7 @@ type Queue struct {
 	latest        map[string]Pending // Replaceable events never enter the durable snapshot.
 	changed       chan struct{}
 	syncDirectory func(*os.File) error
-	pendingClaim  string // Installed removal awaiting directory sync.
+	pendingClaim  string // Checkpoint whose removal or restoration awaits directory sync.
 }
 
 // Keep the queue handle stable for subscribers and producers when replacing
@@ -241,16 +241,30 @@ func (q *Queue) Checkpoints() map[string]json.RawMessage {
 }
 
 // ClaimCheckpoint removes a handoff before starting its work. Never dispatch
-// a claim unless the queue can accept the eventual result.
+// a claim unless the queue can accept the eventual result. An unconfirmed claim
+// puts the record back, so a restart before the retry can still recover it.
 func (q *Queue) ClaimCheckpoint(key string) (bool, error) {
+	return q.removeCheckpoint(key, true)
+}
+
+// RetireCheckpoint drops a handoff that must not run. Unlike a claim, an
+// unconfirmed removal stays installed, so a restart does not bring it back.
+func (q *Queue) RetireCheckpoint(key string) error {
+	_, err := q.removeCheckpoint(key, false)
+	return err
+}
+
+func (q *Queue) removeCheckpoint(key string, restore bool) (bool, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.writeErr != nil {
 		return false, q.writeErr
 	}
-	if key != "" && q.pendingClaim == key {
-		// The removal is visible but not yet crash-safe. Retry only the sync;
-		// never replay a write from the frozen owner.
+	_, saved := q.state.Checkpoints[key]
+	unsynced := key != "" && q.pendingClaim == key
+	if unsynced && (restore || !saved) {
+		// The installed snapshot is visible but not yet crash-safe. Sync it
+		// before any further rename under the same fault.
 		dir, err := os.Open(filepath.Dir(q.path))
 		if err != nil {
 			return false, err
@@ -259,28 +273,45 @@ func (q *Queue) ClaimCheckpoint(key string) (bool, error) {
 		if err := q.syncDirectory(dir); err != nil {
 			return false, err
 		}
-		q.pendingClaim = ""
-		return true, nil
+		q.pendingClaim, unsynced = "", false
+		if !saved {
+			return true, nil
+		}
 	}
-	if _, ok := q.state.Checkpoints[key]; !ok {
+	if !saved {
 		return false, nil
 	}
-	next := q.state
+	previous, next := q.state, q.state
 	next.setCheckpoint(key, nil)
-	if err := q.commit(next); err != nil {
-		if q.writeErr == nil {
-			return false, err
+	if unsynced {
+		q.pendingClaim = "" // Let this removal replace the restored record.
+	}
+	err := q.commit(next)
+	if err == nil {
+		return true, nil
+	}
+	if q.writeErr == nil {
+		if unsynced {
+			q.pendingClaim = key
 		}
-		// Rename installed the claim and removed the only recovery record.
-		// Under the single-writer lock, next is exactly the installed snapshot.
-		// Adopt it with a fresh owner rather than risk losing the claim to a
-		// second I/O failure reading it back. The stale owner stays frozen.
-		q.snapshotOwner = &snapshotOwner{path: q.path, state: next}
-		q.pendingClaim = key
-		q.notify()
 		return false, err
 	}
-	return true, nil
+	// Rename installed the removal, but it may not survive a power loss. Under
+	// the single-writer lock the installed snapshot is known exactly, so adopt
+	// it with a fresh owner. The stale owner stays frozen.
+	installed := next
+	q.pendingClaim = key
+	if restore {
+		if restored, restoreErr := writeState(q.path, previous, q.syncDirectory); restored {
+			installed = previous
+			if restoreErr == nil {
+				q.pendingClaim = ""
+			}
+		}
+	}
+	q.snapshotOwner = &snapshotOwner{path: q.path, state: installed}
+	q.notify()
+	return false, err
 }
 
 func (q *Queue) SaveCheckpoint(key string, value json.RawMessage) error {
