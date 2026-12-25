@@ -40,13 +40,19 @@ Exit status 0 means success; failures exit nonzero and report errors on stderr.
 Stdout is empty for acknowledgements, prints a single string verbatim or a single
 non-string value as JSON, and uses a JSON object for multiple result fields.`
 
+// ContactCreateRule keeps a second contact from being created for someone the
+// phone already has: the companion App saves whatever it is sent. A query
+// returns 20 contacts by default and does not say when it left some out; 200 is
+// the most the Android App returns in the background.
+const ContactCreateRule = "Creating a contact never merges it with an existing one, so query the full name first with limit 200. A result that reaches its limit may hide more matches, so do not take it as proof that the person is new. If that person is already there with the same number or email, do not create another. If the name is there with different details, ask whether to update that contact or add a different person, unless the user already said; if you cannot ask, create nothing and report the match."
+
 var helpNotes = map[string]string{
 	"app":                "App commands use the available companion routes. Use --help on a group or action to narrow this list.",
 	"app type":           "Paste into the focused field using only the companion App clipboard, then verify the field. There is no device-input fallback.",
 	"app clipboard":      "Read prints the raw text (empty output is valid). Write an empty string to clear the clipboard.",
 	"app clipboard read": "Print only the clipboard text, without adding a newline.",
 	"app calendar":       "Use RFC3339 times with a timezone. For query, --start aliases --from and --end aliases --to.",
-	"app contacts":       "Repeat --phone-number or --email to supply multiple values.",
+	"app contacts":       "Repeat --phone-number or --email to supply multiple values. " + ContactCreateRule,
 	"app notification":   "Use an RFC3339 time with a timezone for --schedule-at. Omit it to send immediately; sound defaults to false.",
 	"app location":       "Reads one fix. Accuracy defaults to precise; use coarse when the city or district is enough. The address is resolved on the phone unless --address=false.",
 	"app health":         "Read-only. Metrics: steps, distance, active_energy, heart_rate, resting_heart_rate, sleep, body_mass, workouts. Granularity defaults to day (at most 92 days); hour covers at most 7 days, total at most 366. --start aliases --from and --end aliases --to.",
