@@ -454,11 +454,10 @@ Upgrading retires old action prompts and checkpoints without resuming them.
 
 ## Task previews
 
-The daemon projects EventQueue events into conversation rows before foreground
-acknowledgement. Local `task.status` events never wake the foreground. A new
-enqueue creates the row; goal changes and state transitions update it.
-`task.finished` closes it. Replaying a pending finish can repair an interrupted
-row but cannot recreate a cleared one. Progress stays on `task.progress`.
+The daemon observes Task Manager lifecycle changes directly. Creating a visible
+task adds one conversation row; goal changes and state transitions update it
+in place. On startup, pending `task.finished` events can repair interrupted rows
+but cannot recreate cleared ones. Progress stays on `task.progress`.
 
 Web and mobile clients read `type: "card"` rows from the normal conversation
 history and stream, not from EventQueue. Upsert by `card_id` on replay. Each

@@ -25,7 +25,7 @@ func TestTaskCardLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	queue.SetProjector(s.ProjectTaskCard)
+	tasks.SetLifecycleObserver(s.ObserveTaskCard)
 	if err := tasks.SetDeliveryQueue(queue); err != nil {
 		t.Fatal(err)
 	}
@@ -70,14 +70,14 @@ func TestTaskCardLifecycle(t *testing.T) {
 	if len(pending) != 1 || pending[0].Kind != agenttask.EventFinished {
 		t.Fatalf("foreground pending: %+v", pending)
 	}
-	queue.SetProjector(s.ProjectTaskCard)
+	s.RepairTaskCards(queue)
 	if len(updates) != 0 {
 		t.Fatal("duplicate preview on finish replay")
 	}
 	flushConversation(t, store)
 	restarted := &Server{conversation: restored}
 	restarted.conversationOnce.Do(func() {})
-	queue.SetProjector(restarted.ProjectTaskCard)
+	restarted.RepairTaskCards(queue)
 	if len(restored.messages) != 1 || restored.messages[0].Status != "completed" {
 		t.Fatalf("pending finish did not repair preview: %+v", restored.messages)
 	}
@@ -85,7 +85,7 @@ func TestTaskCardLifecycle(t *testing.T) {
 	if err := restored.reset(); err != nil {
 		t.Fatal(err)
 	}
-	queue.SetProjector(restarted.ProjectTaskCard)
+	restarted.RepairTaskCards(queue)
 	if err := queue.Ack(pending[0].ID); err != nil {
 		t.Fatal(err)
 	}

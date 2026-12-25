@@ -13,7 +13,6 @@ import (
 )
 
 const (
-	EventStatus   = "task.status"
 	EventProgress = "task.progress"
 	EventFinished = "task.finished"
 	// EventTakeover stays pending until the user acts on it, unlike
@@ -145,29 +144,6 @@ func (m *Manager) AckDelivery(queue *eventqueue.Queue, id string) error {
 		return nil
 	}
 	return queue.Ack(id)
-}
-
-// StatusEvent carries only the visible lifecycle fields, never execution inputs.
-type StatusEvent struct {
-	TaskID    string    `json:"task_id"`
-	Status    Status    `json:"status"`
-	Prompt    string    `json:"prompt"`
-	CreatedAt time.Time `json:"created_at"`
-	Initial   bool      `json:"initial,omitempty"`
-}
-
-func (m *Manager) publishStatusLocked(task Task, initial bool) {
-	if m.deliveryQueue == nil || task.Silent {
-		return
-	}
-	payload, err := json.Marshal(StatusEvent{TaskID: task.ID, Status: task.Status, Prompt: task.Prompt, CreatedAt: task.CreatedAt, Initial: initial})
-	if err != nil {
-		panic(err)
-	}
-	event := eventqueue.Event{ID: EventStatus + "/" + task.ID + "/" + uuid.NewString(), Kind: EventStatus, Version: 1, OccurredAt: task.UpdatedAt, Payload: payload}
-	if err := m.deliveryQueue.PublishLocal(event); err != nil {
-		logging.Warnf("agent", "tasks", "Publish status for %s: %v", task.ID, err)
-	}
 }
 
 type progressEvent struct {

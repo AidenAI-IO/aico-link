@@ -359,9 +359,6 @@ func (m *Manager) SetEventSink(sink stream.EventSink) {
 
 func (m *Manager) observeLocked(item *entry, phase string, cause ...Cause) {
 	m.recordPhaseLocked(item, phase)
-	if phase == "running" || phase == "goal_updated" || phase == "cancelling" {
-		m.publishStatusLocked(item.task, false)
-	}
 	m.observationSequence++
 	observation := Observation{Task: item.task, Phase: phase, GoalRevision: item.goalRevision,
 		AppliedRevision: item.appliedRevision, Sequence: m.observationSequence, StreamSink: m.streamSink}
@@ -514,8 +511,10 @@ func (m *Manager) enqueueLocked(task Task, recovered bool) Task {
 	m.signalPending()
 	task.Status = StatusQueued
 	m.tasks[task.ID] = &entry{task: task, goalRevision: 1, silent: task.Silent}
-	m.observeLocked(m.tasks[task.ID], "created", task.Cause)
-	m.publishStatusLocked(task, !recovered)
+	// A recovered continuation re-enters the queue but is not a new task.
+	if !recovered {
+		m.observeLocked(m.tasks[task.ID], "created", task.Cause)
+	}
 	m.observeLocked(m.tasks[task.ID], "queued", task.Cause)
 	return task
 }
@@ -1535,10 +1534,6 @@ func (m *Manager) applyFinishLocked(item *entry, task Task) {
 	item.task = task
 	item.finishing = false
 	item.pendingSteer = nil
-	// CancelAll suppresses announcements, not the final state of visible work.
-	if item.silent && !task.Silent && m.deliveryQueue != nil {
-		_ = m.deliveryQueue.PublishLocal(finishedEvent(task))
-	}
 	m.observeLocked(item, "terminal")
 	if m.deliveryQueue == nil {
 		m.terminalSeq++

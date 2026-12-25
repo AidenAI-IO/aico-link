@@ -50,7 +50,6 @@ type state struct {
 type Queue struct {
 	mu sync.Mutex
 	*snapshotOwner
-	project       func(Event)
 	latest        map[string]Pending // Replaceable events never enter the durable snapshot.
 	changed       chan struct{}
 	syncDirectory func(*os.File) error
@@ -81,40 +80,6 @@ func Open(path string) (*Queue, error) {
 		return nil, fmt.Errorf("decode event queue: %w", err)
 	}
 	return q, nil
-}
-
-// SetProjector replays pending events and observes subsequent publications
-// under the same lock, before foreground delivery can settle them. The
-// projector must not call back into the queue or its producers.
-func (q *Queue) SetProjector(project func(Event)) {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	q.project = project
-	for _, pending := range q.state.Pending {
-		q.projectLocked(pending.Event)
-	}
-	for _, pending := range q.latest {
-		q.projectLocked(pending.Event)
-	}
-}
-
-func (q *Queue) projectLocked(event Event) {
-	if q.project != nil {
-		event.Payload = slices.Clone(event.Payload)
-		q.project(event)
-	}
-}
-
-// PublishLocal projects a transient event without waking foreground consumers,
-// creating a pending delivery or requiring an acknowledgement.
-func (q *Queue) PublishLocal(event Event) error {
-	if !event.valid() {
-		return errors.New("invalid local event")
-	}
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	q.projectLocked(event)
-	return nil
 }
 
 // Subscribe returns the current change signal. Take a new signal before each
@@ -166,7 +131,6 @@ func (q *Queue) PublishLatest(key string, event Event) error {
 	q.state.Sequence++
 	event.Payload = slices.Clone(event.Payload)
 	q.latest[key] = Pending{Sequence: q.state.Sequence, Event: event}
-	q.projectLocked(event)
 	q.notify()
 	return nil
 }
@@ -211,14 +175,7 @@ func (q *Queue) publish(events []Event, key string, value json.RawMessage) error
 	if key != "" {
 		next.setCheckpoint(key, value)
 	}
-	newEvents := next.Pending[len(q.state.Pending):]
-	if err := q.commit(next); err != nil {
-		return err
-	}
-	for _, pending := range newEvents {
-		q.projectLocked(pending.Event)
-	}
-	return nil
+	return q.commit(next)
 }
 
 func (q *Queue) Ack(id string) error { return q.Withdraw(id) }

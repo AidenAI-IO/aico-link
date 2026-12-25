@@ -20,41 +20,34 @@ type Card struct {
 	CreatedAt     time.Time       `json:"created_at"`
 }
 
-// ProjectTaskCard observes queue publications without claiming foreground delivery.
-// Only a fresh enqueue creates a row. A replayed finish can repair an interrupted
-// preview but cannot resurrect cleared history or create a scheduled report.
-func (s *Server) ProjectTaskCard(event eventqueue.Event) {
-	var status agenttask.StatusEvent
-	final := event.Kind == agenttask.EventFinished
-	handoff := false
-	switch event.Kind {
-	case agenttask.EventStatus:
-		if event.Version != 1 || json.Unmarshal(event.Payload, &status) != nil || status.TaskID == "" {
-			return
+// RepairTaskCards reconciles interrupted previews before foreground delivery starts.
+func (s *Server) RepairTaskCards(queue *eventqueue.Queue) {
+	for _, pending := range queue.ListPending() {
+		if task, ok := agenttask.DecodeFinished(pending.Event); ok {
+			s.ObserveTaskCard(task, "terminal")
 		}
-		switch status.Status {
-		case agenttask.StatusQueued, agenttask.StatusRunning, agenttask.StatusCancelling:
-		default:
-			return
-		}
-	case agenttask.EventFinished:
-		task, ok := agenttask.DecodeFinished(event)
-		if !ok {
-			return
-		}
-		status = agenttask.StatusEvent{TaskID: task.ID, Prompt: task.Prompt, Status: task.Status, CreatedAt: task.CreatedAt}
-		handoff = task.Takeover != nil
+	}
+}
+
+// ObserveTaskCard runs under the manager lock. Only creation may insert a row:
+// later transitions and recovered tasks must respect cleared conversation history.
+func (s *Server) ObserveTaskCard(task agenttask.Task, phase string) {
+	if task.ID == "" || task.Silent || task.Kind == agenttask.KindRecap {
+		return
+	}
+	switch phase {
+	case "created", "queued", "running", "goal_updated", "cancelling", "terminal":
 	default:
 		return
 	}
 	store := s.rawConversation()
 	store.mu.Lock()
 	defer store.mu.Unlock()
-	id := "task:" + status.TaskID
+	id := "task:" + task.ID
 	index, exists := store.indices[id]
-	title := truncateRunes(status.Prompt, 100)
+	title := truncateRunes(task.Prompt, 100)
 	if !exists {
-		if !status.Initial || status.Status != agenttask.StatusQueued {
+		if phase != "created" {
 			return
 		}
 	} else {
@@ -63,18 +56,18 @@ func (s *Server) ProjectTaskCard(event eventqueue.Event) {
 		case agenttask.StatusCompleted, agenttask.StatusFailed, agenttask.StatusCancelled:
 			return
 		}
-		if previous.Status == string(status.Status) && previous.Content == title {
+		if previous.Status == string(task.Status) && previous.Content == title {
 			return
 		}
 	}
-	data, _ := json.Marshal(map[string]any{"summary": title, "handoff": handoff})
+	data, _ := json.Marshal(map[string]any{"summary": title, "handoff": task.Takeover != nil})
 	card := &Card{
-		CardID: id, Kind: "task", SchemaVersion: 1, TaskID: status.TaskID,
+		CardID: id, Kind: "task", SchemaVersion: 1, TaskID: task.ID,
 		SourceTool: "task_manager", Locale: liveActivityLocale(s.runtime.ConfigSnapshot().LocaleOrDefault()),
-		Title: title, CreatedAt: status.CreatedAt, Data: data,
+		Title: title, CreatedAt: task.CreatedAt, Data: data,
 	}
 	store.publish(ConversationMessage{ID: id, Card: card, Message: Message{
-		Type: "card", Source: "worker", Status: string(status.Status),
-		Timestamp: status.CreatedAt, Content: title,
-	}}, final)
+		Type: "card", Source: "worker", Status: string(task.Status),
+		Timestamp: task.CreatedAt, Content: title,
+	}}, phase == "terminal")
 }

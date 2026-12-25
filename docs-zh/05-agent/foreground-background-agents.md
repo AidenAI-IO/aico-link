@@ -224,7 +224,7 @@ Worker 会说明操作步骤并结束，不会暂停等待。升级时会清理�
 
 ## 任务预览
 
-守护进程在前台确认之前将 EventQueue 事件映射到对话消息。本地 `task.status` 事件不会唤醒前台。新任务入队时创建消息，目标或状态变化时原位更新，`task.finished` 写入终态。重放待处理的终态事件可以修复中断的消息，但不会恢复已清除的消息。进度仍通过 `task.progress` 传递。
+守护进程直接监听任务管理器的生命周期变化。创建可见任务时新增一条对话消息，目标或状态变化时原位更新。启动时，待处理的 `task.finished` 事件可以修复中断的消息，但不会恢复已清除的消息。进度仍通过 `task.progress` 传递。
 
 Web 和移动客户端从常规对话历史和消息流读取 `type: "card"` 消息，不读取 EventQueue。重放时按 `card_id` 更新或插入。每条消息包含 `task_id`、`source_tool`、`locale`、`created_at`、`title`、`kind`、`schema_version` 和 `data`。遇到未知类型或版本时，只以纯文本显示 `content`。版本 1 支持：
 
