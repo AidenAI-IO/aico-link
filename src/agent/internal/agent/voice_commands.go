@@ -51,9 +51,9 @@ func voicePhrase(raw string) string {
 		return unicode.ToLower(c)
 	}, strings.Join(strings.Fields(raw), " "))
 	s = strings.TrimRight(s, "。.!，, ")
-	for range 2 {
+	for range 3 {
 		prefix, rest := splitVoicePrefix(s, "请帮我", "請幫我", "麻烦帮我", "麻煩幫我", "帮我", "幫我", "麻烦你", "麻煩你", "麻烦", "麻煩",
-			"给我", "給我", "我想", "我要", "那个", "那個", "请", "請", "好的", "好", "嗯", "哎",
+			"给我", "給我", "我想", "我要", "那个", "那個", "然后", "然後", "那你", "你就", "那", "你", "请", "請", "好的", "好", "嗯", "哎",
 			"hey aico", "ok aico", "okay aico", "aico", "please", "okay", "ok", "hey")
 		if prefix == "" {
 			break
@@ -326,6 +326,19 @@ func voiceSummary(s string) (string, string) {
 		"用戶希望", "用戶要求", "用戶請求", "幫用戶", "為用戶", "the user wants to", "the user asks to")
 }
 
+var voiceDeviceQualifier = regexp.MustCompile(`^(?:当前|當前|目前)?(?:手机|手機|设备|裝置)上?(?:的)?\s*`)
+
+func (r *Runtime) exactVoiceAppWithDeviceQualifier(target string) string {
+	if app := r.exactVoiceApp(target); app != "" {
+		return app
+	}
+	trimmed := strings.TrimSpace(voiceDeviceQualifier.ReplaceAllString(target, ""))
+	if trimmed != "" && trimmed != target {
+		return r.exactVoiceApp(trimmed)
+	}
+	return ""
+}
+
 func (r *Runtime) voiceLaunch(s string) (app string, more bool) {
 	_, s = voiceSummary(s)
 	_, s = splitVoicePrefix(s, "在手机上", "在当前手机上", "在设备上", "在当前设备上", "在用户手机上",
@@ -334,15 +347,17 @@ func (r *Runtime) voiceLaunch(s string) (app string, more bool) {
 	_, s = splitVoicePrefix(s, "帮我", "幫我", "给我", "給我", "请", "請")
 	verb, target := splitVoicePrefix(s, "打开", "打開", "启动", "啟動", "开启", "開啟", "进入", "進入", "open", "launch", "start")
 	if verb == "" {
-		if verb, target := splitVoicePrefix(s, "开", "開", "回到", "返回到", "你回到", "切回", "切换回", "切换到", "切換回", "切換到", "switch to", "return to", "go back to"); verb != "" {
-			return r.exactVoiceApp(target), false
+		if verb, target := splitVoicePrefix(s, "开", "開", "回到", "返回到", "切回", "切换回", "切换到", "切換回", "切換到", "switch to", "return to", "go back to"); verb != "" {
+			return r.exactVoiceAppWithDeviceQualifier(target), false
 		}
 		return "", false
 	}
-	_, target = splitVoicePrefix(target, "手机上的", "手機上的", "手机的", "手機的", "设备上的", "裝置上的", "设备的", "裝置的")
 	target = strings.TrimSuffix(strings.TrimSuffix(target, " on the phone"), " on my phone")
-	if app = r.exactVoiceApp(target); app != "" {
+	if app = r.exactVoiceAppWithDeviceQualifier(target); app != "" {
 		return app, false
+	}
+	if stripped := strings.TrimSpace(voiceDeviceQualifier.ReplaceAllString(target, "")); stripped != "" && stripped != target {
+		target = stripped
 	}
 	if settingsLaunch(target) || settingsLaunch(trimVoiceApp(target)) {
 		return "Settings", true
@@ -390,7 +405,9 @@ func (r *Runtime) leadingVoiceApp(target string) string {
 func voiceShortcut(s string) string {
 	s = trimLeadingRepeat(s)
 	switch s {
-	case "返回", "后退", "後退", "返回上一页", "返回上一頁", "上一页", "上一頁", "back", "go back", "previous page",
+	case "返回", "后退", "後退", "返回上一页", "返回上一頁", "返回上一个页面", "返回上一個頁面", "返回上一页面", "返回上一頁面",
+		"回到上一页", "回到上一頁", "回到上一个页面", "回到上一個頁面", "回到上一页面", "回到上一頁面",
+		"上一页", "上一頁", "上一个页面", "上一個頁面", "上一页面", "上一頁面", "back", "go back", "previous page",
 		"go back to the previous screen", "go back to the previous page", "return to the previous screen":
 		return "back"
 	case "回桌面", "回到桌面", "返回桌面", "回到桌面首页", "回桌面首页", "返回桌面首页", "回到主桌面", "返回主桌面",
@@ -552,13 +569,13 @@ func (r *Runtime) VoiceCommandKey(objective string) string {
 }
 
 var (
-	voiceLocationPrefix    = regexp.MustCompile(`^在[^\s，,。；;]{1,24}?(页面|頁面|界面|列表|首页|首頁|屏幕|螢幕|里|裡|中|上) *`)
+	voiceLocationPrefix    = regexp.MustCompile(`^在[^\s，,。；;]{1,28}?(?:(?:设置|設定)?(?:页面|頁面|界面|列表|首页|首頁|屏幕|螢幕)(?:里|裡|中|上)?|(?:设置|設定)(?:里|裡|中|上)|里|裡|中|上)[，, ]*`)
 	voiceSummarySwipeDown  = regexp.MustCompile(`(向下|往下)(滑动|滑動|滑|滚动|滾動|滚|滾|翻页|翻頁|翻)|(^|[^往向])下滑|手指向上滑|\b(scroll down|page down|swipe up)\b`)
 	voiceSummarySwipeUp    = regexp.MustCompile(`(向上|往上)(滚动|滾動|滚|滾|翻页|翻頁|翻)|往上滑|(^|[^往向])上滑|手指向下滑|\b(scroll up|page up|swipe down)\b`)
 	voiceSummarySwipeLeft  = regexp.MustCompile(`(向左|往左)(滑动|滑動|滑|切一屏|切换一屏|切換一屏|翻一页|翻一頁)|(^|[^往向])左滑|\bswipe left\b`)
 	voiceSummarySwipeRight = regexp.MustCompile(`(向右|往右)(滑动|滑動|滑|切一屏|切换一屏|切換一屏|翻一页|翻一頁)|(^|[^往向])右滑|\bswipe right\b`)
 	voiceSummaryShort      = regexp.MustCompile(`一点|一點|\b(a little|slightly)\b`)
-	voiceSummaryBack       = regexp.MustCompile(`(返回|退回|回到)(上一页|上一頁|上一界面|上一屏|上一级|上一級)|\b(go back|previous screen|previous page)\b`)
+	voiceSummaryBack       = regexp.MustCompile(`(返回|退回|回到)(上一页|上一頁|上一个页面|上一個頁面|上一页面|上一頁面|上一界面|上一屏|上一级|上一級)|\b(go back|previous screen|previous page)\b`)
 	voiceSummaryHome       = regexp.MustCompile(`(回|返回)(到)?.*(桌面|主屏|主螢幕|主画面|主畫面)|\b(home screen|go home)\b`)
 	voiceSummaryOpenVerb   = regexp.MustCompile(`打开|打開|启动|啟動|开启|開啟|进入|進入|\b(open|launch|start)\b`)
 	voiceSummaryNonAction  = regexp.MustCompile(`检查|檢查|核实|核實|判断|判斷|是否|有没有|有沒有|到底|最底|顶部|最顶|末尾|尽头|一直|直到|为止|為止|全部|所有|已经|已經|刚刚|剛剛|刚才|剛才|\b(check|verify|whether|already|until|bottom|top|all)\b`)
@@ -669,6 +686,55 @@ func (r *Runtime) voiceGoalsAgree(caller, summary string) bool {
 	return isVoiceVisualCue(caller) && isVoiceVisualCue(summary) &&
 		voiceSingleClause(caller) && voiceSingleClause(summary) &&
 		voiceLongPress.MatchString(caller) == voiceLongPress.MatchString(summary)
+}
+
+// voiceCaptionHardConflict reports a safety or intent contradiction between
+// the caller's spoken caption and the provider's summary that must block both
+// local shortcuts and helper-suggested operations. Harmless rephrasing (such
+// as "点开蓝牙页面" -> "在当前手机设置中打开蓝牙页面") is NOT a hard conflict:
+// it skips the zero-LLM local shortcut while still letting the Helper LLM
+// inspect both caller_caption and objective for helper_step planning.
+func voiceHasProviderWrapper(s string) bool {
+	if prefix, _ := voiceSummary(s); prefix != "" {
+		return true
+	}
+	return voiceLocationPrefix.MatchString(s)
+}
+
+func (r *Runtime) voiceCaptionHardConflict(caller, summary string, partial bool) bool {
+	if prefix, _ := voiceSummary(caller); prefix != "" {
+		return true
+	}
+	if !partial && r.voiceGoalsAgree(caller, summary) {
+		return false
+	}
+	if !voiceSingleClause(caller) {
+		return true
+	}
+	if partial {
+		return r.voicePartialConflicts(caller, summary)
+	}
+	if voiceLongPress.MatchString(caller) != voiceLongPress.MatchString(summary) {
+		return true
+	}
+	spoken, rest := r.voiceObjectiveCommand(caller)
+	planned, more := r.voiceObjectiveCommand(summary)
+	if planned == "" && !more {
+		planned = voiceSummaryCommand(summary)
+	}
+	if spoken != "" && planned != "" && (spoken != planned || rest != more) {
+		return true
+	}
+	// If the caller explicitly gave a different local command (e.g. "回到桌面"
+	// or "上滑") or an unrecognized launch target (e.g. "打开宝") while the
+	// summary planned an app launch or different action, treat it as a conflict.
+	if spoken != "" && planned == "" && !isVoiceVisualCue(summary) && !voiceScreenActionCue.MatchString(normalizeVoiceVisualPhrase(summary)) {
+		return true
+	}
+	if spoken == "" && strings.HasPrefix(planned, "open ") && voiceNavigationCues["open_app"].MatchString(caller) && !voiceScreenActionCue.MatchString(normalizeVoiceVisualPhrase(caller)) {
+		return true
+	}
+	return false
 }
 
 // voicePartialConflicts vetoes a provider summary only when an in-progress ASR

@@ -32,21 +32,25 @@ func voiceTestFrame(t *testing.T, changed image.Rectangle) string {
 }
 
 func TestRealtimeVisualDelegation(t *testing.T) {
-	for _, tc := range []struct{ objective, operation, want string }{
-		{"點右上角的 Search", `{"type":"tap","element_id":17}`, "device-cli tap 800 350"},
-		{"Long press the first photo", `{"type":"long_press","point":{"x":800,"y":350}}`, "device-cli long-press 800 350"},
-		{"长按第二条", `{"type":"tap","element_id":17}`, ""},
-		{"tap Search", `{"type":"long_press","element_id":17}`, ""},
-		{"tap Search", `{"type":"tap","element_id":2}`, ""},
-		{"tap Search", `{"type":"tap","point":{"x":800}}`, ""},
-		{"tap Search", `{"type":"tap","point":{"x":1001,"y":350}}`, ""},
-		{"tap Search", `{"type":"tap","point":{"x":800,"y":350},"element_id":17}`, ""},
-		{"tap Search", `{"type":"tap","element_id":17,"command":"other"}`, ""},
+	for _, tc := range []struct{ caller, objective, operation, want string }{
+		{"", "點右上角的 Search", `{"type":"tap","element_id":17}`, "device-cli tap 800 350"},
+		{"", "Long press the first photo", `{"type":"long_press","point":{"x":800,"y":350}}`, "device-cli long-press 800 350"},
+		{"点开蓝牙页面。", "在当前手机设置中打开蓝牙页面", `{"type":"tap","element_id":17}`, "device-cli tap 800 350"},
+		{"关闭一下蓝牙。", "在当前手机的蓝牙设置页面关闭蓝牙", `{"type":"tap","element_id":17}`, "device-cli tap 800 350"},
+		{"把蓝牙关掉。", "在当前手机的设置页面中，关闭“蓝牙”开关", `{"type":"tap","element_id":17}`, "device-cli tap 800 350"},
+		{"点开那个带红标的微信。", "在当前手机微信的“发现”页面中，点击带有红标的微信页面", `{"type":"tap","element_id":17}`, "device-cli tap 800 350"},
+		{"", "长按第二条", `{"type":"tap","element_id":17}`, ""},
+		{"", "tap Search", `{"type":"long_press","element_id":17}`, ""},
+		{"", "tap Search", `{"type":"tap","element_id":2}`, ""},
+		{"", "tap Search", `{"type":"tap","point":{"x":800}}`, ""},
+		{"", "tap Search", `{"type":"tap","point":{"x":1001,"y":350}}`, ""},
+		{"", "tap Search", `{"type":"tap","point":{"x":800,"y":350},"element_id":17}`, ""},
+		{"", "tap Search", `{"type":"tap","element_id":17,"command":"other"}`, ""},
 	} {
 		shot := &stubTool{name: "screenshot", output: voiceTestFrame(t, image.Rectangle{})}
 		m := &scriptedModel{responses: []*llms.ContentResponse{contentResponse(`{"actions":[{"action":"create","kind":"gui","task":"inspect result","operation":` + tc.operation + `}]}`)}}
 		rt := &Runtime{models: m, tools: &ToolSet{tools: map[string]langtools.Tool{"screenshot": shot, "shell": &ShellTool{}, "touch_gesture": &stubTool{}}}}
-		event := realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated, Delegation: &realtimevoice.Delegation{Objective: tc.objective}}
+		event := realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated, Delegation: &realtimevoice.Delegation{Objective: tc.objective, CallerText: tc.caller}}
 		actions, err := rt.DecideRealtimeDelegation(t.Context(), event, nil)
 		if err != nil || len(actions) != 1 || len(m.messages) != 1 || len(m.messages[0][1].Parts) < 2 {
 			t.Fatalf("expected one visual decision for %q: %v", tc.objective, err)
@@ -184,6 +188,10 @@ func TestRealtimePhoneCommands(t *testing.T) {
 		{"开微信。", "open WeChat"},
 		{"麻烦你打开微信。", "open WeChat"},
 		{"你回到微信。", "open WeChat"},
+		{"然后你再回到微信。", "open WeChat"},
+		{"返回上一个页面。", "back"},
+		{"打开手机设置。", "open Settings"},
+		{"打开当前手机的系统设置。", "open Settings"},
 		{"用户希望在当前设备上打开微信应用程序。", "open WeChat"},
 		{"请在手机上打开短信App。", "open Messages"},
 		{"在手機上開小紅書。", "open Xiaohongshu"},
@@ -253,7 +261,8 @@ func TestRealtimePhoneCommands(t *testing.T) {
 			if err != nil || len(actions) != 1 || actions[0].Step == nil || actions[0].Step.Command != "device-cli "+tc.command || m.callCount != 0 || !strings.Contains(actions[0].Task, tc.speech) {
 				t.Fatalf("unexpected routing for %q: %+v err=%v", tc.speech, actions, err)
 			}
-			continuation := strings.Contains(tc.speech, "搜索") || strings.Contains(tc.speech, "find") || tc.command == "open Settings"
+			continuation := strings.Contains(tc.speech, "搜索") || strings.Contains(tc.speech, "find") ||
+				(tc.command == "open Settings" && tc.speech != "打开手机设置。" && tc.speech != "打开当前手机的系统设置。")
 			if actions[0].Step.Continue != continuation {
 				t.Fatalf("unexpected continuation for %q", tc.speech)
 			}
@@ -366,6 +375,7 @@ func TestRealtimeCaptionGuardsSingleStep(t *testing.T) {
 		{"回到桌面", "返回", `{"type":"back"}`},
 		{"长按搜索", "点击搜索", `{"type":"tap","element_id":17}`},
 		{"上滑", "Swipe up", `{"type":"swipe","direction":"up"}`},
+		{"点一下那个", "点击确认支付按钮", `{"type":"tap","element_id":17}`},
 	} {
 		t.Run(tc.caption, func(t *testing.T) {
 			shot := &stubTool{name: "screenshot", output: voiceTestFrame(t, image.Rectangle{})}

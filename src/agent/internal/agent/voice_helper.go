@@ -36,6 +36,16 @@ type voiceOperation struct {
 // embedded in ordinary conversation (for example 几点) are insufficient.
 var voiceVisualCue = regexp.MustCompile(`^((再|继续|繼續) *)?((在(当前|當前)?(屏幕|螢幕|页面|頁面)上? *)?(点|點|长按|長按|按住|按一下)|` +
 	`((can you|could you|would you|i want you to) )?(please )?(tap|click|long[ -]press|press( and hold)?|select) ).+`)
+
+// Broader on-screen interaction cues for Helper visual planning (toggles,
+// popups, subpage items like "关闭一下蓝牙" or "打开蓝牙页面") that do not
+// start with an explicit "点/tap" verb. Kept separate from voiceVisualCue so
+// speculative prewarm stays conservative.
+var voiceScreenActionCue = regexp.MustCompile(`^((再|继续|繼續) *)?(?:` +
+	`(关闭|關閉|关掉|關掉|关了|關了|关一下|關一下|关上|關上|开启|開啟|切换|切換|勾选|勾選|展开|展開|收起|播放|暂停|暫停|选择|選擇|选中|選中).+|` +
+	`(打开|打開|进入|進入).+(页面|頁面|界面|开关|開關|选项|選項|菜单|菜單|标签|標籤|弹窗|彈窗|按钮|按鈕|详情|詳情)|` +
+	`把.+(关闭|關閉|关掉|關掉|关了|關了|关上|關上|开启|開啟|打开|打開|切换|切換|展开|展開|收起|点掉|點掉)|` +
+	`((can you|could you|would you|i want you to) )?(please )?(turn (on|off)|switch (on|off)|toggle|close|dismiss|expand|collapse|play|pause) .+)`)
 var voiceLongPress = regexp.MustCompile(`长按|長按|按住|\b(long[ -]press|press and hold)\b`)
 var voiceNavigationCues = map[string]*regexp.Regexp{
 	"back":                regexp.MustCompile(`返回|后退|後退|退回|上一页|上一頁|\b(back|previous)\b`),
@@ -52,7 +62,7 @@ var voiceUnsafeShortcut = regexp.MustCompile(`[?？“”‘’「」"'\n]|吗|�
 	`|\b(what|how|why|where|who|when|no|not|never|dont|instead|cancel|stop|if|unless|or|after|before|double|twice|times|pages|screens)\b` +
 	`|\b(send|delete|remove|pay|purchase|buy|transfer|confirm|accept|agree|authorize|allow|submit|password|press release)\b`)
 var voiceCompound = regexp.MustCompile(`然后|然後|接着|接著|再|顺便|順便|同时|同時|并|並|和|[;；,，、]|\b(and|then|also)\b`)
-var voiceQuotedTarget = regexp.MustCompile(`((?:点|點|点击|點擊|点一下|點一下|长按|長按|按住|按一下|tap|click|long[ -]press|press and hold|select)[^\s?？“”‘’「」"'\n;；,，、]{0,12} *)[“‘「"']([^?？“”‘’「」"'\n]{1,32})[”’」"']`)
+var voiceQuotedTarget = regexp.MustCompile(`((?:点|點|点击|點擊|点一下|點一下|长按|長按|按住|按一下|关闭|關閉|关掉|關掉|开启|開啟|打开|打開|进入|進入|切换|切換|展开|展開|收起|选择|選擇|tap|click|long[ -]press|press and hold|select|turn (?:on|off)|switch (?:on|off)|toggle|close|dismiss)[^\s?？“”‘’「」"'\n;；,，、]{0,12} *)[“‘「"']([^?？“”‘’「」"'\n]{1,32})[”’」"']`)
 
 // Live providers often explain a single scroll with a passive viewing tail
 // (e.g. "向上滑动一页，查看更早的动态"). Strip only generic browsing tails when
@@ -100,6 +110,23 @@ func isVoiceVisualCue(s string) bool {
 	return voiceVisualCue.MatchString(normalizeVoiceVisualPhrase(s))
 }
 
+func (r *Runtime) isVoiceScreenTapIntent(caller, summary string) bool {
+	if isVoiceVisualCue(summary) || (caller != "" && isVoiceVisualCue(caller)) {
+		return true
+	}
+	check := func(s string) bool {
+		if s == "" {
+			return false
+		}
+		norm := normalizeVoiceVisualPhrase(s)
+		if !voiceScreenActionCue.MatchString(norm) {
+			return false
+		}
+		return r.voiceHelperApp(norm) == ""
+	}
+	return check(summary) || check(caller)
+}
+
 func voiceSingleClause(s string) bool {
 	s = trimLeadingRepeat(normalizeVoiceVisualPhrase(s))
 	normalized := strings.ReplaceAll(strings.ReplaceAll(s, "press and hold", "long press"), "再次", "")
@@ -110,7 +137,7 @@ func voiceCanSuggest(s string) bool {
 	if !voiceSingleClause(s) {
 		return false
 	}
-	if isVoiceVisualCue(s) {
+	if isVoiceVisualCue(s) || voiceScreenActionCue.MatchString(normalizeVoiceVisualPhrase(s)) {
 		return true
 	}
 	for _, cue := range voiceNavigationCues {
@@ -129,11 +156,11 @@ func (r *Runtime) voiceHelperApp(phrase string) string {
 		return ""
 	}
 	target := strings.TrimSpace(phrase[loc[1]:])
-	_, target = splitVoicePrefix(target, "手机上的", "手機上的", "手机的", "手機的", "设备上的", "裝置上的", "设备的", "裝置的")
-	return r.exactVoiceApp(strings.TrimSuffix(strings.TrimSuffix(target, " please"), " application"))
+	target = strings.TrimSuffix(strings.TrimSuffix(target, " please"), " application")
+	return r.exactVoiceAppWithDeviceQualifier(target)
 }
 
-func (r *Runtime) helperVoiceStep(raw *json.RawMessage, frame *voiceFrame, phrase string) *agenttask.DeviceStep {
+func (r *Runtime) helperVoiceStep(raw *json.RawMessage, frame *voiceFrame, phrase, caller string) *agenttask.DeviceStep {
 	if raw == nil {
 		return nil
 	}
@@ -145,14 +172,15 @@ func (r *Runtime) helperVoiceStep(raw *json.RawMessage, frame *voiceFrame, phras
 	}
 	var cmd string
 	var check func(context.Context) bool
-	if isVoiceVisualCue(phrase) {
+	if op.Type == "tap" || op.Type == "long_press" {
 		if frame == nil || frame.tools != r.toolSnapshot() || frame.platform != r.devicePlatformFromState() {
 			return nil
 		}
-		if (op.Type != "tap" && op.Type != "long_press") || op.App != "" || op.Action != "" || op.Direction != "" || op.Distance != "" {
+		if op.App != "" || op.Action != "" || op.Direction != "" || op.Distance != "" {
 			return nil
 		}
-		if (op.Type == "long_press") != voiceLongPress.MatchString(phrase) {
+		wantLongPress := voiceLongPress.MatchString(phrase) || (caller != "" && voiceLongPress.MatchString(caller))
+		if (op.Type == "long_press") != wantLongPress {
 			return nil
 		}
 		cmd, check = frame.gesture(op)
@@ -164,7 +192,8 @@ func (r *Runtime) helperVoiceStep(raw *json.RawMessage, frame *voiceFrame, phras
 		if cue == "quick_action" {
 			cue = op.Action
 		}
-		if pattern := voiceNavigationCues[cue]; pattern == nil || !pattern.MatchString(phrase) {
+		pattern := voiceNavigationCues[cue]
+		if pattern == nil || (!pattern.MatchString(phrase) && (caller == "" || !pattern.MatchString(caller))) {
 			return nil
 		}
 		switch op.Type {
@@ -177,8 +206,16 @@ func (r *Runtime) helperVoiceStep(raw *json.RawMessage, frame *voiceFrame, phras
 			}
 			op.Action = ""
 		case "open_app":
-			if app := r.exactVoiceApp(strings.ToLower(strings.TrimSpace(op.App))); app != "" && r.voiceHelperApp(phrase) == app {
-				cmd = voiceOpenCommand(app)
+			if app := r.exactVoiceApp(strings.ToLower(strings.TrimSpace(op.App))); app != "" {
+				wantSummary := r.voiceHelperApp(phrase)
+				wantCaller := ""
+				if caller != "" {
+					wantCaller = r.voiceHelperApp(caller)
+				}
+				if (wantSummary == app && (wantCaller == "" || wantCaller == app)) ||
+					(wantCaller == app && (wantSummary == "" || wantSummary == app)) {
+					cmd = voiceOpenCommand(app)
+				}
 			}
 			op.App = ""
 		case "swipe":

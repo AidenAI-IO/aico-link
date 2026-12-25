@@ -79,36 +79,39 @@ func (r *Runtime) DecideRealtimeDelegationWithPreview(ctx context.Context, event
 		return nil, delegationFailure("missing_transcript")
 	}
 	request := *event.Delegation
-	eligible := r.canPlanVoiceStep(event, candidates) && !request.CallerTooLong
+	canPlan := r.canPlanVoiceStep(event, candidates) && !request.CallerTooLong
+	localEligible := canPlan
+	helperEligible := canPlan
 	phrase := voicePhrase(request.Objective)
+	var caller string
 	var caption string
-	if eligible && request.CallerText != "" && !request.FromTranscript && (voiceCanSuggest(phrase) || r.isLocalVoiceCommand(phrase) || voiceSummaryCommand(phrase) != "") {
-		// A provider summary may omit a condition, a second action or a
-		// negation. Keep the original goal for normal planning on conflict,
-		// without rejecting an unfinished partial caption prefix.
-		caller := voicePhrase(request.CallerText)
-		mismatch := !r.canUseVoiceRules(request.CallerText)
-		if !mismatch {
-			if request.CallerPartial {
-				mismatch = r.voicePartialConflicts(caller, phrase)
-			} else {
-				mismatch = !r.voiceGoalsAgree(caller, phrase)
+	if canPlan && request.CallerText != "" && !request.FromTranscript {
+		caller = voicePhrase(request.CallerText)
+		shortcutCandidate := voiceCanSuggest(phrase) || r.isLocalVoiceCommand(phrase) || voiceSummaryCommand(phrase) != "" ||
+			(!request.CallerPartial && voiceCanSuggest(caller))
+		if shortcutCandidate {
+			if !r.canUseVoiceRules(request.CallerText) || r.voiceCaptionHardConflict(caller, phrase, request.CallerPartial) {
+				localEligible = false
+				helperEligible = false
+				logging.Infof("agent", "realtime", "delegation_guard reason=caption_mismatch")
+				caption = request.CallerText
+			} else if !request.CallerPartial && !r.voiceGoalsAgree(caller, phrase) {
+				// Harmless paraphrase (e.g. "点开蓝牙页面" -> "打开蓝牙页面"): do
+				// not blindly fire a zero-LLM local shortcut, but pass both
+				// caller_caption and objective to the Helper LLM for helper_step.
+				localEligible = false
+				caption = request.CallerText
 			}
 		}
-		if mismatch {
-			eligible = false
-			logging.Infof("agent", "realtime", "delegation_guard reason=caption_mismatch")
-			caption = request.CallerText
-		}
 	}
-	if eligible {
+	if localEligible {
 		if action, ok := r.localVoiceAction(request.Objective, phrase); ok {
 			if action.Step.Continue && request.CallerText != "" && !request.CallerPartial {
 				action.Task = voiceStepTask(request.CallerText, true)
 			}
 			return []DelegationAction{action}, nil
 		}
-		if !request.FromTranscript {
+		if !request.FromTranscript && voiceHasProviderWrapper(phrase) {
 			if cmd := voiceSummaryCommand(phrase); cmd != "" {
 				if step := r.voiceStep(cmd, false); step != nil {
 					return []DelegationAction{{Action: "create", Kind: "gui", Task: voiceStepTask(request.Objective, false), Step: step, Local: true}}, nil
@@ -154,12 +157,18 @@ The caller_caption is recent speech that may be partial or mistranscribed. Prese
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	msg := llms.TextParts(llms.ChatMessageTypeHuman, string(input))
-	eligible = eligible && voiceCanSuggest(phrase)
-	visual := eligible && isVoiceVisualCue(phrase)
+	callerFinal := ""
+	if !request.CallerPartial {
+		callerFinal = caller
+	}
+	helperEligible = helperEligible && voiceSingleClause(phrase) && (voiceCanSuggest(phrase) || (callerFinal != "" && voiceCanSuggest(callerFinal)))
+	visual := helperEligible && r.isVoiceScreenTapIntent(callerFinal, phrase)
 	var frame *voiceFrame
 	if visual {
 		frame = r.visualDelegationFrame(ctx, preview)
-		eligible = frame != nil
+		if frame == nil && !voiceCanSuggest(phrase) {
+			helperEligible = false
+		}
 	} else {
 		preview.Cancel()
 	}
@@ -167,7 +176,7 @@ The caller_caption is recent speech that may be partial or mistranscribed. Prese
 	if frame != nil {
 		frame.attach(&msg)
 		prompt += voiceStepPrompt + voiceTargetPrompt
-	} else if eligible {
+	} else if helperEligible {
 		prompt += voiceStepPrompt
 	}
 	helper := fastHelperModel(r.models)
@@ -188,13 +197,13 @@ The caller_caption is recent speech that may be partial or mistranscribed. Prese
 	actions, err := route(prompt, msg)
 	if err != nil && frame != nil && ctx.Err() == nil {
 		// A text-only Helper must still be able to submit the normal task.
-		eligible = false
+		helperEligible = false
 		actions, err = route(basePrompt, llms.TextParts(llms.ChatMessageTypeHuman, string(input)))
 	}
-	if eligible && len(actions) == 1 {
+	if helperEligible && len(actions) == 1 {
 		a := &actions[0]
 		if a.Action == "create" && a.Kind == "gui" && a.TaskID == "" && a.Continues == "" && a.Task != "" {
-			a.Step = r.helperVoiceStep(a.Operation, frame, phrase)
+			a.Step = r.helperVoiceStep(a.Operation, frame, phrase, callerFinal)
 		}
 	}
 	for i := range actions {
