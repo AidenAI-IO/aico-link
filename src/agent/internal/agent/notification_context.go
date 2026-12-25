@@ -96,15 +96,33 @@ type NotificationContext struct {
 // A clear invalidates all of them, including handles kept alive by the worker.
 type notificationContextLock struct {
 	sync.Mutex
-	batchMu    sync.Mutex
+	batchGate  chan struct{}
 	clearEpoch uint64
+}
+
+// A batch may span a model call, so let a waiting clear or worker cancel.
+func (l *notificationContextLock) lockBatch(ctx context.Context) error {
+	select {
+	case l.batchGate <- struct{}{}:
+		if err := ctx.Err(); err != nil {
+			l.unlockBatch()
+			return err
+		}
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (l *notificationContextLock) unlockBatch() {
+	<-l.batchGate
 }
 
 var notificationContextMutexes sync.Map
 
 func notificationContextMutex(rootDir string) *notificationContextLock {
 	key := filepath.Clean(rootDir)
-	mutex, _ := notificationContextMutexes.LoadOrStore(key, &notificationContextLock{})
+	mutex, _ := notificationContextMutexes.LoadOrStore(key, &notificationContextLock{batchGate: make(chan struct{}, 1)})
 	return mutex.(*notificationContextLock)
 }
 

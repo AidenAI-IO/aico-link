@@ -148,15 +148,17 @@ func (m *MemoryManager) ClearAll(ctx context.Context, agentName string) error {
 		return nil
 	}
 
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
 	// A batch can hold pending records across a model call. Finish it before
 	// removing memory so it cannot commit old records into the new log.
 	notifications := filepath.Join(m.storageDir, "notifications")
 	notificationLock := notificationContextMutex(notifications)
-	notificationLock.batchMu.Lock()
-	defer notificationLock.batchMu.Unlock()
+	if err := notificationLock.lockBatch(ctx); err != nil {
+		return err
+	}
+	defer notificationLock.unlockBatch()
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
 
 	// Serialize against any in-flight document consolidation so cleared
 	// documents cannot be written back after ClearAll returns.
