@@ -307,6 +307,8 @@ type Config struct {
 	VoiceSpeakerMaxProfiles int     `toml:"voice_speaker_max_profiles,omitempty"`
 	TapWakeupEnabled        *bool   `toml:"tap_wakeup_enabled,omitempty"`     // hardware double-tap wakeup; default true
 	KeywordWakeupEnabled    *bool   `toml:"keyword_wakeup_enabled,omitempty"` // MCU keyword wakeup; default true
+	KeepWakeup              bool    `toml:"keep_wakeup,omitempty"`            // prevent automatic deep sleep
+	SleepIdleMinutes        *int    `toml:"sleep_idle_minutes,omitempty"`     // nil defaults to one minute
 	MCPEnabled              *bool   `toml:"mcp_enabled,omitempty"`            // Streamable HTTP /mcp; default true
 	// UIGroundingEnabled marks detected interface components on every
 	// screenshot the Agent takes for the model by itself: after input tools
@@ -1528,6 +1530,8 @@ func groupedConfigToRuntime(grouped map[string]interface{}) map[string]interface
 		}
 		mergeTable(result, "log", logRuntime)
 	}
+	moveField([]string{"advanced_settings", "runtime", "keep_wakeup"}, []string{"keep_wakeup"})
+	moveField([]string{"advanced_settings", "runtime", "sleep_idle_minutes"}, []string{"sleep_idle_minutes"})
 	moveTable([]string{"advanced_settings", "runtime", "live_activity"}, "live_activity")
 	moveTable([]string{"advanced_settings", "runtime", "telemetry"}, "telemetry")
 	moveTable([]string{"advanced_settings", "runtime", "ota"}, "ota")
@@ -2010,6 +2014,10 @@ func (c Config) Validate() error {
 	if err := c.Storage.MonitorConfig().Validate(); err != nil {
 		return err
 	}
+	const maxIdleMinutes = math.MaxInt64 / int64(time.Minute)
+	if minutes := c.SleepIdleMinutesOrDefault(); minutes < 1 || int64(minutes) > maxIdleMinutes {
+		return fieldError("sleep_idle_minutes", fmt.Errorf("must be between 1 and %d minutes", maxIdleMinutes))
+	}
 	if c.ScreenStableTimeoutMs < 0 {
 		return fmt.Errorf("screen_stable_timeout_ms must be >= 0, got %d", c.ScreenStableTimeoutMs)
 	}
@@ -2384,6 +2392,13 @@ func (c Config) TapWakeupEnabledOrDefault() bool {
 
 func (c Config) KeywordWakeupEnabledOrDefault() bool {
 	return c.KeywordWakeupEnabled == nil || *c.KeywordWakeupEnabled
+}
+
+func (c Config) SleepIdleMinutesOrDefault() int {
+	if c.SleepIdleMinutes == nil {
+		return 1
+	}
+	return *c.SleepIdleMinutes
 }
 
 // UIGroundingEnabledOrDefault reports ui_grounding_enabled, which defaults to

@@ -8,6 +8,7 @@ import (
 	"os"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"aico-agent/internal/agent/tts"
 )
@@ -254,6 +255,8 @@ type realtimeVoiceController struct {
 	activate func()
 	pending  *webRealtimeAudio
 	active   *RealtimeVoiceSession
+	lastEnd  time.Time
+	resuming chan struct{}
 }
 
 var (
@@ -334,6 +337,7 @@ func (s *Server) EndRealtimeVoiceSession(session *RealtimeVoiceSession, reason s
 	c.mu.Lock()
 	if c.active == session {
 		c.active = nil
+		c.lastEnd = time.Now()
 	}
 	c.mu.Unlock()
 	session.audio.Close(reason)

@@ -611,6 +611,11 @@ export const messages: Record<string, Record<string, string>> = {
     'config.fields.agent.tap_wakeup_enabled.help': 'Double-tap the button to wake Aico.',
     'config.fields.agent.keyword_wakeup_enabled.label': 'Keyword wakeup',
     'config.fields.agent.keyword_wakeup_enabled.help': 'Say the wake word to wake Aico.',
+    'config.fields.agent.keep_wakeup.label': 'Keep wakeup',
+    'config.fields.agent.keep_wakeup.help': 'Prevent automatic deep sleep while Aico is idle.',
+    'config.fields.agent.sleep_idle_minutes.label': 'Idle time (minutes)',
+    'config.fields.agent.sleep_idle_minutes.help':
+      'How long Aico waits before deep sleep when Keep wakeup is off.',
     'config.fields.agent.mcp_enabled.label': 'MCP',
     'config.fields.agent.mcp_enabled.help': 'When on, Agent tools can be used over MCP.',
     'config.fields.agent.ui_grounding_enabled.label': 'Mark tappable elements automatically',
@@ -2010,6 +2015,11 @@ export const messages: Record<string, Record<string, string>> = {
     'config.fields.agent.tap_wakeup_enabled.help': '双击设备按键即可唤醒 Aico。',
     'config.fields.agent.keyword_wakeup_enabled.label': '关键词唤醒',
     'config.fields.agent.keyword_wakeup_enabled.help': '说出唤醒词即可唤醒 Aico。',
+    'config.fields.agent.keep_wakeup.label': '保持唤醒',
+    'config.fields.agent.keep_wakeup.help': '防止 Aico 在空闲时自动进入深度休眠。',
+    'config.fields.agent.sleep_idle_minutes.label': '空闲时间（分钟）',
+    'config.fields.agent.sleep_idle_minutes.help':
+      '关闭保持唤醒后，设备连续空闲多久会自动进入深度休眠。',
     'config.fields.agent.mcp_enabled.label': 'MCP',
     'config.fields.agent.mcp_enabled.help': '开启后可通过 MCP 调用 Agent 工具。',
     'config.fields.agent.ui_grounding_enabled.label': '自动标注可点击元素',

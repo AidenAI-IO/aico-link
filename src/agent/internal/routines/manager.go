@@ -72,6 +72,7 @@ type Manager struct {
 	wg         sync.WaitGroup
 	activeID   string
 	activeStop context.CancelFunc
+	lastEnd    time.Time
 	systemMu   sync.Mutex
 	handlers   map[string]func(Routine)
 }
@@ -167,6 +168,41 @@ func (m *Manager) Start() {
 func (m *Manager) Close() {
 	m.cancel()
 	m.wg.Wait()
+}
+
+// AllowsSleep covers scheduled Workers (which bypass the task manager) and
+// hidden system deadlines. Never sleep on an unconfirmed wake timer.
+func (m *Manager) AllowsSleep(since, until time.Time) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.ctx.Err() != nil || m.timerErr != "" || m.activeID != "" || !m.lastEnd.Before(since) {
+		return false
+	}
+	now := m.now()
+	for _, r := range m.state.Routines {
+		switch r.Status {
+		case "queued", "running":
+			return false
+		case "scheduled":
+			if !r.RunAt.After(until) || !m.state.OwnsTimer || !m.state.TimerDue.After(now) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// WakeTimerReady confirms the countdown before handing off to aico-power.
+// The MCU may have reset since the last reconciliation. Only the scheduler
+// repairs a missing countdown; an idle check must never move it.
+func (m *Manager) WakeTimerReady(ctx context.Context) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.state.OwnsTimer {
+		return true
+	}
+	timer, err := m.mcu.GetWakeupTimer(ctx)
+	return err == nil && timer != nil && timerMatches(timer, m.state.TimerDue, m.now())
 }
 
 // List returns the user routines. System routines are internal deadlines.
@@ -512,10 +548,10 @@ func (m *Manager) reconcile(ctx context.Context) error {
 	// Confirm the actual timer every pass. Do not extend an already-correct
 	// countdown, including when Agent restarted or a SET response was lost.
 	remaining := time.Duration(timer.RemainingS) * time.Second
-	if timer.Active && !m.state.TimerDue.IsZero() && !m.state.TimerDue.After(earliest.Add(time.Second)) && absDuration(remaining-m.state.TimerDue.Sub(now)) <= 2*time.Second {
+	if !m.state.TimerDue.After(earliest.Add(time.Second)) && timerMatches(timer, m.state.TimerDue, now) {
 		return nil
 	}
-	if timer.Active && absDuration(remaining-time.Duration(delay)*time.Second) <= 2*time.Second {
+	if timerMatches(timer, target, now) {
 		next := m.snapshot()
 		next.TimerDue = now.Add(remaining)
 		return m.commit(next)
@@ -530,6 +566,11 @@ func (m *Manager) reconcile(ctx context.Context) error {
 	next := m.snapshot()
 	next.TimerDue = target
 	return m.commit(next)
+}
+
+func timerMatches(timer *mcu.Timer, due, now time.Time) bool {
+	return timer.Active && !due.IsZero() &&
+		absDuration(time.Duration(timer.RemainingS)*time.Second-due.Sub(now)) <= 2*time.Second
 }
 
 func absDuration(d time.Duration) time.Duration {
@@ -718,6 +759,7 @@ func (m *Manager) worker() {
 func (m *Manager) finish(id string, result string, runErr error, shutdown bool) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.lastEnd = m.now()
 	m.activeID, m.activeStop = "", nil
 	next := m.snapshot()
 	i := slices.IndexFunc(next.Routines, func(r Routine) bool { return r.ID == id })

@@ -7,6 +7,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import select
 import signal
 import socket
 import struct
@@ -194,7 +195,15 @@ def read_wakeup_count(path):
         signal.signal(signal.SIGALRM, previous)
 
 
-def suspend(mode):
+def confirm_agent_idle():
+    # Only a live Agent that rechecked its sessions, workers and deadlines
+    # may commit an automatic suspend. EOF or a stalled Agent vetoes it.
+    print("confirm-idle", flush=True)
+    ready, _, _ = select.select([sys.stdin], [], [], 2)
+    return bool(ready) and os.read(sys.stdin.fileno(), 1) == b"1"
+
+
+def suspend(mode, agent_idle=False):
     # Hold the lock until resume so concurrent commands cannot change the mode
     # between selecting it and requesting suspend. A short wait lets a
     # recovery run finish instead of failing the suspend.
@@ -232,6 +241,8 @@ def suspend(mode):
             state = mcu_request("get_state").get("state", {})
             if state.get("rv_state") != "sleeping":
                 raise RuntimeError("MCU wake or shutdown arrived before suspend")
+            if agent_idle and (not state.get("charging_supported") or not confirm_agent_idle()):
+                return
             write_power(wakeup_count, count + "\n")
             write_power(POWER_DIR / "state", "mem\n")
         finally:
@@ -246,6 +257,7 @@ def main(argv=None):
                         help="sleep: s2idle; deep-sleep: suspend-to-RAM")
     internal = parser.add_mutually_exclusive_group()
     internal.add_argument("--execute", action="store_true", help=argparse.SUPPRESS)
+    internal.add_argument("--agent-idle", action="store_true", help=argparse.SUPPRESS)
     internal.add_argument("--recover", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if os.geteuid() != 0:
@@ -264,7 +276,11 @@ def main(argv=None):
             parser.error("specify sleep or deep-sleep")
         else:
             mode = MODES[args.command]
-            if args.execute:
+            if args.agent_idle:
+                if mode != "deep":
+                    parser.error("--agent-idle requires deep-sleep")
+                suspend(mode, agent_idle=True)
+            elif args.execute:
                 suspend(mode)
             else:
                 # PID 1 owns the worker: disconnecting the invoking SSH session

@@ -64,6 +64,8 @@ load boundary; Config Web writes only the grouped paths below.
    - Internal storage policy: `[storage_settings.storage.degraded_mode]`, `[storage_settings.storage.cleanup]`
 
 8. **Advanced Settings**:
+   - Keep wakeup: `[advanced_settings.runtime].keep_wakeup` (default `false`). Turn it on to prevent automatic deep sleep while idle. The switch applies without restarting the Agent and does not change manual suspend or wake triggers.
+   - Idle time (minutes): `[advanced_settings.runtime].sleep_idle_minutes` (default `1`). Enter a positive whole number. Changes apply to the current idle period without a restart. Keep wakeup overrides this timer without clearing its value.
    - Logs: detailed model request capture, Agent log level, retention, and support-log export
    - Manual Config Edit: validated raw editor for the canonical grouped `agent.toml`
    - MCP: `[conversation_settings.agent].mcp_enabled` (toggle on the Advanced page); see [MCP](mcp.md)

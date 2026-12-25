@@ -133,6 +133,39 @@ func waitRoutine(t *testing.T, m *Manager, id, status string) Routine {
 	}
 }
 
+func TestRoutineSleepWindow(t *testing.T) {
+	m, fake, clock := newTestManager(t, nil)
+	ctx := t.Context()
+	allowed := func() bool {
+		return m.AllowsSleep(clock.now().Add(-time.Minute), clock.now().Add(3*time.Minute))
+	}
+	saveRoutine(t, m, 3*time.Minute+time.Second, 0)
+	if !allowed() || !m.WakeTimerReady(ctx) {
+		t.Fatal("an armed later deadline should allow sleep")
+	}
+	fake.until = time.Time{} // MCU reset after reconciliation
+	if m.WakeTimerReady(ctx) {
+		t.Fatal("sleep would miss a schedule with a lost wake timer")
+	}
+	if _, err := m.SaveSystem(ctx, "feed", clock.now().Add(3*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if allowed() {
+		t.Fatal("a hidden deadline exactly three minutes away must block sleep")
+	}
+	if err := m.CancelSystem(ctx, "feed"); err != nil || !allowed() {
+		t.Fatalf("cancelled system deadline blocked sleep: %v", err)
+	}
+	clock.add(2 * time.Second)
+	if allowed() {
+		t.Fatal("upcoming user task did not block sleep")
+	}
+	clock.add(3 * time.Minute)
+	if err := m.enqueueDue(m.snapshot()); err != nil || allowed() {
+		t.Fatalf("queued work must block sleep: %v", err)
+	}
+}
+
 func TestRoutineMCUTimerMultiplexingAndRestart(t *testing.T) {
 	m, fake, clock := newTestManager(t, nil)
 	first := saveRoutine(t, m, 60*time.Second, 0)
@@ -346,6 +379,9 @@ func TestRoutineCancellationStopsRunAndRejectsUpdateUntilReturn(t *testing.T) {
 	case <-stopped:
 	case <-time.After(3 * time.Second):
 		t.Fatal("run not cancelled")
+	}
+	if m.AllowsSleep(clock.now().Add(-time.Minute), clock.now().Add(3*time.Minute)) {
+		t.Fatal("cancelled scheduled worker is still unwinding")
 	}
 	r.RunAt = clock.now().Add(time.Minute)
 	if _, err := m.Save(context.Background(), r); err == nil {

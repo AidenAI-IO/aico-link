@@ -274,6 +274,10 @@ func TestSilentRecapIsNotAnnouncedAndBlocksASecondRecap(t *testing.T) {
 	if outstanding := manager.Outstanding(); len(outstanding) != 0 {
 		t.Fatalf("silent recaps leaked into Outstanding(): %+v", outstanding)
 	}
+	beforeFinish := time.Now()
+	if manager.IdleSince(beforeFinish) {
+		t.Fatal("silent work must keep the board awake")
+	}
 	if err := manager.Reorder(nil); err != nil {
 		t.Fatalf("Reorder(nil) failed while silent recap was queued: %v", err)
 	}
@@ -293,6 +297,9 @@ func TestSilentRecapIsNotAnnouncedAndBlocksASecondRecap(t *testing.T) {
 	}
 	if announced := manager.DrainTerminalTasks(); len(announced) != 0 {
 		t.Fatalf("silent recap was announced: %+v", announced)
+	}
+	if manager.IdleSince(beforeFinish) || !manager.IdleSince(time.Now().Add(time.Second)) {
+		t.Fatal("idle window did not restart after the last silent worker finished")
 	}
 }
 

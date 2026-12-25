@@ -117,6 +117,22 @@ class AicoPowerTests(unittest.TestCase):
                          [mock.call("suspend_prepare"), mock.call("get_state"),
                           mock.call("suspend_resume")])
 
+    def test_agent_sleep_needs_live_idle_confirmation_after_grant(self):
+        for supported, reply, sleep in ((False, b"1", False), (True, b"", False),
+                                        (True, b"1", True)):
+            with self.subTest(supported=supported, reply=reply):
+                self.mcu.return_value = {"state": {"rv_state": "sleeping",
+                                                    "charging_supported": supported}}
+                read_fd, write_fd = os.pipe()
+                with os.fdopen(write_fd, "wb") as writer:
+                    writer.write(reply)
+                with os.fdopen(read_fd) as reader, mock.patch.object(CLI.sys, "stdin", reader), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(CLI.main(["deep-sleep", "--agent-idle"]), 0)
+                self.assertEqual(self.state.read_text(), "mem\n" if sleep else "freeze mem disk\n")
+                self.assertEqual(self.uart_wakeup.read_text(), "enabled\n")
+                self.assertEqual(self.mcu.call_args_list[-1], mock.call("suspend_resume"))
+
     def test_s2idle_currently_selected_in_brackets_is_supported(self):
         self.mem_sleep.write_text("[s2idle] deep\n")
         result, errors = self.run_command("sleep")
