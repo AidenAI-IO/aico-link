@@ -316,6 +316,8 @@ func main() {
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(signals)
+	stopSleep := startIdleSleep(cfg, server)
+	defer stopSleep()
 	select {
 	case err := <-serverErr:
 		if err != nil {

@@ -27,7 +27,13 @@ func TestUSBChargingPolicy(t *testing.T) {
 		}
 	}
 	step(0, false, false)
+	if s.State().ChargingSupported {
+		t.Fatal("charging capability inferred without a reply")
+	}
 	step(1, true, true, 0) // already connected on startup
+	if !s.State().ChargingSupported {
+		t.Fatal("confirmed charging capability missing")
+	}
 	step(2, false, true)
 	step(3, true, true) // brief gadget rebind
 	step(4, false, true)
@@ -47,6 +53,10 @@ func TestUSBChargingPolicy(t *testing.T) {
 	step(49, false, true)
 	f.failure = nil
 	step(52, false, true, 1) // the timed-out disable might have executed
+	s.Detach()
+	if s.State().ChargingSupported {
+		t.Fatal("charging capability survived UART disconnect")
+	}
 }
 
 func TestUSBChargingResponses(t *testing.T) {
@@ -63,7 +73,7 @@ func TestUSBChargingResponses(t *testing.T) {
 		var policy chargingPolicy
 		now := time.Now()
 		policy.update(s, now, true, true)
-		if policy.unsupported != tc.unsupported || policy.confirmed {
+		if policy.unsupported != tc.unsupported || policy.confirmed || s.State().ChargingSupported {
 			t.Fatalf("reply %v: %+v", tc.reply, policy)
 		}
 		if !tc.unsupported {

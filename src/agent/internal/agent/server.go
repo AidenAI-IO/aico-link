@@ -118,6 +118,7 @@ type Server struct {
 	activeRuns              map[string]context.CancelFunc
 	activeRunStartedAt      map[string]time.Time
 	activeRunsMu            sync.Mutex
+	lastRunEnd              time.Time
 	terminatedRequests      map[string]struct{}
 	terminatedRequestsMu    sync.RWMutex
 	activeOutputs           map[string]map[*activeTTSOutput]struct{}
@@ -1378,6 +1379,7 @@ func (s *Server) unregisterActiveRun(requestID string) {
 	// reuses this request ID never sees or loses the old run's steer state.
 	s.activeRunsMu.Lock()
 	delete(s.activeRuns, requestID)
+	s.lastRunEnd = time.Now()
 	delete(s.activeRunStartedAt, requestID)
 	s.steersMu.Lock()
 	delete(s.pendingSteers, requestID)

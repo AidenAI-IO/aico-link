@@ -1204,6 +1204,8 @@ func tomlPathForWebPath(path []string) []string {
 	case "agent":
 		if key == "locale" || key == "timezone" {
 			prefix = []string{"basic_settings", "language_timezone"}
+		} else if key == "keep_wakeup" || key == "sleep_idle_minutes" {
+			prefix = []string{"advanced_settings", "runtime"}
 		} else if key == "input_mode" {
 			prefix = []string{"voice_settings", "mode"}
 		} else if key == "tap_wakeup_enabled" || key == "keyword_wakeup_enabled" || strings.HasPrefix(key, "vad_") || strings.HasPrefix(key, "silence_") || strings.HasPrefix(key, "min_speech_") || strings.HasPrefix(key, "voice_") {

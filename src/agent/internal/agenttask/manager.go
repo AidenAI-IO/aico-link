@@ -340,6 +340,7 @@ type Manager struct {
 	terminalChanged       chan struct{}
 	closed                bool
 	observationSequence   uint64
+	lastFinished          time.Time
 	streamSink            stream.EventSink // Optional nonblocking observer; never a network sink.
 	lifecycle             func(Task, string)
 	timelines             map[string]*Timeline
@@ -524,6 +525,22 @@ func (m *Manager) signalPending() {
 
 func (m *Manager) dequeueLocked(taskID string) {
 	m.pending = slices.DeleteFunc(m.pending, func(id string) bool { return id == taskID })
+}
+
+// IdleSince includes silent work and tasks that finished between idle checks.
+// A paused manager is in the middle of a queue reset, not idle.
+func (m *Manager) IdleSince(since time.Time) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.closed || m.paused || !m.lastFinished.Before(since) {
+		return false
+	}
+	for _, item := range m.tasks {
+		if !item.task.Status.terminal() {
+			return false
+		}
+	}
+	return true
 }
 
 // Active returns unfinished user-visible tasks in execution order: work already
@@ -1530,6 +1547,7 @@ func (m *Manager) finishLocked(item *entry, status Status, result, taskError str
 }
 
 func (m *Manager) applyFinishLocked(item *entry, task Task) {
+	m.lastFinished = m.now()
 	item.task = task
 	item.finishing = false
 	item.pendingSteer = nil

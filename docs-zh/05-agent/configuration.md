@@ -51,6 +51,8 @@ Agent 守护进程接受 `-dir` 参数，即它工作所用的数据目录。`ag
    - 内部存储策略：`[storage_settings.storage.degraded_mode]`、`[storage_settings.storage.cleanup]`
 
 8. **高级设置**：
+   - 保持唤醒：`[advanced_settings.runtime].keep_wakeup`（默认 `false`）。开启后设备空闲时不会自动进入深度休眠。此开关无需重启 Agent 即可生效，不影响手动休眠或唤醒方式。
+   - 空闲时间（分钟）：`[advanced_settings.runtime].sleep_idle_minutes`（默认 `1`）。请输入正整数。修改后无需重启，当前空闲时段也会使用新值。开启“保持唤醒”时不会自动休眠，但会保留此设置。
    - 日志：详细的模型请求捕获、Agent 日志级别、保留时长以及支持日志导出
    - 手动编辑配置：针对标准分组 `agent.toml` 的带校验的原始编辑器
    - MCP：`[conversation_settings.agent].mcp_enabled`（高级页面上的开关）；参见 [MCP](mcp.md)

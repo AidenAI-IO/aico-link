@@ -174,6 +174,30 @@ The temporary
 J2-13/GPIO0_A6 wake key used in hardware testing is not installed by the
 production DTS. Shell and network access pause while suspended.
 
+On SCH V2 the Agent requests deep sleep automatically once the User Agent
+session and all Workers have been idle together for longer than the configured
+interval. Set **Advanced Settings > Idle time (minutes)** in Config Web to a
+positive whole number (default **1**).
+Queued work, silent Workers, and any user or system routine due in the next
+three minutes (including the boundary) keep it awake. The Agent verifies the
+MCU countdown for later schedules and stays awake if scheduling is unavailable.
+It starts a new idle window after wake or a failed attempt.
+
+If Wi-Fi was available before automatic sleep, a double tap or wake word
+keeps the realtime session in `connecting` while `wlan0` recovers its carrier,
+IPv4 address and default route. The Agent waits up to five seconds before
+trying the provider, so you do not need to repeat the gesture. You can stop
+the session during this wait. A timer wake alone does not start voice.
+
+Automatic sleep requires the `mcu-wake` IRQ and a successful `SET_CHARGING`
+on the current MCU connection. The device-tree model alone cannot distinguish
+SCH V2 from v1. The daemon runs the `aico-power` worker directly so it can
+veto sleep if activity resumes during preparation. Manual commands still use
+systemd. For uninterrupted SSH or USB access, turn on **Advanced Settings >
+Keep wakeup** in Config Web (off by default). Setting `AICO_AUTO_DEEP_SLEEP=0`
+in the Agent service environment disables automatic sleep regardless of the
+switch and requires a service restart.
+
 For hardware validation, compare `/sys/power/suspend_stats/success` (or
 `/sys/kernel/debug/suspend_stats`) before and after the command and inspect
 the kernel log for the resume IRQ; `board_hw_sleep.sh` automates these checks. A touch wake
