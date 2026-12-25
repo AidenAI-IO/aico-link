@@ -48,8 +48,9 @@ for the provider-specific transports.
 
 The backend also exposes [schedules and routines](./schedules-and-routines.md)
 through the `schedule` tool. MCU timer expiry resumes scheduled work in its
-originating backend conversation, following compaction revisions. Scheduled
-runs and ordinary queued backend tasks wait for the runtime to become idle.
+originating backend conversation, following compaction revisions. A background
+Worker can manage schedules with `schedule` without taking the device lock.
+The stored `kind` selects background or GUI execution when the task is due.
 
 The foreground realtime session can be activated by either the physical GPIO
 wakeup signal or a text request to `/api/chat`. A text request submitted while
@@ -222,7 +223,7 @@ created -> queued -> running -> completed
 
 Producers submit an `agenttask.Request` with a kind, system prompt, description, and tools. They can also supply private input material and model budgets. Tools can carry an executable implementation bound to a working copy, or name a registered runtime tool. In Realtime the helper model selects the kind. In Classic the foreground chooses the kind through the optional `kind` argument of `create_agent_task`. Use `gui` (the default) for phone or connected-device actions and `background` for device-free lookups, calculations or standalone Aico speaker volume requests. Neither can request `recap`.
 
-A GUI task created by the foreground carries no tool list or system prompt: its worker builds the GUI definition from the connected device, the current configuration, and the tool catalog each time it runs. Background work delegated by the foreground is queued with its complete definition: the background system prompt, the permitted tools registered at that time, and the current local time as task material. Tools are queued by name and resolved when the work runs. The background definition allows lookup and read-only recall tools (`aico_status`, `web_search`, `web_scraper`, `weather`, `wikipedia`, `recall_memory`, `recall_session_chunks`, `skill_list`, `skill_read`) plus `audio_volume`. This tool reads or changes Aico's own playback volume through `audio_service` without waiting for the GUI device lock. Phone, app and call volume still require GUI work.
+A GUI task created by the foreground carries no tool list or system prompt: its worker builds the GUI definition from the connected device, the current configuration, and the tool catalog each time it runs. Background work delegated by the foreground is queued with its complete definition: the background system prompt, the permitted tools registered at that time, and the current local time as task material. Tools are queued by name and resolved when the work runs. The background definition allows lookup and read-only recall tools (`aico_status`, `web_search`, `web_scraper`, `weather`, `wikipedia`, `recall_memory`, `recall_session_chunks`, `skill_list`, `skill_read`) plus `schedule` and `audio_volume`. The latter reads or changes Aico's own playback volume through `audio_service` without waiting for the GUI device lock. Phone, app and call volume still require GUI work.
 
 Both GUI and background tasks delegated by the foreground can call `aico_status` with `{}` to check the Aico Link controller's hardware resources without operating the connected device.
 
