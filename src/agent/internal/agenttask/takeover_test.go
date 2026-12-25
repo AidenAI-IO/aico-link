@@ -272,6 +272,10 @@ func TestReattachRunsOnlyContinuationsTheUserDidNotCancel(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// The saved record still holds the first goal.
+			if _, err := m.Update(next.ID, "download both statements"); err == nil {
+				t.Fatal("accepted a goal that a restart would lose")
+			}
 			tc.cancel(m, next.ID)
 			m.Suspend()
 			if err := os.Remove(path); err != nil {

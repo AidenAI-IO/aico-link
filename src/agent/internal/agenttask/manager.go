@@ -1111,6 +1111,10 @@ func validateUpdate(item *entry, prompt string) error {
 	if item.finishing {
 		return errors.New("task result is being saved")
 	}
+	if item.claiming {
+		// A restart now would recover the goal saved with the answer.
+		return errors.New("agent task is still being saved, try again")
+	}
 	switch item.task.Status {
 	case StatusCreated, StatusQueued, StatusRunning:
 		return nil
