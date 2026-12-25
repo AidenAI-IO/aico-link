@@ -48,6 +48,9 @@ const (
 // the caller read the queue.
 var ErrStaleOrder = errors.New("queued tasks changed; refresh and try again")
 
+// ErrTaskReplaced means recovery installed a new execution for the same ID.
+var ErrTaskReplaced = errors.New("agent task replaced during recovery")
+
 // ErrTaskNotFound means the requested ID is unknown to the operation.
 var ErrTaskNotFound = errors.New("agent task not found")
 
@@ -510,9 +513,15 @@ func (m *Manager) enqueueLocked(task Task, recovered bool) Task {
 	m.pending = append(m.pending, task.ID)
 	m.signalPending()
 	task.Status = StatusQueued
+	if old := m.tasks[task.ID]; old != nil && old.done != nil {
+		close(old.done)
+		old.done = nil
+	}
 	m.tasks[task.ID] = &entry{task: task, goalRevision: 1, silent: task.Silent}
 	// A recovered continuation re-enters the queue but is not a new task.
-	if !recovered {
+	if recovered {
+		m.observeLocked(m.tasks[task.ID], "recovered", task.Cause)
+	} else {
 		m.observeLocked(m.tasks[task.ID], "created", task.Cause)
 	}
 	m.observeLocked(m.tasks[task.ID], "queued", task.Cause)
@@ -735,7 +744,7 @@ func (m *Manager) Query(taskID string) (Task, bool) {
 	return task, ok
 }
 
-// Wait returns the terminal snapshot. Cancelling a wait leaves the task running.
+// Wait follows one execution and returns ErrTaskReplaced if recovery replaces it. Cancelling a wait leaves the task running.
 func (m *Manager) Wait(ctx context.Context, taskID string) (Task, error) {
 	if m == nil {
 		return Task{}, errors.New("agent task manager is unavailable")
@@ -762,12 +771,8 @@ func (m *Manager) Wait(ctx context.Context, taskID string) (Task, error) {
 	case <-done:
 		m.mu.RLock()
 		defer m.mu.RUnlock()
-		// A task restored from its checkpoint is a new entry.
-		if current, ok := m.tasks[item.task.ID]; ok {
-			item = current
-		}
 		if !item.task.Status.terminal() {
-			return Task{}, errors.New("agent task was discarded before it finished")
+			return Task{}, ErrTaskReplaced
 		}
 		return item.task, nil
 	}

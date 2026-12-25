@@ -167,7 +167,7 @@ func (s *conversationStore) reset() error {
 		defer s.persistence.disk.Unlock()
 	}
 	newSession := createRequestID()
-	record := conversationUpdate{SessionID: newSession, Reset: true}
+	record := conversationUpdate{SessionID: newSession, Reset: true, ClearedAt: time.Now().UTC()}
 	var cleanupErr error
 	if s.path != "" {
 		if err := s.makeConversationDirectory(filepath.Dir(s.path)); err != nil {
@@ -212,6 +212,7 @@ func (s *conversationStore) reset() error {
 	}
 	s.sessionID, s.revision, s.messages = newSession, 0, nil
 	s.diskSessionID = newSession
+	s.clearedAt = record.ClearedAt
 	if s.persistence != nil {
 		s.persistence.sessionID = newSession
 		s.persistence.journaled = make(map[string]bool)
