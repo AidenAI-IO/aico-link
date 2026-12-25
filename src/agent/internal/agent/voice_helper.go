@@ -54,6 +54,11 @@ var voiceUnsafeShortcut = regexp.MustCompile(`[?？“”‘’「」"'\n]|吗|�
 var voiceCompound = regexp.MustCompile(`然后|然後|接着|接著|再|顺便|順便|同时|同時|并|並|和|[;；,，、]|\b(and|then|also)\b`)
 var voiceQuotedTarget = regexp.MustCompile(`((?:点|點|点击|點擊|点一下|點一下|长按|長按|按住|按一下|tap|click|long[ -]press|press and hold|select)[^\s?？“”‘’「」"'\n;；,，、]{0,12} *)[“‘「"']([^?？“”‘’「」"'\n]{1,32})[”’」"']`)
 
+// Live providers often explain a single scroll with a passive viewing tail
+// (e.g. "向上滑动一页，查看更早的动态"). Strip only generic browsing tails when
+// paired with a swipe cue; never strip questions, searches, or action clauses.
+var voiceSwipeViewTail = regexp.MustCompile(`(?:[，,]\s*(?:以|来|來)?(?:查看|浏览|瀏覽|看)(?:更早|更多|下面|下方|上面|上方|后面|後面|前面|下一[页頁屏条條]|上一[页頁屏条條]|较早|較早|后续|後續|其他|其余|其餘)[^\s?？“”‘’「」"'\n;；,，、]{0,12}|,?\s*to\s+(?:view|see|browse)\s+(?:more|earlier|older|newer|previous|next)\b[^?\n;,]{0,24})$`)
+
 // trimLeadingRepeat removes a leading repeat marker (e.g. 再往下滑, 继续往下滑)
 // without relaxing mid-sentence compound detection (e.g. 打开微信再回桌面).
 func trimLeadingRepeat(s string) string {
@@ -68,9 +73,22 @@ func trimLeadingRepeat(s string) string {
 	return s
 }
 
+func stripVoiceSwipeViewTail(s string) string {
+	loc := voiceSwipeViewTail.FindStringIndex(s)
+	if loc == nil {
+		return s
+	}
+	head := strings.TrimSpace(s[:loc[0]])
+	if voiceNavigationCues["swipe"].MatchString(head) {
+		return head
+	}
+	return s
+}
+
 func stripVoiceContext(s string) string {
 	_, s = voiceSummary(s)
-	return strings.TrimSpace(voiceLocationPrefix.ReplaceAllString(s, ""))
+	s = strings.TrimSpace(voiceLocationPrefix.ReplaceAllString(s, ""))
+	return stripVoiceSwipeViewTail(s)
 }
 
 func normalizeVoiceVisualPhrase(s string) string {

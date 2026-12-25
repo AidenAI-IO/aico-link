@@ -463,6 +463,34 @@ func newTrackedModel(inner model.Model, cfg ModelConfig, metrics *RunMetrics, ca
 	return tracked
 }
 
+// newTrackedFastHelperModel wraps the adaptive low-thinking helper model with
+// the current run's token/latency/price tracking for read-only single-step
+// verification turns. Because *adaptiveFastHelper does not implement
+// GenerateContentFromMessageList, usageTrackingModel exposes only the standard
+// transcript and never replays main-model continuation IDs or reasoning items.
+func newTrackedFastHelperModel(main model.Model, metrics *RunMetrics, capture *telemetryPromptCapture) llms.Model {
+	fast := configuredAdaptiveFastHelper(main)
+	if fast == nil {
+		return nil
+	}
+	tracked := &usageTrackingModel{
+		inner:           fast,
+		metrics:         metrics,
+		promptCapture:   capture,
+		contextWindowFn: fast.Spec,
+	}
+	if manager := fast.currentManager(); manager != nil {
+		key := modelsDevPriceKeyForConfig(fast.base)
+		if key.provider != "" && key.model != "" {
+			manager.startModelsDevCatalog(manager.modelsDevEndpoint())
+			tracked.catalogEstimate = func(info map[string]any) (catalogPriceEstimate, bool) {
+				return key.estimateUsage(manager.cachedModelsDevCatalog(), info)
+			}
+		}
+	}
+	return tracked
+}
+
 // Local summaries are workflow calls. Keep the run's accounting and prompt
 // capture, but use the helper's prices. The loop still budgets for its own model.
 func newRunCompactor(cfg Config, main, tracked model.Model, metrics *RunMetrics, capture *telemetryPromptCapture) *compactor.Compactor {
@@ -1545,6 +1573,9 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 	conactEnabled := cfg.supportsConact()
 
 	agentLoop := AgentLoop{Model: m, Profile: profile, MaxIterations: maxIterations, CallbacksHandler: executorHandler, Recorder: episodeRecorder, contextManager: cm}
+	if req.Worker != nil && req.Worker.Kind == agenttask.KindGUI && req.Worker.FirstStep != nil && !req.Worker.FirstStep.Continue {
+		agentLoop.VerifyModel = newTrackedFastHelperModel(r.models, metrics, promptCapture)
+	}
 	agentLoop.notices = notices
 	agentLoop.ScreenState = r.screenState
 	agentLoop.SteerRecorder = steerRecorder

@@ -21,16 +21,17 @@ type ToolCall struct {
 }
 
 type ToolResult struct {
-	Output           string
-	Summary          string
-	SummaryTruncated bool
-	Error            *ToolError
-	Terminate        bool
-	Duration         time.Duration
-	deviceFrame      visualScreenshotObservation
-	deviceZoom       deviceCLIZoom
-	deviceCalls      []deviceCLIToolEvidence
-	deviceProgress   deviceCLIProgress
+	Output            string
+	Summary           string
+	SummaryTruncated  bool
+	Error             *ToolError
+	Terminate         bool
+	Duration          time.Duration
+	deviceFrame       visualScreenshotObservation
+	deviceZoom        deviceCLIZoom
+	deviceCalls       []deviceCLIToolEvidence
+	deviceProgress    deviceCLIProgress
+	launchUnconfirmed bool
 
 	liveActivityHandled bool
 }
@@ -182,11 +183,12 @@ func executeToolCall(ctx context.Context, execution ToolCallExecution) ToolCallE
 		}
 	}
 	result := ToolResult{
-		Output:         output,
-		deviceFrame:    capture.frame,
-		deviceZoom:     capture.zoomFrame,
-		deviceCalls:    capture.calls,
-		deviceProgress: capture.progress,
+		Output:            output,
+		deviceFrame:       capture.frame,
+		deviceZoom:        capture.zoomFrame,
+		deviceCalls:       capture.calls,
+		deviceProgress:    capture.progress,
+		launchUnconfirmed: capture.launchUnconfirmed,
 
 		Error:    toolErr,
 		Duration: time.Since(call.StartedAt),

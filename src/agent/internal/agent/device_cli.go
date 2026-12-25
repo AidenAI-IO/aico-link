@@ -114,6 +114,7 @@ type deviceCLICapture struct {
 	changeWait        *changeWaitResult // only when the last command was wait --change
 	calls             []deviceCLIToolEvidence
 	directOutput      string // result of a direct single device-cli command
+	launchUnconfirmed bool   // iOS URL-scheme open_app did not background the companion app
 	deferObservation  bool   // foreground shell, not standalone HTTP
 	needsScreenshot   bool
 	keyError          *ToolError // first failed key request, even if shell masks its exit status
@@ -597,15 +598,60 @@ func (c *deviceCLICapture) waitForFinalScreen(ctx context.Context, tools *ToolSe
 	return result
 }
 
-func directBridgeOpenAppTarget(output string) string {
+const (
+	iosURLSchemeBackgroundConfirmTimeout = 1500 * time.Millisecond
+	iosURLSchemeBackgroundConfirmPoll    = 50 * time.Millisecond
+)
+
+func directBridgeOpenAppInfo(output string) (target, mechanism string) {
 	var out struct {
-		Method string `json:"method"`
-		Target string `json:"target"`
+		Method    string `json:"method"`
+		Target    string `json:"target"`
+		Mechanism string `json:"mechanism"`
 	}
 	if json.Unmarshal([]byte(strings.TrimSpace(output)), &out) != nil || out.Method != "open_app" {
-		return ""
+		return "", ""
 	}
-	return strings.TrimSpace(out.Target)
+	return strings.TrimSpace(out.Target), strings.TrimSpace(out.Mechanism)
+}
+
+func directBridgeOpenAppTarget(output string) string {
+	target, _ := directBridgeOpenAppInfo(output)
+	return target
+}
+
+// iOS UIApplication.open returns success immediately even when the OS shows a
+// first-time `"Aico App" wants to open "<App>"` confirmation alert. When the
+// switch succeeds, the companion app moves to background (or disconnects);
+// when blocked by the alert it stays inactive/active.
+func waitIOSURLSchemeBackgrounded(ctx context.Context, pb *PhoneBridge, timeout time.Duration) bool {
+	if pb == nil {
+		return true
+	}
+	backgrounded := func() bool {
+		status := pb.getStatus()
+		if !status.Connected {
+			return true
+		}
+		return strings.EqualFold(strings.TrimSpace(status.AppState), "background")
+	}
+	if backgrounded() {
+		return true
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	ticker := time.NewTicker(iosURLSchemeBackgroundConfirmPoll)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-waitCtx.Done():
+			return backgrounded()
+		case <-ticker.C:
+			if backgrounded() {
+				return true
+			}
+		}
+	}
 }
 
 // confirmedOpenAppTarget identifies an open_app call whose launch is already
@@ -671,16 +717,29 @@ func (c *deviceCLICapture) finishShell(ctx context.Context, r *Runtime, succeede
 	}
 	deterministic := succeeded && ctx.Value(deterministicStepKey{}) == true &&
 		len(c.calls) == 1 && !c.calls[0].IsError && !c.calls[0].NotDispatched
-	// Confirmed single-step app launches (direct Phone Bridge URL-scheme opens
-	// or search_launch_app with internal VLM confirmation and no popup) do not
-	// need a post-action screenshot or a cold HDMI stability warm-up.
-	if deterministic && c.calls[0].Tool == "open_app" && confirmedOpenAppTarget(c.directOutput) != "" {
-		r.waitReference.Store(nil)
-		logging.Infof("agent", "device_cli", "observation_timing: wait_ms=0 screenshot_ms=0 prepare_ms=0 grounding_ms=0 compress_ms=0 total_ms=0 skipped=deterministic")
-		c.drag.release = nil
-		return nil
-	}
 	tools := r.toolSnapshot()
+	// Confirmed single-step app launches (direct Phone Bridge URL-scheme opens
+	// whose companion app actually moved to background, or search_launch_app
+	// with internal VLM confirmation and no popup) do not need a post-action
+	// screenshot or a cold HDMI stability warm-up.
+	if deterministic && c.calls[0].Tool == "open_app" && confirmedOpenAppTarget(c.directOutput) != "" {
+		_, mechanism := directBridgeOpenAppInfo(c.directOutput)
+		confirmed := true
+		if mechanism == "ios_url_scheme" && tools != nil && tools.phoneBridge != nil {
+			waitStart := time.Now()
+			confirmed = waitIOSURLSchemeBackgrounded(ctx, tools.phoneBridge, iosURLSchemeBackgroundConfirmTimeout)
+			if !confirmed {
+				c.launchUnconfirmed = true
+				logging.Infof("agent", "device_cli", "open_app ios_url_scheme did not background within %dms; taking verification screenshot", time.Since(waitStart).Milliseconds())
+			}
+		}
+		if confirmed {
+			r.waitReference.Store(nil)
+			logging.Infof("agent", "device_cli", "observation_timing: wait_ms=0 screenshot_ms=0 prepare_ms=0 grounding_ms=0 compress_ms=0 total_ms=0 skipped=deterministic")
+			c.drag.release = nil
+			return nil
+		}
+	}
 	if c.changeWait == nil && slices.ContainsFunc(c.calls, deviceCLIToolEvidence.dispatchedUIAction) {
 		defer beginStabilityCapture(ctx, tools.ScreenProvider(), true)()
 	}

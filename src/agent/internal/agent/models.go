@@ -638,9 +638,10 @@ func configuredHelper(primary llms.Model) *ModelManager {
 	return current.helper
 }
 
-// fastHelperModel routes latency-critical voice delegations with thinking
-// disabled or pinned to the lowest supported effort, without altering offline
-// memory and skill workflows that share workflowModel.
+// fastHelperModel routes latency-critical voice delegations, single-step
+// verification, and synchronous helper checks with thinking disabled or pinned
+// to the lowest supported effort, without altering offline memory and skill
+// workflows that share workflowModel.
 func fastHelperModel(main llms.Model) llms.Model {
 	if helper := configuredAdaptiveFastHelper(main); helper != nil {
 		return struct{ llms.Model }{helper}
@@ -709,6 +710,14 @@ func (h *adaptiveFastHelper) GenerateContent(ctx context.Context, messages []llm
 
 func (h *adaptiveFastHelper) Call(ctx context.Context, prompt string, options ...llms.CallOption) (string, error) {
 	return llms.GenerateFromSinglePrompt(ctx, h, prompt, options...)
+}
+
+func (h *adaptiveFastHelper) Spec() model.ModelSpec {
+	return h.currentManager().Spec()
+}
+
+func (h *adaptiveFastHelper) CallOptions() []chains.ChainCallOption {
+	return h.currentManager().CallOptions()
 }
 
 func configuredAdaptiveFastHelper(primary llms.Model) *adaptiveFastHelper {

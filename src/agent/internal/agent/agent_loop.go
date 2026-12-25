@@ -127,6 +127,9 @@ type AgentLoop struct {
 	// onTakeover runs before a run hands over to the user.
 	onTakeover func()
 	verifyOnly bool
+	// VerifyModel handles read-only post-action verification turns for single
+	// preplanned voice inputs (verifyOnly=true) with minimized reasoning.
+	VerifyModel llms.Model
 	// True when the model supplied a final answer within the run budget.
 	modelCompleted   bool
 	Model            model.Model
@@ -425,7 +428,12 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 		if l.onWorkerRequest != nil {
 			l.onWorkerRequest(llmExecutor, turnOptions)
 		}
-		contentResp, err = llmExecutor.GenerateContent(contextWithRawHTTPLog(llmCtx), turnOptions...)
+		if l.verifyOnly && l.VerifyModel != nil {
+			logging.Infof("agent", "realtime", "delegation_step verify_model=fast")
+			contentResp, err = executor.GenerateContentFromSnapshot(contextWithRawHTTPLog(llmCtx), l.VerifyModel, llmExecutor.ForkMessages()(""), turnOptions...)
+		} else {
+			contentResp, err = llmExecutor.GenerateContent(contextWithRawHTTPLog(llmCtx), turnOptions...)
+		}
 	}
 	if err != nil {
 		l.abortStreamingResponse(ctx)
@@ -951,7 +959,7 @@ func verifyOnlyRejection() ToolResult {
 // Visual taps, Spotlight search launches, errors and unchanged screens still
 // run the Worker model to inspect the resulting frame and report uncertainty.
 func deterministicFirstStepAnswer(execution *ToolCallExecutionResult) string {
-	if execution == nil || execution.Error != nil || execution.Result.IsError() {
+	if execution == nil || execution.Error != nil || execution.Result.IsError() || execution.Result.launchUnconfirmed {
 		return ""
 	}
 	calls := execution.Result.deviceCalls

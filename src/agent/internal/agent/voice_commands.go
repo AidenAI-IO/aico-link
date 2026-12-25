@@ -568,8 +568,7 @@ var (
 // or "在小红书首页再往下滑一屏") for deduplication, caption agreement and safe
 // single-step navigation/swipe execution.
 func voiceSummaryCommand(s string) string {
-	_, s = voiceSummary(s)
-	s = strings.TrimSpace(voiceLocationPrefix.ReplaceAllString(s, ""))
+	s = stripVoiceContext(s)
 	if !voiceSingleClause(s) || isVoiceVisualCue(s) || voiceSummaryOpenVerb.MatchString(s) ||
 		voiceFollowUp.MatchString(s) || voiceSummaryNonAction.MatchString(s) {
 		return ""
