@@ -372,7 +372,7 @@ func testLiveTaskDelivery(t *testing.T, provider string) {
 	}
 	finishReport := make(chan struct{})
 	tasks := agenttask.NewManager(userAgentRunnerFunc(func(ctx context.Context, prompt string) (string, error) {
-		if strings.HasPrefix(prompt, "打开短信。\n") {
+		if strings.HasPrefix(prompt, "打开短信。\n") || strings.HasPrefix(prompt, "在当前设备上打开短信。\n") {
 			return "Messages is open.", nil
 		}
 		if strings.HasPrefix(prompt, "Open Bilibili") {
@@ -608,28 +608,39 @@ func testLiveTaskDelivery(t *testing.T, provider string) {
 		waitForDelivery()
 	}
 
-	// The first utterance has no delegation until after the Worker reports.
-	// Its late echo must not launch a second task or consume a genuine repeat.
-	for i := range 2 {
-		if provider == "moss" {
+	if provider == "moss" {
+		// Providers with a confirmed transcript-done boundary can start a local
+		// step before delegation. Its late echo must not launch a second task
+		// or consume a genuine repeat.
+		for i := range 2 {
 			send("input.transcript.done", map[string]any{"text": "打开短信。"})
-		} else {
-			start := 4100 + i*1300
-			send("session.input_transcript.delta", map[string]any{"delta": "打开", "start_ms": start, "end_ms": start + 100})
-			send("session.input_transcript.delta", map[string]any{"delta": "短信。", "start_ms": start + 100, "end_ms": start + 300})
-		}
-		accept("Messages is open.")
-		waitForDelivery()
-		if i == 0 {
-			switch provider {
-			case "moss":
+			accept("Messages is open.")
+			waitForDelivery()
+			if i == 0 {
 				send("session.delegation.created", map[string]any{"delegation_id": "echo", "objective": "Open Messages"})
-			case "qwen":
-				send("session.delegation.created", map[string]any{"delegation_id": "echo", "summary": "在当前设备上打开短信。"})
-			case "openai":
-				send("session.delegation.created", map[string]any{"delegation": map[string]string{"id": "echo", "target": "client"}, "offset_ms": 4500})
 			}
 		}
+	} else {
+		// Duplex providers have no confirmed transcript-done event: synthetic
+		// quiet-timer flushes stay history/pairing-only until a provider
+		// delegation arrives, which then runs through the zero-LLM local shortcut.
+		send("session.input_transcript.delta", map[string]any{"delta": "打开", "start_ms": 4100, "end_ms": 4200})
+		send("session.input_transcript.delta", map[string]any{"delta": "短信。", "start_ms": 4200, "end_ms": 4400})
+		time.Sleep(1100 * time.Millisecond)
+		if active := tasks.Active(); len(active) != 0 {
+			t.Fatalf("synthetic duplex flush started a task without delegation: %+v", active)
+		}
+		switch provider {
+		case "qwen":
+			send("session.delegation.created", map[string]any{"delegation_id": "launch-id", "summary": "在当前设备上打开短信。"})
+		case "openai":
+			send("session.delegation.created", map[string]any{"delegation": map[string]string{"id": "launch-id", "target": "client"}, "offset_ms": 4500})
+		}
+		result := next("session.commentary.append")
+		if result["delegation_id"] != "launch-id" || result["content"] != "Messages is open." || result["status"] != completed {
+			t.Fatalf("unexpected local delegation result: %v", result)
+		}
+		waitForDelivery()
 	}
 
 	// End by delegation alone, without a fixed phrase, tool call, or
@@ -779,6 +790,7 @@ func TestRealtimeTranscriptStepAdmission(t *testing.T) {
 		func(e *realtimevoice.Event) { e.Role = "assistant" },
 		func(e *realtimevoice.Event) { e.TextSource = "text" },
 		func(e *realtimevoice.Event) { e.HistoryOnly = true },
+		func(e *realtimevoice.Event) { e.SyntheticFinal = true },
 	} {
 		event := final
 		mutate(&event)

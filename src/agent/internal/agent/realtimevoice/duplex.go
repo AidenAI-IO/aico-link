@@ -166,7 +166,7 @@ func forwardDuplexTurns(label string, timeline *liveTranscript, events <-chan Ev
 				anchor = replyID
 			}
 			emit(Event{Kind: EventTranscriptFinal, Role: "user", Text: input.String(), TextSource: "audio", Final: true,
-				AudioTurn: inputTurn, HistoryOnly: inputConsumed,
+				AudioTurn: inputTurn, HistoryOnly: inputConsumed, SyntheticFinal: true,
 				ResponseID: anchor, AudioStartMS: inputStart, AudioEndMS: inputEnd})
 			input.Reset()
 			inputConsumed = false

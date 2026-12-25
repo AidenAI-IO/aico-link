@@ -601,26 +601,28 @@ func TestRealtimeWorkerExecutesFirstStepOnceBeforeVerification(t *testing.T) {
 	if err != nil || len(quick.inputs) != 1 || !strings.Contains(quick.inputs[0], "back") || len(m.messages) != 1 || len(m.tools[0]) == 0 || !runtimeModelCallToolResponseContains(m.messages[0], "input-dispatched") {
 		t.Fatalf("inputs=%v model turns=%d err=%v", quick.inputs, len(m.messages), err)
 	}
-	// The verification turn may observe, but a replayed input is refused
-	// without reaching the device, and the Worker can still report.
+	// The verification turn may observe, but replayed inputs and shell
+	// session/background actions are refused, while the Worker can still report.
 	m.responses = append(m.responses,
 		toolCallResponse("replay", "shell", `{"command":"device-cli back"}`),
+		toolCallResponse("stop-session", "shell", `{"command":"device-cli look","action":"stop","session_id":"s1"}`),
+		toolCallResponse("bg-look", "shell", `{"command":"device-cli look","background":true}`),
 		toolCallResponse("observe", "shell", `{"command":"device-cli look"}`),
 		contentResponse("Back was sent; the page could not be confirmed."))
 	_, err = rt.RunWorker(t.Context(), "task-replay", RunRequest{Input: task.Prompt, Worker: &task})
-	if err != nil || len(quick.inputs) != 2 || m.callCount != 4 {
+	if err != nil || len(quick.inputs) != 2 || m.callCount != 6 {
 		t.Fatalf("unexpected replay: inputs=%v model turns=%d err=%v", quick.inputs, m.callCount, err)
 	}
 	refused := 0
-	for _, msg := range m.messages[3] {
+	for _, msg := range m.messages[5] {
 		for _, part := range msg.Parts {
 			if r, ok := part.(llms.ToolCallResponse); ok && strings.Contains(r.Content, "already sent") {
 				refused++
 			}
 		}
 	}
-	if refused != 1 {
-		t.Fatalf("want only the replay refused, got %d refusals", refused)
+	if refused != 3 {
+		t.Fatalf("want replay and shell session/background actions refused, got %d refusals", refused)
 	}
 	// A verification turn may still end with a takeover handoff via finish.
 	m.responses = append(m.responses,

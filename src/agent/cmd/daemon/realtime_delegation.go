@@ -197,7 +197,7 @@ func (d *realtimeDelegations) startTranscriptStep(ctx context.Context, event rea
 	d.lastInputItem = event.ItemID
 	previous := d.voiceStep
 	d.voiceStep = transcriptStep{final: true, at: time.Now()}
-	if event.HistoryOnly || ctx.Err() != nil || len(d.pending) != 0 || d.executor.tasks == nil || d.executor.runtime == nil || len(d.executor.tasks.Takeovers()) != 0 {
+	if event.HistoryOnly || event.SyntheticFinal || ctx.Err() != nil || len(d.pending) != 0 || d.executor.tasks == nil || d.executor.runtime == nil || len(d.executor.tasks.Takeovers()) != 0 {
 		return
 	}
 	action, ok := d.executor.runtime.MatchVoiceTranscript(event.Text)

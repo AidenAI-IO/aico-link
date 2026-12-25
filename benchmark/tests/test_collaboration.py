@@ -584,17 +584,18 @@ def test_scenario_uses_bridge_setup_budget_and_records_version(tmp_path, monkeyp
     assert result.metrics["mobilegym_commit"] == "deployed"
 
 
-@pytest.mark.parametrize("case", ["hit", "wrong_point", "duplicate", "failed", "replanned", "other_clock", "other_task", "same_call_id_earlier_dispatch"])
+@pytest.mark.parametrize("case", ["hit", "wrong_point", "duplicate", "failed", "replanned", "other_clock", "other_task", "same_call_id_earlier_dispatch", "helper_without_count"])
 def test_device_input_scores_mock_execution_separately_from_routing(case):
     from runner.fast_action import measure_device_input
     from runner.metrics import aggregate_rows
 
-    spec = {"route": "helper_step", "inputs": [{"tool": "touch_gesture", "input_contains": {
+    spec = {"route": "helper" if case == "helper_without_count" else "helper_step", "inputs": [{"tool": "touch_gesture", "input_contains": {
         "type": "tap", "point": {"x": {"$gte": 600, "$lte": 900}, "y": {"$gte": 200, "$lte": 400}}}}]}
+    route_payload = {"delegation_id": "d", "route": "helper"} if case == "helper_without_count" else {"delegation_id": "d", "route": "helper_step", "helper_calls": 1}
     events = [event(1, "delegation.received", task="", payload={"delegation_id": "d"}),
               event(2, "task.updated", call_id="d", payload={"phase": "created"}),
-              event(3, "delegation.routed", task="", payload={"delegation_id": "d", "route": "helper_step", "helper_calls": 1}),
-              event(4, "worker.model_started" if case == "replanned" else "run.started"),
+              event(3, "delegation.routed", task="", payload=route_payload),
+              event(4, "worker.model_started" if case in {"replanned", "helper_without_count"} else "run.started"),
               event(5, "device.input", payload={"tool": "touch_gesture", "call_id": "c", "dispatch_id": "disp-1"}),
               event(6, "worker.model_started")]
     if case == "same_call_id_earlier_dispatch":
@@ -611,12 +612,18 @@ def test_device_input_scores_mock_execution_separately_from_routing(case):
     assert metrics["extra_inputs"] == int(case == "duplicate")
     if case in {"other_clock", "other_task"}:
         assert metrics["first_input_ms"] is None and metrics["pre_input_model_calls"] is None
+    elif case == "helper_without_count":
+        assert metrics["first_input_ms"] == pytest.approx(.0004)
+        assert metrics["pre_input_model_calls"] is None
+        assert metrics["pre_input_worker_calls"] == 1
+        assert metrics["route_hit"] is True
     else:
         assert metrics["first_input_ms"] == pytest.approx(.0004)
         assert metrics["pre_input_model_calls"] == (2 if case == "replanned" else 1)
         assert metrics["route_hit"] == (case != "replanned")
     summary = aggregate_rows([{"task_id": "x", "status": "passed", "metrics": metrics}])
-    assert summary["fast_action"]["helper_step"]["first_input_ms"]["count"] == int(case not in {"other_clock", "other_task"})
+    bucket = "helper" if case == "helper_without_count" else "helper_step"
+    assert summary["fast_action"][bucket]["first_input_ms"]["count"] == int(case not in {"other_clock", "other_task"})
 
 
 def test_device_input_waits_for_route_and_terminal_even_after_foreground_settles():

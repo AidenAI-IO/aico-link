@@ -144,12 +144,16 @@ The client routes both forms through the same ordered queue.
 A provider cancelling a function call withdraws only pending routing, never
 a Worker already dispatched.
 
-All realtime audio providers share the same local rules. A final user
-transcript such as “打开短信” can start a single phone action immediately,
-even if the provider never delegates. Qwen and GPT-Live send incremental
-captions. The adapter groups them until the first reply caption or a
-900 ms gap. Partial captions and text flushed on disconnect cannot start work.
-Typed chat, screen-dependent actions and multi-step goals still need delegation.
+All realtime audio providers share the same local rules. When a provider
+emits a confirmed final user transcript such as “打开短信”, it can start a
+single phone action immediately, even if the provider never delegates. Qwen
+and GPT-Live send only incremental captions without a confirmed
+transcript-done boundary: the adapter groups them on the first reply caption
+or a 900 ms gap for Web history and caption pairing, but synthetic flushes,
+partial captions and text flushed on disconnect do not start phone actions on
+their own—those providers still take the zero-LLM local path once a delegation
+arrives. Typed chat, screen-dependent actions and multi-step goals still need
+delegation.
 
 During a spoken tap or long press, the client can start one plain read-only
 screenshot while captions arrive. App launches, navigation and ordinary

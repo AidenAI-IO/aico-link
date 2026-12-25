@@ -935,13 +935,16 @@ func verificationToolCall(name, input string) bool {
 	case "screenshot", "wait_for_stable_screen":
 		return true
 	case "shell":
-		var args struct {
-			Command string `json:"command"`
-		}
-		if json.Unmarshal([]byte(input), &args) != nil {
+		var arguments map[string]any
+		if json.Unmarshal([]byte(input), &arguments) != nil {
 			return false
 		}
-		cli := directDeviceArgs(args.Command)
+		if _, hasAction := arguments["action"]; hasAction || shellBoolArg(arguments, "background") ||
+			strings.TrimSpace(shellStringArg(arguments, "session_id", "")) != "" {
+			return false
+		}
+		command, _ := arguments["command"].(string)
+		cli := directDeviceArgs(command)
 		return len(cli) > 0 && (cli[0] == "look" || cli[0] == "wait")
 	}
 	return false

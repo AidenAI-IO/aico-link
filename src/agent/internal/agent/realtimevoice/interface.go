@@ -402,6 +402,7 @@ type Event struct {
 	// Other providers may have only a transcript item ID or speech events.
 	AudioTurn      uint64 `json:"-"`
 	HistoryOnly    bool   `json:"-"`          // Consumed or flushed input must not start work.
+	SyntheticFinal bool   `json:"-"`          // Adapter-synthesized flush without a confirmed speech boundary.
 	LateTranscript bool   `json:",omitempty"` // Output for the just-completed response.
 	Kind           EventKind
 	Delegation     *Delegation

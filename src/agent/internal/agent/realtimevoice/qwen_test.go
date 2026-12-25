@@ -273,7 +273,7 @@ func TestQwenLiveDuplexTranscriptOrder(t *testing.T) {
 		send(`{"type":"session.input_transcript.delta","delta":"。"}`)
 		next(EventTranscriptDelta)
 		time.Sleep(time.Second)
-		if final := next(EventTranscriptFinal); !final.HistoryOnly || final.AudioTurn == 0 || final.AudioTurn != early.AudioTurn {
+		if final := next(EventTranscriptFinal); !final.HistoryOnly || !final.SyntheticFinal || final.AudioTurn == 0 || final.AudioTurn != early.AudioTurn {
 			t.Fatalf("delegated speech could dispatch again: %+v", final)
 		}
 		send(launch)
@@ -290,7 +290,7 @@ func TestQwenLiveDuplexTranscriptOrder(t *testing.T) {
 		next(EventAudio)
 		send(`{"type":"session.output_transcript.delta","delta":"answer","start_ms":1500,"end_ms":1900}`)
 		final := next(EventTranscriptFinal)
-		if e := final; e.Role != "user" || e.Text != "question" || e.HistoryOnly || e.AudioTurn == early.AudioTurn {
+		if e := final; e.Role != "user" || e.Text != "question" || e.HistoryOnly || !e.SyntheticFinal || e.AudioTurn == early.AudioTurn {
 			t.Fatalf("input = %+v", e)
 		}
 		next(EventTranscriptDelta)
@@ -366,6 +366,14 @@ func TestQwenLiveDuplexTranscriptOrder(t *testing.T) {
 		}
 		time.Sleep(time.Second)
 		next(EventTranscriptFinal)
+		// A 900 ms quiet timer flush without a delegation must still mark
+		// SyntheticFinal so an unfinished prefix cannot start phone input.
+		send(`{"type":"session.input_transcript.delta","delta":"打开短信"}`)
+		next(EventTranscriptDelta)
+		time.Sleep(time.Second)
+		if e := next(EventTranscriptFinal); e.HistoryOnly || !e.SyntheticFinal || e.Text != "打开短信" {
+			t.Fatalf("quiet timer flush must be SyntheticFinal and usable for history: %+v", e)
+		}
 		send(`{"type":"session.input_transcript.delta","delta":"打开微信"}`)
 		next(EventTranscriptDelta)
 		close(s.events)

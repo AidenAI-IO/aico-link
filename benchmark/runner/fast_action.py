@@ -75,5 +75,5 @@ def measure_device_input(spec: dict, events: list[dict], fixture: dict, turn: st
     metrics["pre_input_worker_calls"] = workers
     if type(route.get("helper_calls")) is int:
         metrics["pre_input_model_calls"] = route["helper_calls"] + workers
-        metrics["route_hit"] = actual == wanted and (wanted == "helper" or workers == 0)
+    metrics["route_hit"] = actual == wanted and (wanted == "helper" or workers == 0)
     return metrics
