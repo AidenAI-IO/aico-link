@@ -46,6 +46,20 @@ func TestRawConversationRetriesFailedAncestorSync(t *testing.T) {
 	}
 }
 
+// Saving a result card drops the queue event it came from, so the card must be
+// on stable storage first. A task card can be rebuilt.
+func TestResultCardWaitsForStableStorage(t *testing.T) {
+	store := newTestConversationStore(t, "", nil)
+	store.path = filepath.Join(t.TempDir(), "messages.jsonl")
+	store.syncDirectory = func(string) error { return errors.New("injected sync failure") }
+	for kind, want := range map[string]bool{"result": false, "task": true} {
+		message := ConversationMessage{ID: kind, Card: &Card{CardID: kind, Kind: kind}, Message: Message{Type: "card"}}
+		if got := store.persist(conversationUpdate{Message: &message, Revision: 1}); got != want {
+			t.Errorf("persist %s card = %t without a sync, want %t", kind, got, want)
+		}
+	}
+}
+
 func waitConversationError(t *testing.T, failures <-chan error) {
 	t.Helper()
 	select {

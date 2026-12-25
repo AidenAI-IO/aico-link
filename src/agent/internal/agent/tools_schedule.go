@@ -59,7 +59,7 @@ var scheduledTaskPromptPattern = regexp.MustCompile(`^\s*Scheduled task \S+ is d
 // scheduledTaskPrompt is the user-role message a due routine adds to the
 // conversation.
 func scheduledTaskPrompt(routine routines.Routine) string {
-	return fmt.Sprintf("Scheduled task %s is due (scheduled for %s). Continue this task in the existing conversation, checking prior results and current device state before acting. Execute this occurrence now; do not create another schedule for it.\n\n%s", routine.ID, routine.RunAt.Format(time.RFC3339), routine.Task)
+	return fmt.Sprintf("Scheduled task %s is due (scheduled for %s). Execute only this occurrence now, using prior results as context. Do not create another schedule for it.\n\n%s", routine.ID, routine.RunAt.Format(time.RFC3339), routine.Task)
 }
 
 // isScheduledTaskPrompt tells a due routine's message from the user's words.
@@ -69,13 +69,13 @@ func isScheduledTaskPrompt(text string) bool {
 
 func (r *Runtime) runRoutine(ctx context.Context, routine routines.Routine) (string, error) {
 	prompt := scheduledTaskPrompt(routine)
-	if r.userController == nil {
+	if r.userController == nil && routine.Kind == agenttask.KindGUI {
 		result, err := r.Run(ctx, RunRequest{Input: prompt, WaitForIdle: true, ResumeSessionID: routine.SessionID, AsyncEpisodeMaintenance: true})
 		return result.Output, err
 	}
 	tasks := r.WorkerTasks()
 	queue := tasks.DeliveryQueue()
-	result, err := r.runScheduledWorker(ctx, routine.ID, routine.SessionID, prompt)
+	result, err := r.runScheduledWorker(ctx, routine, prompt)
 	if queue != nil && ctx.Err() == nil {
 		tasks.PublishScheduledResult(queue, scheduledOutcome(routine, result.Output, err))
 	}
@@ -87,7 +87,7 @@ func (r *Runtime) runRoutine(ctx context.Context, routine routines.Routine) (str
 func scheduledOutcome(r routines.Routine, output string, runErr error) agenttask.Task {
 	now := time.Now().UTC()
 	task := agenttask.Task{
-		Request:      agenttask.Request{Prompt: r.Task},
+		Request:      agenttask.Request{Kind: r.Kind, Prompt: r.Task},
 		ID:           fmt.Sprintf("scheduled-%s-%d", r.ID, r.RunAt.UnixNano()),
 		CreatedAt:    r.RunAt,
 		StartedAt:    &r.LastRunAt,
@@ -112,14 +112,19 @@ type ScheduleTool struct {
 func (t *ScheduleTool) Name() string { return "schedule" }
 
 func (t *ScheduleTool) Description() string {
-	return "Create, list, update, or cancel controller-scheduled tasks and repeating routines. The MCU wakes the Aico Link controller and the task resumes in this same conversation. Results go to the active conversation, or by app notification in standby if available, otherwise at the next activation. Do not promise an audible alarm in standby. Do not use this to schedule a local notification on the user's phone; use phone notification capabilities for that. Use create with a complete task and either delay_s (up to 7 days / 604800s) or run_at (RFC3339 with timezone; supports deadlines beyond 7 days). interval_s=0 runs once; a positive interval (up to 7 days / 604800s) repeats from run_at, skipping missed occurrences. Use update with id and the complete replacement task and timing. List before creating to avoid duplicates. Check timer_error: a saved routine is not armed while that field is nonempty. Cancel stops future occurrences and requests cancellation of an active run."
+	return `Create, list, update, or cancel controller-scheduled tasks and repeating routines. The MCU wakes the Aico Link controller and the task resumes in this conversation.
+Create requires kind, task and either delay_s or run_at. Choose kind for the work when due, not the current turn: background for reminders, calculations and device-free lookups; gui for phone, app or connected-device operations.
+Write task as a direct instruction for the Worker that receives it when the timer fires. Put the trigger and repetition only in the timing fields. For "remind me to drink water in ten minutes", use {"action":"create","kind":"background","task":"Remind the user to drink water.","delay_s":600}.
+Results go to the active conversation, or by app notification in standby if available, otherwise at the next activation. Do not promise an audible alarm in standby. Do not use this to schedule a local notification on the user's phone; use phone notification capabilities for that.
+Use delay_s for up to 7 days (604800s) or run_at (RFC3339 with timezone) for any future deadline. interval_s=0 runs once; a positive interval (up to 604800s) repeats from run_at, skipping missed occurrences. Use update with id and the complete replacement task and timing. List before creating to avoid duplicates. Check timer_error: a saved routine is not armed while that field is nonempty. Cancel stops future occurrences and requests cancellation of an active run.`
 }
 
 func (t *ScheduleTool) ArgsSchema() map[string]any {
 	return objectArgsSchema(map[string]any{
 		"action":     stringArgSchema("Required: create, list, update, or cancel."),
 		"id":         stringArgSchema("Routine ID for update or cancel."),
-		"task":       stringArgSchema("Complete task to execute when due, with enough detail to continue this conversation."),
+		"kind":       stringEnumArgSchema("Required on create. background has no device access; gui requires exclusive device access. Omit on update to keep the current kind.", string(agenttask.KindBackground), string(agenttask.KindGUI)),
+		"task":       stringArgSchema("Required on create and update. Give a self-contained instruction for one occurrence, including the target, constraints and what to report. Do not repeat the scheduling request, wait or reschedule."),
 		"run_at":     stringArgSchema("First execution time in RFC3339 with timezone; use either run_at or delay_s."),
 		"delay_s":    minIntegerArgSchema("Seconds from now until first execution; use either delay_s or run_at. Maximum 604800.", 1),
 		"interval_s": minIntegerArgSchema("Repeat interval in seconds (1..604800), or 0/omitted for one execution.", 0),
@@ -128,12 +133,13 @@ func (t *ScheduleTool) ArgsSchema() map[string]any {
 
 func (t *ScheduleTool) Call(ctx context.Context, input string) (string, error) {
 	var args struct {
-		Action    string `json:"action"`
-		ID        string `json:"id"`
-		Task      string `json:"task"`
-		RunAt     string `json:"run_at"`
-		DelayS    int64  `json:"delay_s"`
-		IntervalS int64  `json:"interval_s"`
+		Action    string         `json:"action"`
+		ID        string         `json:"id"`
+		Kind      agenttask.Kind `json:"kind"`
+		Task      string         `json:"task"`
+		RunAt     string         `json:"run_at"`
+		DelayS    int64          `json:"delay_s"`
+		IntervalS int64          `json:"interval_s"`
 	}
 	decoder := json.NewDecoder(bytes.NewBufferString(input))
 	decoder.DisallowUnknownFields()
@@ -149,7 +155,9 @@ func (t *ScheduleTool) Call(ctx context.Context, input string) (string, error) {
 	var result any
 	switch args.Action {
 	case "list":
-		result, _ = t.manager.List()
+		rows, _ := t.manager.List()
+		previewSchedule(ctx, rows, t.runtime.userTimezone())
+		result = rows
 	case "cancel":
 		r, err := t.manager.Cancel(ctx, args.ID)
 		if err != nil {
@@ -172,7 +180,7 @@ func (t *ScheduleTool) Call(ctx context.Context, input string) (string, error) {
 			}
 		}
 		sessionID := contextmanager.CurrentSessionID(t.runtime.executionSessionFolder())
-		r, err := t.manager.Save(ctx, routines.Routine{ID: args.ID, Task: args.Task, SessionID: sessionID, RunAt: at, IntervalS: args.IntervalS})
+		r, err := t.manager.Save(ctx, routines.Routine{ID: args.ID, Kind: args.Kind, Task: args.Task, SessionID: sessionID, RunAt: at, IntervalS: args.IntervalS})
 		if err != nil {
 			return "", err
 		}

@@ -56,8 +56,9 @@ Writing:
 - Copy codes, numbers, addresses and times exactly.
 
 Publishing:
-- Give timing, happens_at, prepare_days and lead_minutes as they are; the notification time follows from them.
+- Give timing, happens_at, prepare_days and lead_minutes as they are; the notification time follows from them. Events and deadlines require happens_at; include it for now items too when the matter has a date.
 - Cite every source the item relies on, web pages by the exact URL you were given. The weather and the schedules need no source.
+- Use feed_remove to clear an existing item whose date has passed or whose matter is confirmed completed or cancelled. Never remove an item just because a source was unavailable or did not mention it.
 
 Stop when the work is done.`
 
@@ -88,7 +89,7 @@ const feedFullReviewInstructions = `
 This is a full review. Even when new_conversation and memory_changes are empty, ask what the user needs to do now because time has passed.
 - Use now and timezone to revisit open plans in now_md, schedules, notification_facts and existing_feed_items. Use user_md for relevant preferences. Work back from each upcoming event or deadline to the latest time to prepare, book or leave. Prioritize actions that cannot wait until the next regular check in four hours.
 - Compare the user's intent with actual reminders and overlapping plans. Verify time-sensitive facts that could change the next action. For example, check whether a flight's check-in window has opened or a changed departure time calls for an earlier trip to the airport.
-- An accurate existing item already covers its plan. Update it in full under the same dedupe_key only when verified details or the action the user should take have changed. Missing data alone does not establish a cancellation. Skip completed or dismissed matters and avoid repeating an unchanged reminder. If nothing needs attention, publish nothing.`
+- An accurate existing item already covers its plan. Update it in full under the same dedupe_key only when verified details or the action the user should take have changed. Remove an existing item with feed_remove when its date has passed or it is clearly completed or cancelled. Missing data alone does not establish a cancellation. Skip completed or dismissed matters and avoid repeating an unchanged reminder. If nothing needs attention, publish nothing.`
 
 // feedDiscoveryInstructions follows the instructions above in a review that
 // may publish a discovery.
@@ -155,6 +156,7 @@ type feedAgentRun struct {
 	material *feedMaterial
 	existing []feed.Item
 	staged   []feed.Item
+	removed  []string
 	capped   bool // the item limit rejected at least one new matter
 	wording  relativeDateCheck
 	pages    feedPages
@@ -174,6 +176,7 @@ const (
 )
 
 type feedAgentAction struct {
+	ID                  string          `json:"id"`
 	Title               string          `json:"title"`
 	Body                string          `json:"body"`
 	Kind                string          `json:"kind"`
@@ -214,7 +217,7 @@ var feedTools = workerTools[feedAgentRun, feedAgentAction]{
 				}, "type"),
 			},
 			"timing":                stringEnumArgSchema("now: the user has to decide, correct or start something already, such as resolving a conflict. deadline: something to get done by happens_at. event: something that takes place at happens_at.", feedTimingNow, feedTimingDeadline, feedTimingEvent),
-			"happens_at":            stringArgSchema("When the matter takes place or is due: an RFC3339 time, or only the date when it has no time. Omit it when there is none.", "2026-12-24T09:40:00+08:00", "2026-12-31"),
+			"happens_at":            stringArgSchema("When the matter takes place or is due: an RFC3339 time, or only the date when it has no time. Required for event and deadline; include it for now too when the matter has a date. Omit it only when there is none.", "2026-12-24T09:40:00+08:00", "2026-12-31"),
 			"prepare_days":          integerArgSchema("How many days before happens_at the user has to start preparing, when that takes days: ordering, applying, booking.", 3),
 			"lead_minutes":          integerArgSchema("How long before happens_at the user has to act on that day, such as to leave.", 90),
 			"expires_at":            stringArgSchema("RFC3339 time when the item stops mattering, such as the end of the event. The default is the end of the day of happens_at, or a deadline itself.", "2026-12-24T12:00:00+08:00"),
@@ -222,14 +225,44 @@ var feedTools = workerTools[feedAgentRun, feedAgentAction]{
 		}, "title", "body", "dedupe_key", "sources", "timing"),
 		apply: (*feedAgentRun).publish,
 	},
+	"feed_remove": {
+		description: "Remove an existing feed item whose date has passed or whose matter is confirmed completed or cancelled. Do not remove an item merely because a source was unavailable or omitted.",
+		schema: objectArgsSchema(map[string]any{
+			"id": stringArgSchema("ID of the existing feed item to remove.", "feed_123"),
+		}, "id"),
+		apply: (*feedAgentRun).remove,
+	},
 }
 
 func (w *feedAgentRun) list(feedAgentAction) string {
-	encoded, _ := json.Marshal(map[string]any{
+	payload := map[string]any{
 		"items":  w.material.FeedItems,
 		"staged": summarizeFeedItems(w.staged),
-	})
+	}
+	if len(w.removed) > 0 {
+		payload["removed"] = w.removed
+	}
+	encoded, _ := json.Marshal(payload)
 	return string(encoded)
+}
+
+func (w *feedAgentRun) remove(args feedAgentAction) string {
+	id := strings.TrimSpace(args.ID)
+	if id == "" {
+		return "Rejected: id is required."
+	}
+	existing := w.existingByID(id)
+	if existing == nil {
+		return fmt.Sprintf("Rejected: feed item %q is not in the live feed.", id)
+	}
+	if existing.DedupeKey != "" {
+		w.staged = slices.DeleteFunc(w.staged, func(it feed.Item) bool { return it.DedupeKey == existing.DedupeKey })
+	}
+	if slices.Contains(w.removed, id) {
+		return "Already staged for removal."
+	}
+	w.removed = append(w.removed, id)
+	return "Staged for removal."
 }
 
 func (w *feedAgentRun) publish(args feedAgentAction) string {
@@ -261,8 +294,19 @@ func (w *feedAgentRun) publish(args feedAgentAction) string {
 		// A retry of the same material must update the item, not add a copy.
 		return "Rejected: dedupe_key is required."
 	}
-	if text := strings.TrimSpace(args.HappensAt); text != "" {
-		if problem := w.schedule(&item, text, args); problem != "" {
+	timing := strings.TrimSpace(args.Timing)
+	switch timing {
+	case "", feedTimingNow, feedTimingDeadline, feedTimingEvent:
+	default:
+		return fmt.Sprintf("Rejected: timing must be %s, %s or %s.", feedTimingNow, feedTimingDeadline, feedTimingEvent)
+	}
+	args.Timing = timing
+	happensAt := strings.TrimSpace(args.HappensAt)
+	if (timing == feedTimingEvent || timing == feedTimingDeadline) && happensAt == "" {
+		return fmt.Sprintf("Rejected: timing %q requires happens_at.", timing)
+	}
+	if happensAt != "" {
+		if problem := w.schedule(&item, happensAt, args); problem != "" {
 			return problem
 		}
 	}
@@ -280,6 +324,7 @@ func (w *feedAgentRun) publish(args feedAgentAction) string {
 	}
 	if index := slices.IndexFunc(w.staged, func(old feed.Item) bool { return old.DedupeKey == item.DedupeKey }); index >= 0 {
 		w.staged[index] = item
+		w.unstageRemoval(item.DedupeKey)
 		return fmt.Sprintf("Replaced staged item %d of %d.", index+1, feedMaxItemsPerRun)
 	}
 	if len(w.staged) >= feedMaxItemsPerRun {
@@ -287,12 +332,28 @@ func (w *feedAgentRun) publish(args feedAgentAction) string {
 		return fmt.Sprintf("Rejected: a review publishes at most %d items. Finish this review now.", feedMaxItemsPerRun)
 	}
 	w.staged = append(w.staged, item)
+	w.unstageRemoval(item.DedupeKey)
 	return fmt.Sprintf("Staged item %d of %d.", len(w.staged), feedMaxItemsPerRun)
+}
+
+func (w *feedAgentRun) unstageRemoval(dedupeKey string) {
+	if existing := w.existingItem(dedupeKey); existing != nil {
+		w.removed = slices.DeleteFunc(w.removed, func(id string) bool { return id == existing.ID })
+	}
 }
 
 func (w *feedAgentRun) existingItem(key string) *feed.Item {
 	for i := range w.existing {
 		if w.existing[i].DedupeKey == key {
+			return &w.existing[i]
+		}
+	}
+	return nil
+}
+
+func (w *feedAgentRun) existingByID(id string) *feed.Item {
+	for i := range w.existing {
+		if w.existing[i].ID == id {
 			return &w.existing[i]
 		}
 	}

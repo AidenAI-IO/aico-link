@@ -15,6 +15,7 @@ export interface SharedFile {
   download_url?: string;
 }
 export interface FileEntry extends SharedFile {
+  fullscreen?: boolean;
   rel: string;
   focusKey?: string;
 }

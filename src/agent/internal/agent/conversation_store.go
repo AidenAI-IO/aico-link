@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bufio"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -24,6 +25,7 @@ import (
 // model context, compaction, retries and context-session rotation. A draft and
 // its final message always update the same ID in the same list position.
 type ConversationMessage struct {
+	*Card
 	Message
 	ID       string `json:"id"`
 	BeforeID string `json:"before_id,omitempty"`
@@ -201,6 +203,12 @@ func (s *conversationStore) put(message ConversationMessage) {
 	}
 }
 
+// durable reports whether a row must reach the disk before persist returns:
+// the user's words, and result cards, whose queue event is dropped after that.
+func (m *ConversationMessage) durable() bool {
+	return m != nil && (m.Type == "user" || m.Card != nil && m.Kind == "result")
+}
+
 func (s *conversationStore) persist(record conversationUpdate) bool {
 	if s.path == "" {
 		return true
@@ -224,7 +232,7 @@ func (s *conversationStore) persist(record conversationUpdate) bool {
 		return false
 	}
 	err, healthy := appendConversationRecord(file, append(data, '\n'))
-	if err == nil && record.Message != nil && record.Message.Type == "user" {
+	if err == nil && record.Message.durable() {
 		err = file.Sync()
 	}
 	if !healthy {
@@ -239,7 +247,7 @@ func (s *conversationStore) persist(record conversationUpdate) bool {
 		s.appendDisabled = true
 		return false
 	}
-	if record.Message != nil && record.Message.Type == "user" {
+	if record.Message.durable() {
 		if err := s.syncDirectory(filepath.Dir(s.path)); err != nil {
 			s.report(err)
 			return false
@@ -412,7 +420,11 @@ func (s *conversationStore) loadCheckpoints() error {
 	// A daemon restart ends its streams. Keep their received text under the
 	// same IDs and mark them interrupted rather than reviving stale drafts.
 	for _, message := range append([]ConversationMessage(nil), s.messages...) {
-		if message.Status == "streaming" || recovered[message.ID] {
+		if message.Card != nil && message.Kind == "task" && (message.Status == "queued" || message.Status == "running" || message.Status == "cancelling") {
+			// Worker executions do not survive a restart. A pending finish can still replace this snapshot.
+			message.Status = "interrupted"
+			s.publish(message, true)
+		} else if message.Status == "streaming" || recovered[message.ID] {
 			if message.Status == "streaming" {
 				message.Status = "interrupted"
 			}
@@ -464,6 +476,16 @@ func (s *conversationStore) publish(message ConversationMessage, final bool) {
 			close(channel)
 		}
 	}
+}
+
+// flush waits until every row published so far is on disk.
+func (s *conversationStore) flush(timeout time.Duration) error {
+	if s.persistence == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	return s.persistence.flush(ctx)
 }
 
 func (s *conversationStore) draft(requestID string, source string) ConversationMessage {

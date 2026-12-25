@@ -149,6 +149,50 @@ afterEach(() => {
 });
 
 describe('live React views', () => {
+  it('saves only positive whole idle minutes from Advanced settings', async () => {
+    const saved: number[] = [];
+    const value = model(async (path, options) => {
+      if (path === '/api/config/plan') return { apply: 'live' };
+      if (path === '/api/config' && options?.method === 'PATCH')
+        saved.push(JSON.parse(String(options.body)).config.agent.sleep_idle_minutes);
+      return { config: { agent: { sleep_idle_minutes: saved.at(-1) } } };
+    });
+    value.store.set(value.config, { agent: {} });
+    mount(value, <AdvancedPage {...props(value, '/advanced')} />);
+    const input = screen.getByLabelText('空闲时间（分钟）') as HTMLInputElement;
+    expect(input.value).toBe('1');
+    for (const minutes of ['0', '1.5', '5']) {
+      fireEvent.change(input, { target: { value: minutes } });
+      fireEvent.blur(input);
+      await act(flush);
+    }
+    expect(saved).toEqual([5]);
+    expect(input.value).toBe('5');
+  });
+
+  it('saves Keep wakeup live and restores the confirmed value on failure', async () => {
+    let keep = false;
+    const value = model(async (path, options) => {
+      if (path === '/api/config/plan') return { apply: 'live' };
+      if (path === '/api/config' && options?.method === 'PATCH') {
+        if (keep) throw new Error('offline');
+        keep = JSON.parse(String(options.body)).config.agent.keep_wakeup;
+      }
+      return { config: { agent: { keep_wakeup: keep } } };
+    });
+    value.store.set(value.config, { agent: {} });
+    mount(value, <AdvancedPage {...props(value, '/advanced')} />);
+    const control = screen.getByRole('switch', { name: '保持唤醒' });
+    expect(control.getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(control);
+    await act(flush);
+    expect(keep).toBe(true);
+    expect(control.getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(control);
+    await act(flush);
+    expect(control.getAttribute('aria-checked')).toBe('true');
+  });
+
   it('only opens the terminal while a device password is confirmed', () => {
     const open = vi.spyOn(window, 'open').mockImplementation(() => null);
     const value = model();

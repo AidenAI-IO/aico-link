@@ -45,6 +45,7 @@ func (s *Server) SetAgentTasks(controller AgentTaskController) {
 	s.agentTasks.mu.Unlock()
 	if controller != nil {
 		s.followTakeovers(controller, replaced)
+		s.followResultCards(controller, replaced)
 	}
 }
 

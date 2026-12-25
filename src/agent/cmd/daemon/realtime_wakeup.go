@@ -829,14 +829,36 @@ func runRealtimeWakeupModeWithServer(cfg agent.Config, sigChan chan os.Signal, s
 					activations.SetRunning(true)
 				}
 			}
-			sessionErr := realtimeSessionRunner(cfg, sigChan, runtime, tasks, semanticSink, voice, bridge)
+			// Keep the claimed device session connecting while aico-power
+			// restores Wi-Fi. A premature dial failure would consume the
+			// checkpointed MCU wake without starting a conversation.
+			route := voice.Route()
+			if server != nil && route == agent.RealtimeAudioRouteDevice {
+				if ready := server.WiFiResuming(); ready != nil {
+					logging.Infof("agent", "realtime", "Waiting for Wi-Fi after suspend")
+					// Only waitForWiFi owns the timeout: preparation may
+					// still be running when the activation arrives.
+					select {
+					case <-ready:
+					case <-voice.StopRequested():
+					case <-sigChan:
+						return
+					case <-reloadStop(reload):
+						bridge.failQueued("voice configuration changed; retry the request")
+						return
+					}
+				}
+			}
+			var sessionErr error
+			if !voice.Stopped() {
+				sessionErr = realtimeSessionRunner(cfg, sigChan, runtime, tasks, semanticSink, voice, bridge)
+			}
 			rotated := errors.Is(sessionErr, realtimevoice.ErrSessionRotated)
 			if rotated && voice.Stopped() {
 				// The conversation was ended while the provider was rotating
 				// its session; do not reconnect.
 				rotated, sessionErr = false, nil
 			}
-			route := voice.Route()
 			if !rotated {
 				reason := ""
 				if sessionErr == nil {

@@ -17,7 +17,7 @@
 
 提供商单独接收会话开始时间和当前设备信息。上次对话的时间已知时，快照会包含距今间隔。这些动态信息不会改写持久化的系统提示词。构建快照无需额外调用模型，快照预算也不限制当前实时会话。各提供商的传输方式见[实时语音](realtime-voice.md#事件与历史生命周期)。
 
-后台还通过 `schedule` 工具提供 [定时任务和例行任务](./schedules-and-routines.md)。MCU 定时器到期时，会在发起该任务的后台对话中恢复定时工作，并跟随压缩修订。定时运行和普通的排队后台任务都会等待运行时进入空闲状态。
+后台还通过 `schedule` 工具提供 [定时任务和例行任务](./schedules-and-routines.md)。MCU 定时器到期时，会在发起该任务的后台对话中恢复定时工作，并跟随压缩修订。后台 Worker 可以用 `schedule` 管理定时任务，无需获取设备锁。到期时按已保存的 `kind` 选择后台或 GUI 执行方式。
 
 前台实时会话可以由物理 GPIO 唤醒信号激活，也可以由发往 `/api/chat` 的文本请求激活。在没有连接实时会话时提交的文本请求，会在守护进程建立连接期间保持排队，然后成为该会话中的第一条用户消息。GPIO 初始化失败不会禁用 `/api/chat` 激活，因此在 PC 和其他没有开发板 GPIO 的主机上，同一条前台路径仍然可用。
 
@@ -94,7 +94,7 @@ created -> queued -> running -> completed
 
 Manager 按 `kind` 调度。GUI 使用隔离的设备会话并保留状态钩子（首轮截屏、设备状态与自动记忆召回）；Background 和 Recap 使用新的内存会话；三者都运行同一个多轮 `AgentLoop`。指定了工具的任务只开放这些工具。Classic 前台通过 `create_agent_task` 的可选参数 `kind` 选择类型：需要操作手机或其他连接设备的工作用 `gui`（默认值）；不需要设备的查询、计算、单独查询或调节 Aico 扬声器音量的请求，以及只涉及 Aico App 中已连接的日历、联系人、位置或健康数据的请求用 `background`。前台不能创建 `recap`。
 
-前台创建的 GUI 任务不带工具清单和系统提示词，Worker 每次运行时根据当前连接的设备、配置和工具目录生成 GUI 定义，开放当前工具目录。前台创建的 Background 任务入队时就带着完整定义：后台系统提示词、当时已注册且允许使用的工具，以及作为任务材料的当前本地时间。工具按名称入队，运行时再解析实现。前台创建的 Background 任务可使用查询和只读召回工具（`aico_status`、`web_search`、`web_scraper`、`weather`、`wikipedia`、`recall_memory`、`recall_session_chunks`、`skill_list`、`skill_read`）以及 `audio_volume`。后者通过 `audio_service` 查询或调节 Aico 自身的播放音量，无需等待 GUI 设备锁。手机、应用和通话音量仍由 GUI 任务处理。
+前台创建的 GUI 任务不带工具清单和系统提示词，Worker 每次运行时根据当前连接的设备、配置和工具目录生成 GUI 定义，开放当前工具目录。前台创建的 Background 任务入队时就带着完整定义：后台系统提示词、当时已注册且允许使用的工具，以及作为任务材料的当前本地时间。工具按名称入队，运行时再解析实现。前台创建的 Background 任务可使用查询和只读召回工具（`aico_status`、`web_search`、`web_scraper`、`weather`、`wikipedia`、`recall_memory`、`recall_session_chunks`、`skill_list`、`skill_read`）以及 `schedule` 和 `audio_volume`。后者通过 `audio_service` 查询或调节 Aico 自身的播放音量，无需等待 GUI 设备锁。手机、应用和通话音量仍由 GUI 任务处理。
 
 Background 任务还可以处理 Aico App 无需屏幕即可提供的手机数据：`bridge_calendar`（查询、创建、删除）、`bridge_contacts`（查询、创建）、`bridge_location` 和 `bridge_health`。这些工具绑定到任务，因此不占用 Worker 通道，也不会挂载 USB 键盘。与注册的工具不同，它们不会点击灵动岛把 App 带回前台；如果 App 无法在后台响应，结果会说明原因，以及已经创建或删除了什么。系统提示前台只把未完成的部分交给 GUI 任务，避免重复创建。BLE Wake 无法更新联系人，因此更新联系人仍由 GUI 任务处理。在 Realtime 中，系统提示辅助模型把 `app_connected_apps` 中的应用交给 Background 任务，前提是 App 能在后台响应。用户没有连接的应用，或 App 无法访问时，请求仍由能操作屏幕的 GUI 任务处理。
 
@@ -223,3 +223,20 @@ GUI 和 Background Worker 可以在调用工具时附上简短的进度报告，
 
 最终轮次中，标签外的文字就是回答。[需要用户协助](human-handoff.md)时，
 Worker 会说明操作步骤并结束，不会暂停等待。升级时会清理旧版操作提示和检查点，不再续跑。
+
+## 任务预览
+
+守护进程直接监听任务管理器的生命周期变化。创建可见任务时新增一条对话消息，目标或状态变化时原位更新。启动时，待处理的 `task.finished` 事件可以修复中断的消息，但不会恢复已清除的消息。进度仍通过 `task.progress` 传递。
+
+结果卡片来自 EventQueue。任务收集到卡片数据时，会将 `task.result` 事件与 `task.finished` 一起提交。守护进程把它写成对话消息，保存后再确认该事件。这个过程独立于前台：前台不会为卡片调用工具，也不会收到卡片数据。因此，待处理的卡片在重启后仍会显示；清空历史时会随队列一并清除。
+
+Web 和移动客户端从常规对话历史和消息流读取 `type: "card"` 消息，不读取 EventQueue。重放时按 `card_id` 更新或插入。每条消息包含 `task_id`、`source_tool`、`locale`、`created_at`、`title`、`kind`、`schema_version` 和 `data`。遇到未知类型或版本时，只以纯文本显示 `content`。版本 1 支持：
+
+| 类型 | 数据 | 操作 |
+| --- | --- | --- |
+| `task` | 顶层 `status`、`data.summary` 和 `data.handoff` | 移动端：仅展示。Web UI：点击查看详情，可在右上角确认停止运行中的任务 |
+| `result` | `data.view`：`file` 包含 `file` 元数据，`images` 包含最多 9 个 `images`（`file` 和可选的来源网页 `source`），`line` 或 `bar` 包含 `points`（`label`、`value`）和 `unit`，`list` 包含 `items`（`label`、`detail`，只有日期没有时间表示全天） | 全屏打开文件，滑动查看多张图片，直接展示工具数据，图表可全屏查看 |
+
+Worker 可调用 `finish`，指定 `outcome: done` 并用 `preview_files` 列出 `/share` 下已有的文件：一个任意类型的文件，或最多 9 张 JPEG、PNG、WebP、GIF 图片，每张不超过 5 MB。网上的图片须先保存到 `/share/images`，并用 `source` 注明来源网页；客户端不会从原网站加载图片。静态报告中须标注数据来源；内嵌 HTML 不能执行脚本或加载外部资源。健康和日历查询直接提供图表数据（最后 96 个点）和日程（前 20 项）。定时任务列表按执行时间展示接下来最多 20 项，时间按手机时区显示；手机没有上报时区时使用配置的时区。禁止将健康或位置数据写入文件。任务只要读取过其中任一数据，就不显示文件卡，目标更新后重新执行也是如此。清空历史只删除卡片，不删除文件。
+
+非静默 Worker 任务入队时显示一张预览卡片，仅显示创建时间、状态和一行任务意图，状态在原位置更新，不展示进度正文或结果。接管请求仍单独展示，供用户交互。定时计划不提供专属聊天卡片或操作入口。卡片属于私密对话数据，随对话历史一并清除。

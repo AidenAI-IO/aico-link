@@ -380,6 +380,29 @@ func (s *Server) observeWiFiStatusContext(ctx context.Context, probeTimeout, add
 	return status, false
 }
 
+// WiFiReady checks the same IPv4 readiness as Config Web without running
+// external commands. A retained DHCP lease alone is not proof of carrier.
+func WiFiReady(name string) bool {
+	iface, err := net.InterfaceByName(name)
+	if err != nil || iface.Flags&net.FlagRunning == 0 {
+		return false
+	}
+	addrs, err := iface.Addrs()
+	if err != nil {
+		return false
+	}
+	routes, err := os.ReadFile("/proc/net/route")
+	if err != nil {
+		return false
+	}
+	for _, addr := range addrs {
+		if ip, ok := addr.(*net.IPNet); ok && wifiIPv4Ready(name, ip.IP.String(), string(routes)) {
+			return true
+		}
+	}
+	return false
+}
+
 // Association can precede DHCP by several seconds after resume. A default
 // route on another interface (e.g. USB) does not make Wi-Fi ready.
 func wifiIPv4Ready(iface, address, routes string) bool {

@@ -64,6 +64,8 @@ load boundary; Config Web writes only the grouped paths below.
    - Internal storage policy: `[storage_settings.storage.degraded_mode]`, `[storage_settings.storage.cleanup]`
 
 8. **Advanced Settings**:
+   - Keep wakeup: `[advanced_settings.runtime].keep_wakeup` (default `false`). Turn it on to prevent automatic deep sleep while idle. The switch applies without restarting the Agent and does not change manual suspend or wake triggers.
+   - Idle time (minutes): `[advanced_settings.runtime].sleep_idle_minutes` (default `1`). Enter a positive whole number. Changes apply to the current idle period without a restart. Keep wakeup overrides this timer without clearing its value.
    - Logs: detailed model request capture, Agent log level, retention, and support-log export
    - Manual Config Edit: validated raw editor for the canonical grouped `agent.toml`
    - MCP: `[conversation_settings.agent].mcp_enabled` (toggle on the Advanced page); see [MCP](mcp.md)
@@ -458,7 +460,7 @@ frame_socket = "/run/frame_service/frame_service.sock"
 | `locale`                    | `en-US` (default) / `zh-CN` | Device-level language for Config Web and user-facing Agent responses, including progress messages and `<tts>` content. This is independent from `[voice_settings.classic.stt].language`, which only controls speech recognition. |
 | `timezone`                  | `UTC` (default) / supported IANA zone | Controller time zone used for the `controller_time` and `controller_timezone` entries in each user turn's state message, and for shell child processes. Config Web provides the supported IANA zone list. |
 | `prompt`                    | -                           | Prompt appended after the built-in Agent instruction at runtime. The built-in instruction is not configurable. |
-| `max_iterations`            | `-1`                        | Maximum number of tool-call loops per run; `-1` means unlimited                                                                                                                                           |
+| `max_iterations`            | `-1`                        | At `-1` or `0`, direct runs have unlimited iterations and Workers default to 120. A positive task limit takes precedence over this setting. |
 | `mcp_enabled`               | `true`                      | When on, the Agent serves Streamable HTTP MCP at `POST /mcp` on port 8080. Config Web exposes this under Advanced Settings. See [MCP](mcp.md).                                                              |
 | `ui_grounding_enabled`      | `true`                      | When on, the screenshots the Agent takes by itself (with each user message, and after input, text-entry and launch tools) mark detected interface components with numbered boxes, and their state message lists each element's center in `touch_gesture` coordinates. The `screenshot` tool grounds only when its `grounding` argument is true. Applied live. Config Web exposes this as "Mark tappable elements automatically" under Conversation & tools. See [UI Grounding](ui-grounding.md). |
 | `mcp_shell_enabled`         | `false`                     | When on, the MCP allowlist includes the `shell` tool. TOML-only in this release (not on the Config Web Advanced page).                                                                                      |
@@ -563,10 +565,10 @@ parse_failure_limit = 3
 | Field                        | Default | Description                                                                                                 |
 | ---------------------------- | ------- | ----------------------------------------------------------------------------------------------------------- |
 | `enabled`                    | `true`  | Enable loop notices and policy checks for execution budgets and parse failures                                                       |
-| `max_seconds`                | `0`     | Wall-clock budget per instruction; `0` disables the time budget, and a consumed steer starts a fresh budget |
+| `max_seconds`                | `0`     | Time budget per instruction. At `0`, direct runs have no time limit and Workers without a task timeout default to 600 seconds. |
 | `device_no_effect_limit`     | `4`     | Stop after this many foreground Device CLI shells send UI input without a visible change. The Agent warns halfway through the limit. |
-| `repeat_action_limit`        | `3`     | Repeated call threshold for the stronger notice on non-UI loops |
-| `same_result_limit`          | `3`     | Number of repeated identical results considered stalled                                                     |
+| `repeat_action_limit`        | `3`     | Repeated calls required for the final warning together with `same_result_limit`. |
+| `same_result_limit`          | `3`     | Identical results required for the final warning together with `repeat_action_limit`. |
 | `soft_notice_stall_score`    | `2`     | Stall score that injects a one-shot strategy-change notice                                                  |
 | `restrict_tools_stall_score` | `4`     | Stall score that adds a stronger strategy-change notice                                                   |
 | `terminate_stall_score`      | `6`     | Legacy setting retained for config compatibility. It does not stop the run.                                                                    |
@@ -590,11 +592,22 @@ or `shell`, neither hide nor reset that count. The second identical UI action
 adds one notice for the streak. A different action on an unchanged screen or a
 repeated action that changes the screen starts a new streak.
 
-For other tools, repeating the same call adds 1 to the stall score and getting
-the same result again adds 2. Identical screenshots count as the same result.
-A new result resets the score. The guard adds notices at
-`soft_notice_stall_score` and `restrict_tools_stall_score`. These general stall scores only produce notices. Iteration limits, configured time budgets,
-cancellation, and repeated parse failures can still stop the run.
+For other tools, including plain `shell` and text-only `device-cli app` calls,
+repeating a call adds 1 to the stall score. Getting the same result adds 2 more.
+Identical screenshots count as the same result. The guard adds notices at
+`soft_notice_stall_score` and `restrict_tools_stall_score`.
+
+By default, consecutive identical calls with the same result trigger a notice
+on the second call, a final warning on the third and a `loop_detected` stop on
+the sixth. The stop threshold is `max(repeat_action_limit, same_result_limit) + 3`.
+Repeated reads of identical saved tool results count even if the file path
+changes. A different result or a UI action breaks the streak. The guard ignores
+identical stdout after Device CLI sends UI input, even when the screenshot is
+missing or the screen is still moving.
+
+The Agent checks elapsed time before each iteration. It lets an active tool
+finish. A consumed steer resets the iteration and per-instruction time budgets.
+A separate task timeout keeps its original deadline.
 
 ## `[model_settings.providers.<name>]`
 

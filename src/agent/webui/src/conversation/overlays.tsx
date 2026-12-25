@@ -199,6 +199,7 @@ export function Thumbnails({ images }: { images: ConversationImage[] }) {
 export function ImageViewer() {
   const [gallery, setGallery] = useAtom(galleryAtom);
   const root = useRef<HTMLDivElement>(null);
+  const touch = useRef<number | null>(null);
   useOverlay(Boolean(gallery), root);
   if (!gallery || !gallery.images.length) return null;
   const current = gallery.images[gallery.index];
@@ -219,6 +220,18 @@ export function ImageViewer() {
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) setGallery(null);
       }}
+      onTouchStart={(event) => {
+        // A second finger means a pinch, not a swipe.
+        touch.current =
+          event.touches.length === 1 ? event.touches[0].clientX : null;
+      }}
+      onTouchEnd={(event) => {
+        const start = touch.current;
+        touch.current = null;
+        if (start === null || gallery.images.length < 2) return;
+        const moved = event.changedTouches[0].clientX - start;
+        if (Math.abs(moved) > 48) step(moved < 0 ? 1 : -1);
+      }}
       onKeyDown={(event) => {
         trapOverlayKey(event, () => setGallery(null));
         if (event.key === "ArrowLeft") {
@@ -238,6 +251,21 @@ export function ImageViewer() {
           {gallery.images.length > 1
             ? ` · ${gallery.index + 1} / ${gallery.images.length}`
             : ""}
+          {current.source && (
+            <>
+              {" · "}
+              <a
+                href={current.source}
+                target="_blank"
+                rel="noreferrer noopener"
+              >
+                {current.source
+                  .replace(/^https?:\/\/(www\.)?/i, "")
+                  .split(/[/?#]/, 1)}{" "}
+                ↗
+              </a>
+            </>
+          )}
         </figcaption>
       </figure>
       <button

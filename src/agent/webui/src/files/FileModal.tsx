@@ -142,7 +142,9 @@ function FileDialog() {
     <Modal
       id="fileModal"
       titleId="fileModalTitle"
-      className="file-modal-card"
+      className={
+        entry.fullscreen ? "file-modal-card fullscreen" : "file-modal-card"
+      }
       close={close}
     >
       <div className="state-detail-header" ref={heading}>

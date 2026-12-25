@@ -239,6 +239,8 @@ function trimPartialTag(text: string, tags: string[]) {
 export interface ConversationImage {
   src: string;
   caption: string;
+  /** The web page a picture came from. */
+  source?: string;
 }
 export interface Screenshot {
   data: string;

@@ -197,10 +197,6 @@ func TestConfigMeta_PreservesExistingFormPresentation(t *testing.T) {
 			help:   "Appended after the built-in Agent instruction. Use it for device, project, or environment-specific requirements.",
 			layout: "wide",
 		},
-		"agent.max_iterations": {
-			label: "Maximum tool-call iterations",
-			help:  "Maximum number of model and tool loops for one task. -1 allows unlimited iterations.",
-		},
 		"model.provider": {
 			label:  "Model provider",
 			help:   "Select the configured provider record used for the main model.",
