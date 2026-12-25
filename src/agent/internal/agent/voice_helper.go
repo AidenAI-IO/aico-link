@@ -37,15 +37,21 @@ type voiceOperation struct {
 var voiceVisualCue = regexp.MustCompile(`^((再|继续|繼續) *)?((在(当前|當前)?(屏幕|螢幕|页面|頁面)上? *)?(点|點|长按|長按|按住|按一下)|` +
 	`((can you|could you|would you|i want you to) )?(please )?(tap|click|long[ -]press|press( and hold)?|select) ).+`)
 
-// Broader on-screen interaction cues for Helper visual planning (toggles,
-// popups, subpage items like "关闭一下蓝牙" or "打开蓝牙页面") that do not
-// start with an explicit "点/tap" verb. Kept separate from voiceVisualCue so
-// speculative prewarm stays conservative.
-var voiceScreenActionCue = regexp.MustCompile(`^((再|继续|繼續) *)?(?:` +
-	`(关闭|關閉|关掉|關掉|关了|關了|关一下|關一下|关上|關上|开启|開啟|切换|切換|勾选|勾選|展开|展開|收起|播放|暂停|暫停|选择|選擇|选中|選中).+|` +
-	`(打开|打開|进入|進入).+(页面|頁面|界面|开关|開關|选项|選項|菜单|菜單|标签|標籤|弹窗|彈窗|按钮|按鈕|详情|詳情)|` +
-	`把.+(关闭|關閉|关掉|關掉|关了|關了|关上|關上|开启|開啟|打开|打開|切换|切換|展开|展開|收起|点掉|點掉)|` +
-	`((can you|could you|would you|i want you to) )?(please )?(turn (on|off)|switch (on|off)|toggle|close|dismiss|expand|collapse|play|pause) .+)`)
+// On-screen control verbs (toggles, popups, subpage items like "关闭蓝牙" or
+// "打开蓝牙页面") that do not start with an explicit "点/tap" verb. Unlike
+// voiceVisualCue, these only trigger a screenshot when anchored to the current
+// screen (via a location prefix or an explicit widget/deictic noun), so
+// multi-step requests like "关闭闹钟", "播放音乐" or "把微信打开" do not pay
+// synchronous capture + VLM latency.
+var (
+	voiceScreenControlVerb = regexp.MustCompile(`^((再|继续|繼續) *)?(?:` +
+		`(关闭|關閉|关掉|關掉|关了|關了|关一下|關一下|关上|關上|开启|開啟|打开|打開|进入|進入|切换|切換|勾选|勾選|展开|展開|收起|点掉|點掉).+|` +
+		`把.+(关闭|關閉|关掉|關掉|关了|關了|关上|關上|开启|開啟|打开|打開|切换|切換|展开|展開|收起|点掉|點掉)|` +
+		`((can you|could you|would you|i want you to) )?(please )?(turn (on|off)|switch (on|off)|toggle|close|dismiss|expand|collapse) .+)`)
+	voiceScreenControlTarget = regexp.MustCompile(`这个|這個|那个|那個|这里|這裡|那里|那裡|当前|當前|屏幕|螢幕|开关|開關|弹窗|彈窗|对话框|對話框|提示框|按钮|按鈕|选项|選項|复选框|複選框|菜单|菜單|标签|標籤|滑块|滑塊` +
+		`|\b(this|that|toggle|switch|popup|dialog|alert|banner|button|option|checkbox|menu|tab)\b`)
+	voiceBaObject = regexp.MustCompile(`^把(.+?)(关闭|關閉|关掉|關掉|关了|關了|关上|關上|开启|開啟|打开|打開|切换|切換|展开|展開|收起|点掉|點掉)`)
+)
 var voiceLongPress = regexp.MustCompile(`长按|長按|按住|\b(long[ -]press|press and hold)\b`)
 var voiceNavigationCues = map[string]*regexp.Regexp{
 	"back":                regexp.MustCompile(`返回|后退|後退|退回|上一页|上一頁|\b(back|previous)\b`),
@@ -110,21 +116,35 @@ func isVoiceVisualCue(s string) bool {
 	return voiceVisualCue.MatchString(normalizeVoiceVisualPhrase(s))
 }
 
+func hasVoiceLocationPrefix(s string) bool {
+	_, s = voiceSummary(s)
+	return voiceLocationPrefix.MatchString(s)
+}
+
+func (r *Runtime) isVoiceScreenControlAction(s string) bool {
+	if s == "" {
+		return false
+	}
+	norm := normalizeVoiceVisualPhrase(s)
+	if !voiceScreenControlVerb.MatchString(norm) {
+		return false
+	}
+	if r.voiceHelperApp(norm) != "" {
+		return false
+	}
+	if m := voiceBaObject.FindStringSubmatch(norm); len(m) > 1 {
+		if r.exactVoiceAppWithDeviceQualifier(strings.TrimSpace(m[1])) != "" {
+			return false
+		}
+	}
+	return hasVoiceLocationPrefix(s) || voiceScreenControlTarget.MatchString(norm)
+}
+
 func (r *Runtime) isVoiceScreenTapIntent(caller, summary string) bool {
 	if isVoiceVisualCue(summary) || (caller != "" && isVoiceVisualCue(caller)) {
 		return true
 	}
-	check := func(s string) bool {
-		if s == "" {
-			return false
-		}
-		norm := normalizeVoiceVisualPhrase(s)
-		if !voiceScreenActionCue.MatchString(norm) {
-			return false
-		}
-		return r.voiceHelperApp(norm) == ""
-	}
-	return check(summary) || check(caller)
+	return r.isVoiceScreenControlAction(summary) || r.isVoiceScreenControlAction(caller)
 }
 
 func voiceSingleClause(s string) bool {
@@ -133,19 +153,20 @@ func voiceSingleClause(s string) bool {
 	return !voiceUnsafeShortcut.MatchString(s) && !voiceCompound.MatchString(normalized)
 }
 
-func voiceCanSuggest(s string) bool {
-	if !voiceSingleClause(s) {
-		return false
-	}
-	if isVoiceVisualCue(s) || voiceScreenActionCue.MatchString(normalizeVoiceVisualPhrase(s)) {
-		return true
-	}
+func voiceHasNavigationCue(s string) bool {
 	for _, cue := range voiceNavigationCues {
 		if cue.MatchString(s) {
 			return true
 		}
 	}
 	return false
+}
+
+func (r *Runtime) voiceHasShortcutCue(s string) bool {
+	if !voiceSingleClause(s) {
+		return false
+	}
+	return isVoiceVisualCue(s) || r.isVoiceScreenControlAction(s) || voiceHasNavigationCue(s)
 }
 
 // Match a complete alias after the launch verb, even if the helper

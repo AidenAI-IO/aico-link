@@ -35,9 +35,11 @@ func TestRealtimeVisualDelegation(t *testing.T) {
 	for _, tc := range []struct{ caller, objective, operation, want string }{
 		{"", "點右上角的 Search", `{"type":"tap","element_id":17}`, "device-cli tap 800 350"},
 		{"", "Long press the first photo", `{"type":"long_press","point":{"x":800,"y":350}}`, "device-cli long-press 800 350"},
+		{"", "在当前手机设置中打开蓝牙页面", `{"type":"tap","element_id":17}`, "device-cli tap 800 350"},
 		{"点开蓝牙页面。", "在当前手机设置中打开蓝牙页面", `{"type":"tap","element_id":17}`, "device-cli tap 800 350"},
 		{"关闭一下蓝牙。", "在当前手机的蓝牙设置页面关闭蓝牙", `{"type":"tap","element_id":17}`, "device-cli tap 800 350"},
 		{"把蓝牙关掉。", "在当前手机的设置页面中，关闭“蓝牙”开关", `{"type":"tap","element_id":17}`, "device-cli tap 800 350"},
+		{"", "关掉这个弹窗", `{"type":"tap","element_id":17}`, "device-cli tap 800 350"},
 		{"点开那个带红标的微信。", "在当前手机微信的“发现”页面中，点击带有红标的微信页面", `{"type":"tap","element_id":17}`, "device-cli tap 800 350"},
 		{"", "长按第二条", `{"type":"tap","element_id":17}`, ""},
 		{"", "tap Search", `{"type":"long_press","element_id":17}`, ""},
@@ -64,6 +66,18 @@ func TestRealtimeVisualDelegation(t *testing.T) {
 		}
 		if step == nil || step.Command != tc.want || !step.Check(t.Context()) {
 			t.Fatalf("expected %q, got %+v", tc.want, step)
+		}
+	}
+	// Broad multi-step verbs without current-screen grounding must not incur a
+	// synchronous screenshot capture or invite visual tap planning.
+	for _, objective := range []string{"播放周杰伦的歌", "关闭闹钟", "关闭微信", "把微信打开", "开启省电模式", "切换账号", "打开微信聊天页面"} {
+		shot := &stubTool{name: "screenshot", output: voiceTestFrame(t, image.Rectangle{})}
+		m := &scriptedModel{responses: []*llms.ContentResponse{contentResponse(`{"actions":[{"action":"create","kind":"gui","task":"handle request","operation":{"type":"tap","element_id":17}}]}`)}}
+		rt := &Runtime{models: m, tools: &ToolSet{tools: map[string]langtools.Tool{"screenshot": shot, "shell": &ShellTool{}, "touch_gesture": &stubTool{}, "open_app": &stubTool{}}}}
+		ev := realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated, Delegation: &realtimevoice.Delegation{Objective: objective}}
+		actions, err := rt.DecideRealtimeDelegation(t.Context(), ev, nil)
+		if err != nil || len(actions) != 1 || len(shot.inputs) != 0 || actions[0].Step != nil {
+			t.Fatalf("unexpected visual capture or step for %q: shots=%d actions=%+v err=%v", objective, len(shot.inputs), actions, err)
 		}
 	}
 }
@@ -188,7 +202,7 @@ func TestRealtimePhoneCommands(t *testing.T) {
 		{"开微信。", "open WeChat"},
 		{"麻烦你打开微信。", "open WeChat"},
 		{"你回到微信。", "open WeChat"},
-		{"然后你再回到微信。", "open WeChat"},
+		{"然后你再回到微信。", ""},
 		{"返回上一个页面。", "back"},
 		{"打开手机设置。", "open Settings"},
 		{"打开当前手机的系统设置。", "open Settings"},
@@ -373,6 +387,7 @@ func TestRealtimeCaptionGuardsSingleStep(t *testing.T) {
 		{"不要返回", "go back", `{"type":"back"}`},
 		{"Go home and open X", "go home", `{"type":"home"}`},
 		{"回到桌面", "返回", `{"type":"back"}`},
+		{"回到桌面", "在当前页面关闭蓝牙", `{"type":"tap","element_id":17}`},
 		{"长按搜索", "点击搜索", `{"type":"tap","element_id":17}`},
 		{"上滑", "Swipe up", `{"type":"swipe","direction":"up"}`},
 		{"点一下那个", "点击确认支付按钮", `{"type":"tap","element_id":17}`},
@@ -399,26 +414,38 @@ func TestRealtimeLaunchCaptionAgreement(t *testing.T) {
 	for _, tc := range []struct {
 		caption, summary string
 		direct           bool
+		helperStep       bool
 	}{
-		{"开微信。", "在手机上打开微信应用", true},
-		{"Open WeChat", "打开手机上的微信", true},
-		{"打开一下京东。", "Open JD", true},
-		{"打开美团外卖。", "打开美团", false},
-		{"", "打开微信", true},
-		{"打开宝。", "打开微信", false},
-		{"不要打开微信", "打开微信", false},
-		{"打开短信", "Could you open WeChat please", false},
-		{"打开微信，然后找张三", "打开微信", false},
+		{"开微信。", "在手机上打开微信应用", true, false},
+		{"Open WeChat", "打开手机上的微信", true, false},
+		{"打开一下京东。", "Open JD", true, false},
+		{"然后你再回到微信。", "切换回微信", false, true},
+		{"然后你再打开支付宝。", "切换回微信", false, false},
+		{"打开美团外卖。", "打开美团", false, false},
+		{"", "打开微信", true, false},
+		{"打开宝。", "打开微信", false, false},
+		{"不要打开微信", "打开微信", false, false},
+		{"打开短信", "Could you open WeChat please", false, false},
+		{"打开微信，然后找张三", "打开微信", false, false},
 	} {
 		t.Run(tc.caption, func(t *testing.T) {
 			m := &scriptedModel{responses: []*llms.ContentResponse{contentResponse(`{"actions":[{"action":"create","kind":"gui","task":"verify intent","operation":{"type":"open_app","app":"WeChat"}}]}`)}}
 			rt := &Runtime{models: m, tools: &ToolSet{tools: map[string]langtools.Tool{"shell": &ShellTool{}, "open_app": &stubTool{}}}}
+			if tc.helperStep {
+				if _, ok := rt.MatchVoiceTranscript(tc.caption); ok {
+					t.Fatalf("leading connector %q must not bypass delegation via local transcript", tc.caption)
+				}
+			}
 			ev := realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated, Delegation: &realtimevoice.Delegation{
 				Objective: tc.summary, CallerText: tc.caption,
 			}}
 			a, err := rt.DecideRealtimeDelegation(t.Context(), ev, nil)
-			if err != nil || len(a) != 1 || a[0].Local != tc.direct || (a[0].Step != nil) != tc.direct || (m.callCount == 0) != tc.direct {
+			wantStep := tc.direct || tc.helperStep
+			if err != nil || len(a) != 1 || a[0].Local != tc.direct || (a[0].Step != nil) != wantStep || (m.callCount == 0) != tc.direct {
 				t.Fatalf("routing: %v calls=%d err=%v", a, m.callCount, err)
+			}
+			if tc.helperStep && !strings.Contains(m.messages[0][1].Parts[0].(llms.TextContent).Text, tc.caption) {
+				t.Fatal("leading connector caption was not passed to helper")
 			}
 		})
 	}

@@ -53,7 +53,7 @@ func voicePhrase(raw string) string {
 	s = strings.TrimRight(s, "。.!，, ")
 	for range 3 {
 		prefix, rest := splitVoicePrefix(s, "请帮我", "請幫我", "麻烦帮我", "麻煩幫我", "帮我", "幫我", "麻烦你", "麻煩你", "麻烦", "麻煩",
-			"给我", "給我", "我想", "我要", "那个", "那個", "然后", "然後", "那你", "你就", "那", "你", "请", "請", "好的", "好", "嗯", "哎",
+			"给我", "給我", "我想", "我要", "那个", "那個", "那你", "你就", "那", "你", "请", "請", "好的", "好", "嗯", "哎",
 			"hey aico", "ok aico", "okay aico", "aico", "please", "okay", "ok", "hey")
 		if prefix == "" {
 			break
@@ -625,7 +625,7 @@ func voiceSummaryCommand(s string) string {
 
 func (r *Runtime) voiceObjectiveCommand(s string) (string, bool) {
 	cmd, more := r.localVoiceCommand(s)
-	if cmd == "" && voiceCanSuggest(s) {
+	if cmd == "" && voiceSingleClause(s) {
 		if app := r.voiceHelperApp(s); app != "" {
 			cmd = voiceOpenCommand(app)
 		}
@@ -688,12 +688,10 @@ func (r *Runtime) voiceGoalsAgree(caller, summary string) bool {
 		voiceLongPress.MatchString(caller) == voiceLongPress.MatchString(summary)
 }
 
-// voiceCaptionHardConflict reports a safety or intent contradiction between
-// the caller's spoken caption and the provider's summary that must block both
-// local shortcuts and helper-suggested operations. Harmless rephrasing (such
-// as "点开蓝牙页面" -> "在当前手机设置中打开蓝牙页面") is NOT a hard conflict:
-// it skips the zero-LLM local shortcut while still letting the Helper LLM
-// inspect both caller_caption and objective for helper_step planning.
+// voiceHasProviderWrapper reports whether a provider summary explicitly wraps
+// a command with third-person or current-screen framing, so loose summary
+// matching never steals nuanced user phrasing (e.g. "scroll down just a bit")
+// from Helper planning.
 func voiceHasProviderWrapper(s string) bool {
 	if prefix, _ := voiceSummary(s); prefix != "" {
 		return true
@@ -701,58 +699,71 @@ func voiceHasProviderWrapper(s string) bool {
 	return voiceLocationPrefix.MatchString(s)
 }
 
-func (r *Runtime) voiceCaptionHardConflict(caller, summary string, partial bool) bool {
+// stripLeadingVoiceConnector strips a leading conversational "然后/然後" only
+// for Helper caption comparison (never for zero-LLM local transcript matching,
+// where a split-ASR second clause must not fire blindly).
+func stripLeadingVoiceConnector(s string) string {
+	if _, rest := splitVoicePrefix(s, "然后", "然後"); rest != s {
+		return voicePhrase(rest)
+	}
+	return s
+}
+
+// voiceCaptionConflict reports a safety or intent contradiction between the
+// caller's spoken caption and the provider's summary that must block both
+// zero-LLM local shortcuts and helper-suggested operations. Harmless
+// rephrasing (e.g. "点开蓝牙页面" -> "在当前手机设置中打开蓝牙页面") or a
+// leading conversational "然后" (when the rest matches a clean single clause)
+// is NOT a hard conflict: it skips zero-LLM local execution while letting the
+// Helper LLM inspect both caller_caption and objective for helper_step.
+func (r *Runtime) voiceCaptionConflict(caller, summary string, partial bool) bool {
 	if prefix, _ := voiceSummary(caller); prefix != "" {
 		return true
 	}
 	if !partial && r.voiceGoalsAgree(caller, summary) {
 		return false
 	}
-	if !voiceSingleClause(caller) {
+	callerBody := caller
+	if !partial {
+		callerBody = stripLeadingVoiceConnector(caller)
+	}
+	if !voiceSingleClause(callerBody) {
 		return true
 	}
-	if partial {
-		return r.voicePartialConflicts(caller, summary)
-	}
-	if voiceLongPress.MatchString(caller) != voiceLongPress.MatchString(summary) {
-		return true
-	}
-	spoken, rest := r.voiceObjectiveCommand(caller)
+	spoken, rest := r.voiceObjectiveCommand(callerBody)
 	planned, more := r.voiceObjectiveCommand(summary)
 	if planned == "" && !more {
 		planned = voiceSummaryCommand(summary)
 	}
+	if partial {
+		if voiceLongPress.MatchString(callerBody) && !voiceLongPress.MatchString(summary) {
+			return true
+		}
+		if spoken != "" {
+			return !r.voiceGoalsAgree(callerBody, summary)
+		}
+		if isVoiceVisualCue(callerBody) {
+			return planned != "" || !r.isVoiceScreenTapIntent(callerBody, summary)
+		}
+		return false
+	}
+	if voiceLongPress.MatchString(callerBody) != voiceLongPress.MatchString(summary) {
+		return true
+	}
 	if spoken != "" && planned != "" && (spoken != planned || rest != more) {
 		return true
 	}
-	// If the caller explicitly gave a different local command (e.g. "回到桌面"
-	// or "上滑") or an unrecognized launch target (e.g. "打开宝") while the
-	// summary planned an app launch or different action, treat it as a conflict.
-	if spoken != "" && planned == "" && !isVoiceVisualCue(summary) && !voiceScreenActionCue.MatchString(normalizeVoiceVisualPhrase(summary)) {
+	// If the caller explicitly gave a standalone local command (e.g. "回到桌面"
+	// or "上滑") while the summary planned no matching command, treat it as a
+	// conflict. Only a compound app+subpage continuation (e.g. "打开蓝牙设置"
+	// when already inside Settings) may map to an on-screen tap.
+	if spoken != "" && planned == "" && (!rest || !r.isVoiceScreenTapIntent(callerBody, summary)) {
 		return true
 	}
-	if spoken == "" && strings.HasPrefix(planned, "open ") && voiceNavigationCues["open_app"].MatchString(caller) && !voiceScreenActionCue.MatchString(normalizeVoiceVisualPhrase(caller)) {
+	// If the caller tried to open an unrecognized app (e.g. "打开宝") while the
+	// summary substituted a known app launch, block both local and helper_step.
+	if spoken == "" && strings.HasPrefix(planned, "open ") && voiceNavigationCues["open_app"].MatchString(callerBody) && !r.isVoiceScreenTapIntent(callerBody, "") {
 		return true
-	}
-	return false
-}
-
-// voicePartialConflicts vetoes a provider summary only when an in-progress ASR
-// caption already shows an unsafe/compound marker, reported speech, or a
-// conflicting command/visual intent. An unfinished prefix (such as "往下") does
-// not contradict a complete provider delegation that arrived ahead of final ASR.
-func (r *Runtime) voicePartialConflicts(caller, summary string) bool {
-	if prefix, _ := voiceSummary(caller); prefix != "" {
-		return true
-	}
-	if !voiceSingleClause(caller) {
-		return true
-	}
-	if spoken, _ := r.voiceObjectiveCommand(caller); spoken != "" {
-		return !r.voiceGoalsAgree(caller, summary)
-	}
-	if isVoiceVisualCue(caller) {
-		return !r.voiceGoalsAgree(caller, summary)
 	}
 	return false
 }

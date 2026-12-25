@@ -87,18 +87,23 @@ func (r *Runtime) DecideRealtimeDelegationWithPreview(ctx context.Context, event
 	var caption string
 	if canPlan && request.CallerText != "" && !request.FromTranscript {
 		caller = voicePhrase(request.CallerText)
-		shortcutCandidate := voiceCanSuggest(phrase) || r.isLocalVoiceCommand(phrase) || voiceSummaryCommand(phrase) != "" ||
-			(!request.CallerPartial && voiceCanSuggest(caller))
+		callerCheck := caller
+		if !request.CallerPartial {
+			callerCheck = stripLeadingVoiceConnector(caller)
+		}
+		shortcutCandidate := r.voiceHasShortcutCue(phrase) || r.isLocalVoiceCommand(phrase) || voiceSummaryCommand(phrase) != "" ||
+			(!request.CallerPartial && r.voiceHasShortcutCue(callerCheck))
 		if shortcutCandidate {
-			if !r.canUseVoiceRules(request.CallerText) || r.voiceCaptionHardConflict(caller, phrase, request.CallerPartial) {
+			if !r.canUseVoiceRules(request.CallerText) || r.voiceCaptionConflict(caller, phrase, request.CallerPartial) {
 				localEligible = false
 				helperEligible = false
 				logging.Infof("agent", "realtime", "delegation_guard reason=caption_mismatch")
 				caption = request.CallerText
 			} else if !request.CallerPartial && !r.voiceGoalsAgree(caller, phrase) {
-				// Harmless paraphrase (e.g. "点开蓝牙页面" -> "打开蓝牙页面"): do
-				// not blindly fire a zero-LLM local shortcut, but pass both
-				// caller_caption and objective to the Helper LLM for helper_step.
+				// Harmless paraphrase (e.g. "点开蓝牙页面" -> "打开蓝牙页面") or
+				// leading connector ("然后你再回到微信" -> "切换回微信"): skip the
+				// zero-LLM local shortcut, but pass both caller_caption and
+				// objective to the Helper LLM for helper_step planning.
 				localEligible = false
 				caption = request.CallerText
 			}
@@ -159,14 +164,14 @@ The caller_caption is recent speech that may be partial or mistranscribed. Prese
 	msg := llms.TextParts(llms.ChatMessageTypeHuman, string(input))
 	callerFinal := ""
 	if !request.CallerPartial {
-		callerFinal = caller
+		callerFinal = stripLeadingVoiceConnector(caller)
 	}
-	helperEligible = helperEligible && voiceSingleClause(phrase) && (voiceCanSuggest(phrase) || (callerFinal != "" && voiceCanSuggest(callerFinal)))
+	helperEligible = helperEligible && voiceSingleClause(phrase)
 	visual := helperEligible && r.isVoiceScreenTapIntent(callerFinal, phrase)
 	var frame *voiceFrame
 	if visual {
 		frame = r.visualDelegationFrame(ctx, preview)
-		if frame == nil && !voiceCanSuggest(phrase) {
+		if frame == nil && !voiceHasNavigationCue(phrase) && (callerFinal == "" || !voiceHasNavigationCue(callerFinal)) {
 			helperEligible = false
 		}
 	} else {
