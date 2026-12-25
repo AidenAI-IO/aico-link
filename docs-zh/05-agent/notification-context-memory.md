@@ -72,6 +72,10 @@ CleanupProcessedBefore(...)  Only clean processed date shards
 
 `CommitProcessed` 要求传入从当前游标开始的连续批次。清理器（Cleaner）必须调用 `NotificationContext` 的清理方法，不能绕过 Context 直接删除 JSONL，以免与 append/commit 产生竞争。
 
+清空全部记忆时，Agent 会等待正在处理的通知批次停止，删除日志，并重置本地游标、重试计数和去重指纹。运行中的消费者保留 BLE 代次和源游标，避免重复读取已消费的事件。下一条落盘通知从 `context_id=1` 开始。仅清空会话不会重置通知。
+
+旧版本清空记忆后，记忆游标可能仍指向已删除的日志开头。加载时，如果所有分片中最小的记录 ID 不超过已保存的 `stored_cursor`，但大于下一个预期 ID，Agent 会以 `missing_context_prefix` 记录缺失的 ID 范围，并从这条现存记录开始处理。日志中间的断档仍会阻止提交。
+
 Agent 的 `shell` 工具可以只读访问 `/userdata/agent/memory/notifications/events/`。文件按 UTC 日期保存为 `YYYY-MM-DD.jsonl`，每行一条原始通知记录。按日期、应用、正文和数量的过滤可使用系统现有的只读 shell 工具完成。Agent 不得通过 shell 修改这些文件。
 
 ## Notification Processor

@@ -189,8 +189,10 @@ func TestMemoryDocsBatchesRecordsAndRetriesRejectedRewrites(t *testing.T) {
 	responses := []string{
 		`{"actions": [{"tool": "edit", "file": "user.md", "op": "add", "line": "- a"}], "done": true}`,
 	}
+	// Alternate files to exercise the step limit without hitting the identical-call guard.
+	files := []string{"user.md", "now.md"}
 	for i := 0; i < memoryAgentMaxSteps; i++ {
-		responses = append(responses, `{"actions": [{"tool": "view", "file": "user.md"}], "done": false}`)
+		responses = append(responses, fmt.Sprintf(`{"actions": [{"tool": "view", "file": %q}], "done": false}`, files[i%len(files)]))
 	}
 	responses = append(responses, `{"actions": [{"tool": "edit", "file": "user.md", "op": "add", "line": "- b"}, {"tool": "edit", "file": "user.md", "op": "add", "line": "- 用户喝茶"}], "done": true}`)
 	scripted := &memoryDocsScriptedModel{responses: responses}

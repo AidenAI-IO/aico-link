@@ -2021,7 +2021,7 @@ func (c Config) Validate() error {
 	}
 
 	if c.MaxIterations < -1 {
-		return fmt.Errorf("max_iterations must be >= -1 (-1 means unlimited), got %d", c.MaxIterations)
+		return fmt.Errorf("max_iterations must be >= -1, got %d", c.MaxIterations)
 	}
 	if err := c.TerminationPolicy.Validate(); err != nil {
 		return err

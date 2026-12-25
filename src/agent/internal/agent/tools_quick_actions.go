@@ -610,6 +610,9 @@ func (t *QuickActionTool) call(ctx context.Context, input string) (string, error
 						"steps":         stepResults,
 					})
 				te.Category = subErr.Category
+				if i == 0 && actionNotDispatched(subErr) {
+					te.Details[actionDispatchedDetail] = false
+				}
 				SetToolError(ctx, te)
 				return toolErrorString(te), nil
 			}
@@ -677,6 +680,9 @@ func (t *QuickActionTool) call(ctx context.Context, input string) (string, error
 					"subtool_error": subErr,
 				})
 			te.Category = subErr.Category
+			if actionNotDispatched(subErr) {
+				te.Details[actionDispatchedDetail] = false
+			}
 			SetToolError(ctx, te)
 			return toolErrorString(te), nil
 		}
