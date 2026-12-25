@@ -17,7 +17,7 @@
 
 提供商单独接收会话开始时间和当前设备信息。上次对话的时间已知时，快照会包含距今间隔。这些动态信息不会改写持久化的系统提示词。构建快照无需额外调用模型，快照预算也不限制当前实时会话。各提供商的传输方式见[实时语音](realtime-voice.md#事件与历史生命周期)。
 
-后台还通过 `schedule` 工具提供 [定时任务和例行任务](./schedules-and-routines.md)。MCU 定时器到期时，会在发起该任务的后台对话中恢复定时工作，并跟随压缩修订。定时运行和普通的排队后台任务都会等待运行时进入空闲状态。
+后台还通过 `schedule` 工具提供 [定时任务和例行任务](./schedules-and-routines.md)。MCU 定时器到期时，会在发起该任务的后台对话中恢复定时工作，并跟随压缩修订。后台 Worker 可以用 `schedule` 管理定时任务，无需获取设备锁。到期时按已保存的 `kind` 选择后台或 GUI 执行方式。
 
 前台实时会话可以由物理 GPIO 唤醒信号激活，也可以由发往 `/api/chat` 的文本请求激活。在没有连接实时会话时提交的文本请求，会在守护进程建立连接期间保持排队，然后成为该会话中的第一条用户消息。GPIO 初始化失败不会禁用 `/api/chat` 激活，因此在 PC 和其他没有开发板 GPIO 的主机上，同一条前台路径仍然可用。
 
@@ -94,7 +94,7 @@ created -> queued -> running -> completed
 
 Manager 按 `kind` 调度。GUI 使用隔离的设备会话并保留状态钩子（首轮截屏、设备状态与自动记忆召回）；Background 和 Recap 使用新的内存会话；三者都运行同一个多轮 `AgentLoop`。指定了工具的任务只开放这些工具。Classic 前台通过 `create_agent_task` 的可选参数 `kind` 选择类型：需要操作手机或其他连接设备的工作用 `gui`（默认值）；不需要设备的查询、计算和单独查询或调节 Aico 扬声器音量的请求用 `background`。前台不能创建 `recap`。
 
-前台创建的 GUI 任务不带工具清单和系统提示词，Worker 每次运行时根据当前连接的设备、配置和工具目录生成 GUI 定义，开放当前工具目录。前台创建的 Background 任务入队时就带着完整定义：后台系统提示词、当时已注册且允许使用的工具，以及作为任务材料的当前本地时间。工具按名称入队，运行时再解析实现。前台创建的 Background 任务可使用查询和只读召回工具（`aico_status`、`web_search`、`web_scraper`、`weather`、`wikipedia`、`recall_memory`、`recall_session_chunks`、`skill_list`、`skill_read`）以及 `audio_volume`。后者通过 `audio_service` 查询或调节 Aico 自身的播放音量，无需等待 GUI 设备锁。手机、应用和通话音量仍由 GUI 任务处理。
+前台创建的 GUI 任务不带工具清单和系统提示词，Worker 每次运行时根据当前连接的设备、配置和工具目录生成 GUI 定义，开放当前工具目录。前台创建的 Background 任务入队时就带着完整定义：后台系统提示词、当时已注册且允许使用的工具，以及作为任务材料的当前本地时间。工具按名称入队，运行时再解析实现。前台创建的 Background 任务可使用查询和只读召回工具（`aico_status`、`web_search`、`web_scraper`、`weather`、`wikipedia`、`recall_memory`、`recall_session_chunks`、`skill_list`、`skill_read`）以及 `schedule` 和 `audio_volume`。后者通过 `audio_service` 查询或调节 Aico 自身的播放音量，无需等待 GUI 设备锁。手机、应用和通话音量仍由 GUI 任务处理。
 
 前台创建的 GUI 和 Background 任务都可以用 `{}` 调用 `aico_status` 查看 Aico Link 控制器的硬件资源，无需操作所连接的设备。
 

@@ -88,6 +88,7 @@ const (
 type Runtime struct {
 	executionFolder         string
 	executionIdentity       string
+	executionKind           agenttask.Kind
 	userController          *useragent.Controller[RunRequest, RunResult]
 	workerOperations        sync.RWMutex
 	devicePermission        devicePermission
@@ -1556,7 +1557,7 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 		return RunResult{}, err
 	}
 
-	conactEnabled := cfg.supportsConact()
+	conactEnabled := cfg.supportsConact() && r.executionKind != agenttask.KindBackground
 
 	agentLoop := AgentLoop{Model: m, Profile: profile, MaxIterations: maxIterations, CallbacksHandler: executorHandler, Recorder: episodeRecorder, contextManager: cm}
 	agentLoop.notices = notices
@@ -1738,6 +1739,11 @@ func hasPriorUserMessage(manager *contextmanager.ContextManager) bool {
 // stateHookFor picks the state hook for a conversation of this Runtime: a
 // Worker execution session gets the worker hook, any other the foreground one.
 func (r *Runtime) stateHookFor(manager *contextmanager.ContextManager) contextmanager.AppendMessageHook {
+	// A persisted background schedule gets the same device-free input as
+	// an in-memory background Worker, never a GUI state or screenshot.
+	if r.executionKind == agenttask.KindBackground {
+		return nil
+	}
 	if r.executionFolder != "" {
 		return r.workerStateHook(manager)
 	}

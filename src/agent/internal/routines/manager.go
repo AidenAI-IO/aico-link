@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"aico-agent/internal/agenttask"
 	"aico-agent/internal/mcu"
 	"github.com/google/uuid"
 )
@@ -35,15 +36,16 @@ type Routine struct {
 	// system owner keeps one hidden deadline that only wakes the controller:
 	// it is never listed, updated or cancelled through user operations, and
 	// its due occurrence calls the owner's handler instead of the Runner.
-	Owner     string    `json:"owner,omitempty"`
-	Task      string    `json:"task"`
-	SessionID string    `json:"session_id"`
-	RunAt     time.Time `json:"run_at"`
-	IntervalS int64     `json:"interval_s"`
-	Status    string    `json:"status"`
-	LastRunAt time.Time `json:"last_run_at,omitempty"`
-	Result    string    `json:"result,omitempty"`
-	Error     string    `json:"error,omitempty"`
+	Owner     string         `json:"owner,omitempty"`
+	Kind      agenttask.Kind `json:"kind,omitempty"`
+	Task      string         `json:"task"`
+	SessionID string         `json:"session_id"`
+	RunAt     time.Time      `json:"run_at"`
+	IntervalS int64          `json:"interval_s"`
+	Status    string         `json:"status"`
+	LastRunAt time.Time      `json:"last_run_at,omitempty"`
+	Result    string         `json:"result,omitempty"`
+	Error     string         `json:"error,omitempty"`
 }
 
 type State struct {
@@ -95,6 +97,11 @@ func Open(path string, client MCU, run Runner) (*Manager, error) {
 		m.state.Routines, changed = restoreSystemOwners(m.state.Routines)
 		for i := range m.state.Routines {
 			r := &m.state.Routines[i]
+			// Existing schedules had full device access. Keep that behavior
+			// without requiring a write just to open an old state file.
+			if r.Owner == "" && r.Kind == "" {
+				r.Kind = agenttask.KindGUI
+			}
 			if r.Status == "running" {
 				r.Status, r.Error = "interrupted", "Agent restarted during execution; inspect the session before rescheduling"
 				changed = true
@@ -269,8 +276,8 @@ func (m *Manager) WithExternalTimer(action func() error) error {
 	return action()
 }
 
-// Save creates a routine, or replaces the complete schedule of an existing
-// non-running routine. Updates preserve the originating session.
+// Save requires an explicit Worker kind for new routines. Updates preserve
+// the originating session and, unless explicitly replaced, the Worker kind.
 func (m *Manager) Save(ctx context.Context, r Routine) (Routine, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -289,6 +296,12 @@ func (m *Manager) Save(ctx context.Context, r Routine) (Routine, error) {
 			return Routine{}, errors.New("routine not found")
 		}
 		r.SessionID = m.state.Routines[index].SessionID
+		if r.Kind == "" {
+			r.Kind = m.state.Routines[index].Kind
+		}
+	}
+	if r.Kind != agenttask.KindGUI && r.Kind != agenttask.KindBackground {
+		return Routine{}, errors.New("schedule requires kind: use background for device-free work or gui for device operations")
 	}
 	return m.saveLocked(ctx, r, index)
 }

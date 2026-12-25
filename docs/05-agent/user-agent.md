@@ -162,9 +162,10 @@ route is available or delivery fails, the event waits in the queue. An
 in-flight attempt is stopped and checked before the session takes over. It
 uses the same queue. There is no second inbox or delivery ledger.
 
-Schedules keep the existing routines manager and tools. Due work uses the
-serialized Worker execution lane and its recorded conversation anchor. Context
-copies are installed only after the complete copy is durable.
+Scheduled work resumes from its recorded conversation anchor. A `gui`
+schedule holds device permission throughout the run; a `background` schedule
+runs without device access. Context copies are installed only after the
+complete copy is durable.
 
 ## Conversation storage
 

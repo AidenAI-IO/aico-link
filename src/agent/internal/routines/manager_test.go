@@ -98,7 +98,7 @@ func newTestManager(t *testing.T, run Runner) (*Manager, *fakeMCU, *testClock) {
 
 func saveRoutine(t *testing.T, m *Manager, after time.Duration, interval int64) Routine {
 	t.Helper()
-	r, err := m.Save(context.Background(), Routine{Task: "Continue the original task", SessionID: "s_original", RunAt: m.now().Add(after), IntervalS: interval})
+	r, err := m.Save(context.Background(), Routine{Kind: "background", Task: "Continue the original task", SessionID: "s_original", RunAt: m.now().Add(after), IntervalS: interval})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,8 +208,8 @@ func TestRoutineWakeFiltersAndDurableDispatch(t *testing.T) {
 	}
 	select {
 	case call := <-called:
-		if call.SessionID != r.SessionID {
-			t.Fatal("wrong session")
+		if call.SessionID != r.SessionID || call.Kind != "background" {
+			t.Fatalf("wrong session or kind after restart: %+v", call)
 		}
 	default:
 		t.Fatal("runner not called")
@@ -421,6 +421,9 @@ func TestRoutineOpenUnchangedStateNeedsNoWrite(t *testing.T) {
 	if len(items) != len(state.Routines) || m.state.Cursor != state.Cursor {
 		t.Fatal("read-only startup lost persisted work or event cursor")
 	}
+	if items[0].Kind != "gui" {
+		t.Fatalf("legacy schedule lost its device access: %+v", items[0])
+	}
 }
 
 func TestRoutineShutdownPersistsInterruptedAndPreservesQueuedWork(t *testing.T) {
@@ -522,7 +525,7 @@ func TestRoutinePersistenceFailureDoesNotDispatchOrAdvanceCursor(t *testing.T) {
 func TestRoutineValidationAndTimerOwnership(t *testing.T) {
 	m, fake, clock := newTestManager(t, nil)
 	fake.until = clock.now().Add(time.Minute)
-	if _, err := m.Save(context.Background(), Routine{Task: "test", SessionID: "s_original", RunAt: clock.now().Add(time.Hour)}); err == nil {
+	if _, err := m.Save(context.Background(), Routine{Kind: "background", Task: "test", SessionID: "s_original", RunAt: clock.now().Add(time.Hour)}); err == nil {
 		t.Fatal("stole external timer")
 	}
 	fake.until = time.Time{}
@@ -540,11 +543,11 @@ func TestRoutineValidationAndTimerOwnership(t *testing.T) {
 		t.Fatal("update changed originating session")
 	}
 	for _, bad := range []Routine{
-		{Task: "", SessionID: "s", RunAt: clock.now().Add(time.Hour)},
-		{Task: "test", RunAt: clock.now().Add(time.Hour)},
-		{Task: "test", SessionID: "s", RunAt: clock.now()},
-		{Task: "test", SessionID: "s", RunAt: clock.now().Add(time.Hour), IntervalS: -1},
-		{Task: "test", SessionID: "s", RunAt: clock.now().Add(time.Hour), IntervalS: maxDelay + 1},
+		{Kind: "background", Task: "", SessionID: "s", RunAt: clock.now().Add(time.Hour)},
+		{Kind: "background", Task: "test", RunAt: clock.now().Add(time.Hour)},
+		{Kind: "background", Task: "test", SessionID: "s", RunAt: clock.now()},
+		{Kind: "background", Task: "test", SessionID: "s", RunAt: clock.now().Add(time.Hour), IntervalS: -1},
+		{Kind: "background", Task: "test", SessionID: "s", RunAt: clock.now().Add(time.Hour), IntervalS: maxDelay + 1},
 	} {
 		if _, err := m.Save(context.Background(), bad); err == nil {
 			t.Fatalf("accepted %+v", bad)
