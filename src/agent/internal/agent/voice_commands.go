@@ -24,15 +24,6 @@ func CanStartVoiceStep(candidates []DelegationCandidate) bool {
 	return true
 }
 
-func hasWaitingCandidate(candidates []DelegationCandidate) bool {
-	for _, candidate := range candidates {
-		if candidate.Status == DelegationWaiting {
-			return true
-		}
-	}
-	return false
-}
-
 // Match the delegation's current objective in either language. The reply
 // locale does not determine what language the caller or provider uses.
 func (r *Runtime) canPlanVoiceStep(event realtimevoice.Event, candidates []DelegationCandidate) bool {
@@ -348,7 +339,7 @@ func (r *Runtime) voiceLaunch(s string) (app string, more bool) {
 		}
 		return "", false
 	}
-	_, target = splitVoicePrefix(target, "手机上的", "手機上的", "设备上的", "裝置上的")
+	_, target = splitVoicePrefix(target, "手机上的", "手機上的", "手机的", "手機的", "设备上的", "裝置上的", "设备的", "裝置的")
 	target = strings.TrimSuffix(strings.TrimSuffix(target, " on the phone"), " on my phone")
 	if app = r.exactVoiceApp(target); app != "" {
 		return app, false
@@ -428,10 +419,10 @@ func voiceSwipe(s string) (direction, distance string) {
 	s = strings.TrimSuffix(strings.TrimSuffix(s, "一下"), "一次")
 	switch s {
 	case "向下滚动", "向下滾動", "往下滚动", "往下滾動", "往下滚", "往下滾", "往下滑", "往下滑一屏", "下滑", "下滑一屏", "往下翻", "往下翻一页", "往下翻一頁",
-		"翻下一页", "翻下一頁", "下一页", "下一頁", "scroll down", "page down", "swipe up", "手指向上滑", "向上滑":
+		"翻下一页", "翻下一頁", "滑到下一页", "滑到下一頁", "滑下一页", "滑下一頁", "下一页", "下一頁", "scroll down", "page down", "swipe up", "手指向上滑", "向上滑":
 		return "up", distance
 	case "向上滚动", "向上滾動", "往上滚动", "往上滾動", "往上滚", "往上滾", "往上滑", "往上滑一屏", "上滑", "上滑一屏", "往上翻", "往上翻一页", "往上翻一頁",
-		"翻上一页", "翻上一頁", "scroll up", "page up", "swipe down", "手指向下滑", "向下滑":
+		"翻上一页", "翻上一頁", "滑到上一页", "滑到上一頁", "滑上一页", "滑上一頁", "scroll up", "page up", "swipe down", "手指向下滑", "向下滑":
 		return "down", distance
 	case "左滑", "向左滑", "往左滑", "往左切一屏", "向左切一屏", "左切一屏", "往左切换一屏", "向左切换一屏",
 		"往左翻一页", "向左翻一页", "往左滑一屏", "向左滑一屏", "swipe left":

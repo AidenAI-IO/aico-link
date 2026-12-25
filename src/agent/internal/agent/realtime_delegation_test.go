@@ -806,41 +806,58 @@ func TestFastHelperModelMinimizesReasoning(t *testing.T) {
 	}
 }
 
-func TestRealtimeVoiceWaitingCandidateDefersToHelperWithoutBlockingSingleStep(t *testing.T) {
+func TestRealtimeVoiceWaitingCandidateAllowsLocalAndStripsContinuationStep(t *testing.T) {
 	waiting := []DelegationCandidate{{
 		ID: "wait-1", Goal: "Clean up messages", Status: DelegationWaiting, Kind: agenttask.KindGUI, Question: "Go back or delete?",
 	}}
 	for _, tc := range []struct {
-		name     string
-		reply    string
-		wantStep bool
+		name      string
+		objective string
+		reply     string
+		wantCalls int
+		wantStep  bool
 	}{
 		{
-			name:     "unrelated GUI request keeps helper single-step fast path",
-			reply:    `{"actions":[{"action":"create","kind":"gui","task":"Return to previous screen","operation":{"type":"back"}}]}`,
-			wantStep: true,
+			name:      "independent local command stays zero-LLM despite waiting takeover",
+			objective: "打开微信",
+			wantCalls: 0,
+			wantStep:  true,
 		},
 		{
-			name:     "takeover continuation never attaches single-step input",
-			reply:    `{"actions":[{"action":"create","kind":"gui","continues":"wait-1","task":"User chose to go back","operation":{"type":"back"}}]}`,
-			wantStep: false,
+			name:      "unrelated helper-routed request keeps helper single-step fast path",
+			objective: "退回到前一个画面",
+			reply:     `{"actions":[{"action":"create","kind":"gui","task":"Return to previous screen","operation":{"type":"back"}}]}`,
+			wantCalls: 1,
+			wantStep:  true,
+		},
+		{
+			name:      "takeover continuation never attaches single-step input",
+			objective: "继续回到前一个画面",
+			reply:     `{"actions":[{"action":"create","kind":"gui","continues":"wait-1","task":"User chose to go back","operation":{"type":"back"}}]}`,
+			wantCalls: 1,
+			wantStep:  false,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}})
-			m := &scriptedModel{responses: []*llms.ContentResponse{contentResponse(tc.reply)}}
+			var responses []*llms.ContentResponse
+			if tc.reply != "" {
+				responses = []*llms.ContentResponse{contentResponse(tc.reply)}
+			}
+			m := &scriptedModel{responses: responses}
 			rt := NewRuntimeWithDeps(cfg, &testModelResolver{model: m}, NewMemoryManager(""), &ToolSet{tools: map[string]langtools.Tool{
 				"shell":        &ShellTool{},
 				"quick_action": &stubTool{name: "quick_action", output: "ok"},
+				"open_app":     &stubTool{name: "open_app", output: `{"method":"open_app","target":"WeChat"}`},
 			}}, NewSkillIndex())
 			t.Cleanup(func() { _ = rt.Close() })
-			ev := realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated, Delegation: &realtimevoice.Delegation{Objective: "返回"}}
+			ev := realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated, Delegation: &realtimevoice.Delegation{Objective: tc.objective}}
 			actions, err := rt.DecideRealtimeDelegation(t.Context(), ev, waiting)
 			if err != nil || len(actions) != 1 {
 				t.Fatalf("routing failed: actions=%+v err=%v", actions, err)
 			}
-			if m.callCount != 1 {
-				t.Fatalf("helper model calls = %d, want 1 (local shortcut must not bypass waiting takeover)", m.callCount)
+			if m.callCount != tc.wantCalls {
+				t.Fatalf("helper model calls = %d, want %d", m.callCount, tc.wantCalls)
 			}
 			if (actions[0].Step != nil) != tc.wantStep {
 				t.Fatalf("step = %+v, wantStep=%t", actions[0].Step, tc.wantStep)

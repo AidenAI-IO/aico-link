@@ -169,6 +169,46 @@ func directDeviceResult(response ToolInvokeResponse) (string, error) {
 	return out.String(), nil
 }
 
+var (
+	shellDeviceCLIKeyboardCmd = regexp.MustCompile(`\bdevice-cli\s+(type|key)\b`)
+	shellDeviceCLIQuickCmd    = regexp.MustCompile(`\bdevice-cli\s+quick\s+([a-zA-Z0-9_-]+)`)
+)
+
+func quickActionBindingUsesKeyboard(binding quickActionBinding) bool {
+	if binding.Tool == "keyboard_tap" {
+		return true
+	}
+	for _, step := range binding.Steps {
+		if step.Tool == "keyboard_tap" {
+			return true
+		}
+	}
+	return false
+}
+
+// shellCommandNeedsIOSKeyboard reports whether a device-cli shell command will
+// invoke iOS keyboard input (such as type, key, or keyboard-bound quick
+// actions like select_all/paste). Attaching the USB keyboard before executing
+// a compound command (e.g. tap && quick select_all && type) avoids popping up
+// the software keyboard and re-enumerating USB between focus and typing.
+func shellCommandNeedsIOSKeyboard(command string) bool {
+	if !strings.Contains(command, "device-cli") {
+		return false
+	}
+	if shellDeviceCLIKeyboardCmd.MatchString(command) {
+		return true
+	}
+	for _, m := range shellDeviceCLIQuickCmd.FindAllStringSubmatch(command, -1) {
+		if len(m) < 2 {
+			continue
+		}
+		if _, binding, ok := globalQuickActions.lookup(m[1], "ios"); ok && quickActionBindingUsesKeyboard(binding) {
+			return true
+		}
+	}
+	return false
+}
+
 func (t *ShellTool) Call(ctx context.Context, input string) (string, error) {
 	arguments := map[string]interface{}{}
 	trimmed := strings.TrimSpace(input)
@@ -219,6 +259,15 @@ func (t *ShellTool) Call(ctx context.Context, input string) (string, error) {
 	var cliKeyError, cliPermissionError *ToolError
 	if rt, ok := ctx.Value(deviceCLIRuntimeKey{}).(*Runtime); ok && t.execution.deviceCLIDisabled == "" {
 		if capture, ok := ctx.Value(deviceCLICaptureKey{}).(*deviceCLICapture); ok {
+			if t.deviceCLI && shellCommandNeedsIOSKeyboard(command) {
+				if tools := rt.toolSnapshot(); tools != nil && tools.iosKeyboardIsolation != nil {
+					if batch := tools.iosKeyboardIsolation.batchFromContext(execCtx); batch != nil {
+						if err := batch.beginGUI(execCtx); err != nil {
+							return toolErrorResultf(ctx, CodeToolExecutionFailed, "ios keyboard attach: %v", err), nil
+						}
+					}
+				}
+			}
 			var closeScope func()
 			if args := rt.voiceDeviceArgs(command); t.deviceCLI && args != nil && workdir == "" && !usePTY && os.Getenv("AICO_DEVICE_CLI_DISABLED") == "" {
 				capture.beginShell(rt)

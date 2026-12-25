@@ -111,6 +111,7 @@ func (r *Runtime) voiceHelperApp(phrase string) string {
 		return ""
 	}
 	target := strings.TrimSpace(phrase[loc[1]:])
+	_, target = splitVoicePrefix(target, "手机上的", "手機上的", "手机的", "手機的", "设备上的", "裝置上的", "设备的", "裝置的")
 	return r.exactVoiceApp(strings.TrimSuffix(strings.TrimSuffix(target, " please"), " application"))
 }
 

@@ -80,12 +80,15 @@ func TestDelegationSettlesWaitingTakeover(t *testing.T) {
 			}
 			checkWaiting(true)
 			d := newRealtimeDelegations(&delegationTestSession{}, executor)
-			// Local transcript shortcuts must yield while a takeover awaits the user.
-			d.startTranscriptStep(t.Context(), realtimevoice.Event{
-				Kind: realtimevoice.EventTranscriptFinal, Final: true, Role: "user", TextSource: "audio", ItemID: "u-back", Text: "返回",
-			})
+			// Takeover replies must never match a local transcript shortcut, so
+			// they always reach the helper to continue or cancel the takeover.
+			for _, reply := range []string{"继续", "好的", "我弄好了", "取消", "算了"} {
+				d.startTranscriptStep(t.Context(), realtimevoice.Event{
+					Kind: realtimevoice.EventTranscriptFinal, Final: true, Role: "user", TextSource: "audio", ItemID: "u-" + reply, Text: reply,
+				})
+			}
 			if len(tasks.Active()) != 0 {
-				t.Fatalf("transcript shortcut bypassed waiting takeover: %+v", tasks.Active())
+				t.Fatalf("takeover reply triggered local transcript shortcut: %+v", tasks.Active())
 			}
 			if tc.tapped {
 				if _, err := tasks.ResolveTakeover(first.ID, agenttask.TakeoverReject, nil); err != nil {

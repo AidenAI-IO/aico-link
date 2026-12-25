@@ -101,7 +101,7 @@ func (r *Runtime) DecideRealtimeDelegationWithPreview(ctx context.Context, event
 			caption = request.CallerText
 		}
 	}
-	if eligible && !hasWaitingCandidate(candidates) {
+	if eligible {
 		if action, ok := r.localVoiceAction(request.Objective, phrase); ok {
 			if action.Step.Continue && request.CallerText != "" && !request.CallerPartial {
 				action.Task = voiceStepTask(request.CallerText, true)

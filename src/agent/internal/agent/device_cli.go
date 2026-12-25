@@ -504,6 +504,16 @@ func (c *deviceCLICapture) executeInShell(ctx context.Context, s *Server, calls 
 		if call.Tool == "enter_text" {
 			tappedNow := false
 			if at := typeAtFocus(call); at != nil {
+				// Attach the iOS USB keyboard before tapping the field so iOS
+				// does not open the software keyboard and re-enumerate USB
+				// between focusing the field and typing into it.
+				if tools := s.runtime.toolSnapshot(); tools != nil && tools.iosKeyboardIsolation != nil {
+					if batch := tools.iosKeyboardIsolation.batchFromContext(ctx); batch != nil {
+						if err := batch.beginGUI(ctx); err != nil {
+							return ToolInvokeResponse{IsError: true, Error: err.Error()}, nil
+						}
+					}
+				}
 				// type --at: tap through the recorded CLI path, then type without
 				// a second tap or the fixed focus delay of enter_text's focus input.
 				tap := devicecli.Call{Tool: "touch_gesture", Input: map[string]any{"type": "tap", "point": at}}
