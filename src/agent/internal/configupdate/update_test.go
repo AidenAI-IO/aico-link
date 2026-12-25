@@ -32,6 +32,40 @@ func TestBoardMicAvailabilityUsesResolvedAudioBackend(t *testing.T) {
 	}
 }
 
+func TestUpdateKeepWakeup(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "agent.toml")
+	if err := os.WriteFile(path, []byte("[advanced_settings.runtime.live_activity]\nenabled = false\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := agent.LoadResolvedConfig(path)
+	initial := FromAgentConfig(cfg).Agent
+	if err != nil || initial.KeepWakeup || initial.SleepIdleMinutes == nil || *initial.SleepIdleMinutes != 1 {
+		t.Fatalf("existing configuration should allow automatic sleep after one idle minute: %v", err)
+	}
+	service := NewService()
+	for _, raw := range []string{"0", "-1", "1.5", "1000000000"} {
+		patch := fmt.Sprintf(`{"config":{"agent":{"sleep_idle_minutes":%s}}}`, raw)
+		if _, err := service.Update(path, []byte(patch)); err == nil {
+			t.Fatalf("accepted invalid idle minutes %s", raw)
+		}
+	}
+	result, err := service.Update(path, []byte(`{"config":{"agent":{"sleep_idle_minutes":5}}}`))
+	if minutes := result.Config.Agent.SleepIdleMinutes; err != nil || result.Apply != agent.ApplyLive || minutes == nil || *minutes != 5 {
+		t.Fatalf("saving five idle minutes: apply=%s err=%v", result.Apply, err)
+	}
+	for _, keep := range []bool{true, false} {
+		patch := fmt.Sprintf(`{"config":{"agent":{"keep_wakeup":%t}}}`, keep)
+		result, err := service.Update(path, []byte(patch))
+		if err != nil || result.Apply != agent.ApplyLive || result.Config.Agent.KeepWakeup != keep {
+			t.Fatalf("keep_wakeup=%t: apply=%s value=%t err=%v", keep, result.Apply, result.Config.Agent.KeepWakeup, err)
+		}
+		cfg, err := agent.LoadResolvedConfig(path)
+		if err != nil || cfg.KeepWakeup != keep || cfg.SleepIdleMinutesOrDefault() != 5 || cfg.LiveActivity.EnabledOrDefault() {
+			t.Fatalf("reloaded keep_wakeup=%t, idle minutes=%d, live activity=%t, err=%v", cfg.KeepWakeup, cfg.SleepIdleMinutesOrDefault(), cfg.LiveActivity.EnabledOrDefault(), err)
+		}
+	}
+}
+
 func TestUpdateMicSensitivity(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "agent.toml")
 	service := NewService()

@@ -48,8 +48,9 @@ for the provider-specific transports.
 
 The backend also exposes [schedules and routines](./schedules-and-routines.md)
 through the `schedule` tool. MCU timer expiry resumes scheduled work in its
-originating backend conversation, following compaction revisions. Scheduled
-runs and ordinary queued backend tasks wait for the runtime to become idle.
+originating backend conversation, following compaction revisions. A background
+Worker can manage schedules with `schedule` without taking the device lock.
+The stored `kind` selects background or GUI execution when the task is due.
 
 The foreground realtime session can be activated by either the physical GPIO
 wakeup signal or a text request to `/api/chat`. A text request submitted while
@@ -222,7 +223,7 @@ created -> queued -> running -> completed
 
 Producers submit an `agenttask.Request` with a kind, system prompt, description, and tools. They can also supply private input material and model budgets. Tools can carry an executable implementation bound to a working copy, or name a registered runtime tool. In Realtime the helper model selects the kind. In Classic the foreground chooses the kind through the optional `kind` argument of `create_agent_task`. Use `gui` (the default) for phone or connected-device actions and `background` for device-free lookups, calculations or standalone Aico speaker volume requests. Neither can request `recap`.
 
-A GUI task created by the foreground carries no tool list or system prompt: its worker builds the GUI definition from the connected device, the current configuration, and the tool catalog each time it runs. Background work delegated by the foreground is queued with its complete definition: the background system prompt, the permitted tools registered at that time, and the current local time as task material. Tools are queued by name and resolved when the work runs. The background definition allows lookup and read-only recall tools (`aico_status`, `web_search`, `web_scraper`, `weather`, `wikipedia`, `recall_memory`, `recall_session_chunks`, `skill_list`, `skill_read`) plus `audio_volume`. This tool reads or changes Aico's own playback volume through `audio_service` without waiting for the GUI device lock. Phone, app and call volume still require GUI work.
+A GUI task created by the foreground carries no tool list or system prompt: its worker builds the GUI definition from the connected device, the current configuration, and the tool catalog each time it runs. Background work delegated by the foreground is queued with its complete definition: the background system prompt, the permitted tools registered at that time, and the current local time as task material. Tools are queued by name and resolved when the work runs. The background definition allows lookup and read-only recall tools (`aico_status`, `web_search`, `web_scraper`, `weather`, `wikipedia`, `recall_memory`, `recall_session_chunks`, `skill_list`, `skill_read`) plus `schedule` and `audio_volume`. The latter reads or changes Aico's own playback volume through `audio_service` without waiting for the GUI device lock. Phone, app and call volume still require GUI work.
 
 Both GUI and background tasks delegated by the foreground can call `aico_status` with `{}` to check the Aico Link controller's hardware resources without operating the connected device.
 
@@ -459,6 +460,12 @@ task adds one conversation row; goal changes and state transitions update it
 in place. On startup, pending `task.finished` events can repair interrupted rows
 but cannot recreate cleared ones. Progress stays on `task.progress`.
 
+Result cards come from the EventQueue. A task that collected any commits a
+`task.result` event together with `task.finished`. The daemon turns it into
+conversation rows and settles it once they are saved, independently of the
+foreground, which neither calls a tool for a card nor receives its data. Pending
+cards therefore survive a restart; clearing history clears them with the queue.
+
 Web and mobile clients read `type: "card"` rows from the normal conversation
 history and stream, not from EventQueue. Upsert by `card_id` on replay. Each
 row carries `task_id`, `source_tool`, `locale`, `created_at`, `title`, `kind`,
@@ -468,6 +475,9 @@ of rendering an unknown kind or schema version. Version 1 supports:
 | Kind | Data | Actions |
 | --- | --- | --- |
 | `task` | Top-level `status`; `data.summary` and `data.handoff` | Mobile: display only. Web UI: open details; confirm before stopping a running task |
+| `result` | `data.view`: `file` with `file` metadata, `images` with up to 9 `images` (`file`, optional `source` page), `line` or `bar` with `points` (`label`, `value`) and `unit`, or `list` with `items` (`label`, `detail`; a date without a time means all day) | Open files full screen; swipe through pictures; display tool data inline, with charts also available full screen |
+
+A Worker can call `finish` with `outcome: done` and `preview_files` listing existing `/share` files: one file of any type, or up to 9 JPEG, PNG, WebP or GIF pictures of at most 5 MB each. Save pictures found online to `/share/images` first and give the page each came from as `source`; clients never load them from the original site. Include the data source in static reports; embedded HTML cannot run scripts or load remote resources. Health and calendar queries supply chart points (last 96) and events (first 20) directly. Listing routines shows up to 20 upcoming scheduled tasks in time order, in the phone's time zone or else the configured one. Do not save health or location data in files. Once a task reads either, it shows no file card, even when an updated goal runs it again. Clearing history removes the cards, not the files.
 
 A non-silent Worker task gets one preview when queued. Update that row in
 place, showing only creation time, status and one line of task intent. Keep

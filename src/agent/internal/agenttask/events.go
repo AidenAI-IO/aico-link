@@ -15,6 +15,9 @@ import (
 const (
 	EventProgress = "task.progress"
 	EventFinished = "task.finished"
+	// EventResult carries what a finished task shows in the conversation. It
+	// settles once the cards are saved, whether or not the result was told.
+	EventResult = "task.result"
 	// EventTakeover stays pending until the user acts on it, unlike
 	// EventFinished, which settles once the result has been delivered.
 	EventTakeover = "task.takeover"
@@ -226,6 +229,30 @@ func finishedEvent(task Task) eventqueue.Event {
 	}
 }
 
+// ResultEvent is separate from FinishedEvent so that the foreground neither
+// receives card data nor settles the cards when it acknowledges the result.
+type ResultEvent struct {
+	TaskID      string    `json:"task_id"`
+	CompletedAt time.Time `json:"completed_at"`
+	Previews    []Preview `json:"previews"`
+}
+
+func resultEvent(task Task, previews []Preview) eventqueue.Event {
+	payload, err := json.Marshal(ResultEvent{TaskID: task.ID, CompletedAt: *task.CompletedAt, Previews: previews})
+	if err != nil {
+		panic(err) // Previews hold JSON made by this process.
+	}
+	return eventqueue.Event{ID: EventResult + "/" + task.ID, Kind: EventResult, Version: 1, OccurredAt: *task.CompletedAt, Payload: payload}
+}
+
+func DecodeResult(event eventqueue.Event) (ResultEvent, bool) {
+	var result ResultEvent
+	if event.Kind != EventResult || event.Version != 1 || json.Unmarshal(event.Payload, &result) != nil || event.ID != EventResult+"/"+result.TaskID {
+		return ResultEvent{}, false
+	}
+	return result, true
+}
+
 // PublishScheduledResult shares the normal terminal event contract without
 // submitting another Worker. Never write an old occurrence across a reset.
 func (m *Manager) PublishScheduledResult(queue *eventqueue.Queue, task Task) {
@@ -251,6 +278,10 @@ func (m *Manager) persistFinishLocked(item *entry, task Task) {
 	if task.Takeover != nil {
 		events = append(events, takeoverEvent(task))
 	}
+	if len(item.previews) > 0 && !item.silent {
+		events = append(events, resultEvent(task, item.previews))
+	}
+	item.previews = nil
 	queue := m.deliveryQueue
 	item.finishing = true
 	m.persistTaskLocked(task.ID, func() error {

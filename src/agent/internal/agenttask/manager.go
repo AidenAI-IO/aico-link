@@ -309,6 +309,8 @@ type entry struct {
 	progressID      string
 	pendingSteer    *SteerMessage
 	steerSignal     chan struct{}
+	previews        []Preview // Result cards, until the finish is queued.
+	sensitive       bool      // A run read sensitive data; holds for later runs.
 }
 
 type terminalNotificationState uint8
@@ -346,6 +348,7 @@ type Manager struct {
 	terminalChanged       chan struct{}
 	closed                bool
 	observationSequence   uint64
+	lastFinished          time.Time
 	streamSink            stream.EventSink // Optional nonblocking observer; never a network sink.
 	lifecycle             func(Task, string)
 	timelines             map[string]*Timeline
@@ -539,6 +542,22 @@ func (m *Manager) signalPending() {
 
 func (m *Manager) dequeueLocked(taskID string) {
 	m.pending = slices.DeleteFunc(m.pending, func(id string) bool { return id == taskID })
+}
+
+// IdleSince includes silent work and tasks that finished between idle checks.
+// A paused manager is in the middle of a queue reset, not idle.
+func (m *Manager) IdleSince(since time.Time) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.closed || m.paused || !m.lastFinished.Before(since) {
+		return false
+	}
+	for _, item := range m.tasks {
+		if !item.task.Status.terminal() {
+			return false
+		}
+	}
+	return true
 }
 
 // Active returns unfinished user-visible tasks in execution order: work already
@@ -1450,6 +1469,7 @@ func (m *Manager) runTask(taskID string) {
 		item.appliedRevision = item.goalRevision
 		item.pendingSteer = nil
 		item.steerSignal = make(chan struct{})
+		previews := &PreviewBuffer{sensitive: item.sensitive}
 
 		m.observeLocked(item, "running")
 		if advanced {
@@ -1468,6 +1488,7 @@ func (m *Manager) runTask(taskID string) {
 		runCtx = context.WithValue(runCtx, stepRecorderContextKey{}, func(step Step) {
 			m.recordStep(taskID, step)
 		})
+		runCtx = context.WithValue(runCtx, previewKey{}, previews)
 		var takeover *Takeover
 		runCtx = context.WithValue(runCtx, takeoverRecorderContextKey{}, func(declared Takeover) {
 			takeover = &declared
@@ -1482,6 +1503,7 @@ func (m *Manager) runTask(taskID string) {
 			return
 		}
 		item.cancel = nil
+		item.sensitive = previews.isSensitive()
 		if item.task.Status == StatusCancelled || item.task.Status == StatusFailed || item.task.Status == StatusCompleted {
 			m.mu.Unlock()
 			return
@@ -1508,6 +1530,9 @@ func (m *Manager) runTask(taskID string) {
 			m.finishLocked(item, StatusFailed, "", err.Error())
 			m.mu.Unlock()
 			return
+		}
+		if takeover == nil {
+			item.previews = previews.snapshot()
 		}
 		item.task.Takeover = takeover
 		m.finishLocked(item, StatusCompleted, limitText(result, maxResultRunes), "")
@@ -1546,6 +1571,7 @@ func (m *Manager) finishLocked(item *entry, status Status, result, taskError str
 }
 
 func (m *Manager) applyFinishLocked(item *entry, task Task) {
+	m.lastFinished = m.now()
 	item.task = task
 	item.finishing = false
 	item.pendingSteer = nil

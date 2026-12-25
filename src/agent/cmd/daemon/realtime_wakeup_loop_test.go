@@ -206,6 +206,31 @@ func (h *loopHarness) noSession(what string) {
 	}
 }
 
+func TestWakeupLoopDeviceActivationDuringWiFiResume(t *testing.T) {
+	for _, stop := range []bool{false, true} {
+		t.Run(map[bool]string{false: "reconnect", true: "stop"}[stop], func(t *testing.T) {
+			h := newLoopHarness(t, nil)
+			resume := h.server.BeginWiFiSuspend()
+			h.wake()
+			h.waitStatus(func(s agent.RealtimeVoiceStatus) bool {
+				return s.State == "connecting" && s.Route == agent.RealtimeAudioRouteDevice
+			}, "device activation while offline")
+			h.noSession("Wi-Fi still offline")
+			if stop {
+				h.stop()
+			}
+			resume()
+			if !stop {
+				if got := h.nextSession("Wi-Fi restored").route; got != agent.RealtimeAudioRouteDevice {
+					t.Fatalf("resumed route = %s", got)
+				}
+			}
+			h.noSession("cancelled or duplicate activation")
+			h.waitStatus(func(s agent.RealtimeVoiceStatus) bool { return s.State == "idle" }, "voice idle")
+		})
+	}
+}
+
 // A stop pressed while the provider is rotating a session ends voice: the
 // loop does not reconnect, and voice returns to idle.
 func TestWakeupLoopStopDuringRotationEndsVoice(t *testing.T) {

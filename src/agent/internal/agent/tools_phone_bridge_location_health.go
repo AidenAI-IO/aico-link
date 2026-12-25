@@ -237,5 +237,6 @@ func sendBridgeDataCommand(ctx context.Context, bridge *PhoneBridge, restorer *P
 		SetToolError(ctx, te)
 		return toolErrorString(te), nil
 	}
+	previewPhoneData(ctx, cmd.Type, result)
 	return bridgeDataSuccess(result, restored), nil
 }
