@@ -69,6 +69,9 @@ func voicePhrase(raw string) string {
 		}
 		s = rest
 	}
+	if rest, ok := strings.CutSuffix(s, " please"); ok && rest != "" {
+		s = strings.TrimRight(rest, " ,，")
+	}
 	return s
 }
 
@@ -332,16 +335,23 @@ func voiceSummary(s string) (string, string) {
 	// Live providers may wrap a short command in a third-person summary.
 	// Match only explicit wrappers, never search for a verb inside a goal.
 	return splitVoicePrefix(s, "用户希望", "用户要求", "用户请求", "用户想要", "用户想", "帮用户", "为用户",
-		"用戶希望", "用戶要求", "用戶請求", "幫用戶", "為用戶", "the user wants to", "the user asks to")
+		"用戶希望", "用戶要求", "用戶請求", "幫用戶", "為用戶",
+		"the user wants to", "the user asks to", "the user would like to", "the user is asking to", "the user requests to",
+		"user wants to", "user asks to", "user would like to", "help the user to", "help the user")
 }
 
-var voiceDeviceQualifier = regexp.MustCompile(`^(?:当前|當前|目前)?(?:手机|手機|设备|裝置)上?(?:的)?\s*`)
+var (
+	voiceDeviceQualifier = regexp.MustCompile(`^(?:当前|當前|目前)?(?:手机|手機|设备|設備|裝置)上?(?:的)?\s*`)
+	voiceDevicePrefixEN  = regexp.MustCompile(`^on (?:the |my )?(?:current )?(?:phone|device)[ ,]+`)
+	voiceDeviceSuffixEN  = regexp.MustCompile(` on (?:the |my )?(?:current )?(?:phone|device)$`)
+)
 
 func (r *Runtime) exactVoiceAppWithDeviceQualifier(target string) string {
 	if app := r.exactVoiceApp(target); app != "" {
 		return app
 	}
 	trimmed := strings.TrimSpace(voiceDeviceQualifier.ReplaceAllString(target, ""))
+	trimmed = strings.TrimSpace(voiceDeviceSuffixEN.ReplaceAllString(trimmed, ""))
 	if trimmed != "" && trimmed != target {
 		return r.exactVoiceApp(trimmed)
 	}
@@ -351,17 +361,18 @@ func (r *Runtime) exactVoiceAppWithDeviceQualifier(target string) string {
 func (r *Runtime) voiceLaunch(s string) (app string, more bool) {
 	_, s = voiceSummary(s)
 	_, s = splitVoicePrefix(s, "在手机上", "在当前手机上", "在设备上", "在当前设备上", "在用户手机上",
-		"在手機上", "在目前裝置上", "在裝置上", "on the phone")
+		"在手機上", "在目前裝置上", "在裝置上")
+	s = strings.TrimSpace(voiceDevicePrefixEN.ReplaceAllString(s, ""))
 	s = trimLeadingRepeat(s)
 	_, s = splitVoicePrefix(s, "帮我", "幫我", "给我", "給我", "请", "請")
 	verb, target := splitVoicePrefix(s, "打开", "打開", "启动", "啟動", "开启", "開啟", "进入", "進入", "open", "launch", "start")
 	if verb == "" {
-		if verb, target := splitVoicePrefix(s, "开", "開", "回到", "返回到", "切回", "切换回", "切换到", "切換回", "切換到", "switch to", "return to", "go back to"); verb != "" {
+		if verb, target := splitVoicePrefix(s, "开", "開", "回到", "返回到", "切回", "切换回", "切换到", "切換回", "切換到", "switch back to", "switch to", "return to", "go back to"); verb != "" {
 			return r.exactVoiceAppWithDeviceQualifier(target), false
 		}
 		return "", false
 	}
-	target = strings.TrimSuffix(strings.TrimSuffix(target, " on the phone"), " on my phone")
+	target = strings.TrimSpace(voiceDeviceSuffixEN.ReplaceAllString(target, ""))
 	if app = r.exactVoiceAppWithDeviceQualifier(target); app != "" {
 		return app, false
 	}
@@ -416,45 +427,52 @@ func voiceShortcut(s string) string {
 	switch s {
 	case "返回", "后退", "後退", "返回上一页", "返回上一頁", "返回上一个页面", "返回上一個頁面", "返回上一页面", "返回上一頁面",
 		"回到上一页", "回到上一頁", "回到上一个页面", "回到上一個頁面", "回到上一页面", "回到上一頁面",
-		"上一页", "上一頁", "上一个页面", "上一個頁面", "上一页面", "上一頁面", "back", "go back", "previous page",
-		"go back to the previous screen", "go back to the previous page", "return to the previous screen":
+		"上一页", "上一頁", "上一个页面", "上一個頁面", "上一页面", "上一頁面", "back", "go back", "previous page", "previous screen",
+		"go back to the previous screen", "go back to the previous page", "return to the previous screen", "return to the previous page",
+		"go back a page", "go back one page":
 		return "back"
 	case "回桌面", "回到桌面", "返回桌面", "回到桌面首页", "回桌面首页", "返回桌面首页", "回到主桌面", "返回主桌面",
 		"回主屏", "回到主屏", "回主屏幕", "返回主屏幕", "回到主屏幕", "回到主屏首页", "回主螢幕", "回到主螢幕", "回到手机桌面",
-		"home", "go home", "home screen", "go to home screen", "go to the home screen", "return to the home screen":
+		"home", "go home", "home screen", "go to home screen", "go to the home screen", "return to home screen", "return to the home screen",
+		"go back to the home screen", "back to home screen", "back to the home screen":
 		return "home"
 	case "打开多任务", "打開多工", "打开最近任务", "show recent apps", "open app switcher", "open the app switcher", "open the multitask screen":
 		return "app_switch"
 	case "打开通知中心", "打開通知中心", "打开通知栏", "open notification center", "open the notification center", "show notifications":
 		return "notification_center"
-	case "打开控制中心", "打開控制中心", "open control center":
+	case "打开控制中心", "打開控制中心", "open control center", "open the control center":
 		return "control_center"
 	}
 	// Structural forms with an optional device qualifier (e.g. 返回当前手机桌面,
-	// 回到手机的主画面, 退回到上一个界面) instead of listing each spelling.
+	// 回到手机的主画面, 退回到上一个界面, return to the phone home screen).
 	switch {
-	case voiceHomePhrase.MatchString(s):
+	case voiceHomePhrase.MatchString(s) || voiceHomePhraseEN.MatchString(s):
 		return "home"
-	case voiceBackPhrase.MatchString(s):
+	case voiceBackPhrase.MatchString(s) || voiceBackPhraseEN.MatchString(s):
 		return "back"
 	}
 	return ""
 }
 
 var (
-	voiceHomePhrase = regexp.MustCompile(`^(?:回|返回|回到|返回到|退回到?)(?:当前|當前|目前)?(?:手机|手機|设备|設備|裝置)?(?:上)?(?:的)?(?:桌面|主桌面|主屏幕?|主螢幕|主画面|主畫面)(?:首页|首頁)?$`)
-	voiceBackPhrase = regexp.MustCompile(`^(?:返回|回到|退回)(?:到)?上一(?:个|個)?(?:页面|頁面|页|頁|界面|屏|级|級)$`)
+	voiceHomePhrase   = regexp.MustCompile(`^(?:回|返回|回到|返回到|退回到?)(?:当前|當前|目前)?(?:手机|手機|设备|設備|裝置)?(?:上)?(?:的)?(?:桌面|主桌面|主屏幕?|主螢幕|主画面|主畫面)(?:首页|首頁)?$`)
+	voiceBackPhrase   = regexp.MustCompile(`^(?:返回|回到|退回)(?:到)?上一(?:个|個)?(?:页面|頁面|页|頁|界面|屏|级|級)$`)
+	voiceHomePhraseEN = regexp.MustCompile(`^(?:(?:go |return |back |go back )to (?:the )?(?:(?:current |my )?(?:phone|device) )?home(?: screen)?(?: on (?:the |my )?(?:current )?(?:phone|device))?|(?:go )?home on (?:the |my )?(?:current )?(?:phone|device))$`)
+	voiceBackPhraseEN = regexp.MustCompile(`^(?:(?:go )?(?:back|return)(?: to (?:the )?previous (?:screen|page))? on (?:the |my )?(?:current )?(?:phone|device)|(?:go back|return) to (?:the )?previous (?:screen|page))$`)
 )
+
+var voiceSwipeSuffixEN = regexp.MustCompile(`(?: (?:one|a) (?:page|screen))?(?: on (?:the|this|my) (?:current )?(?:screen|page|phone|device))?$`)
 
 func voiceSwipe(s string) (direction, distance string) {
 	s = trimLeadingRepeat(s)
-	s = strings.TrimSuffix(s, " on the screen")
-	for _, suffix := range []string{"一点", "一點", " a little", " slightly"} {
+	s = strings.TrimSpace(voiceSwipeSuffixEN.ReplaceAllString(s, ""))
+	for _, suffix := range []string{"一点", "一點", " just a bit", " a little bit", " a little", " a bit", " slightly"} {
 		if prefix, ok := strings.CutSuffix(s, suffix); ok {
 			s, distance = prefix, "short"
 			break
 		}
 	}
+	s = strings.TrimSpace(voiceSwipeSuffixEN.ReplaceAllString(s, ""))
 	s = strings.TrimSuffix(strings.TrimSuffix(s, "一下"), "一次")
 	switch s {
 	case "向下滚动", "向下滾動", "往下滚动", "往下滾動", "往下滚", "往下滾", "往下滑", "往下滑一屏", "下滑", "下滑一屏", "往下翻", "往下翻一页", "往下翻一頁",
@@ -591,12 +609,12 @@ func (r *Runtime) VoiceCommandKey(objective string) string {
 }
 
 var (
-	voiceLocationPrefix    = regexp.MustCompile(`^在[^\s，,。；;]{1,28}?(?:(?:设置|設定)?(?:页面|頁面|界面|列表|首页|首頁|屏幕|螢幕)(?:里|裡|中|上)?|(?:设置|設定)(?:里|裡|中|上)|里|裡|中|上)[，, ]*`)
+	voiceLocationPrefix    = regexp.MustCompile(`^(?:在[^\s，,。；;]{1,28}?(?:(?:设置|設定)?(?:页面|頁面|界面|列表|首页|首頁|屏幕|螢幕)(?:里|裡|中|上)?|(?:设置|設定)(?:里|裡|中|上)|里|裡|中|上)[，, ]*|(?:on|in) (?:the |this )?(?:current )?(?:[a-z0-9-]{1,20} ){0,2}(?:screen|page|view|list|settings|menu|dialog|popup)[ ,，:：]+)`)
 	voiceSummarySwipeDown  = regexp.MustCompile(`(向下|往下)(滑动|滑動|滑|滚动|滾動|滚|滾|翻页|翻頁|翻)|(^|[^往向])下滑|手指向上滑|\b(scroll down|page down|swipe up)\b`)
 	voiceSummarySwipeUp    = regexp.MustCompile(`(向上|往上)(滚动|滾動|滚|滾|翻页|翻頁|翻)|往上滑|(^|[^往向])上滑|手指向下滑|\b(scroll up|page up|swipe down)\b`)
 	voiceSummarySwipeLeft  = regexp.MustCompile(`(向左|往左)(滑动|滑動|滑|切一屏|切换一屏|切換一屏|翻一页|翻一頁)|(^|[^往向])左滑|\bswipe left\b`)
 	voiceSummarySwipeRight = regexp.MustCompile(`(向右|往右)(滑动|滑動|滑|切一屏|切换一屏|切換一屏|翻一页|翻一頁)|(^|[^往向])右滑|\bswipe right\b`)
-	voiceSummaryShort      = regexp.MustCompile(`一点|一點|\b(a little|slightly)\b`)
+	voiceSummaryShort      = regexp.MustCompile(`一点|一點|\b(a little bit|a little|just a bit|a bit|slightly)\b`)
 	voiceSummaryBack       = regexp.MustCompile(`(返回|退回|回到)(上一页|上一頁|上一个页面|上一個頁面|上一页面|上一頁面|上一界面|上一屏|上一级|上一級)|\b(go back|previous screen|previous page)\b`)
 	voiceSummaryHome       = regexp.MustCompile(`(回|返回)(到)?.*(桌面|主屏|主螢幕|主画面|主畫面)|\b(home screen|go home)\b`)
 	voiceSummaryOpenVerb   = regexp.MustCompile(`打开|打開|启动|啟動|开启|開啟|进入|進入|\b(open|launch|start)\b`)
@@ -721,11 +739,11 @@ func voiceHasProviderWrapper(s string) bool {
 	return voiceLocationPrefix.MatchString(s)
 }
 
-// stripLeadingVoiceConnector strips a leading conversational "然后/然後" only
-// for Helper caption comparison (never for zero-LLM local transcript matching,
-// where a split-ASR second clause must not fire blindly).
+// stripLeadingVoiceConnector strips a leading conversational "然后/然後/then"
+// only for Helper caption comparison (never for zero-LLM local transcript
+// matching, where a split-ASR second clause must not fire blindly).
 func stripLeadingVoiceConnector(s string) string {
-	if _, rest := splitVoicePrefix(s, "然后", "然後"); rest != s {
+	if _, rest := splitVoicePrefix(s, "然后", "然後", "and then", "then"); rest != s {
 		return voicePhrase(rest)
 	}
 	return s

@@ -47,10 +47,13 @@ var (
 	voiceScreenControlVerb = regexp.MustCompile(`^((再|继续|繼續) *)?(?:` +
 		`(关闭|關閉|关掉|關掉|关了|關了|关一下|關一下|关上|關上|开启|開啟|打开|打開|进入|進入|切换|切換|勾选|勾選|展开|展開|收起|点掉|點掉).+|` +
 		`把.+(关闭|關閉|关掉|關掉|关了|關了|关上|關上|开启|開啟|打开|打開|切换|切換|展开|展開|收起|点掉|點掉)|` +
-		`((can you|could you|would you|i want you to) )?(please )?(turn (on|off)|switch (on|off)|toggle|close|dismiss|expand|collapse) .+)`)
+		`((can you|could you|would you|i want you to) )?(please )?(turn (on|off)|switch (on|off)|toggle|close|dismiss|expand|collapse|open) .+)`)
 	voiceScreenControlTarget = regexp.MustCompile(`这个|這個|那个|那個|这里|這裡|那里|那裡|当前|當前|屏幕|螢幕|开关|開關|弹窗|彈窗|对话框|對話框|提示框|按钮|按鈕|选项|選項|复选框|複選框|菜单|菜單|标签|標籤|滑块|滑塊` +
 		`|\b(this|that|toggle|switch|popup|dialog|alert|banner|button|option|checkbox|menu|tab)\b`)
 	voiceBaObject = regexp.MustCompile(`^把(.+?)(关闭|關閉|关掉|關掉|关了|關了|关上|關上|开启|開啟|打开|打開|切换|切換|展开|展開|收起|点掉|點掉)`)
+	// In-app UI target words that disambiguate tapping an in-app tab/button
+	// (e.g. "tap the home tab in this app") from system-level Home/Back keys.
+	voiceInAppTarget = regexp.MustCompile(`按钮|按鈕|图标|圖標|标签|標籤|选项|選項|导航栏|導航欄|菜单|菜單|应用内|應用內|app里|app裡|\b(tab|button|icon|bar|menu|item|link|in this app|in the app)\b`)
 )
 var voiceLongPress = regexp.MustCompile(`长按|長按|按住|\b(long[ -]press|press and hold)\b`)
 var voiceNavigationCues = map[string]*regexp.Regexp{
@@ -59,14 +62,14 @@ var voiceNavigationCues = map[string]*regexp.Regexp{
 	"app_switch":          regexp.MustCompile(`多任务|多工|最近任务|\b(recent|switcher)\b`),
 	"notification_center": regexp.MustCompile(`通知|\bnotifications?\b`),
 	"control_center":      regexp.MustCompile(`控制中心|\bcontrol center\b`),
-	"open_app":            regexp.MustCompile(`打开|打開|启动|啟動|开启|開啟|进入|進入|回到|返回到|切回|切换回|切换到|切換回|切換到|\b(open|launch|start|switch to|return to|go back to)\b`),
+	"open_app":            regexp.MustCompile(`打开|打開|启动|啟動|开启|開啟|进入|進入|回到|返回到|切回|切换回|切换到|切換回|切換到|\b(open|launch|start|switch back to|switch to|return to|go back to)\b`),
 	"swipe":               regexp.MustCompile(`滚|滾|滑|翻页|翻頁|切一屏|切换一屏|切換一屏|\b(swipe|scroll|page)\b`),
 }
 var voiceUnsafeShortcut = regexp.MustCompile(`[?？“”‘’「」"'\n]|吗|嗎|怎么|怎麼|什么|什麼|哪里|哪裡|多少|谁|誰|为何|為何|不要|别|別|不用|不想|取消|停止|如果|假如|或者|还是|還是|改成|改为|改為` +
 	`|发送|發送|删除|刪除|支付([^宝寶]|$)|付款|转账|轉帳|确认|確認|确定|確定|同意|授权|授權|允许|允許|购买|購買|下单|下單|提交|密码|密碼|清空|外卖|外送|点击[量率]|點擊[量率]` +
 	`|([一二三四五六七八九十两兩半0-9]+ *(秒|分钟|分鐘|小时|小時|天|点|點) *(后|後|以后|以後|之后|之後)|等(一?下|会儿|會兒|一会|一會)|稍后|稍後|过一会|過一會|过会儿|過會兒|待会|待會|一会儿|一會兒|定时|定時|分钟后|分鐘後|秒后|秒後|小时后|小時後)` +
-	`|([二三四五六七八九十两兩2-9]|[1-9][0-9]+) *(次|页|頁|屏|遍|下)|(^|[^第0-9])([二三四五六七八九十两兩2-9]|[1-9][0-9]+) *(条|條|个|個)|([2-9]|[1-9][0-9]+) *(screen|page|message|item)s?\b` +
-	`|\b(what|how|why|where|who|when|no|not|never|dont|instead|cancel|stop|if|unless|or|after|before|later|delay|schedule|remind|double|twice|times|pages|screens)\b|\bin [0-9]+ (second|minute|hour)s?\b` +
+	`|([二三四五六七八九十两兩2-9]|[1-9][0-9]+) *(次|页|頁|屏|遍|下)|(^|[^第0-9])([二三四五六七八九十两兩2-9]|[1-9][0-9]+) *(条|條|个|個)|([2-9]|[1-9][0-9]+) *(screen|page|message|item|photo|file|button|time)s?\b|\b(two|three|four|five|six|seven|eight|nine|ten) (screen|page|message|item|photo|file|button|time)s?\b` +
+	`|\b(what|how|why|where|who|when|no|not|never|dont|instead|cancel|stop|if|unless|or|after|before|later|delay|schedule|remind|double|twice|times|pages|screens)\b|\bin (?:[0-9]+|a|an|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty|half an) (second|minute|hour|day)s?\b|\b(wait a (sec|second|minute|moment)|in a (moment|while|bit))\b` +
 	`|\b(send|delete|remove|pay|purchase|buy|transfer|confirm|accept|agree|authorize|allow|submit|password|press release)\b`)
 var voiceCompound = regexp.MustCompile(`然后|然後|接着|接著|再|顺便|順便|同时|同時|并|並|和|[;；,，、]|\b(and|then|also)\b`)
 var voiceQuotedTarget = regexp.MustCompile(`((?:点|點|点击|點擊|点一下|點一下|长按|長按|按住|按一下|关闭|關閉|关掉|關掉|开启|開啟|打开|打開|进入|進入|切换|切換|展开|展開|收起|选择|選擇|tap|click|long[ -]press|press and hold|select|turn (?:on|off)|switch (?:on|off)|toggle|close|dismiss)[^\s?？“”‘’「」"'\n;；,，、]{0,12} *)[“‘「"']([^?？“”‘’「」"'\n]{1,32})[”’」"']`)
@@ -76,8 +79,9 @@ var voiceQuotedTarget = regexp.MustCompile(`((?:点|點|点击|點擊|点一下|
 // paired with a swipe cue; never strip questions, searches, or action clauses.
 var voiceSwipeViewTail = regexp.MustCompile(`(?:[，,]\s*(?:以|来|來)?(?:查看|浏览|瀏覽|看)(?:更早|更多|下面|下方|上面|上方|后面|後面|前面|下一[页頁屏条條]|上一[页頁屏条條]|较早|較早|后续|後續|其他|其余|其餘)[^\s?？“”‘’「」"'\n;；,，、]{0,12}|,?\s*to\s+(?:view|see|browse)\s+(?:more|earlier|older|newer|previous|next)\b[^?\n;,]{0,24})$`)
 
-// trimLeadingRepeat removes a leading repeat marker (e.g. 再往下滑, 继续往下滑)
-// without relaxing mid-sentence compound detection (e.g. 打开微信再回桌面).
+// trimLeadingRepeat removes a repeat marker (e.g. 再往下滑, 继续往下滑,
+// scroll down again, keep scrolling down) without relaxing mid-sentence
+// compound detection (e.g. 打开微信再回桌面).
 func trimLeadingRepeat(s string) string {
 	for _, prefix := range []string{"继续", "繼續", "再"} {
 		if rest, ok := strings.CutPrefix(s, prefix); ok {
@@ -87,12 +91,30 @@ func trimLeadingRepeat(s string) string {
 			}
 		}
 	}
+	for _, pair := range [][2]string{
+		{"keep scrolling ", "scroll "},
+		{"continue scrolling ", "scroll "},
+		{"keep swiping ", "swipe "},
+		{"continue swiping ", "swipe "},
+	} {
+		if rest, ok := strings.CutPrefix(s, pair[0]); ok && rest != "" {
+			s = pair[1] + rest
+			break
+		}
+	}
+	if rest, ok := strings.CutSuffix(s, " again"); ok && rest != "" {
+		s = strings.TrimSpace(rest)
+	}
 	return s
 }
 
 func stripVoiceSwipeViewTail(s string) string {
 	loc := voiceSwipeViewTail.FindStringIndex(s)
 	if loc == nil {
+		return s
+	}
+	tail := strings.TrimLeft(s[loc[0]:], "，, ")
+	if voiceCompound.MatchString(tail) || voiceUnsafeShortcut.MatchString(tail) || voiceSummaryOpenVerb.MatchString(tail) {
 		return s
 	}
 	head := strings.TrimSpace(s[:loc[0]])
@@ -104,7 +126,9 @@ func stripVoiceSwipeViewTail(s string) string {
 
 func stripVoiceContext(s string) string {
 	_, s = voiceSummary(s)
-	s = strings.TrimSpace(voiceLocationPrefix.ReplaceAllString(s, ""))
+	if trimmed := strings.TrimSpace(voiceLocationPrefix.ReplaceAllString(s, "")); trimmed != "" {
+		s = trimmed
+	}
 	return stripVoiceSwipeViewTail(s)
 }
 
@@ -119,7 +143,8 @@ func isVoiceVisualCue(s string) bool {
 
 func hasVoiceLocationPrefix(s string) bool {
 	_, s = voiceSummary(s)
-	return voiceLocationPrefix.MatchString(s)
+	loc := voiceLocationPrefix.FindStringIndex(s)
+	return loc != nil && strings.TrimSpace(s[loc[1]:]) != ""
 }
 
 func (r *Runtime) isVoiceScreenControlAction(s string) bool {
@@ -179,6 +204,7 @@ func (r *Runtime) voiceHelperApp(phrase string) string {
 	}
 	target := strings.TrimSpace(phrase[loc[1]:])
 	target = strings.TrimSuffix(strings.TrimSuffix(target, " please"), " application")
+	target = strings.TrimSpace(voiceDeviceSuffixEN.ReplaceAllString(target, ""))
 	return r.exactVoiceAppWithDeviceQualifier(target)
 }
 
@@ -253,6 +279,11 @@ func (r *Runtime) helperVoiceStep(raw *json.RawMessage, frame *voiceFrame, phras
 		if op.ElementID != nil || op.Point != nil {
 			return nil
 		}
+		// Never substitute system navigation, swipes, or app launches for an
+		// explicit on-screen tap/control intent (e.g. "tap the home tab").
+		if r.isVoiceScreenTapIntent(caller, phrase) {
+			return nil
+		}
 		cue := op.Type
 		if cue == "quick_action" {
 			cue = op.Action
@@ -263,6 +294,9 @@ func (r *Runtime) helperVoiceStep(raw *json.RawMessage, frame *voiceFrame, phras
 		}
 		switch op.Type {
 		case "back", "home":
+			if voiceInAppTarget.MatchString(phrase) || (caller != "" && voiceInAppTarget.MatchString(caller)) {
+				return nil
+			}
 			cmd = op.Type
 		case "quick_action":
 			switch op.Action {
