@@ -934,22 +934,22 @@ The following providers are supported:
 - `gemini`: Google's Gemini Decisions API (`gemini-decision-1`). Answers
   choice, yes/no, and score questions but has no box answer, so the same
   tap-target decisions stay with the helper model.
-- `openrouter`: OpenRouter's native `/api/alpha/decisions` API. The default is
-  Jev (`~typesafe/jev-latest`), which currently resolves to Jev 1.14 and answers
+- `openrouter`: OpenRouter's native [Decisions API](https://openrouter.ai/docs/guides/features/decisions)
+  (`POST /api/v1/decisions`). The default model, `~typesafe/jev-latest`, answers
   choice, yes/no, score, and box questions. Other models are drawn from the
   [Decisions model catalog](https://openrouter.ai/models?output_modalities=decisions&order=top-weekly).
   Entries that only serve Extractions are excluded. Non-Jev models and Jev
   versions before 1.14 omit box questions, leaving tap-target decisions to the
   helper model. Screenshot decisions require image input; unsupported
-  capabilities retain the existing fallback behavior. The native Decisions
-  endpoint is currently an alpha API.
+  capabilities retain the existing fallback behavior. The Agent automatically
+  uses v1 for the former official alpha base URL. Custom URLs are unchanged.
 
 | Field            | Default                      | Description                                                                   |
 | ---------------- | ---------------------------- | ----------------------------------------------------------------------------- |
 | `enabled`        | `false`                      | Turns the decision model on. Requires `api_key`.                              |
 | `provider`       | `typesafe`                   | `typesafe` (TypeSafe Jev), `openai` (OpenAI Luna), `gemini` (Gemini Decision 1), or `openrouter`. |
 | `api_key`        | empty                        | Provider API key. Config Web treats it as write-only and reports `has_api_key`. |
-| `base_url`       | provider default             | Provider endpoint; must be an absolute `http(s)` URL. Defaults to `https://api.typesafe.ai/v1`, `https://api.openai.com/v1`, `https://generativelanguage.googleapis.com/v1beta`, or `https://openrouter.ai/api/alpha`. |
+| `base_url`       | provider default             | Provider endpoint; must be an absolute `http(s)` URL. Defaults to `https://api.typesafe.ai/v1`, `https://api.openai.com/v1`, `https://generativelanguage.googleapis.com/v1beta`, or `https://openrouter.ai/api/v1`. |
 | `model`          | provider default             | Decision model name. Defaults to `jev-preview` (Jev 1.14, which box questions need), `gpt-6-luna`, `gemini-decision-1`, or `~typesafe/jev-latest`. |
 | `min_confidence` | `0.8`                        | Answers below this confidence (0 to 1) are handed back to the helper model. A yes/no answer counts as confident at `p >= min_confidence` or `p <= 1 - min_confidence`. `0` selects the default. |
 
@@ -967,7 +967,7 @@ enabled = true
 provider = "openrouter"
 api_key = "sk-or-..."
 # model = "~typesafe/jev-latest"
-# base_url = "https://openrouter.ai/api/alpha"
+# base_url = "https://openrouter.ai/api/v1"
 ```
 
 When enabled, the decision model runs alongside the helper for the checks below.

@@ -1095,7 +1095,7 @@ export function DecisionPage(props: PageProps) {
             <ValueField
               label={msg('config.fields.decision.base_url.label', '决策模型 Base URL')}
               saved={decision.base_url}
-              placeholder="https://openrouter.ai/api/alpha"
+              placeholder="https://openrouter.ai/api/v1"
               description={msg('model.decision_base_url_help', '留空使用官方地址')}
               onCommit={(value) =>
                 saver.change('decision.base_url', { decision: { base_url: value || null } })
