@@ -92,9 +92,11 @@ created -> queued -> running -> completed
 
 需求方通过 `agenttask.Request` 提交任务，指定类型、系统提示词、任务描述和工具，还可附上本轮私有物料和模型预算。工具可以携带已绑定工作副本的实现，也可以按名字引用 Runtime 注册的工具。前台创建的 GUI 任务不携带工具列表和系统提示词，Worker 每次运行时按当前配置和工具目录生成 GUI 定义。HTTP 任务响应会向 Web UI 展示工具名称。Classic 任务工具只返回任务 ID、目标、状态、结果、时间戳和进度摘要；任务类型、工具、系统提示词和原始物料都留在执行端。Realtime 则由辅助模型选择任务类型。每次 Worker 运行都会记录任务 ID、类型、会话和工具数量。
 
-Manager 按 `kind` 调度。GUI 使用隔离的设备会话并保留状态钩子（首轮截屏、设备状态与自动记忆召回）；Background 和 Recap 使用新的内存会话；三者都运行同一个多轮 `AgentLoop`。指定了工具的任务只开放这些工具。Classic 前台通过 `create_agent_task` 的可选参数 `kind` 选择类型：需要操作手机或其他连接设备的工作用 `gui`（默认值）；不需要设备的查询、计算和单独查询或调节 Aico 扬声器音量的请求用 `background`。前台不能创建 `recap`。
+Manager 按 `kind` 调度。GUI 使用隔离的设备会话并保留状态钩子（首轮截屏、设备状态与自动记忆召回）；Background 和 Recap 使用新的内存会话；三者都运行同一个多轮 `AgentLoop`。指定了工具的任务只开放这些工具。Classic 前台通过 `create_agent_task` 的可选参数 `kind` 选择类型：需要操作手机或其他连接设备的工作用 `gui`（默认值）；不需要设备的查询、计算、单独查询或调节 Aico 扬声器音量的请求，以及只涉及 Aico App 中已连接的日历、联系人、位置或健康数据的请求用 `background`。前台不能创建 `recap`。
 
 前台创建的 GUI 任务不带工具清单和系统提示词，Worker 每次运行时根据当前连接的设备、配置和工具目录生成 GUI 定义，开放当前工具目录。前台创建的 Background 任务入队时就带着完整定义：后台系统提示词、当时已注册且允许使用的工具，以及作为任务材料的当前本地时间。工具按名称入队，运行时再解析实现。前台创建的 Background 任务可使用查询和只读召回工具（`aico_status`、`web_search`、`web_scraper`、`weather`、`wikipedia`、`recall_memory`、`recall_session_chunks`、`skill_list`、`skill_read`）以及 `schedule` 和 `audio_volume`。后者通过 `audio_service` 查询或调节 Aico 自身的播放音量，无需等待 GUI 设备锁。手机、应用和通话音量仍由 GUI 任务处理。
+
+Background 任务还可以处理 Aico App 无需屏幕即可提供的手机数据：`bridge_calendar`（查询、创建、删除）、`bridge_contacts`（查询、创建）、`bridge_location` 和 `bridge_health`。这些工具绑定到任务，因此不占用 Worker 通道，也不会挂载 USB 键盘。与注册的工具不同，它们不会点击灵动岛把 App 带回前台；如果 App 无法在后台响应，结果会说明原因，以及已经创建或删除了什么。系统提示前台只把未完成的部分交给 GUI 任务，避免重复创建。目标变更后，系统提示 Worker 在创建日程或联系人之前先查询，避免重复创建先前可能已添加的条目。BLE Wake 无法更新联系人，因此更新联系人仍由 GUI 任务处理。在 Realtime 中，系统提示辅助模型把 `app_connected_apps` 中的应用交给 Background 任务，前提是 App 能在后台响应。App 首次上报环境信息之前，这份列表未知，四类数据都视为已连接。此后，用户没有连接的应用，或 App 无法访问时，请求仍由能操作屏幕的 GUI 任务处理。
 
 前台创建的 GUI 和 Background 任务都可以用 `{}` 调用 `aico_status` 查看 Aico Link 控制器的硬件资源，无需操作所连接的设备。
 
