@@ -76,7 +76,8 @@ type notificationFingerprintFile struct {
 }
 
 type NotificationContext struct {
-	mu           *sync.Mutex
+	mu           *notificationContextLock
+	clearEpoch   uint64
 	rootDir      string
 	eventsDir    string
 	statePath    string
@@ -91,12 +92,20 @@ type NotificationContext struct {
 	consumeDisabled bool
 }
 
+// Contexts for one directory (worker and cleaners) have separate caches.
+// A clear invalidates all of them, including handles kept alive by the worker.
+type notificationContextLock struct {
+	sync.Mutex
+	batchMu    sync.Mutex
+	clearEpoch uint64
+}
+
 var notificationContextMutexes sync.Map
 
-func notificationContextMutex(rootDir string) *sync.Mutex {
+func notificationContextMutex(rootDir string) *notificationContextLock {
 	key := filepath.Clean(rootDir)
-	mutex, _ := notificationContextMutexes.LoadOrStore(key, &sync.Mutex{})
-	return mutex.(*sync.Mutex)
+	mutex, _ := notificationContextMutexes.LoadOrStore(key, &notificationContextLock{})
+	return mutex.(*notificationContextLock)
 }
 
 func NewNotificationContext(memoryDir string, reader NotificationEventReader) (*NotificationContext, error) {
@@ -131,6 +140,7 @@ func (c *NotificationContext) State() NotificationContextState {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.resetIfClearedLocked()
 	return cloneNotificationContextState(c.state)
 }
 
@@ -736,7 +746,23 @@ func (c *NotificationContext) load() error {
 	return c.persistLocked()
 }
 
+func (c *NotificationContext) resetIfClearedLocked() {
+	if c.clearEpoch == c.mu.clearEpoch {
+		return
+	}
+	// Only the BLE read position survives in the live consumer. Rewinding it
+	// would import the notifications just cleared from the service's ring.
+	c.state = NotificationContextState{
+		Version:      1,
+		Generation:   c.state.Generation,
+		SourceCursor: c.state.SourceCursor,
+	}
+	c.fingerprints = map[string]string{}
+	c.clearEpoch = c.mu.clearEpoch
+}
+
 func (c *NotificationContext) ensureLoadedLocked() error {
+	c.resetIfClearedLocked()
 	if c.state.Version == 0 {
 		c.state.Version = 1
 	}
@@ -781,6 +807,7 @@ func (c *NotificationContext) recoverFromEventLogLocked() (bool, error) {
 	fingerprintCount := len(c.fingerprints)
 	storedCursor := parseCursorOrZero(c.state.StoredCursor)
 	latestCursor := storedCursor
+	var firstCursor uint64
 	var latest NotificationRecord
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".jsonl") {
@@ -797,6 +824,9 @@ func (c *NotificationContext) recoverFromEventLogLocked() (bool, error) {
 			}
 			c.fingerprints[notificationEventFingerprint(record.NotificationEvent)] = record.ContextID
 			pruneNotificationFingerprints(c.fingerprints)
+			if firstCursor == 0 || cursor < firstCursor {
+				firstCursor = cursor
+			}
 			if cursor > latestCursor {
 				latestCursor = cursor
 				latest = record
@@ -804,16 +834,31 @@ func (c *NotificationContext) recoverFromEventLogLocked() (bool, error) {
 		}
 	}
 	pruneNotificationFingerprints(c.fingerprints)
-	if latestCursor == storedCursor {
-		return len(c.fingerprints) != fingerprintCount, nil
+	changed := len(c.fingerprints) != fingerprintCount
+	// Older clears could delete every shard but republish the old cursors.
+	// Only bridge a missing prefix confirmed by both the full log scan and
+	// the saved high-water mark. Never skip a surviving record or an inner gap.
+	memoryCursor := parseCursorOrZero(c.state.MemoryCursor)
+	if firstCursor > 0 && firstCursor <= storedCursor && firstCursor-1 > memoryCursor {
+		from := strconv.FormatUint(memoryCursor+1, 10)
+		to := strconv.FormatUint(firstCursor-1, 10)
+		c.recordGapLocked("missing_context_prefix", c.state.Generation, "", from, to)
+		c.state.MemoryCursor = to
+		c.state.MemoryFailures, c.state.MemoryFailedThrough = 0, ""
+		changed = true
 	}
-	c.state.StoredCursor = strconv.FormatUint(latestCursor, 10)
-	c.state.SourceCursor = normalizeCursor(latest.ID)
-	if latest.Generation != "" {
-		c.state.Generation = latest.Generation
+	if latestCursor > storedCursor {
+		c.state.StoredCursor = strconv.FormatUint(latestCursor, 10)
+		c.state.SourceCursor = normalizeCursor(latest.ID)
+		if latest.Generation != "" {
+			c.state.Generation = latest.Generation
+		}
+		changed = true
 	}
-	c.state.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
-	return true, nil
+	if changed {
+		c.state.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	}
+	return changed, nil
 }
 
 func (c *NotificationContext) persistLocked() (err error) {

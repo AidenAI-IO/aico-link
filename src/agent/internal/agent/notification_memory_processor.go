@@ -74,6 +74,9 @@ func (p *NotificationMemoryProcessor) ProcessBatch(ctx context.Context, shouldSt
 	if p == nil || p.context == nil {
 		return MemoryBatchResult{}, nil
 	}
+	p.context.mu.batchMu.Lock()
+	defer p.context.mu.batchMu.Unlock()
+
 	limit := notificationMemoryBatchLimit
 	pending, err := p.context.ReadPending(ctx, limit)
 	if err != nil {

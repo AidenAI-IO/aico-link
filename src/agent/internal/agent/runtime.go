@@ -2144,6 +2144,10 @@ func (r *Runtime) reloadSkillsIfDirty() error {
 }
 
 func (r *Runtime) ClearAllMemory(ctx context.Context) error {
+	// Cancel idle extraction before waiting for in-flight batches to drain.
+	r.MemoryTaskStarted()
+	defer r.MemoryTaskFinished()
+
 	unlock, err := r.lockForSessionClear(ctx)
 	if err != nil {
 		return err
