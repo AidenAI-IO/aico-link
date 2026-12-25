@@ -50,7 +50,7 @@ func ListOpenRouterModels(ctx context.Context, client *http.Client) ([]ModelInfo
 	models := make([]ModelInfo, 0, len(catalog.Data))
 	for _, entry := range catalog.Data {
 		if entry.ID != "" && slices.Contains(entry.Architecture.OutputModalities, "decisions") &&
-			slices.Contains(entry.Endpoints, "/api/alpha/decisions") {
+			slices.Contains(entry.Endpoints, "/api/v1/decisions") {
 			models = append(models, entry.ModelInfo)
 		}
 	}

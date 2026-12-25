@@ -1169,7 +1169,7 @@ func TestUpdateConfigFileSwitchesDecisionProviderAndClearsKey(t *testing.T) {
 	}
 	got = result.Config.Decision
 	if got.Provider != "openrouter" || !got.HasAPIKey || !got.Enabled || got.APIKey != "" ||
-		got.BaseURL != "https://openrouter.ai/api/alpha" || got.Model != "~typesafe/jev-latest" {
+		got.BaseURL != "https://openrouter.ai/api/v1" || got.Model != "~typesafe/jev-latest" {
 		t.Fatalf("decision after openrouter switch = %+v", got)
 	}
 	// Editing the model and endpoint keeps the independently saved key.
