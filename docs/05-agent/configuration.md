@@ -47,13 +47,14 @@ load boundary; Config Web writes only the grouped paths below.
    - Optional Decision Model: `[model_settings.decision]`
 
 5. **Voice Settings**:
-   - Mode Selection: `[voice_settings.mode].input_mode` (`stt` for Classic or `realtime` for Realtime)
+   - Mode Selection: `[voice_settings.mode].input_mode` (`stt` for Classic, `realtime` for Realtime or `skydive` for [Skydive](user-agent.md#skydive))
    - **Realtime Mode**: `[voice_settings.realtime.providers.<name>]`, `[voice_settings.realtime]`
    - **Classic Mode**: `[voice_settings.classic.runtime]`, `[voice_settings.classic.stt]`, `[voice_settings.classic.stt.providers.<name>]`, `[voice_settings.classic.tts]`, `[voice_settings.classic.tts.providers.<name>]`, `[voice_settings.classic.audio]`, `[voice_settings.classic.audio_archive]`
 
 6. **Memory Settings**:
    - Screen Memory Retention: `[memory_settings.screen].screen_memory_ttl`
    - Notification Memory: `[memory_settings.notification]` and expiration policies
+   - Proactive Feed: `[memory_settings.proactive_feed]` switch, notification frequency and phone data sources
    - Reset Conversation: Handled through Config Web UI
 
 7. **Storage Settings**:
@@ -63,6 +64,8 @@ load boundary; Config Web writes only the grouped paths below.
    - Internal storage policy: `[storage_settings.storage.degraded_mode]`, `[storage_settings.storage.cleanup]`
 
 8. **Advanced Settings**:
+   - Keep wakeup: `[advanced_settings.runtime].keep_wakeup` (default `false`). Turn it on to prevent automatic deep sleep while idle. The switch applies without restarting the Agent and does not change manual suspend or wake triggers.
+   - Idle time (minutes): `[advanced_settings.runtime].sleep_idle_minutes` (default `1`). Enter a positive whole number. Changes apply to the current idle period without a restart. Keep wakeup overrides this timer without clearing its value.
    - Logs: detailed model request capture, Agent log level, retention, and support-log export
    - Manual Config Edit: validated raw editor for the canonical grouped `agent.toml`
    - MCP: `[conversation_settings.agent].mcp_enabled` (toggle on the Advanced page); see [MCP](mcp.md)
@@ -100,6 +103,7 @@ creating another top-level section.
 - [`[voice_settings.realtime.providers.<name>]`](#voice_settingsrealtimeprovidersname)
 - [Quick Capture](#quick-capture)
 - [`[memory_settings.notification]`](#memory_settingsnotification)
+- [`[memory_settings.proactive_feed]`](#memory_settingsproactive_feed)
 - [`[advanced_settings.hardware.hid]`](#advanced_settingshardwarehid)
 - [`[voice_settings.classic.stt]` and `[voice_settings.classic.tts]`](#voice_settingsclassicstt-and-voice_settingsclassictts)
 - [`[advanced_settings.runtime.live_activity]`](#advanced_settingsruntimelive_activity)
@@ -241,6 +245,7 @@ The page renders the following config sections. The Language & Time Zone control
 - `[voice_settings.realtime]`: selected realtime provider and session options
 - `[memory_settings.screen]`: GPIO capture and Screen Memory retention
 - `[memory_settings.notification]`: notification retention and expiration policies
+- `[memory_settings.proactive_feed]`: proactive feed switch, notification frequency and phone data sources
 - `[advanced_settings.log]`: LLM HTTP log retention
 - `[advanced_settings.runtime.ota]`: optional GitHub download proxy URL
 - `[basic_settings.device]`: device_type
@@ -455,7 +460,7 @@ frame_socket = "/run/frame_service/frame_service.sock"
 | `locale`                    | `en-US` (default) / `zh-CN` | Device-level language for Config Web and user-facing Agent responses, including progress messages and `<tts>` content. This is independent from `[voice_settings.classic.stt].language`, which only controls speech recognition. |
 | `timezone`                  | `UTC` (default) / supported IANA zone | Controller time zone used for the `controller_time` and `controller_timezone` entries in each user turn's state message, and for shell child processes. Config Web provides the supported IANA zone list. |
 | `prompt`                    | -                           | Prompt appended after the built-in Agent instruction at runtime. The built-in instruction is not configurable. |
-| `max_iterations`            | `-1`                        | Maximum number of tool-call loops per run; `-1` means unlimited                                                                                                                                           |
+| `max_iterations`            | `-1`                        | At `-1` or `0`, direct runs have unlimited iterations and Workers default to 120. A positive task limit takes precedence over this setting. |
 | `mcp_enabled`               | `true`                      | When on, the Agent serves Streamable HTTP MCP at `POST /mcp` on port 8080. Config Web exposes this under Advanced Settings. See [MCP](mcp.md).                                                              |
 | `ui_grounding_enabled`      | `true`                      | When on, the screenshots the Agent takes by itself (with each user message, and after input, text-entry and launch tools) mark detected interface components with numbered boxes, and their state message lists each element's center in `touch_gesture` coordinates. The `screenshot` tool grounds only when its `grounding` argument is true. Applied live. Config Web exposes this as "Mark tappable elements automatically" under Conversation & tools. See [UI Grounding](ui-grounding.md). |
 | `mcp_shell_enabled`         | `false`                     | When on, the MCP allowlist includes the `shell` tool. TOML-only in this release (not on the Config Web Advanced page).                                                                                      |
@@ -463,7 +468,7 @@ frame_socket = "/run/frame_service/frame_service.sock"
 | `context_prune_threshold`   | `0.5`                       | Fraction of the usable model input budget that triggers deterministic cleanup of stale state snapshots and older tool exchanges, including while one long-running tool loop is still executing. It cleans down to 6/7 of the trigger (so the default cleans from 50% to ~43%). Must be `0` or within `(0, 1)`; `0` (or an omitted value) uses `0.5`. The effective value is capped at `context_compaction_threshold`, so this cheap deterministic pass always gets a chance to free tokens before the LLM summary runs. A value of `1` or greater is rejected, as are `nan` and `inf`; a legacy absolute token count (for example `12000`) is detected on load, logged, and replaced by the default. |
 | `context_prune_state_limit` | `6`                       | Runs the stale-state cleanup once more `<state>` messages than this carry a screenshot, keeping the latest state of the current turn; does not compact tool results. Must be `0` or greater; `0` uses `6` |
 | `context_compaction_threshold` | `0.8`                    | Fraction of the usable model input budget at which the conversation is summarized into a compaction message. Must be `0` or within `(0, 1)`; `0` (or an omitted value) uses `0.8`. Values of `1` or greater, `nan`, and `inf` are rejected. Compaction itself has no token target: the transcript is reduced structurally by retaining head and tail messages and replacing the middle with one LLM summary, so the post-compaction size follows from the summary rather than from a budget. |
-| `input_mode` | `realtime` (shipped default) / `stt` | An explicit `stt` selects Classic. At startup, `realtime` requires a usable `api_key` for the selected provider. If the key is unavailable or the mode is unset, the Agent selects automatically: Realtime with a usable key, then Classic if both STT and TTS are configured, otherwise HTTP/Web UI only. Other values, including `text` and `audio`, are rejected. |
+| `input_mode` | `realtime` (shipped default) / `stt` / `skydive` | `stt` selects Classic. `skydive` requires the selected `openai-codex` main provider's paid ChatGPT OAuth login and never falls back. If the mode is unset or the selected Realtime provider lacks a usable API key at startup, the Agent selects Realtime with a usable key, then Classic if both STT and TTS are configured, otherwise HTTP/Web UI only. Other values, including `text` and `audio`, are rejected. |
 
 Before each model request, the Agent prunes stale state and older completed
 tool-call/result pairs, normally protecting the latest three exchanges.
@@ -560,10 +565,10 @@ parse_failure_limit = 3
 | Field                        | Default | Description                                                                                                 |
 | ---------------------------- | ------- | ----------------------------------------------------------------------------------------------------------- |
 | `enabled`                    | `true`  | Enable loop notices and policy checks for execution budgets and parse failures                                                       |
-| `max_seconds`                | `0`     | Wall-clock budget per instruction; `0` disables the time budget, and a consumed steer starts a fresh budget |
+| `max_seconds`                | `0`     | Time budget per instruction. At `0`, direct runs have no time limit and Workers without a task timeout default to 600 seconds. |
 | `device_no_effect_limit`     | `4`     | Stop after this many foreground Device CLI shells send UI input without a visible change. The Agent warns halfway through the limit. |
-| `repeat_action_limit`        | `3`     | Repeated call threshold for the stronger notice on non-UI loops |
-| `same_result_limit`          | `3`     | Number of repeated identical results considered stalled                                                     |
+| `repeat_action_limit`        | `3`     | Repeated calls required for the final warning together with `same_result_limit`. |
+| `same_result_limit`          | `3`     | Identical results required for the final warning together with `repeat_action_limit`. |
 | `soft_notice_stall_score`    | `2`     | Stall score that injects a one-shot strategy-change notice                                                  |
 | `restrict_tools_stall_score` | `4`     | Stall score that adds a stronger strategy-change notice                                                   |
 | `terminate_stall_score`      | `6`     | Legacy setting retained for config compatibility. It does not stop the run.                                                                    |
@@ -587,11 +592,22 @@ or `shell`, neither hide nor reset that count. The second identical UI action
 adds one notice for the streak. A different action on an unchanged screen or a
 repeated action that changes the screen starts a new streak.
 
-For other tools, repeating the same call adds 1 to the stall score and getting
-the same result again adds 2. Identical screenshots count as the same result.
-A new result resets the score. The guard adds notices at
-`soft_notice_stall_score` and `restrict_tools_stall_score`. These general stall scores only produce notices. Iteration limits, configured time budgets,
-cancellation, and repeated parse failures can still stop the run.
+For other tools, including plain `shell` and text-only `device-cli app` calls,
+repeating a call adds 1 to the stall score. Getting the same result adds 2 more.
+Identical screenshots count as the same result. The guard adds notices at
+`soft_notice_stall_score` and `restrict_tools_stall_score`.
+
+By default, consecutive identical calls with the same result trigger a notice
+on the second call, a final warning on the third and a `loop_detected` stop on
+the sixth. The stop threshold is `max(repeat_action_limit, same_result_limit) + 3`.
+Repeated reads of identical saved tool results count even if the file path
+changes. A different result or a UI action breaks the streak. The guard ignores
+identical stdout after Device CLI sends UI input, even when the screenshot is
+missing or the screen is still moving.
+
+The Agent checks elapsed time before each iteration. It lets an active tool
+finish. A consumed steer resets the iteration and per-instruction time budgets.
+A separate task timeout keeps its original deadline.
 
 ## `[model_settings.providers.<name>]`
 
@@ -600,10 +616,15 @@ one endpoint, and `[model_settings.model]` references it by putting the name in 
 field. This lets several providers stay configured at once
 so switching is a one-line change instead of a re-entry of keys.
 
+For [OpenRouter app attribution](https://openrouter.ai/docs/app-attribution),
+the agent automatically sends `X-OpenRouter-Title: Aico Link` and
+`HTTP-Referer: https://aico.link` on OpenRouter requests, including decisions
+and speech. No extra configuration is required.
+
 | Field       | Description                                                                                        |
 | ----------- | -------------------------------------------------------------------------------------------------- |
-| `type`      | Required provider type: `openai`, `anthropic`, `openrouter`, `kimi`, `kimi-cn`, `volcengine`, `deepseek`, `gemini`, `ollama`, `fake`   |
-| `api_key`   | Literal API key, or `$VAR_NAME` to read it from an environment variable                              |
+| `type`      | Required provider type: `openai`, `openai-codex`, `anthropic`, `openrouter`, `kimi`, `kimi-cn`, `volcengine`, `deepseek`, `gemini`, `ollama`, `fake`   |
+| `api_key`   | Literal API key, or `$VAR_NAME` to read it from an environment variable. Omit for `openai-codex`. |
 | `base_url`  | Custom endpoint; supported by `openai`, `anthropic`, `gemini`, and `ollama`                         |
 
 ```toml
@@ -744,6 +765,34 @@ All of these paths honor a longer valid `Retry-After` and stop immediately on
 caller cancellation. Unknown provider business codes are treated as permanent
 failures unless explicitly mapped; error-message text alone does not trigger a
 retry.
+
+### GPT Subscription (ChatGPT OAuth)
+
+In Config Web, open **Main model → Main model provider → GPT Subscription**.
+Choose **Sign in with ChatGPT**, open [OpenAI's device page](https://auth.openai.com/codex/device),
+enter the displayed code, and approve access. Return to Config Web and select
+a model available on your plan. The code expires after 15 minutes. If prompted,
+enable device code login in ChatGPT's security settings. Never share the code.
+
+The Agent requests the device code from OpenAI using the board's network.
+If OpenAI reports `unsupported_country_region_territory`, check the board's
+network region against [OpenAI's supported countries and territories](https://help.openai.com/en/articles/7947663-chatgpt-supported-countries).
+Changing the model does not affect this check.
+
+This creates a named `openai-codex` provider. Unlike `openai`, it uses ChatGPT
+subscription access to Codex, not a platform API key or a custom base URL.
+Leave `api_mode` unset or use `responses`. Requests always stream with local
+context (`store=false`); temperature and maximum response tokens are not sent.
+
+The same login enables [Skydive](user-agent.md#skydive) on eligible paid plans.
+Skydive uses its own WebRTC session, not the Codex Responses API. Select
+another voice mode before switching to a non-subscription main provider.
+
+The Agent refreshes tokens automatically and stores them in an owner-only
+`agent.toml.codex.json` file beside the configuration. Config exports do not
+include it. On a new device, sign in under the same record name before
+restoring a backup with Skydive enabled. To remove the local credentials,
+switch to another provider and delete the subscription record in Config Web.
 
 ### Moonshot Kimi K3
 
@@ -1200,6 +1249,31 @@ are rejected.
 | `thinking_level` | Gemini | Thinking depth for Live Extended Thinking models: `LOW` (default), `MINIMAL`, `MEDIUM`, or `HIGH`. Only applies to models that support thinking; other models ignore it. |
 | `upstream_provider` | Speko | Required S2S upstream: `google` (or `gemini`) or `xai`, paired with `model`. Automatic routing is disabled because it may select an unsupported WebRTC route. OpenAI is not a supported Speko route in Aico; use the top-level `openai` provider instead. |
 | `agent_id` / `base_url` | Speko | Optional Speko agent ID and API base URL override. |
+
+## `[memory_settings.proactive_feed]`
+
+The [proactive feed](proactive-feed.md) reviews memory and recent conversations on a schedule and publishes feed items. Each item is queued for a phone notification; whether one is shown depends on the delivery conditions, for example the App being in the foreground.
+
+```toml
+[memory_settings.proactive_feed]
+enabled = true
+notification_frequency = "medium"
+
+[memory_settings.proactive_feed.sources]
+calendar = true
+location = false
+health = false
+```
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `enabled` | `true` | Run evaluations and send notifications. `false` keeps existing items. |
+| `notification_frequency` | `medium` | `high`: at least 30 minutes apart. `medium`: at least 2 hours apart, at most 4 a day. `low`: one a day. A [discovery](proactive-feed.md#discoveries) may add one a day. |
+| `sources.calendar` | `true` | Read the next 48 hours of calendar events |
+| `sources.location` | `false` | Read the current city and district |
+| `sources.health` | `false` | Read a daily health summary in the full evaluation |
+
+A source is read only when the companion App also reports it in `connected_apps`. Config Web shows toggles only for those sources. On a PC agent, Config Web offers the `enabled` switch and a button to clear the feed.
 
 ## `[memory_settings.notification]`
 

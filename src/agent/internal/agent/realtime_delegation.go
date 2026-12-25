@@ -17,7 +17,13 @@ type DelegationAction struct {
 	TaskID string `json:"task_id"`
 	Task   string `json:"task"`
 	Kind   string `json:"kind"`
+	// Continues names the waiting task a create carries on.
+	Continues string `json:"continues"`
 }
+
+// DelegationWaiting marks a candidate that finished and needs the user. It is
+// not a task status: the work can only be continued by a new task or dropped.
+const DelegationWaiting agenttask.Status = "waiting_for_user"
 
 type DelegationCandidate struct {
 	ID           string           `json:"task_id"`
@@ -25,6 +31,8 @@ type DelegationCandidate struct {
 	Goal         string           `json:"goal"`
 	Status       agenttask.Status `json:"status"`
 	Kind         agenttask.Kind   `json:"kind"`
+	// Question is what a waiting candidate needs from the user.
+	Question string `json:"question,omitempty"`
 }
 
 // Only fixed categories cross the logging boundary. Provider errors and JSON
@@ -67,6 +75,7 @@ func (r *Runtime) DecideRealtimeDelegation(ctx context.Context, event realtimevo
 	prompt := rules + `To end the current voice conversation with Aico (e.g. “结束对话”), return {"actions":[{"action":"end_conversation"}]} alone. Judge the user's intent, not the assistant's reply. Do not use it for a pause, an interruption, a task cancellation, a quoted conversation or a phone call.
 For task work, list all explicit cancellations first, then at most one create or update:
 - Use kind "background" for device-free lookups, calculations and standalone Aico speaker volume requests. Use "gui" for a phone, screen, apps, user data or other external actions.
+- Managing Aico timers, reminders and schedules is "background" work. Pass the requested timing and action to the Worker. Tell it to use schedule with an explicit kind on create: "background" for reminders and device-free work, "gui" for future phone operations. The schedule's task should describe only what to do when due. Setting an alarm in the phone's Clock app is itself "gui" work.
 - Default volume requests to Aico's own speaker. Talking to Aico is not a phone call. For Aico playback, tell the Worker to use audio_volume and report the current or verified new volume without touching the phone. If the user or context clearly targets phone, app or call volume, use "gui" instead.
 - For an additional GUI goal, return create with kind "gui" and only the added goal. The client appends it to the current GUI task if one exists, otherwise starts a new task. Preserve explicit timing and order. Do not restate existing work. For example, while cleaning up alarms, "这些做完之后打开B站" means {"actions":[{"action":"create","kind":"gui","task":"完成前面的操作后打开哔哩哔哩App；看到应用界面后即完成，无需继续浏览。"}]}.
 - Stopping an activity on the phone (e.g. ending active navigation) is a GUI goal, not a cancellation of unrelated Worker tasks.
@@ -74,6 +83,7 @@ For task work, list all explicit cancellations first, then at most one create or
 - For a replacement ("stop X and do Y instead"), cancel X, then create the complete goal for Y. Choose "background" or "gui" from Y alone using the rules above. For new or retried work without a stop request, just create.
 - For a correction, classify the complete revised goal, preserving other goals and still-applicable constraints. An update cannot change the worker kind. If the revised goal needs a different kind (e.g. Aico speaker volume corrected to phone volume), replace the task: cancel the old task and create the revised goal with the new kind.
 - For a same-kind correction (e.g. specifying which alarms to delete), use {"action":"update","task_id":"...","task":"complete revised goal"}. Removing only one goal from a combined task is an update, not cancellation of the whole task. A supplement matching a candidate's delegation_id may only update that candidate; if it would require a different kind, return {"actions":[]}.
+- A candidate with status "waiting_for_user" has already ended; its "question" says what it needs from the user. When the user says they did it, answers, agrees or wants to go on, return a create of the same kind with "continues":"<its task_id>" and the complete remaining goal: include their answer, and tell the Worker to check the current state first and not repeat finished steps. When they decline or drop it, cancel it. When they ask for the same work again from the start, it is not a repeat of active work: cancel it, then create the complete goal. Never update it, and never continue it for an unrelated request. Never state an answer the user did not give in this request.
 For every create or update, include a concrete stopping condition in "task": what evidence is sufficient and what to report. Revise it when the goal changes. Respect explicit counts, scope and constraints.
 - For reading tasks, tell the Worker to reuse its recorded findings and report uncertain details rather than repeatedly revisiting the same items. Example for "最近几条朋友圈": "查看最近三条不同的动态，收集到三条的主要内容或已到列表末尾时，立即汇总并结束。无需回滚重复核对，无法确认的细节注明不确定。"
 - For device changes, require verification of the requested effect. If blocked, stop and report what remains unverified.`

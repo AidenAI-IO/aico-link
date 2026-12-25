@@ -116,7 +116,12 @@ func (c *touchpadTurnCorrector) prepare() (pending bool) {
 	if c == nil {
 		return false
 	}
-	landscape, ok := c.landscape()
+	return c.prepareOrientation(c.landscape())
+}
+
+// Video control gets orientation from its own frame, not the most recent
+// screenshot (which can predate both a rotation and the current session).
+func (c *touchpadTurnCorrector) prepareOrientation(landscape, ok bool) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	switch {

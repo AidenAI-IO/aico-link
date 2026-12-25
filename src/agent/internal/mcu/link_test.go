@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -156,30 +157,32 @@ func TestLinkShutdownStopsPendingAndQueuedCommands(t *testing.T) {
 }
 
 func TestLinkRetryDeadlineWithoutRX(t *testing.T) {
-	p := newChannelPort()
-	l := NewLink(p)
-	l.Guard = 0
-	defer l.Close()
-	go l.Run(context.Background())
-	if p.receive(t).Command != RVReady {
-		t.Fatal("missing ready")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	start := time.Now()
-	_, err := l.Request(ctx, GetBattery, nil)
-	if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil || time.Since(start) < 400*time.Millisecond {
-		t.Fatalf("request deadline: %v after %v", err, time.Since(start))
-	}
-	first := p.receive(t)
-	for range 3 {
-		if retry := p.receive(t); retry.Seq != first.Seq || retry.Command != GetBattery {
-			t.Fatalf("unexpected retry: %+v", retry)
+	synctest.Test(t, func(t *testing.T) {
+		p := newChannelPort()
+		l := NewLink(p)
+		l.Guard = 0
+		defer l.Close()
+		go l.Run(context.Background())
+		if p.receive(t).Command != RVReady {
+			t.Fatal("missing ready")
 		}
-	}
-	if len(p.tx) != 0 {
-		t.Fatal("retried after exhausting the attempt budget")
-	}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		start := time.Now()
+		_, err := l.Request(ctx, GetBattery, nil)
+		if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil || time.Since(start) < 400*time.Millisecond {
+			t.Fatalf("request deadline: %v after %v", err, time.Since(start))
+		}
+		first := p.receive(t)
+		for range 3 {
+			if retry := p.receive(t); retry.Seq != first.Seq || retry.Command != GetBattery {
+				t.Fatalf("unexpected retry: %+v", retry)
+			}
+		}
+		if len(p.tx) != 0 {
+			t.Fatal("retried after exhausting the attempt budget")
+		}
+	})
 }
 
 func TestLinkSleepingAllowsOnlyResume(t *testing.T) {

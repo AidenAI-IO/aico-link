@@ -1,9 +1,9 @@
 #include "doctest.h"
+#include "temp_socket_path.h"
 #include "uds_client.h"
 #include "uds_server.h"
 #include <sys/stat.h>
 #include <string>
-#include <unistd.h>
 #include <vector>
 
 using aico::FrameServiceStatus;
@@ -11,25 +11,7 @@ using aico::UdsMessage;
 using aico::UdsServer;
 using aico::uds_request_once;
 using aico::write_uds_message;
-
-namespace {
-
-struct TempSocketPath {
-    std::string path;
-
-    TempSocketPath() {
-        char tmpl[] = "/tmp/aico_uds_server_XXXXXX";
-        int fd = ::mkstemp(tmpl);
-        REQUIRE(fd >= 0);
-        ::close(fd);
-        ::unlink(tmpl);
-        path = tmpl;
-    }
-
-    ~TempSocketPath() { ::unlink(path.c_str()); }
-};
-
-}
+using test_support::TempSocketPath;
 
 TEST_CASE("UdsServer accepts one request and UdsClient returns response") {
     TempSocketPath socket_path;

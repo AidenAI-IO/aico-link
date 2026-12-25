@@ -127,6 +127,11 @@ func (r *Runtime) clearHandoffSidecars() error {
 	if strings.TrimSpace(cfg.ConfigDir) == "" {
 		return nil
 	}
+	// The phone bridge may be saving the previous phone's report; the
+	// reset removes its directory while no write can run.
+	if err := r.phoneBridge.ResetCompanionFacts(filepath.Join(cfg.ConfigDir, "phone-bridge")); err != nil {
+		return err
+	}
 	for _, path := range []string{
 		agentpath.RealtimeEventQueueFile(cfg.ConfigDir),
 		filepath.Join(cfg.ConfigDir, "mcp-servers.json"),

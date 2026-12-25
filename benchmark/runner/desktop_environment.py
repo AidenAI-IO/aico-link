@@ -6,23 +6,15 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any
 
-from runner.environment import append_log, wait_for_http_health
+from runner.environment import start_local_bridge_process, wait_for_http_health
 
 
 def start_desktop_bridge_process(*, bridge_host: str, bridge_port: int, backend: str, screenshot_command: str, log_path: Path) -> subprocess.Popen:
     command = [sys.executable, "-m", "desktop.scripts.start_bridge", "--bridge-host", bridge_host, "--bridge-port", str(int(bridge_port)), "--backend", backend]
     if screenshot_command:
         command.extend(["--screenshot-command", screenshot_command])
-    append_log(log_path, "$ " + " ".join(command))
-    log_file = log_path.open("ab")
-    try:
-        kwargs: dict[str, Any] = {"stdout": log_file, "stderr": subprocess.STDOUT, "cwd": str(Path(__file__).resolve().parents[1])}
-        if os.name == "posix": kwargs["start_new_session"] = True
-        return subprocess.Popen(command, **kwargs)
-    finally:
-        log_file.close()
+    return start_local_bridge_process(command, log_path)
 
 
 def pid_alive(pid: int) -> bool:

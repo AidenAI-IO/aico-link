@@ -13,6 +13,7 @@ type Mode string
 const (
 	Classic  Mode = "classic"
 	Realtime Mode = "realtime"
+	Skydive  Mode = "skydive"
 )
 
 var (
@@ -118,7 +119,7 @@ func (c *Controller[I, O]) SetMode(ctx context.Context, mode Mode) error {
 // PrepareMode gates new admission until configuration commits or rolls back.
 // A candidate mode is never visible through Snapshot before commit.
 func (c *Controller[I, O]) PrepareMode(ctx context.Context, mode Mode) (func(bool), error) {
-	if mode != Classic && mode != Realtime {
+	if mode != Classic && mode != Realtime && mode != Skydive {
 		return nil, errors.New("unsupported User Agent mode")
 	}
 	select {

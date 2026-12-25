@@ -38,7 +38,7 @@ sidebar_position: 4
 - 内核构建 Rockchip RK628 HDMI 转 CSI 的 V4L2 驱动，并禁用未贴装的 Toshiba TC358743 路径；
 - Aico Link SCH v1 的 DTS 将 RK628F 声明在 100 kHz 的 I2C4 上、地址为 `0x50`，
   使用 GPIO1_A0 作为电源使能、GPIO1_A1 作为复位、GPIO1_B1 作为中断，并配置四条连续时钟的 CSI 通道；
-- RK628F 保留驱动提供的 1080p60 EDID；
+- RK628F 驱动在启动时声明 1080p60；Frame Service 在采集期间管理 EDID，在 `STREAMOFF` 后清除 EDID；
 - USB-C 端口在启动时配置为复合 gadget：指针/触控 HID、辅助控制 HID（`hidg2`），以及 CDC ECM 网络
   （`usb0`，默认 `192.168.42.1`）；在默认的触控板模式下，键盘 HID 按需挂载；
 - 从 `overlay-debian/`、BSP 模块和库以及已安装的 `aico-business` 软件包构建 Debian 13 rootfs。
@@ -133,6 +133,22 @@ SCH v1 没有这条线，进入深度睡眠后不会再被唤醒，因此不要�
 贴片测试工位（`smt-test/`）会运行深度睡眠轮次。
 硬件测试中使用的临时
 J2-13/GPIO0_A6 唤醒按键不会由生产 DTS 安装。挂起期间 shell 和网络访问会暂停。
+
+在 SCH V2 上，当 User Agent 会话未激活且所有 Worker 同时空闲的持续时间超过设定值时，
+Agent 会自动请求深度睡眠。可在 Config Web 的**高级设置 > 空闲时间（分钟）**中
+输入正整数，默认 **1 分钟**。存在排队中的任务、正在工作的静默 Worker，或未来三分钟内
+（含恰好三分钟）有用户或系统定时任务到期时，设备会保持唤醒。对于更晚的定时任务，
+Agent 会核实 MCU 唤醒倒计时；调度服务不可用时不会休眠。唤醒或休眠尝试失败后重新计时。
+
+如果自动休眠前 Wi-Fi 可用，双击或唤醒词触发的实时语音会话会保持 `connecting` 状态，
+等待 `wlan0` 恢复链路、IPv4 地址和默认路由。Agent 最多等待五秒就会尝试连接模型服务，
+无需再次唤醒。等待期间可以结束会话。仅由定时器唤醒不会启动语音会话。
+
+自动休眠要求内核已注册 `mcu-wake` 中断，且当前 MCU 连接已成功执行 `SET_CHARGING`。
+仅凭设备树型号无法区分 SCH V2 和 v1。守护进程直接运行 `aico-power` 工作进程，
+以便在准备期间恢复活动时取消休眠。手动命令仍通过 systemd 运行。
+如需保持 SSH 或 USB 连接，请在 Config Web 中开启**高级设置 > 保持唤醒**（默认关闭）。
+也可以在 Agent 服务环境中设置 `AICO_AUTO_DEEP_SLEEP=0` 并重启服务，这样无论开关状态如何都不会自动休眠。
 
 进行硬件验证时，比较命令执行前后的 `/sys/power/suspend_stats/success`（或 `/sys/kernel/debug/suspend_stats`），
 并在内核日志中检查恢复时的 IRQ；`board_hw_sleep.sh` 会自动完成这些检查。

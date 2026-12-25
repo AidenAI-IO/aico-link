@@ -13,6 +13,20 @@ providers:
           en-US: "GPT-6.1 Terra"
           zh-CN: "GPT-6.1 Terra"
 
+  openai-codex:
+    default: gpt-6.2-sol
+    models:
+      - id: gpt-6.2-sol
+        recommended: true
+        descriptions:
+          en-US: "GPT-6.2 Sol"
+          zh-CN: "GPT-6.2 Sol"
+      - id: gpt-6.1-terra
+        recommended: true
+        descriptions:
+          en-US: "GPT-6.1 Terra"
+          zh-CN: "GPT-6.1 Terra"
+
   anthropic:
     default: claude-sonnet-5-5
     models:

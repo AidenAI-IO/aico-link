@@ -635,8 +635,12 @@ func TestWebRealtimeVoiceKeepsSpeechSentWhileConnecting(t *testing.T) {
 	})
 
 	recording := voice.Audio().Recording()
-	if _, err := recording.StartRecording(AudioFormat{SampleRate: 16000, Channels: 1, BitWidth: 16}); err != nil {
+	started, err := recording.StartRecording(AudioFormat{SampleRate: 16000, Channels: 1, BitWidth: 16})
+	if err != nil {
 		t.Fatal(err)
+	}
+	if started.Preroll != 2*time.Second/16000 {
+		t.Fatalf("expected exactly two early samples, got %s", started.Preroll)
 	}
 	if err := conn.Write(ctx, websocket.MessageBinary, []byte{3, 3}); err != nil {
 		t.Fatal(err)
@@ -653,12 +657,13 @@ func TestWebRealtimeVoiceKeepsSpeechSentWhileConnecting(t *testing.T) {
 	other.startPreroll()
 	other.mu.Lock()
 	other.preroll = [][]byte{{9, 9}}
+	other.prerollBytes = 2
 	other.mu.Unlock()
 	id, err := webRealtimeRecording{other}.StartRecording(AudioFormat{SampleRate: 24000, Channels: 1, BitWidth: 16})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if chunk, _ := (webRealtimeRecording{other}).ReadRecordChunk(id.SessionID, 10); len(chunk.PCM) != 0 {
+	if chunk, _ := (webRealtimeRecording{other}).ReadRecordChunk(id.SessionID, 10); len(chunk.PCM) != 0 || id.Preroll != 0 {
 		t.Fatalf("24 kHz capture got 16 kHz audio %v", chunk.PCM)
 	}
 	other.mu.Lock()

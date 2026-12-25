@@ -1,5 +1,6 @@
 #include "frame_camera_capture_source.h"
 #include "aico_log.h"
+#include "camera_hdmi.h"
 #include "rk628_hdmi_mode.h"
 #include "frame_service_defaults.h"
 #include "frame_layout.h"
@@ -45,17 +46,17 @@ FrameCameraCaptureSource::FrameCameraCaptureSource(const CameraConfig& config)
       edid_path_(config.edid_path ? config.edid_path : ""),
       auto_subdev_(!config.subdev_device || strcmp(config.subdev_device, "auto") == 0),
       auto_edid_(!config.edid_path),
-      auto_force_trigger_pending_(auto_subdev_),
-      // Automatic discovery may need an occasional bounded HPD/EDID retry
-      // while a hot-plugged source is settling.  An explicit --force-trigger
-      // keeps its historical one-shot behaviour instead of silently turning
-      // into a periodic EDID writer.
-      periodic_force_enabled_(auto_subdev_),
-      tc_open_attempts_(0),
       open_attempts_(0),
-      force_trigger_pending_(config.force_trigger),
       lock_fd_(-1) {
     sync_config_strings();
+}
+
+FrameCameraCaptureSource::~FrameCameraCaptureSource() {
+    if (lock_fd_ >= 0 && !close()) {
+        AICO_LOG_ERROR("hdmi", "edid_clear_abandoned", "subdev=%s", subdev_device_.c_str());
+        ::close(edid_fd_);
+        ::close(lock_fd_);
+    }
 }
 
 std::string FrameCameraCaptureSource::detect_hdmi_subdev(std::string* name) {
@@ -107,7 +108,8 @@ void FrameCameraCaptureSource::sync_config_strings() {
     config_.edid_path = edid_path_.empty() ? nullptr : edid_path_.c_str();
 }
 
-bool FrameCameraCaptureSource::open() {
+bool FrameCameraCaptureSource::open(const WaitForSignal& wait) {
+    if (edid_fd_ >= 0 && !close()) return false;
     const uint64_t open_attempt = ++open_attempts_;
     const std::chrono::steady_clock::time_point open_started =
         std::chrono::steady_clock::now();
@@ -118,11 +120,9 @@ bool FrameCameraCaptureSource::open() {
                    auto_subdev_ ? 1 : 0, requested_format_.c_str(),
                    config_.width, config_.height);
     std::string bridge_name;
-    config_.allow_edid_fallback = !periodic_force_enabled_;
     if (auto_subdev_) {
         subdev_device_ = detect_hdmi_subdev(&bridge_name);
         if (subdev_device_.empty()) {
-            prepared_mode_subdev_.clear();
             AICO_LOG_WARN("hdmi", "bridge_not_ready",
                            "attempt=%llu frame capture will retry until an HDMI bridge appears",
                            static_cast<unsigned long long>(open_attempt));
@@ -135,10 +135,6 @@ bool FrameCameraCaptureSource::open() {
                            static_cast<unsigned long long>(elapsed_ms));
             return false;
         }
-
-        // Keep the bridge-aware policy when the kernel registers the subdevice
-        // after frame_service has already started.  RK628D uses its driver
-        // EDID, while TC358743 needs the HPD/EDID renegotiation path.
     } else {
         char name_path[256];
         snprintf(name_path, sizeof(name_path), "/sys/class/video4linux/%s/name",
@@ -177,49 +173,29 @@ bool FrameCameraCaptureSource::open() {
                    bridge_sysfs_device.empty() ? "unknown"
                                                : bridge_sysfs_device.c_str());
 
-    if (bridge_name.find("tc358743") != std::string::npos) {
-        ++tc_open_attempts_;
-        // Try HPD/EDID immediately and then at a bounded cadence.  This
-        // handles a TC358743 that becomes usable only after the source is
-        // plugged in, without writing the bridge on every recovery loop.
-        const bool first_force = auto_force_trigger_pending_;
-        auto_force_trigger_pending_ = false;
-        const bool periodic_force = periodic_force_enabled_ &&
-            (tc_open_attempts_ % 6U) == 1U;
-        config_.force_trigger = force_trigger_pending_ || first_force || periodic_force;
-        // A failed TC358743 timing probe must not silently fall through to an
-        // EDID write on every recovery loop.  Only the bounded force attempt
-        // below is allowed to perform that renegotiation.
-        config_.allow_edid_fallback = false;
-        if (edid_path_.empty()) {
+    const bool tc358743 = bridge_name.find("tc358743") != std::string::npos;
+    rk628_mode_ = auto_edid_ && bridge_name.find("rk628-csi") != std::string::npos;
+    manage_edid_ = config_.enable_hdmi_sync &&
+        (rk628_mode_ || tc358743 || !auto_edid_ || config_.force_trigger);
+    if (auto_edid_) {
+        edid_path_.clear();
+        if (tc358743) {
+            const char* profile = getenv("FRAME_SERVICE_TC358743_EDID");
             const char* default_edid = "/usr/share/aico/edid/hdmi_1080p30_cta.hex";
-            if (access(default_edid, R_OK) == 0) {
-                edid_path_ = default_edid;
-            }
+            if (profile && *profile) edid_path_ = profile;
+            else if (access(default_edid, R_OK) == 0) edid_path_ = default_edid;
         }
-    } else if (auto_subdev_) {
-        auto_force_trigger_pending_ = false;
-        config_.force_trigger = force_trigger_pending_;
-        config_.allow_edid_fallback = false;
-        if (auto_edid_ && bridge_name.find("rk628-csi") == std::string::npos) {
-            edid_path_.clear();
-        }
-    } else {
-        config_.force_trigger = force_trigger_pending_;
-        config_.allow_edid_fallback = true;
     }
-    if (config_.force_trigger) {
-        config_.allow_edid_fallback = true;
-    }
+    // Never let a timing failure trigger a second, untracked EDID write.
+    config_.allow_edid_fallback = false;
     sync_config_strings();
 
-    const bool force_attempt = config_.force_trigger;
     AICO_LOG_INFO("camera_source", "policy_resolved",
-                   "attempt=%llu bridge_name=%s force_trigger=%d allow_edid_fallback=%d edid_path=%s",
+                   "attempt=%llu bridge_name=%s force_trigger=%d manage_edid=%d edid_path=%s",
                    static_cast<unsigned long long>(open_attempt),
                    bridge_name.empty() ? "unknown" : bridge_name.c_str(),
                    config_.force_trigger ? 1 : 0,
-                   config_.allow_edid_fallback ? 1 : 0,
+                   manage_edid_ ? 1 : 0,
                    edid_path_.empty() ? "" : edid_path_.c_str());
 
     // Keep device ownership inside the recoverable capture source.  If
@@ -278,53 +254,16 @@ bool FrameCameraCaptureSource::open() {
         }
     }
 
-    // Apply only after discovery and device ownership, including a bridge
-    // registered after service startup. Recovery keeps the accepted EDID;
-    // it must not repeatedly interrupt the source's negotiation.
-    if (auto_edid_ && bridge_name.find("rk628-csi") != std::string::npos &&
-        prepared_mode_subdev_ != subdev_device_) {
-        const int fd = ::open(subdev_device_.c_str(), O_RDWR | O_CLOEXEC);
-        const bool prepared = fd >= 0 && prepare_rk628_hdmi_mode(
-            fd, "/userdata/system/hdmi-mode", "/usr/share/aico/hdmi", &edid_path_);
-        const int prepare_errno = errno;
-        if (fd >= 0) {
-            ::close(fd);
-        }
-        if (!prepared) {
-            ::close(lock_fd_);
-            lock_fd_ = -1;
-            errno = prepare_errno;
-            return false;
-        }
-        prepared_mode_subdev_ = subdev_device_;
-        sync_config_strings();
-    }
-
     AICO_LOG_INFO("camera_source", "camera_init_started",
                    "attempt=%llu video_device=%s subdev=%s pixel_format=%s",
                    static_cast<unsigned long long>(open_attempt),
                    device_name_.c_str(), subdev_device_.c_str(), config_.pixel_format);
     errno = 0;
-    const bool opened = camera_.init(config_);
+    const bool opened = start_stream(false, wait);
     const int init_errno = opened ? 0 : errno;
     const uint64_t elapsed_ms = static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - open_started).count());
-    if (force_attempt) {
-        // A failed force-trigger is recoverable.  Do not repeat HPD/EDID
-        // writes on every retry; auto-subdevice periodically schedules another
-        // bounded attempt for TC358743 when needed.
-        force_trigger_pending_ = false;
-    }
-    if (opened) {
-        force_trigger_pending_ = false;
-        if (auto_subdev_) {
-            auto_force_trigger_pending_ = false;
-        }
-    } else {
-        ::close(lock_fd_);
-        lock_fd_ = -1;
-    }
     if (opened) {
         signal_baseline_valid_ = false;
         log_signal_snapshot("open", 0);
@@ -334,6 +273,7 @@ bool FrameCameraCaptureSource::open() {
                        static_cast<unsigned long long>(elapsed_ms), lock_fd_);
     } else {
         log_signal_snapshot("open_failed", init_errno);
+        close();
         AICO_LOG_WARN("camera_source", "open_completed",
                        "attempt=%llu ok=0 phase=camera_init elapsed_ms=%llu errno=%d error=%s",
                        static_cast<unsigned long long>(open_attempt),
@@ -344,20 +284,63 @@ bool FrameCameraCaptureSource::open() {
     return opened;
 }
 
-bool FrameCameraCaptureSource::pause() {
-    dma_pool_.reset();
-    return camera_.pause();
-}
+bool FrameCameraCaptureSource::start_stream(bool resume, const WaitForSignal& wait) {
+    if (!manage_edid_) {
+        return resume ? camera_.resume() : camera_.init(config_);
+    }
+    if (!wait(0)) {
+        errno = ECANCELED;
+        return false;
+    }
 
-bool FrameCameraCaptureSource::resume() {
-    // On a previously locked RK628 a missing input can block STREAMON for
-    // five PHY retries. Recheck before falling back to normal reopen/recovery.
-    // Never gate initial capture or a receiver without working diagnostics.
-    if (signal_baseline_valid_) {
+    // Retain the actual subdevice until STREAMOFF, even if its index changes.
+    const int fd = ::open(subdev_device_.c_str(), O_RDWR | O_CLOEXEC);
+    if (fd < 0) return false;
+    const bool prepared = rk628_mode_
+        ? prepare_rk628_hdmi_mode(fd, "/userdata/system/hdmi-mode", "/usr/share/aico/hdmi",
+                                  config_.force_trigger)
+        : push_edid(fd, config_) == 0;
+    if (!prepared) {
+        const int error = errno;
+        ::close(fd);
+        errno = error;
+        return false;
+    }
+    edid_fd_ = fd;
+    config_.force_trigger = false;
+
+    // RK628 schedules training asynchronously after S_EDID. Retrying setup
+    // instead of just the timing query would continually restart training.
+    // Some Android sources take ~30 s. Shorter client deadlines interrupt
+    // the wait as soon as the last request or subscription goes away.
+    struct v4l2_dv_timings timings = {};
+    int delay_ms = 100;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(40);
+    while (query_and_set_timings(fd, config_.subdev_device, &timings) != 0) {
+        if ((errno != ENOLCK && errno != ENOLINK && errno != EAGAIN && errno != ENODATA) ||
+            std::chrono::steady_clock::now() >= deadline) {
+            return false;
+        }
+        if (!wait(delay_ms)) {
+            errno = ECANCELED;
+            return false;
+        }
+        delay_ms = std::min(delay_ms * 2, 1000);
+    }
+    if (!timings_match_request(config_, timings)) {
+        errno = ERANGE;
+        return false;
+    }
+    // A missing input can block RK628 STREAMON for five PHY retries.
+    // Check only after negotiation: no lock is normal while EDID is down.
+    if (resume && signal_baseline_valid_) {
         Rk628SignalSnapshot signal;
         if (!read_rk628_signal_snapshot(signal_regmap_directory_, &signal) &&
             rk628_signal_absent(signal)) {
-            usleep(30000);
+            if (!wait(30)) {
+                errno = ECANCELED;
+                return false;
+            }
             if (!read_rk628_signal_snapshot(signal_regmap_directory_, &signal) &&
                 rk628_signal_absent(signal)) {
                 AICO_LOG_WARN("hdmi", "resume_no_signal", "skipping STREAMON: no lock or measured timing");
@@ -366,7 +349,48 @@ bool FrameCameraCaptureSource::resume() {
             }
         }
     }
-    return camera_.resume();
+    if (!wait(0)) {
+        errno = ECANCELED;
+        return false;
+    }
+    if (resume && stream_width_ == timings.bt.width && stream_height_ == timings.bt.height) {
+        return camera_.resume();
+    }
+
+    // Timing sync is complete. Map buffers for this input, not a previous
+    // negotiation that may have returned a different resolution.
+    CameraConfig synced = config_;
+    synced.enable_hdmi_sync = false;
+    stream_width_ = timings.bt.width;
+    stream_height_ = timings.bt.height;
+    synced.width = static_cast<int>(stream_width_);
+    synced.height = static_cast<int>(stream_height_);
+    return camera_.init(synced);
+}
+
+bool FrameCameraCaptureSource::withdraw_edid() {
+    if (edid_fd_ < 0) return true;
+    if (!clear_edid(edid_fd_, config_.subdev_device)) return false;
+    ::close(edid_fd_);
+    edid_fd_ = -1;
+    return true;
+}
+
+bool FrameCameraCaptureSource::pause() {
+    dma_pool_.reset();
+    return camera_.pause() && withdraw_edid();
+}
+
+bool FrameCameraCaptureSource::resume(const WaitForSignal& wait) {
+    if (!start_stream(true, wait)) {
+        const int error = errno;
+        withdraw_edid();
+        errno = error;
+        return false;
+    }
+    signal_baseline_valid_ = false;
+    log_signal_snapshot("open", 0);
+    return true;
 }
 
 bool FrameCameraCaptureSource::capture(CapturedFrame* frame) {
@@ -421,11 +445,14 @@ bool FrameCameraCaptureSource::capture_stream(CapturedFrame* frame) {
 bool FrameCameraCaptureSource::pause_for_rearm() {
     if (!signal_baseline_valid_) return false;
     const auto start = std::chrono::steady_clock::now();
-    if (!pause()) return false;
+    dma_pool_.reset();
+    if (!camera_.pause()) return false;
     // RK628 serializes STREAMOFF with receiver retraining. Keep the V4L2
     // mappings only if the recovered timing matches the last good input.
+    // Sample before withdrawing EDID, which drops the receiver lock.
     Rk628SignalSnapshot current;
     const int error = read_rk628_signal_snapshot(signal_regmap_directory_, &current);
+    if (!withdraw_edid()) return false;
     const bool same_mode = !error && rk628_same_locked_mode(signal_baseline_, current);
     AICO_LOG_INFO("hdmi", "stream_rearm",
                    "same_mode=%d snapshot_errno=%d scdc_before=%#x scdc_after=%#x width=%u height=%u pause_ms=%lld",
@@ -519,7 +546,7 @@ bool FrameCameraCaptureSource::discard() {
     return camera_.discard_frame_timeout(500);
 }
 
-void FrameCameraCaptureSource::close() {
+bool FrameCameraCaptureSource::close() {
     const std::chrono::steady_clock::time_point close_started =
         std::chrono::steady_clock::now();
     AICO_LOG_INFO("camera_source", "close_started",
@@ -527,6 +554,14 @@ void FrameCameraCaptureSource::close() {
                    static_cast<unsigned long long>(open_attempts_), lock_fd_);
     dma_pool_.reset();
     camera_.stop();
+    if (!withdraw_edid()) {
+        // Retain the video lock and the exact subdevice for another clear.
+        // A removed device cannot be reached again through this descriptor.
+        if (errno != ENODEV) return false;
+        AICO_LOG_WARN("hdmi", "edid_device_removed", "subdev=%s", subdev_device_.c_str());
+        ::close(edid_fd_);
+        edid_fd_ = -1;
+    }
     if (lock_fd_ >= 0) {
         ::close(lock_fd_);
         lock_fd_ = -1;
@@ -537,6 +572,7 @@ void FrameCameraCaptureSource::close() {
     AICO_LOG_INFO("camera_source", "close_completed",
                    "elapsed_ms=%llu",
                    static_cast<unsigned long long>(elapsed_ms));
+    return true;
 }
 
 }  // namespace aico

@@ -3,6 +3,7 @@
 #include "frame_capture_manager.h"
 #include "frame_service_client.h"
 #include "frame_service_server.h"
+#include "temp_socket_path.h"
 #include "uds_client.h"
 #include <cerrno>
 #include <chrono>
@@ -22,6 +23,7 @@ using aico::FrameServiceClient;
 using aico::FrameServiceServer;
 using aico::FrameServiceStatus;
 using aico::HealthResult;
+using test_support::TempSocketPath;
 
 namespace aico {
 void reset_jpeg_encoder_stub();
@@ -33,19 +35,6 @@ uint32_t jpeg_encoder_stub_last_warmup_height();
 }
 
 namespace {
-
-struct TempSocketPath {
-    std::string path;
-    TempSocketPath() {
-        char tmpl[] = "/tmp/aico_frame_capture_XXXXXX";
-        int fd = ::mkstemp(tmpl);
-        REQUIRE(fd >= 0);
-        ::close(fd);
-        ::unlink(tmpl);
-        path = tmpl;
-    }
-    ~TempSocketPath() { ::unlink(path.c_str()); }
-};
 
 FrameMetadata metadata(uint64_t ts) {
     FrameMetadata meta;
@@ -91,7 +80,7 @@ public:
     bool resume_failure = false;
     std::atomic<bool> timestamp_repeats{false};
 
-    bool open() override {
+    bool open(const WaitForSignal&) override {
         std::lock_guard<std::mutex> lock(mutex_);
         ++open_count;
         if (open_failures_remaining > 0) {
@@ -115,7 +104,7 @@ public:
         return rearm_timeout && pause();
     }
 
-    bool resume() override {
+    bool resume(const WaitForSignal&) override {
         std::lock_guard<std::mutex> lock(mutex_);
         ++resume_count;
         if (resume_failure) {
@@ -162,9 +151,10 @@ public:
         return true;
     }
 
-    void close() override {
+    bool close() override {
         std::lock_guard<std::mutex> lock(mutex_);
         ++close_count;
+        return true;
     }
 
     void fail_next_capture() {
@@ -491,6 +481,27 @@ TEST_CASE("FrameCaptureManager reopens source after capture failure") {
 
     manager.stop();
     server.stop();
+}
+
+TEST_CASE("capture cleanup retries without opening a new stream while idle") {
+    class PendingClose : public FakeCaptureSource {
+    public:
+        std::atomic<int> attempts{0};
+        bool close() override { return ++attempts > 1; }
+    } source;
+    TempSocketPath socket_path;
+    FrameServiceServer server(socket_path.path.c_str(), 4);
+    source.open_failures_remaining = 1;
+    FrameCaptureManager manager(&source, &server, {});
+    REQUIRE(manager.start());
+    CapturedFrame frame;
+    REQUIRE(manager.capture(1000, &frame) == FrameServiceStatus::SERVICE_RECOVERING);
+    for (int i = 0; i < 200 && source.attempts < 2; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(source.attempts == 2);
+    CHECK(source.opened_count() == 1);
+    manager.stop();
 }
 
 TEST_CASE("capture session owns continuous capture without a video client until disconnect") {

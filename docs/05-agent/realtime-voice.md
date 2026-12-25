@@ -121,6 +121,15 @@ does not emit Aico speech boundary events, so the daemon uses a local energy
 gate only to prevent background task updates from entering while the user is
 speaking. It does not replace Gemini's server-side turn detector.
 
+For replies without a chat request or provider response ID, the daemon assigns
+a local response ID so conversation history can group and save transcript
+deltas even without a final transcript. Chat completion fills in a missing
+reply only if the stream recorded no assistant segment for that request.
+If Gemini sends more transcript text after `turnComplete`, it updates the
+completed reply in history without starting another reply. Late text from an
+interrupted reply is dropped until new input or a model turn starts the next
+reply.
+
 User final transcripts are appended to the realtime user context as soon as
 they arrive. Assistant text/transcripts are persisted only for a completed,
 non-suppressed response. Tool calls are executed by the background-capable
@@ -234,8 +243,11 @@ If capture fails, audio continues and the Agent tells the model to disregard
 old frames and delegate screen inspection. The subscription closes before
 session teardown or reconnect.
 
-The WebRTC microphone queue keeps at most 160 ms of audio. Capture bursts
-replace the oldest samples rather than blocking speaker playback. At session
+GPT-Live and Skydive reserve space for browser microphone audio captured while
+WebRTC connects (up to 10 seconds). They send up to three 20 ms packets per
+tick until caught up. The regular queue then keeps at most 160 ms of audio.
+Capture bursts replace the oldest samples rather than blocking speaker playback.
+Muting the microphone clears queued WebRTC audio. At session
 close, the Agent logs the peak microphone queue depth and discarded duration,
 plus inbound audio RTP packet count, loss and jitter when available. Compare
 these to distinguish local backlog from network issues.

@@ -261,20 +261,21 @@ func (pb *PhoneBridge) noteHTTPPollState(platform, phoneID, appState, pipBridgeE
 		pb.platform = platform
 	}
 	if phoneID != "" || !pb.connected {
+		pb.forgetOtherPhoneCompanionFactsLocked(phoneID)
 		pb.phoneID = phoneID
 	}
 	if appStateOK {
+		if pb.appState != appState {
+			pb.notifyAvailabilityChangeLocked()
+		}
 		pb.appState = appState
 		pb.appStateAt = now
 	}
 	if enabledOK {
-		pb.pipBridgeEnabled = enabled
-		pb.pipBridgeSeen = true
+		pb.setPipBridgeLocked(enabled)
 	}
 	if fgsEnabledOK {
-		pb.fgsBridgeEnabled = fgsEnabled
-		pb.fgsBridgeSeen = true
-		pb.fgsBridgeAt = now
+		pb.setFgsBridgeLocked(fgsEnabled, now)
 	}
 	pb.mu.Unlock()
 	pb.notifyEnvironmentObserver()
@@ -336,7 +337,9 @@ func (pb *PhoneBridge) handleSubmitResult(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	if err := pb.queue.SubmitResult(req.BridgeCommandResponse); err != nil {
+	result := req.BridgeCommandResponse
+	result.fromApp = true
+	if err := pb.queue.SubmitResult(result); err != nil {
 		if pb.logger != nil {
 			pb.logger.Error("phone-bridge: submit result failed: %v", err)
 		}
@@ -607,7 +610,9 @@ func (pb *PhoneBridge) queryProxyQueuedResult(ctx context.Context, commandID str
 		if result.Result == nil {
 			return BridgeCommandResponse{}, false, fmt.Errorf("completed relayed command has no result")
 		}
-		return *result.Result, true, nil
+		relayed := *result.Result
+		relayed.fromApp = true
+		return relayed, true, nil
 	case StatusExpired:
 		return BridgeCommandResponse{
 			ID:    commandID,

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"image"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -77,6 +78,86 @@ func TestHTTPStabilityPoll(t *testing.T) {
 	}
 }
 
+func TestStabilityStandaloneCapture(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "frame.sock")
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	client := screenprovider.NewFallbackFromSources(screenprovider.NewFrameService(path), nil)
+	tool := NewWaitStableScreenTool(client, ScreenStableDefaults{TimeoutMs: 500, StableMs: 1})
+	done := make(chan error, 1)
+	var output string
+	go func() {
+		var err error
+		output, err = tool.Call(ctx, "{}")
+		done <- err
+	}()
+
+	deadline, _ := ctx.Deadline()
+	listener.SetDeadline(deadline)
+	var lease net.Conn
+	frames := 0
+	for {
+		conn, err := listener.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		conn.SetDeadline(deadline)
+		header, _, err := readUDSMessage(conn)
+		var req struct {
+			Method, Format string
+			Timeout        int `json:"timeout_ms"`
+		}
+		if err != nil || json.Unmarshal(header, &req) != nil {
+			t.Fatalf("request: %s %v", header, err)
+		}
+		switch req.Method {
+		case "capture_session":
+			lease = conn
+			err = writeUDSMessage(conn, []byte(`{"status":"OK"}`), nil)
+		case "health":
+			err = writeUDSMessage(conn, []byte(`{"status":"OK","capture_mode":"on_demand","state":"RUNNING","active_capture_sessions":1}`), nil)
+		case "latest_frame":
+			if lease == nil {
+				t.Fatal("capture started without a session")
+			}
+			frames++
+			if frames == 1 {
+				if req.Timeout <= 500 {
+					t.Fatalf("cold lock got only the motion budget: %s", header)
+				}
+				time.Sleep(550 * time.Millisecond)
+			}
+			format := "nv12"
+			if req.Format == "jpeg" {
+				format = "jpeg"
+			}
+			reply := `{"status":"OK","frame":{"seq":` + strconv.Itoa(frames) + `,"pixel_format":"` + format + `","width":2,"height":2,"bytes":6}}`
+			err = writeUDSMessage(conn, []byte(reply), []byte{80, 80, 80, 80, 128, 128})
+		default:
+			t.Fatalf("unexpected request: %s", header)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if req.Format == "jpeg" {
+			break
+		}
+	}
+	var result waitStableScreenObservationResult
+	if err := <-done; err != nil || json.Unmarshal([]byte(output), &result) != nil || !result.Stable {
+		t.Fatalf("wait after cold lock: %s, %v", output, err)
+	}
+	if _, err := lease.Read(make([]byte, 1)); err != io.EOF {
+		t.Fatalf("capture lease not released: %v", err)
+	}
+}
+
 func TestStabilityBlockedCapture(t *testing.T) {
 	for _, mode := range []string{"cancel", "timeout", "observation"} {
 		t.Run(mode, func(t *testing.T) {
@@ -133,7 +214,8 @@ func TestStabilityBlockedCapture(t *testing.T) {
 			select {
 			case err := <-done:
 				if mode == "timeout" {
-					if err != nil || !result.OK || result.Stable || result.ElapsedMs < 490 {
+					if err != nil || !result.OK || result.Stable || result.ElapsedMs < 490 ||
+						result.Reason != "capture_unavailable" || result.FramesDiffered != nil {
 						t.Fatalf("timeout result=%+v err=%v", result, err)
 					}
 				} else if !errors.Is(err, context.Canceled) {

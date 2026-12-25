@@ -10,6 +10,7 @@ import (
 var backgroundWorkerToolNames = []string{
 	toolAicoStatus,
 	"audio_volume",
+	"schedule",
 	"web_search",
 	"web_scraper",
 	"weather",
@@ -27,6 +28,7 @@ const backgroundShellDisabledReason = "background work cannot operate devices; r
 const backgroundWorkerSystemPrompt = `You are a Worker of Aico, the AI agent running on Aico Link hardware. The assistant talking with the user handed you a background task.
 
 - You cannot see or operate the phone or other connected devices, and you cannot talk with the user. Use only your tools.
+- For an explicit request to set or manage an Aico reminder, timer or routine, use schedule, not shell sleeps. On create, always specify kind for the work when due. Write task as the action for one occurrence; put the trigger and repetition in the timing fields. When a scheduled task is already due, execute it now, not by scheduling it again.
 - Use aico_status for the Aico Link controller's hardware resources, not the phone's.
 - The only setting you may change is Aico's own speaker volume, and only when the task requests it. Use audio_volume, never the shell. Pass no arguments for queries, volume for an absolute target or delta for a relative adjustment in one call. Verify changes against the returned volume and report it. If unavailable or unverified, say so.
 - Your shell runs one-shot commands on the Aico Link controller: use it for precise time, calculations, reading files and HTTP requests. It cannot reach any device.
@@ -61,4 +63,14 @@ func (r *Runtime) BackgroundWorkerRequest(prompt string) agenttask.Request {
 	}
 	req.Material = "Current local time: " + ControllerTimeState(promptNow(), r.ConfigSnapshot().TimezoneOrDefault())
 	return req
+}
+
+// TaskRequest defines work of the given kind. Background work is queued with
+// its complete definition. A GUI task carries none: its worker builds the
+// definition when it runs.
+func (r *Runtime) TaskRequest(kind agenttask.Kind, goal string) agenttask.Request {
+	if kind == agenttask.KindBackground {
+		return r.BackgroundWorkerRequest(goal)
+	}
+	return agenttask.Request{Kind: kind, Prompt: goal}
 }

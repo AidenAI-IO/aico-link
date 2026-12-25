@@ -316,7 +316,7 @@ func testLiveTaskDelivery(t *testing.T, provider string) {
 	if err := history.AppendMessages([]messages.Message{
 		{Role: messages.MessageRoleUser, Content: "previous question"},
 		{Role: messages.MessageRoleAssistant, Content: "previous answer"},
-		{Role: messages.MessageRoleNotice, Content: formatRealtimeTaskUpdates([]agenttask.Task{{ID: "private_id", Status: agenttask.StatusCompleted, Result: "flight CA1234"}}, nil)},
+		{Role: messages.MessageRoleNotice, Content: formatRealtimeTaskUpdates(nil, []agenttask.Task{{ID: "private_id", Status: agenttask.StatusCompleted, Result: "flight CA1234"}}, nil)},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -1277,4 +1277,29 @@ func TestRealtimeDirectSpeechUsesNotificationAndTaskQueues(t *testing.T) {
 	if len(replies) != 1 || replies[0] != "Your report is ready." {
 		t.Fatalf("expected the task speech but not the private notification in history: %q", replies)
 	}
+}
+
+func TestStandbyDeliverySkipsWithdrawnResult(t *testing.T) {
+	q, err := eventqueue.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tasks := agenttask.NewManager(staticTaskRunner{result: "Ready"})
+	defer tasks.Close()
+	if err := tasks.SetDeliveryQueue(q); err != nil {
+		t.Fatal(err)
+	}
+	task, err := tasks.Create("check")
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err = tasks.Wait(t.Context(), task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := standbyDelivery{task: task, cancel: func() {}, record: func(agenttask.Task) { t.Fatal("recorded cancelled result") }}
+	if _, _, err := tasks.Cancel(task.ID); err != nil {
+		t.Fatal(err)
+	}
+	s.settle(newRealtimeTaskEvents(tasks), true)
 }

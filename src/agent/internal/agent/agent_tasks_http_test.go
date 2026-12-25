@@ -36,7 +36,11 @@ func (f *fakeAgentTasks) Cancel(id string) (agenttask.Task, bool, error) {
 	f.cancelled = id
 	return agenttask.Task{ID: id, Status: agenttask.StatusCancelled}, false, nil
 }
-func (f *fakeAgentTasks) Reorder([]string) error { return f.reorder }
+func (f *fakeAgentTasks) Reorder([]string) error      { return f.reorder }
+func (f *fakeAgentTasks) Takeovers() []agenttask.Task { return nil }
+func (f *fakeAgentTasks) ResolveTakeover(string, string, func(agenttask.Kind, string) agenttask.Request) (*agenttask.Task, error) {
+	return nil, agenttask.ErrTakeoverSettled
+}
 func (f *fakeAgentTasks) CancelUnfinished(id string) (agenttask.Task, error) {
 	if task, ok := f.Query(id); !ok || task.CompletedAt != nil {
 		return agenttask.Task{}, errors.New("no unfinished agent task")
@@ -179,10 +183,14 @@ func TestBackgroundTaskActivity(t *testing.T) {
 	server := &Server{logger: newTestLogger()}
 	server.liveActivity = NewLiveActivityManager(LiveActivityConfig{}, "en-US", newTestLogger())
 	activity := server.BackgroundTaskActivity()
-	recap := agenttask.Task{ID: "recap", Request: agenttask.Request{Kind: agenttask.KindRecap, Prompt: "Review notifications"}}
-	activity.Observe(recap, "running")
-	if state := server.liveActivity.Snapshot(recap.ID); state != nil {
-		t.Fatalf("recap published a Live Activity: %+v", state)
+	for _, task := range []agenttask.Task{
+		{ID: "recap", Request: agenttask.Request{Kind: agenttask.KindRecap, Prompt: "Review notifications"}},
+		{ID: "feed", Request: agenttask.Request{Kind: agenttask.KindBackground, Silent: true, Prompt: "Refresh item"}},
+	} {
+		activity.Observe(task, "running")
+		if state := server.liveActivity.Snapshot(task.ID); state != nil {
+			t.Fatalf("%s published a Live Activity: %+v", task.ID, state)
+		}
 	}
 	runner := &scriptedTaskRunner{runs: make(chan scriptedRun, 1)}
 	manager := agenttask.NewManager(runner)

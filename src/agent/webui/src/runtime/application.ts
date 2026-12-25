@@ -11,6 +11,7 @@ import { galleryAtom, activeStateAtom } from "../conversation/overlays";
 import { clearDraftsAtom } from "../composer/attachments";
 import { composerViewAtom } from "../composer/view";
 import { createVoiceRuntime } from "../voice/controller";
+import { proactiveFeedAtom } from "../feed/model";
 import { createChatRuntime } from "./chat";
 import {
   connectedAtom,
@@ -100,6 +101,9 @@ export function createApplication(store: Store) {
       chat.start();
       voice.start();
       semantic = new EventSource("/api/events?version=2&since=latest");
+      semantic.onopen = () => {
+        if (!disposed) store.get(proactiveFeedAtom).refresh();
+      };
       semantic.onmessage = (message) => {
         if (disposed) return;
         try {
@@ -109,6 +113,8 @@ export function createApplication(store: Store) {
           };
           if (!event || typeof event !== "object") return;
           voice.event(event);
+          if (event.kind === "feed.updated" || event.type === "resync_required")
+            store.get(proactiveFeedAtom).refresh();
           if (
             ["run.terminal", "response.terminal", "session.closed"].includes(
               event.kind || "",

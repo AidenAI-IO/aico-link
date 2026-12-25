@@ -28,7 +28,7 @@ from runner.adb_android_environment import (
     terminate_pid,
 )
 from runner.desktop_environment import pid_alive as desktop_pid_alive, start_desktop_bridge_process, terminate_pid as terminate_desktop_pid, wait_for_desktop_bridge
-from runner.environment import mobilegym_bridge_bind_host, start_remote_bridge
+from runner.environment import append_log, mobilegym_bridge_bind_host, start_remote_bridge, wait_for_http_health
 from runner.webui import (
     BENCHMARK_ROOT,
     DEFAULT_BASE_CONFIG_DIR,
@@ -36,7 +36,6 @@ from runner.webui import (
     DEFAULT_DAEMON_READY_TIMEOUT_SEC,
     DEFAULT_MOBILEGYM_READY_TIMEOUT_SEC,
     Job,
-    append_log,
     daemon_compose_command,
     docker_published_port,
     endpoint_for_docker,
@@ -45,7 +44,6 @@ from runner.webui import (
     read_environment_bridge_concurrency,
     start_daemon_compose,
     stop_daemon_compose,
-    wait_for_http_health,
 )
 
 

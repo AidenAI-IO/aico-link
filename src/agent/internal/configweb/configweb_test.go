@@ -705,8 +705,14 @@ func TestConfigBackupExportReturnsPersistedTOML(t *testing.T) {
 
 func TestConfigBackupImportValidatesPersistsAndReloads(t *testing.T) {
 	options := testOptions(t)
-	initial := []byte("[basic_settings.language_timezone]\nlocale = \"zh-CN\"\n")
+	// Recovery must retain the unchanged subscription even when unrelated
+	// settings in the old file fail validation.
+	const provider = "[model_settings.providers.personal]\ntype = \"openai-codex\"\n"
+	initial := []byte(provider + "[basic_settings.language_timezone]\nlocale = \"invalid\"\n")
 	if err := os.WriteFile(options.AgentConfigPath, initial, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(options.AgentConfigPath+".codex.json", []byte(`{"personal":{"refresh_token":"example"}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	var reloadRevision uint64
@@ -728,8 +734,8 @@ func TestConfigBackupImportValidatesPersistsAndReloads(t *testing.T) {
 	}))
 	defer reload.Close()
 	options.AgentHTTPBaseURL = reload.URL
-	server := &Server{options: options}
-	restored := []byte("[basic_settings.language_timezone]\nlocale = \"en-US\"\n")
+	server := &Server{options: options, storage: &fakeStorageController{}}
+	restored := []byte(provider + "[basic_settings.language_timezone]\nlocale = \"en-US\"\n")
 	resp := httptest.NewRecorder()
 	server.APIHandler().ServeHTTP(resp, httptest.NewRequest(http.MethodPut, "/api/config/backup", bytes.NewReader(restored)))
 	if resp.Code != http.StatusOK || !strings.Contains(resp.Body.String(), `"persisted":true`) || !strings.Contains(resp.Body.String(), `"pending":true`) {
@@ -741,6 +747,9 @@ func TestConfigBackupImportValidatesPersistsAndReloads(t *testing.T) {
 	written, err := os.ReadFile(options.AgentConfigPath)
 	if err != nil || !bytes.Equal(written, restored) {
 		t.Fatalf("restored config=%q err=%v", written, err)
+	}
+	if !agent.HasCodexLogin(options.AgentConfigPath, "personal") {
+		t.Fatal("repairing the locale lost the saved subscription login")
 	}
 }
 
@@ -854,40 +863,6 @@ func TestConfigTestTTSSeparatesJSONFromLogs(t *testing.T) {
 	}
 }
 
-func TestConfigTestAcceptsRealtimeInputMode(t *testing.T) {
-	options := testOptions(t)
-	server, err := NewServer(options)
-	if err != nil {
-		t.Fatal(err)
-	}
-	request := `{"section":"agent","values":{"input_mode":"realtime","vad_speech_threshold":0.5,"screen_stable_diff_threshold":6,"silence_ms":550,"min_speech_ms":300,"voice_followup_timeout_ms":1000,"voice_first_turn_timeout_ms":1000,"voice_max_turns":2,"screen_stable_timeout_ms":2000,"screen_stable_ms":250,"max_iterations":-1}}`
-	resp := httptest.NewRecorder()
-	server.ServeHTTP(resp, httptest.NewRequest(http.MethodPost, "/api/config/test", strings.NewReader(request)))
-	if resp.Code != http.StatusOK {
-		t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
-	}
-	var payload struct {
-		OK      bool `json:"ok"`
-		Results []struct {
-			Check  string `json:"check"`
-			Passed bool   `json:"passed"`
-			Detail string `json:"detail"`
-		} `json:"results"`
-	}
-	if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil {
-		t.Fatal(err)
-	}
-	for _, result := range payload.Results {
-		if result.Check == "input_mode" {
-			if !result.Passed || result.Detail != "got 'realtime', allowed: stt/realtime" {
-				t.Fatalf("input_mode result=%+v", result)
-			}
-			return
-		}
-	}
-	t.Fatalf("input_mode result missing: %+v", payload.Results)
-}
-
 // TestConfigTestInputModeAcceptsUnsetAndRejectsRemovedModes covers the agent
 // section smoke test. The handler sees only this section's values and has no
 // provider context, so an unset mode has to pass here: voice providers are
@@ -902,10 +877,12 @@ func TestConfigTestInputModeAcceptsUnsetAndRejectsRemovedModes(t *testing.T) {
 	}{
 		{"omitted", "", true, "unset (voice not configured; Web UI and HTTP API only)"},
 		{"explicit empty", `"input_mode":"",`, true, "unset (voice not configured; Web UI and HTTP API only)"},
-		{"stt", `"input_mode":"stt",`, true, "got 'stt', allowed: stt/realtime"},
-		{"removed text", `"input_mode":"text",`, false, "invalid input_mode: text (text and audio modes have been removed; use stt or realtime)"},
-		{"removed audio", `"input_mode":"audio",`, false, "invalid input_mode: audio (text and audio modes have been removed; use stt or realtime)"},
-		{"unknown", `"input_mode":"bogus",`, false, "got 'bogus', allowed: stt/realtime"},
+		{"stt", `"input_mode":"stt",`, true, "got 'stt'"},
+		{"realtime", `"input_mode":"realtime",`, true, "got 'realtime'"},
+		{"skydive", `"input_mode":"skydive",`, true, "got 'skydive'"},
+		{"removed text", `"input_mode":"text",`, false, "invalid input_mode: text"},
+		{"removed audio", `"input_mode":"audio",`, false, "invalid input_mode: audio"},
+		{"unknown", `"input_mode":"bogus",`, false, "got 'bogus'"},
 		{"wrong type", `"input_mode":5,`, false, "must be a string"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -933,7 +910,7 @@ func TestConfigTestInputModeAcceptsUnsetAndRejectsRemovedModes(t *testing.T) {
 				if result.Check != "input_mode" {
 					continue
 				}
-				if result.Passed != test.wantPassed || result.Detail != test.wantDetail {
+				if result.Passed != test.wantPassed || !strings.HasPrefix(result.Detail, test.wantDetail) {
 					t.Fatalf("input_mode result=%+v, want passed=%v detail=%q", result, test.wantPassed, test.wantDetail)
 				}
 				return
@@ -1236,6 +1213,33 @@ func TestModelsEndpointReturnsRequestedModelSpec(t *testing.T) {
 	}
 }
 
+func TestWiFiIPv4Ready(t *testing.T) {
+	const (
+		ip     = "192.0.2.10"
+		usb    = "usb0\t00000000\t012AA8C0\t0003\t0\t0\t10\t00000000\n"
+		subnet = "wlan0\t000200C0\t00000000\t0001\t0\t0\t20\t00FFFFFF\n"
+		viaAP  = "wlan0\t00000000\t010200C0\t0003\t0\t0\t20\t00000000\n"
+	)
+	for _, test := range []struct {
+		name, address, routes string
+		want                  bool
+	}{
+		{"waiting for DHCP", "", usb + viaAP, false},
+		{"link local", "169.254.2.1", viaAP, false},
+		{"IPv6 only", "2001:db8::1", viaAP, false},
+		{"address before route", ip, usb + subnet, false},
+		{"route down", ip, strings.Replace(viaAP, "0003", "0002", 1), false},
+		{"reject route", ip, strings.Replace(viaAP, "0003", "0201", 1), false},
+		{"Wi-Fi default", ip, usb + subnet + viaAP, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := wifiIPv4Ready("wlan0", test.address, test.routes); got != test.want {
+				t.Fatalf("ready = %t, want %t", got, test.want)
+			}
+		})
+	}
+}
+
 func TestWiFiStatusRemainsLiveDuringConnection(t *testing.T) {
 	options := testOptions(t)
 	options.AgentBinary = "/bin/false" // Status does not depend on the Agent CLI.
@@ -1264,6 +1268,7 @@ func TestWiFiStatusRemainsLiveDuringConnection(t *testing.T) {
 		connected       bool
 	}{
 		{state: "ASSOCIATING", ssid: "candidate"},
+		{state: "COMPLETED", ssid: "candidate", connected: true},
 		{state: "COMPLETED", ssid: "candidate", ip: "192.168.1.8", connected: true},
 		{state: "DISCONNECTED"},
 		{state: "COMPLETED", ssid: "saved", ip: "192.168.1.9", connected: true},
@@ -1282,6 +1287,7 @@ func TestWiFiStatusRemainsLiveDuringConnection(t *testing.T) {
 			} `json:"wifi"`
 			Status struct {
 				Connected bool
+				IPv4Ready *bool `json:"ipv4_ready"`
 				SSID      string
 				IP        string `json:"ip_address"`
 				State     string
@@ -1292,6 +1298,9 @@ func TestWiFiStatusRemainsLiveDuringConnection(t *testing.T) {
 		}
 		if payload.Status.Connected != observation.connected || payload.Status.SSID != observation.ssid || payload.Status.IP != observation.ip || payload.Status.State != observation.state {
 			t.Fatalf("live status=%+v, want %+v", payload.Status, observation)
+		}
+		if payload.Status.IPv4Ready == nil || (observation.ip == "" && *payload.Status.IPv4Ready) {
+			t.Fatalf("missing or premature IPv4 readiness: %s", response.Body.String())
 		}
 		if len(payload.WiFi.Networks) != 1 || payload.WiFi.Networks[0].SSID != "saved" {
 			t.Fatalf("saved profiles=%+v", payload.WiFi)

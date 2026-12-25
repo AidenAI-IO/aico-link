@@ -53,12 +53,12 @@ class ADBBridgeServer:
         self.tools_api = ADBToolsAPIHandler(self.state, request_timeout_sec, **tools_kwargs)
         self.setup_tokens = SetupTokenRegistry()
 
-    def start(self) -> str:
+    def start(self, *, wait_for_handlers: bool = False) -> str:
         if self._httpd is not None:
             return self.base_url
         handler = _handler_for(self)
         self._httpd = ThreadingHTTPServer((self.host, self.port), handler)
-        self._httpd.daemon_threads = True
+        self._httpd.daemon_threads = not wait_for_handlers
         host, port = self._httpd.server_address[:2]
         self.base_url = f"http://{host}:{port}"
         self._thread = threading.Thread(

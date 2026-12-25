@@ -26,9 +26,12 @@ const (
 	apiConfigTest
 	apiMemoryReset
 	apiConversationReset
+	apiProactiveFeedSources
+	apiProactiveFeedClear
 	apiConfigReset
 	apiSpeaker
 	apiModels
+	apiCodexLogin
 	apiSTTTestStart
 	apiSTTTestStop
 	apiStorageStatus
@@ -120,9 +123,12 @@ var apiRoutes = []apiRoute{
 	{apiConfigTest, routeVariant{http.MethodPost, apiPrefix + "/config/test"}},
 	{apiMemoryReset, routeVariant{http.MethodPost, apiPrefix + "/memory/reset"}},
 	{apiConversationReset, routeVariant{http.MethodPost, apiPrefix + "/conversation/reset"}},
+	{apiProactiveFeedSources, routeVariant{http.MethodGet, apiPrefix + "/proactive-feed/sources"}},
+	{apiProactiveFeedClear, routeVariant{http.MethodPost, apiPrefix + "/proactive-feed/clear"}},
 	{apiConfigReset, routeVariant{http.MethodPost, apiPrefix + "/config/reset"}},
 	{apiModels, routeVariant{http.MethodGet, apiPrefix + "/models"}},
 	{apiModels, routeVariant{http.MethodPost, apiPrefix + "/models"}},
+	{apiCodexLogin, routeVariant{http.MethodPost, apiPrefix + "/models/openai-codex/login"}},
 	{apiSTTTestStart, routeVariant{http.MethodPost, apiPrefix + "/config-test/stt/start"}},
 	{apiSTTTestStop, routeVariant{http.MethodPost, apiPrefix + "/config-test/stt/stop"}},
 	{apiStorageStatus, routeVariant{http.MethodGet, apiPrefix + "/storage/status"}},
@@ -310,12 +316,18 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		s.handleConversationReset(w, r)
 	case apiMemoryReset:
 		s.handleMemoryReset(w, r)
+	case apiProactiveFeedSources:
+		s.handleProactiveFeedSources(w, r)
+	case apiProactiveFeedClear:
+		s.handleProactiveFeedClear(w, r)
 	case apiConfigReset:
 		s.handleConfigReset(w, r)
 	case apiSpeaker:
 		s.handleSpeakerProxy(w, r)
 	case apiModels:
 		s.handleModels(w, r)
+	case apiCodexLogin:
+		s.handleCodexLogin(w, r)
 	case apiSTTTestStart:
 		s.sttTest.HandleStart(w, r)
 	case apiSTTTestStop:
@@ -429,7 +441,7 @@ func endpointMutatesRestore(endpoint apiEndpoint) bool {
 func endpointConflictsWithMaintenance(endpoint apiEndpoint) bool {
 	switch endpoint {
 	case apiConfigUpdate, apiConfigLocale, apiConfigTest, apiMemoryReset, apiConversationReset,
-		apiConfigReset,
+		apiConfigReset, apiProactiveFeedClear, apiCodexLogin,
 		apiSTTTestStart, apiSTTTestStop, apiStorageFormat, apiStorageEject,
 		apiConfigBackupImport, apiWiFiScan, apiWiFiConnect, apiWiFiForget,
 		apiWiFiRegionUpdate,

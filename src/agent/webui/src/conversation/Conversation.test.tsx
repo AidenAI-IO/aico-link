@@ -14,6 +14,7 @@ import {
   conversationLiveAtom,
   conversationPrependAtom,
 } from "./store";
+import { selectedTaskAtom } from "../tasks/model";
 import type { ConversationMessage } from "./types";
 
 const message = (
@@ -61,6 +62,41 @@ afterEach(() => {
 });
 
 describe("React conversation", () => {
+  it("sends one answer and lets the row report the outcome", async () => {
+    const fetch = vi.fn(async () => new Response("{}"));
+    vi.stubGlobal("fetch", fetch);
+    const row = (status: string, answer?: string): ConversationMessage => ({
+      ...message("takeover:task-1", "takeover", "Which folder?"),
+      status,
+      takeover: {
+        task_id: "task-1",
+        type: "choice",
+        instruction: "Which folder?",
+        options: [
+          { id: "1", label: "Photos" },
+          { id: "2", label: "Videos" },
+        ],
+        answer,
+      },
+    });
+    const view = mount([row("waiting")]);
+    const outcome = screen.getByRole("status");
+    expect(outcome.textContent).toBe("");
+    for (const name of ["Videos", "Photos"])
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name }));
+      });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledWith(
+      "/api/agent-tasks/task-1/takeover",
+      expect.objectContaining({ body: '{"option_id":"2"}' }),
+    );
+    view.update([row("answered", "2")]);
+    expect(screen.queryByRole("button", { name: "Videos" })).toBeNull();
+    expect(screen.getByRole("status")).toBe(outcome);
+    expect(outcome.textContent).toBe("✓ Videos");
+  });
+
   it("shows a user recording once alongside other attachments", () => {
     const transcript = "Read this document";
     const play = vi.fn().mockResolvedValue(undefined);
@@ -329,4 +365,147 @@ describe("React conversation", () => {
     ]);
     expect(conversation.scrollTop).toBe(2000);
   });
+});
+
+it("keeps one clickable task preview without progress or result text", () => {
+  const card = {
+    ...message("one", "card", "Find a cafe"),
+    kind: "task",
+    schema_version: 1,
+    title: "Find a cafe\nCheck opening hours",
+    task_id: "t1",
+    status: "queued",
+    data: { summary: "" },
+  };
+  const view = mount([card]);
+  const preview = screen.getByText("Find a cafe");
+  expect(screen.getByRole("status").textContent).toBe("Queued");
+  expect(screen.getByRole("time").getAttribute("datetime")).toBe(
+    card.timestamp,
+  );
+  view.update([
+    { ...card, status: "running", data: { summary: "Checking hours" } },
+  ]);
+  expect(screen.getByRole("status").textContent).toBe("Working");
+  expect(screen.queryByText("Checking hours")).toBeNull();
+  view.update([
+    { ...card, status: "completed", data: { summary: "Open until six" } },
+  ]);
+  expect(screen.getByText("Find a cafe")).toBe(preview);
+  expect(screen.getByRole("status").textContent).toBe("Done");
+  expect(screen.queryByText("Open until six")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /Find a cafe/ }));
+  expect(view.store.get(selectedTaskAtom)).toBe("t1");
+});
+
+it("falls back to text for unsupported task card versions", () => {
+  mount([
+    {
+      ...message("one", "card", "Plain fallback"),
+      kind: "task",
+      schema_version: 2,
+      task_id: "t1",
+      status: "completed",
+      title: "Unsupported",
+      data: { handoff: false },
+    },
+  ]);
+  expect(screen.getByText("Plain fallback")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /Unsupported/ })).toBeNull();
+});
+
+it("opens a result directly from conversation history", async () => {
+  const { fileStackAtom } = await import("../files/model");
+  const file = {
+    name: "Sales.html",
+    size: 100,
+    download_url: "/share/Sales.html",
+  };
+  const view = mount([
+    {
+      ...message("r", "card", "Sales"),
+      kind: "result",
+      schema_version: 1,
+      title: "Sales",
+      data: { view: "file", file },
+    },
+  ]);
+  fireEvent.click(screen.getByRole("button", { name: /Sales/ }));
+  expect(view.store.get(fileStackAtom)[0]).toMatchObject({
+    ...file,
+    fullscreen: true,
+  });
+});
+
+it("pages through every picture of a result, starting at the one opened", async () => {
+  const { galleryAtom } = await import("./overlays");
+  const images = Array.from({ length: 6 }, (_, i) => ({
+    file: { name: `${i}.png`, size: 1, download_url: `/share/${i}.png` },
+  }));
+  const view = mount([
+    {
+      ...message("p", "card", "0.png"),
+      kind: "result",
+      schema_version: 1,
+      data: { view: "images", images },
+    },
+  ]);
+  expect(screen.getByText("+2")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /picture 4 \/ 6/ }));
+  expect(view.store.get(galleryAtom)).toMatchObject({ index: 3 });
+  expect(view.store.get(galleryAtom)?.images).toHaveLength(6);
+});
+
+it("still opens the hidden pictures when every one in the grid is gone", async () => {
+  const { galleryAtom } = await import("./overlays");
+  const images = Array.from({ length: 6 }, (_, i) => ({
+    file: { name: `${i}.png`, size: 1, download_url: `/share/${i}.png` },
+  }));
+  const view = mount([
+    {
+      ...message("p", "card", "0.png"),
+      kind: "result",
+      schema_version: 1,
+      data: { view: "images", images },
+    },
+  ]);
+  for (let i = 0; i < 4; i++) fireEvent.error(screen.getByAltText(`${i}.png`));
+  const buttons = screen.getAllByRole<HTMLButtonElement>("button", {
+    name: /View picture/,
+  });
+  expect(buttons.map((button) => button.disabled)).toEqual([
+    true,
+    true,
+    true,
+    false,
+  ]);
+  fireEvent.click(screen.getByRole("button", { name: /picture 5 \/ 6/ }));
+  expect(view.store.get(galleryAtom)).toMatchObject({ index: 4 });
+});
+
+it("opens a chart full screen and closes it with Escape", () => {
+  mount([
+    {
+      ...message("c", "card", "steps"),
+      kind: "result",
+      schema_version: 1,
+      title: "steps",
+      data: {
+        view: "bar",
+        unit: "count",
+        points: [
+          { label: "2026-12-22", value: 4000 },
+          { label: "2026-12-23", value: 9000 },
+        ],
+      },
+    },
+  ]);
+  fireEvent.click(screen.getByRole("button", { name: /full screen Steps/ }));
+  const dialog = screen.getByRole("dialog", { name: "Steps" });
+  fireEvent.keyDown(dialog.querySelector("svg[role=img]")!, {
+    key: "ArrowLeft",
+  });
+  expect(dialog.querySelector(".result-value")?.textContent).toContain("4,000");
+  fireEvent.keyDown(dialog, { key: "Escape" });
+  expect(screen.queryByRole("dialog", { name: "Steps" })).toBeNull();
 });

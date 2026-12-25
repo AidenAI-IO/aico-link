@@ -238,7 +238,10 @@ func (t *KeyboardTextTool) Call(ctx context.Context, input string) (string, erro
 		}
 		return "ok", nil
 	}
+	return mapMNKAdapterResult(ctx, "ok", t.typeHIDText(ctx, text))
+}
 
+func (t *KeyboardTextTool) typeHIDText(ctx context.Context, text string) error {
 	typeText := func() error {
 		releaseReport := make([]byte, 8)
 		for _, ch := range text {
@@ -272,7 +275,7 @@ func (t *KeyboardTextTool) Call(ctx context.Context, input string) (string, erro
 	} else {
 		err = typeText()
 	}
-	return mapMNKAdapterResult(ctx, "ok", err)
+	return err
 }
 
 // MouseMoveTool moves the mouse to coordinates without clicking.
@@ -451,9 +454,9 @@ func (t *TouchGestureTool) Call(ctx context.Context, input string) (string, erro
 		// turned back to portrait would get the landscape turn at an
 		// unchecked point.
 		if landscape, err := t.turn.currentlyLandscape(ctx); err != nil {
-			return toolErrorResultf(ctx, CodeToolExecutionFailed, "not sent: could not read the screen orientation before this landscape touch: %v", err), nil
+			return actionNotDispatchedErrorf(ctx, CodeToolExecutionFailed, "not sent: could not read the screen orientation before this landscape touch: %v", err), nil
 		} else if !landscape {
-			return toolErrorResultf(ctx, CodeInvalidArguments, "not sent: the screen is no longer in landscape. Take a screenshot and choose the target again."), nil
+			return actionNotDispatchedErrorf(ctx, CodeInvalidArguments, "not sent: the screen is no longer in landscape. Take a screenshot and choose the target again."), nil
 		}
 		input = withTurnCheckSequenceInterval(input)
 	}
@@ -482,9 +485,17 @@ func (t *TouchGestureTool) Call(ctx context.Context, input string) (string, erro
 	}
 	output, err := adapter.Call(ctx, input)
 	if err == nil && turnPending {
-		output = touchpadTurnPendingNote
-		if point, ok := turnCheckPoint(input); ok && point.X == 500 && point.Y == 500 {
-			output = touchpadTurnCentreNote
+		note, centreNote := touchpadTurnPendingNote, touchpadTurnCentreNote
+		point, ok := turnCheckPoint(input)
+		if cli, _ := ctx.Value(deviceCLICaptureKey{}).(*deviceCLICapture); cli != nil {
+			note, centreNote = deviceCLITurnPendingNote, deviceCLITurnCentreNote
+			if ok && cli.deferObservation {
+				cli.turnCheckPoint = &point
+			}
+		}
+		output = note
+		if ok && point.X == 500 && point.Y == 500 {
+			output = centreNote
 		}
 	}
 	return mapMNKAdapterResult(ctx, output, err)

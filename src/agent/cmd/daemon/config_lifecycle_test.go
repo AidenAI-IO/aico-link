@@ -372,6 +372,8 @@ func TestVoiceConfigCoversVoiceLoopFields(t *testing.T) {
 		"ForceSimpleLoop":            "process-only, set from CLI flags",
 		"SkillMergeModel":            "process-only injected model (interface)",
 		"LiveActivity":               "server-side manager is reconfigured in place",
+		"KeepWakeup":                 "sleep controller checks the runtime snapshot before every suspend",
+		"SleepIdleMinutes":           "sleep controller reads the current interval on each idle check",
 		"MaxIterations":              "per-run value read from the runtime snapshot",
 		"TerminationPolicy":          "per-run value read from the runtime snapshot",
 		"ContextPruneThreshold":      "per-run value read from the runtime snapshot",
@@ -385,6 +387,7 @@ func TestVoiceConfigCoversVoiceLoopFields(t *testing.T) {
 		"MCPShellEnabled":            "HTTP /mcp gated from runtime snapshot; not used by voice loop",
 		"MCPConfigWebBaseURL":        "HTTP /mcp gated from runtime snapshot; not used by voice loop",
 		"UIGroundingEnabled":         "read live by the runtime and its screenshot tools; not used by voice loop",
+		"ProactiveFeed":              "read live by the proactive feed service; not used by voice loop",
 	}
 	filledValue := fillNonZeroValue(t, reflect.TypeOf(agent.Config{}))
 	filled := filledValue.Interface().(agent.Config)

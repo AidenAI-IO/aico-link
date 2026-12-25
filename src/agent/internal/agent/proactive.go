@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -33,13 +34,13 @@ const (
 
 const (
 	proactiveMaxContentBytes        = 4000
-	proactiveNotificationTitle      = "Aiden"
+	proactiveNotificationTitle      = "Aico"
 	proactiveNotificationBodyRunes  = 200
 	proactiveRunLockTimeout         = 2 * time.Minute
 	proactiveNotificationSendBudget = 15 * time.Second
 )
 
-var errProactiveRealtimeUnsupported = errors.New("proactive messages are not supported while input_mode=realtime")
+var errProactiveRealtimeUnsupported = errors.New("proactive messages are not supported in Realtime or Skydive mode")
 
 // ProactiveResult reports where a proactive message was stored and how it was
 // delivered.
@@ -76,7 +77,7 @@ func (r *Runtime) AppendProactiveMessage(ctx context.Context, content string) (M
 	cfg := r.ConfigSnapshot()
 	// Realtime mode displays the user context, which the live voice session
 	// owns and writes through its own manager.
-	if cfg.InputModeOrDefault() == "realtime" {
+	if cfg.UsesLiveSession() {
 		return Message{}, errProactiveRealtimeUnsupported
 	}
 
@@ -212,30 +213,61 @@ func (r *Runtime) SendTaskNotification(ctx context.Context, body string) (bool, 
 }
 
 func sendProactiveNotification(ctx context.Context, bridge *PhoneBridge, message Message) error {
-	payload, err := json.Marshal(map[string]any{
+	return sendBridgeNotification(ctx, bridge, map[string]any{
 		"title": proactiveNotificationTitle,
 		"body":  truncateRunes(message.Content, proactiveNotificationBodyRunes),
 		"sound": true,
 	})
+}
+
+// bridgeAppError is a notification the App received and refused. Sending it
+// again would fail the same way.
+type bridgeAppError struct{ code, message string }
+
+func (e *bridgeAppError) Error() string { return e.code + ": " + e.message }
+
+// sendBridgeNotification posts a local notification on the phone. Callers
+// check the route first: it never restores the App, which would interrupt the
+// user, the opposite of a notification.
+func sendBridgeNotification(ctx context.Context, bridge *PhoneBridge, payload map[string]any) error {
+	encoded, err := json.Marshal(payload)
 	if err != nil {
 		return err
 	}
 	sendCtx, cancel := context.WithTimeout(ctx, proactiveNotificationSendBudget)
 	defer cancel()
-	// No restorer: the route check above already excluded restoring the App.
 	resp, _, err := sendRoutedBridgeCommand(sendCtx, bridge, nil, BridgeCommand{
 		ID:        nextBridgeCmdID("proactive"),
 		Type:      "notification_send",
-		Payload:   payload,
+		Payload:   encoded,
 		TimeoutMs: 5000,
 	})
 	if err != nil {
 		return err
 	}
-	if resp.Error != nil {
-		return fmt.Errorf("%s: %s", resp.Error.Code, resp.Error.Message)
+	return bridgeNotificationError(resp)
+}
+
+// bridgeUndeliveredCodes are transport failures a relay can carry from the
+// remote bridge: the notification did not reach the App, or not yet.
+// Sending it later can succeed.
+var bridgeUndeliveredCodes = []string{
+	CodeBridgeNotConnected, CodeBridgeWriteFailed, CodeBridgeConnectionClosed, CodeBridgeTimeout,
+	CodeCommandMarshalFailed, CodeCommandIDCollision, CodeCanceled, CodeDeadlineExceeded, CodeAppBackgrounded,
+}
+
+// bridgeNotificationError returns *bridgeAppError only when the App answered
+// and refused the notification. An error the board built itself, whatever
+// its code, means the notification was not delivered.
+func bridgeNotificationError(resp BridgeCommandResponse) error {
+	toolErr := resp.Error
+	if toolErr == nil {
+		return nil
 	}
-	return nil
+	if !resp.fromApp || slices.Contains(bridgeUndeliveredCodes, toolErr.Code) {
+		return fmt.Errorf("notification not delivered: %s: %s", toolErr.Code, toolErr.Message)
+	}
+	return &bridgeAppError{code: toolErr.Code, message: toolErr.Message}
 }
 
 func truncateRunes(text string, limit int) string {

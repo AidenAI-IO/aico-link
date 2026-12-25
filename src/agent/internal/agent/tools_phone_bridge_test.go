@@ -3,6 +3,7 @@ package agent
 import (
 	"aico-agent/internal/agent/screen"
 	"aico-agent/internal/ble"
+	"aico-agent/internal/devicecli"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -897,6 +898,26 @@ func TestParseRoutedOpenAppArgsUnknownAppStaysSemantic(t *testing.T) {
 	}
 }
 
+// Every surface that can create a contact tells the model to look for the name
+// first, because the companion App does not.
+func TestContactCreateSurfacesRequireLookup(t *testing.T) {
+	inner := NewContactsTool(nil, nil)
+	help, _ := devicecli.CommandHelp([]string{"app", "contacts", "create", "--help"})
+	for name, text := range map[string]string{
+		"tool":              inner.Description(),
+		"capability tool":   newContactsCapabilityTool(inner, true, true, false).Description(),
+		"command reference": deviceCLICommandReference,
+		"command help":      help,
+	} {
+		if !strings.Contains(text, devicecli.ContactCreateRule) {
+			t.Errorf("%s does not say to query before creating: %s", name, text)
+		}
+	}
+	if text := newContactsCapabilityTool(inner, true, false, false).Description(); strings.Contains(text, devicecli.ContactCreateRule) {
+		t.Errorf("query-only tool describes creating: %s", text)
+	}
+}
+
 func TestContactsInvalidInputReturnsStructuredError(t *testing.T) {
 	tool := NewContactsTool(nil, nil)
 	ctx, _ := WithToolError(context.Background())
@@ -1036,26 +1057,35 @@ func TestNotificationLegacyPayloadStillSends(t *testing.T) {
 	}
 }
 
-func TestContactsUpdatePropagatesAppToolError(t *testing.T) {
+func TestContactsUpdatePropagatesBridgeAndAppErrors(t *testing.T) {
 	bridge := newTestPhoneBridgeWithApp(t, func(cmd BridgeCommand) BridgeCommandResponse {
 		return BridgeCommandResponse{
 			ID:    cmd.ID,
 			Error: NewToolError(CodePermissionDenied, "contacts permission denied"),
 		}
 	})
-	tool := NewContactsTool(bridge, nil)
-	ctx, _ := WithToolError(context.Background())
-
-	out, err := tool.Call(ctx, `{"action":"update","contact_id":"abc","name":"Alice"}`)
-	if err != nil {
-		t.Fatalf("Call returned err: %v", err)
-	}
-	te := ToolErrorFromContext(ctx)
-	if te == nil || te.Code != CodePermissionDenied {
-		t.Fatalf("expected permission_denied; got %+v output=%q", te, out)
-	}
-	if out != te.Message {
-		t.Fatalf("Call output (%q) must equal Error.Message (%q)", out, te.Message)
+	for _, tc := range []struct {
+		bridge *PhoneBridge
+		code   string
+	}{
+		{nil, CodeBridgeNotConnected},
+		{bridge, CodePermissionDenied},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			ctx, _ := WithToolError(context.Background())
+			tool := NewContactsTool(tc.bridge, nil)
+			out, err := tool.Call(ctx, `{"action":"update","contact_id":"abc","name":"Alice"}`)
+			if err != nil {
+				t.Fatalf("Call returned err: %v", err)
+			}
+			te := ToolErrorFromContext(ctx)
+			if te == nil || te.Code != tc.code {
+				t.Fatalf("expected %s; got %+v output=%q", tc.code, te, out)
+			}
+			if out != te.Message {
+				t.Fatalf("Call output (%q) must equal Error.Message (%q)", out, te.Message)
+			}
+		})
 	}
 }
 

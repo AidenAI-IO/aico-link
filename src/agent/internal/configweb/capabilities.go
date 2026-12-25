@@ -124,6 +124,14 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var models []agent.LocalizedModelInfo
+	// Codex subscriptions don't expose the OpenAI platform's /v1/models.
+	if provider == agent.CodexProvider && status == agent.ModelCatalogAvailable {
+		response["models"] = agent.GetLocalizedModelsForProvider(provider, locale)
+		response["default"] = agent.GetDefaultModelForProvider(provider)
+		response["source"] = "local"
+		writeJSON(w, http.StatusOK, response)
+		return
+	}
 	if status == agent.ModelCatalogAvailable {
 		client := s.mainModelsClient
 		if client == nil {

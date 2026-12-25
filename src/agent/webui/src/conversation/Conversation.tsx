@@ -42,6 +42,9 @@ import {
   conversationLiveAtom,
   conversationPrependAtom,
 } from "./store";
+import { ResultCard } from "./ResultCard";
+import { TaskCard } from "./TaskCard";
+import { TakeoverCard } from "./TakeoverCard";
 import { ToolGroup } from "./ToolGroup";
 import { ConversationScroll, useRevealedMessage } from "./useRevealedMessage";
 import type { ConversationMessage } from "./types";
@@ -355,6 +358,23 @@ export function Conversation() {
                 <Marker
                   key={messageIdentity(item.message)}
                   message={item.message}
+                />
+              ) : item.message.type === "card" &&
+                item.message.kind === "result" ? (
+                <ResultCard
+                  key={messageIdentity(item.message)}
+                  message={item.message}
+                />
+              ) : item.message.type === "card" ? (
+                <TaskCard
+                  key={messageIdentity(item.message)}
+                  message={item.message}
+                />
+              ) : item.message.type === "takeover" && item.message.takeover ? (
+                <TakeoverCard
+                  key={messageIdentity(item.message)}
+                  message={item.message}
+                  takeover={item.message.takeover}
                 />
               ) : (
                 <MessageRow

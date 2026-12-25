@@ -1043,11 +1043,58 @@ func TestHandleCoordinateDebugTap(t *testing.T) {
 	}
 }
 
+func TestHandleCoordinateDebugTapGroundingOverridesOnlyThisRequest(t *testing.T) {
+	state := &screen.ScreenState{}
+	state.UpdateActiveArea(60, 120, screen.ScreenActiveArea{Width: 60, Height: 120, Valid: true})
+	plain, err := encodeJPEG(make([]byte, 60*120*3), 60, 120, screenshotJPEGQuality)
+	if err != nil {
+		t.Fatal(err)
+	}
+	detector := &fakeUIGrounder{boxes: []uiElementBox{{X1: 10, Y1: 20, X2: 50, Y2: 40, Score: 1}}}
+	screenshot := &ScreenshotTool{
+		client: &fakeScreenshotFrameClient{
+			meta: frameMetadata{Width: 60, Height: 120, PixelFormat: "jpeg"},
+			data: plain,
+		},
+		screen: state, grounder: detector, deviceTypeFn: func() string { return "macos" },
+	}
+	action := newPostActionScreenshotTool(&stubTool{name: "touch_gesture", output: "ok"}, screenshot, 0).(*postActionScreenshotTool)
+	server := newServerForTest(&Runtime{tools: &ToolSet{
+		screen: state,
+		tools:  map[string]langtools.Tool{"touch_gesture": action},
+	}})
+	for _, enabled := range []bool{true, false} {
+		action.SetUIGroundingFunc(func() bool { return !enabled })
+		body := fmt.Sprintf(`{"x":123,"y":456,"grounding":%t,"confidence":0.65}`, enabled)
+		req := httptest.NewRequest(http.MethodPost, "/api/debug/coordinate/tap", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		server.handleCoordinateDebugTap(rec, req)
+		var resp coordinateDebugTapResponse
+		if json.Unmarshal(rec.Body.Bytes(), &resp) != nil || !resp.OK || resp.Screenshot == nil {
+			t.Fatalf("tap: %d %s", rec.Code, rec.Body)
+		}
+		g := resp.Screenshot.Grounding
+		confidence := resp.Screenshot.Confidence
+		if enabled && (confidence == nil || *confidence != 0.65) || !enabled && confidence != nil {
+			t.Fatalf("preview=%t confidence=%v", enabled, confidence)
+		}
+		if enabled && (g == nil || len(g.Elements) != 1) || !enabled && g != nil || action.groundingEnabled() == enabled {
+			t.Fatalf("preview=%t global=%t grounding=%+v", enabled, action.groundingEnabled(), g)
+		}
+	}
+	if detector.calls != 1 {
+		t.Fatalf("detector calls = %d, want 1", detector.calls)
+	}
+}
+
 func TestHandleCoordinateDebugTapRejectsUnknownFieldsAndTrailingJSON(t *testing.T) {
 	server := newServerForTest(&Runtime{tools: &ToolSet{tools: map[string]langtools.Tool{}}})
 	for _, body := range []string{
 		`{"x":123,"y":456,"coord_space":"pixel"}`,
 		`{"x":123,"y":456} {"x":1,"y":2}`,
+		`{"x":123,"y":456,"grounding":true,"confidence":1.01}`,
+		`{"x":123,"y":456,"grounding":true,"confidence":-0.01}`,
 	} {
 		req := httptest.NewRequest(http.MethodPost, "/api/coordinate-debug/tap", bytes.NewBufferString(body))
 		req.Header.Set("Content-Type", "application/json")
@@ -4570,15 +4617,7 @@ func TestRequestBaseURLPrefersForwardedHeaders(t *testing.T) {
 func startFakeAudioServiceSocket(t *testing.T, handler func(audioRequest) (audioResponse, []byte), persistent ...bool) string {
 	t.Helper()
 
-	socketDir, err := os.MkdirTemp("/tmp", "aico-audio-test-*")
-	if err != nil {
-		t.Fatalf("create fake audio socket dir: %v", err)
-	}
-	t.Cleanup(func() {
-		os.RemoveAll(socketDir)
-	})
-
-	socketPath := filepath.Join(socketDir, "audio.sock")
+	socketPath := testSocketPath(t)
 	listener, err := net.Listen("unix", socketPath)
 	if err != nil {
 		t.Fatalf("listen on fake audio socket: %v", err)
@@ -4650,15 +4689,7 @@ func fakeAudioPeerClosed(err error) bool {
 func startFakeFrameServiceSocket(t *testing.T, handler func(map[string]any) (string, []byte)) string {
 	t.Helper()
 
-	socketDir, err := os.MkdirTemp("/tmp", "aico-frame-test-*")
-	if err != nil {
-		t.Fatalf("create fake frame socket dir: %v", err)
-	}
-	t.Cleanup(func() {
-		os.RemoveAll(socketDir)
-	})
-
-	socketPath := filepath.Join(socketDir, "frame.sock")
+	socketPath := testSocketPath(t)
 	listener, err := net.Listen("unix", socketPath)
 	if err != nil {
 		t.Fatalf("listen on fake frame socket: %v", err)

@@ -14,12 +14,12 @@ import (
 )
 
 // attachDeliveryQueue opens the persisted realtime event queue for task results.
-func attachDeliveryQueue(tasks *agenttask.Manager, configDir string) error {
+func attachDeliveryQueue(tasks *agenttask.Manager, runtime *agent.Runtime, configDir string) error {
 	queue, err := eventqueue.Open(agentpath.RealtimeEventQueueFile(configDir))
 	if err != nil {
 		return fmt.Errorf("open event queue: %w", err)
 	}
-	if err := tasks.SetDeliveryQueue(queue); err != nil {
+	if err := tasks.AttachDeliveryQueue(queue, runtime.TaskRequest); err != nil {
 		return fmt.Errorf("attach task delivery queue: %w", err)
 	}
 	return nil
@@ -43,11 +43,12 @@ type runtimeAgentTaskRunner struct {
 // reporting to the runtime's process-lifetime task manager, which memory
 // maintenance also uses for its recap tasks. It is never replaced or closed
 // while the runtime lives.
-func newAgentTaskManager(runtime *agent.Runtime, activity *agent.BackgroundTaskActivity) *agenttask.Manager {
+func newAgentTaskManager(runtime *agent.Runtime, server *agent.Server) *agenttask.Manager {
 	var worker workerRuntime
 	if runtime != nil {
 		worker = runtime
 	}
+	activity := server.BackgroundTaskActivity()
 	runner := runtimeAgentTaskRunner{runtime: worker, activity: activity}
 	var manager *agenttask.Manager
 	if runtime == nil {
@@ -57,9 +58,10 @@ func newAgentTaskManager(runtime *agent.Runtime, activity *agent.BackgroundTaskA
 		manager.SetRunner(runner)
 	}
 	manager.SetLifecycleObserver(func(task agenttask.Task, phase string) {
-		if activity != nil {
-			activity.Observe(task, phase)
+		if server != nil {
+			server.ObserveTaskCard(task, phase)
 		}
+		activity.Observe(task, phase)
 		if runtime != nil && phase == "terminal" {
 			runtime.FinishWorker(task.ID)
 			if task.Kind == agenttask.KindRecap {

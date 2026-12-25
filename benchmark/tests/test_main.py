@@ -9,6 +9,7 @@ from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
 
 import pytest
+from PIL import Image
 
 from runner.agent_client import ToolInvokeResult
 from runner.analysis import AnalysisResult
@@ -1351,7 +1352,7 @@ def _run_auto_bridge_suite(monkeypatch, tmp_path, *, bridge_mode, skip_mode, boa
     monkeypatch.setattr(webui, "start_daemon_logs", lambda *args, **kwargs: None)
     monkeypatch.setattr(webui, "stop_daemon_compose", lambda *args, **kwargs: None)
     if mock_shutdown:
-        monkeypatch.setattr(webui, "stop_daemon_project", lambda project: None)
+        monkeypatch.setattr(webui, "stop_daemon_project", lambda project, **kwargs: None)
 
     def fake_start_daemon_compose(job, **kwargs):
         captured["job"] = job
@@ -1388,8 +1389,7 @@ def _run_auto_bridge_suite(monkeypatch, tmp_path, *, bridge_mode, skip_mode, boa
             str(tmp_path / "runs"),
             "--run-id",
             "auto-run",
-            "--environment-url",
-            "http://127.0.0.1:19090",
+            *([] if "--adb-pool-dir" in extra_args else ["--environment-url", "http://127.0.0.1:19090"]),
             "--auto-agent-setup",
             "--no-judge",
             *extra_args,
@@ -1397,6 +1397,137 @@ def _run_auto_bridge_suite(monkeypatch, tmp_path, *, bridge_mode, skip_mode, boa
              if bridge_mode != "none" else [])
     )
     return rc, captured, stale_clears, bridge_actions
+
+
+@pytest.mark.parametrize("when", ["before", "after"])
+def test_unhealthy_emulator_only_reassigns_unstarted_tasks(monkeypatch, tmp_path, when):
+    from runner import adb_pool
+
+    @contextmanager
+    def environment(serial, phone_bridge):
+        if serial == "broken" and when == "before":
+            raise main.UnhealthyDevice("black Home screenshot")
+        yield "http://127.0.0.1:19090"
+        if serial == "broken":
+            directory = tmp_path / "runs/auto-run/tasks/open_clock"
+            directory.mkdir(parents=True, exist_ok=True)
+            Image.new("RGB", (8, 8)).save(directory / "post.jpg")
+
+    def check(device, *, full):
+        raise main.UnhealthyDevice("still black")
+
+    monkeypatch.setenv("ANDROID_SERIAL", "broken,ok")
+    monkeypatch.setattr(main, "task_environment", environment)
+    monkeypatch.setattr(adb_pool, "_check_display", check)
+    _, captured, _, _ = _run_auto_bridge_suite(
+        monkeypatch, tmp_path, bridge_mode="none", skip_mode="none",
+        extra_args=("--adb-pool-dir", str(tmp_path), "--target-platform", "android"),
+    )
+    row = json.loads((tmp_path / "runs/auto-run/results.jsonl").read_text())
+    assert row["status"] == "passed" and len(captured["released"]) == 1
+    assert row["metrics"]["adb_quarantined_serials"] == ["broken"]
+    assert row["metrics"]["adb_serial"] == ("ok" if when == "before" else "broken")
+    with main.AndroidPool(tmp_path, ["broken", "ok"]).lease("next") as serial:
+        assert serial == "ok"
+
+
+@pytest.mark.parametrize("timeout", [False, True])
+def test_android_teardown_releases_route_and_preserves_errors(monkeypatch, tmp_path, timeout):
+    released, stops = [], []
+
+    def down(command, **kwargs):
+        stops.append(command)
+        assert kwargs["stderr"] == subprocess.PIPE
+        if timeout:
+            raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+        raise subprocess.CalledProcessError(1, command, stderr=b"network still in use")
+
+    def release(url, task_id):
+        released.append(task_id)
+        if not timeout:
+            raise main.ResetError("route still in use")
+
+    monkeypatch.setenv("ANDROID_SERIAL", "a")
+    monkeypatch.setattr(main, "task_environment", lambda *args: nullcontext("http://127.0.0.1:19090"))
+    monkeypatch.setattr(webui, "subprocess", SimpleNamespace(
+        run=down, DEVNULL=subprocess.DEVNULL, PIPE=subprocess.PIPE,
+    ))
+    _run_auto_bridge_suite(
+        monkeypatch, tmp_path, bridge_mode="none", skip_mode="none",
+        extra_args=("--adb-pool-dir", str(tmp_path), "--target-platform", "android"),
+        release_route=release, mock_shutdown=False,
+    )
+    row = json.loads((tmp_path / "runs/auto-run/results.jsonl").read_text())
+    assert row["status"] == "passed" and len(released) == 1
+    error = row["metrics"]["android_bridge_cleanup_error"]
+    if timeout:
+        assert len(stops) == 2 and "timed out" in error
+    else:
+        assert len(stops) == 1 and "network still in use" in error and "route still in use" in error
+    with pytest.raises(RuntimeError, match="quarantined"):
+        with main.AndroidPool(tmp_path, ["a"]).lease("next"):
+            pytest.fail("failed shutdown must prevent reuse")
+
+
+@pytest.mark.parametrize("mode", ["adb", "mobilegym", "failed_stop"])
+def test_slot_reuse_requires_clean_stop_and_new_task_config(monkeypatch, tmp_path, mode):
+    from runner import agent_slot
+
+    pool = tmp_path / "aico-benchmark-agent-test"
+    pool.mkdir()
+    monkeypatch.setenv(agent_slot.POOL_ENV, str(pool))
+    slots = tmp_path / "leases"
+    slots.mkdir()
+    if mode == "adb":
+        monkeypatch.setenv("ANDROID_SERIAL", "phone")
+        monkeypatch.setattr(main, "task_environment", lambda *args: nullcontext("http://127.0.0.1:19191"))
+        args = ("--adb-pool-dir", str(slots), "--target-platform", "android")
+    else:
+        args = ("--mobilegym-slot-dir", str(slots))
+    creates, starts, stopped, released = [], [], [], []
+
+    def create(command, log, *, env):
+        creates.append(Path(env["AICO_CONFIG_DIR"]))
+
+    def attach(command, *, stdout, stderr):
+        config = creates[-1]
+        task = json.loads((config / ".slot-env.json").read_text())["AICO_BENCHMARK_TASK_ID"]
+        assert len(starts) == len(stopped) == len(released)
+        assert not (config / "previous").exists()
+        (config / "previous").touch()
+        starts.append((task, (config / "control_token").read_text(), stdout.name))
+        return SimpleNamespace(poll=lambda: None, wait=lambda timeout: 0)
+
+    def stop(command, **kwargs):
+        if mode == "failed_stop":
+            raise OSError("Docker unavailable")
+        stopped.append(command[-1])
+
+    def release(url, task_id):
+        assert len(stopped) == len(released) + 1
+        released.append(task_id)
+
+    monkeypatch.setattr(agent_slot, "subprocess", SimpleNamespace(
+        Popen=attach, run=stop, PIPE=subprocess.PIPE, DEVNULL=subprocess.DEVNULL, STDOUT=subprocess.STDOUT,
+        check_output=lambda command, **kw: "18081" if "inspect" in command else "container-id",
+    ))
+    monkeypatch.setattr(webui, "run_logged_command", create)
+    monkeypatch.setattr(webui, "stop_daemon_project", lambda project, **kw: stop([project]))
+    _, captured, _, _ = _run_auto_bridge_suite(
+        monkeypatch, tmp_path, bridge_mode="none", skip_mode="none", mock_shutdown=False,
+        extra_args=(*args, "--repeats", "2"), release_route=release,
+    )
+    rows = [json.loads(line) for line in (tmp_path / "runs/auto-run/results.jsonl").read_text().splitlines()]
+    assert len(creates) == 1 and rows[0]["status"] == "passed"
+    if mode == "failed_stop":
+        assert len(starts) == 1 and not released and (slots / "0.agent").exists()
+        assert rows[1]["metrics"]["preconditions_passed"] is False
+    else:
+        assert stopped == ["container-id", "container-id"]
+        assert released == [entry[0] for entry in starts] and released[0] != released[1]
+        assert starts[0][1] != starts[1][1] == captured["client_benchmark_token"]
+        assert starts[0][2] != starts[1][2]
+        assert rows[1]["status"] == "passed"
 
 
 @pytest.mark.parametrize("failure", ["compose_exit", "compose_launch", "release"])
@@ -1420,7 +1551,9 @@ def test_shared_cleanup_keeps_reports_and_blocks_unsafe_reuse(monkeypatch, tmp_p
         if len(released) == 1:
             raise main.ResetError("temporary release failure")
 
-    monkeypatch.setattr(webui, "subprocess", SimpleNamespace(run=down, DEVNULL=subprocess.DEVNULL))
+    monkeypatch.setattr(webui, "subprocess", SimpleNamespace(
+        run=down, DEVNULL=subprocess.DEVNULL, PIPE=subprocess.PIPE,
+    ))
     rc, captured, _, _ = _run_auto_bridge_suite(
         monkeypatch, tmp_path, bridge_mode="none", skip_mode="none",
         extra_args=("--mobilegym-slot-dir", str(slots), "--repeats", "2"),
@@ -2086,7 +2219,11 @@ def test_run_rejects_unfiltered_mixed_mock_and_real_tasks(tmp_path, capsys):
     assert "cannot mix mock_environment tasks with real-environment tasks" in capsys.readouterr().err
 
 
-def test_auto_agent_setup_resolves_mock_platform_per_task(monkeypatch, tmp_path):
+@pytest.mark.parametrize("pooled", [False, True])
+def test_auto_agent_setup_resolves_mock_platform_per_task(monkeypatch, tmp_path, pooled):
+    import httpx
+    from runner import agent_slot
+
     suite_path = tmp_path / "mock-suite.json"
     suite_path.write_text(
         json.dumps(
@@ -2112,6 +2249,30 @@ def test_auto_agent_setup_resolves_mock_platform_per_task(monkeypatch, tmp_path)
         encoding="utf-8",
     )
     daemon_platforms = {}
+    endpoints = {}
+    together = threading.Barrier(2, timeout=5)
+
+    def start_slot(slot, daemon_log, **kwargs):
+        task_id = kwargs["benchmark_task_id"].rsplit(":", 1)[-1]
+        daemon_platforms[task_id] = kwargs["device_type"]
+        endpoints[task_id] = kwargs["environment_bridge_endpoint"]
+        # Both servers must be live, even though each reports concurrency one.
+        together.wait()
+        url = endpoints[task_id].replace("host.docker.internal", "127.0.0.1")
+        with httpx.Client(trust_env=False) as client:
+            assert client.get(url + "/api/state").json()["data"]["platform"] == task_id
+            other = next(value for key, value in endpoints.items() if key != task_id)
+            wrong_path = urllib.parse.urlparse(other).path
+            assert client.get(urllib.parse.urljoin(url, wrong_path + "/api/state")).status_code == 404
+        return 18081
+
+    if pooled:
+        pool = tmp_path / "pool"
+        pool.mkdir()
+        monkeypatch.setenv(agent_slot.POOL_ENV, str(pool))
+        monkeypatch.setenv(agent_slot.ISOLATED_SLOTS_ENV, "2")
+        monkeypatch.setattr(agent_slot.AgentSlot, "start", start_slot)
+        monkeypatch.setattr(agent_slot.AgentSlot, "stop", lambda slot: None)
 
     class FakeClient:
         def __init__(self, base_url, benchmark_token=""):
@@ -2172,7 +2333,7 @@ def test_auto_agent_setup_resolves_mock_platform_per_task(monkeypatch, tmp_path)
             "mixed-run",
             "--auto-agent-setup",
             "--max-concurrency",
-            "1",
+            "2" if pooled else "1",
             "--no-judge",
         ]
     )
@@ -2185,6 +2346,10 @@ def test_auto_agent_setup_resolves_mock_platform_per_task(monkeypatch, tmp_path)
         )
     )
     assert manifest["target_platform"] == "mixed"
+    if pooled:
+        assert len(set(endpoints.values())) == 2
+        assert manifest["totals"]["passed"] == 2
+        assert all(urllib.parse.urlparse(url).path not in json.dumps(manifest) for url in endpoints.values())
 
 
 def test_mock_task_platform_uses_task_override(tmp_path):
@@ -2351,6 +2516,8 @@ def test_auto_agent_setup_caps_environment_concurrency(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize(("second", "second_platform", "accepted"), [
     ("http://127.0.0.1:19091", "android", True),
+    ("pool", "android", True),
+    ("phone-pool", "android", True),
     # Tasks could land on either bridge, so both must serve the same platform.
     ("http://127.0.0.1:19091", "ios", False),
     # The same bridge twice would let two workers lease one device at once.
@@ -2411,10 +2578,46 @@ def test_auto_agent_setup_pins_each_task_to_one_free_bridge(monkeypatch, tmp_pat
     monkeypatch.setattr(webui, "start_daemon_logs", lambda *args, **kwargs: None)
     monkeypatch.setattr(webui, "stop_daemon_compose", lambda *args, **kwargs: None)
 
+    pooled = second in {"pool", "phone-pool"}
+    args = ["--environment-url", first, "--additional-environment-url", second]
+    if pooled:
+        monkeypatch.setenv("ANDROID_SERIAL", "a,b,a")
+        shutdowns = []
+
+        def stop_project(project, *, timeout):
+            with lock:
+                shutdowns.append(project)
+                if len(shutdowns) == 1:
+                    raise subprocess.TimeoutExpired("compose down", timeout)
+
+        monkeypatch.setattr(webui, "stop_daemon_project", stop_project)
+        args = ["--adb-pool-dir", str(tmp_path)]
+        if second == "phone-pool":
+            args.append("--adb-pool-phone-bridge")
+        local = threading.local()
+
+        @contextmanager
+        def task_environment(serial, phone_bridge):
+            assert phone_bridge == (second == "phone-pool")
+            local.serial = serial
+            yield first if serial == "a" else second
+
+        connections = []
+
+        @contextmanager
+        def connect(serial, port, client):
+            assert serial == local.serial
+            connections.append(serial)
+            if len(connections) == 3:
+                raise main.BridgeStartupError("cold start failed")
+            yield
+
+        monkeypatch.setattr(main, "task_environment", task_environment)
+        monkeypatch.setattr(main, "connected_android_phone_bridge", connect)
+
     rc = main.cli([
         "run", "--suite", str(suite_path), "--out", str(tmp_path / "runs"), "--run-id", "pool-run",
-        "--environment-url", first, "--additional-environment-url", second,
-        "--target-platform", "android", "--auto-agent-setup", "--no-judge",
+        *args, "--target-platform", "android", "--auto-agent-setup", "--no-judge",
     ])
 
     if not accepted:
@@ -2422,13 +2625,24 @@ def test_auto_agent_setup_pins_each_task_to_one_free_bridge(monkeypatch, tmp_pat
         return
     assert rc == 0
     assert used == {first, second}
-    assert len(released) == 4 and set(released) == used  # Released where it ran.
+    assert set(released) == used
+    assert len(released) == (5 if second == "phone-pool" else 4)
     manifest = json.loads((tmp_path / "runs" / "pool-run" / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["concurrency"] == 2
     # A broken overlap barrier would turn tasks into skipped results.
     assert manifest["totals"]["passed"] == 4 and manifest["totals"]["skipped"] == 0
-    assert manifest["environment_url"] == first
-    assert manifest["additional_environment_urls"] == [second]
+    if pooled:
+        assert shutdowns.count(shutdowns[0]) == 2
+        assert manifest["execution_environment"] == ("adb_aidenbridge" if second == "phone-pool" else "adb")
+        rows = (tmp_path / "runs" / "pool-run" / "results.jsonl").read_text().splitlines()
+        metrics = [json.loads(row)["metrics"] for row in rows]
+        assert {m["adb_serial"] for m in metrics} == {"a", "b"}
+        if second == "phone-pool":
+            retried, = [m for m in metrics if "adb_bridge_startup_failed_serial" in m]
+            assert retried["adb_serial"] != retried["adb_bridge_startup_failed_serial"]
+    else:
+        assert manifest["environment_url"] == first
+        assert manifest["additional_environment_urls"] == [second]
 
 
 def test_auto_agent_setup_rejects_negative_max_concurrency_before_setup(monkeypatch, tmp_path, capsys):

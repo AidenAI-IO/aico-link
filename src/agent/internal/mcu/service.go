@@ -43,15 +43,16 @@ type Request struct {
 	RequestID  string `json:"request_id,omitempty"`
 }
 type State struct {
-	RVState          string         `json:"rv_state"`
-	RVServiceVersion string         `json:"rv_service_version"`
-	ProtocolVersion  int            `json:"protocol_version"`
-	Generation       string         `json:"generation"`
-	UARTConnected    bool           `json:"uart_connected"`
-	LastRXAt         string         `json:"last_rx_at,omitempty"`
-	LEDSupport       string         `json:"led_support"`
-	Plugin           *HardwareEvent `json:"plugin,omitempty"`
-	InvalidEvents    uint64         `json:"invalid_events"`
+	RVState           string         `json:"rv_state"`
+	RVServiceVersion  string         `json:"rv_service_version"`
+	ProtocolVersion   int            `json:"protocol_version"`
+	Generation        string         `json:"generation"`
+	UARTConnected     bool           `json:"uart_connected"`
+	LastRXAt          string         `json:"last_rx_at,omitempty"`
+	LEDSupport        string         `json:"led_support"`
+	ChargingSupported bool           `json:"charging_supported"`
+	Plugin            *HardwareEvent `json:"plugin,omitempty"`
+	InvalidEvents     uint64         `json:"invalid_events"`
 }
 type Battery struct {
 	Percent       *byte   `json:"percent"`
@@ -112,6 +113,7 @@ type Service struct {
 	state, shutdownStatus byte
 	lastRX                time.Time
 	ledSupport            string
+	chargingSupported     bool
 	plugin                *HardwareEvent
 	invalidEvents         uint64
 	wakeVersion           uint64
@@ -136,6 +138,7 @@ func (s *Service) Attach(l *Link) {
 		s.state = Booting
 	}
 	s.ledSupport = "unknown"
+	s.chargingSupported = false
 	s.mu.Unlock()
 	l.Handle = s.HandleFrame
 	l.OnEvent = s.HandleEvent
@@ -169,6 +172,7 @@ func (s *Service) Detach() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.link = nil
+	s.chargingSupported = false
 	if s.state != ShuttingDown {
 		s.state = Booting
 	}
@@ -271,6 +275,7 @@ func (s *Service) State() State {
 	defer s.mu.Unlock()
 	names := map[byte]string{Booting: "booting", Ready: "ready", ShuttingDown: "shutting_down", Sleeping: "sleeping"}
 	r := State{RVState: names[s.state], RVServiceVersion: "1.0.0", ProtocolVersion: 1, Generation: s.events.Generation(), UARTConnected: s.link != nil, LEDSupport: s.ledSupport, Plugin: s.plugin, InvalidEvents: s.invalidEvents}
+	r.ChargingSupported = s.chargingSupported
 	if !s.lastRX.IsZero() {
 		r.LastRXAt = s.lastRX.UTC().Format(time.RFC3339Nano)
 	}
@@ -574,6 +579,13 @@ func (s *Service) execute(ctx context.Context, cmd byte, p []byte, mutating bool
 		if len(data) != 1 {
 			return bad()
 		}
+		// SCH v1 denies this command. Only report support for the UART
+		// connection that actually confirmed it, never a replacement.
+		s.mu.Lock()
+		if s.link == link {
+			s.chargingSupported = true
+		}
+		s.mu.Unlock()
 	case GetBattery:
 		if len(data) != 6 || (data[1] > 100 && data[1] != 255) || data[4] > 3 || data[5] != 0 {
 			return bad()

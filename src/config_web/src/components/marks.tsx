@@ -1,6 +1,7 @@
 import { Icon } from './ui';
 const marks: Record<string, { file: string; dark?: boolean; full?: boolean }> = {
   openai: { file: 'openai', dark: true },
+  'openai-codex': { file: 'openai', dark: true },
   anthropic: { file: 'anthropic', dark: false },
   openrouter: { file: 'openrouter', dark: true },
   kimi: { file: 'kimi', dark: true },

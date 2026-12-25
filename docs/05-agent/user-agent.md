@@ -1,11 +1,70 @@
 # User Agent
 
-The daemon has one User Agent with Classic and Realtime engine adapters.
-`input_mode = "stt"` selects Classic and `input_mode = "realtime"` selects
-Realtime. There is no rollout flag or alternate foreground implementation.
-Both adapters use `sessions/user/` for the displayed conversation. Classic runs
+The daemon has one User Agent with three engines. `input_mode = "stt"` selects
+Classic, `input_mode = "realtime"` selects Realtime and `input_mode = "skydive"`
+selects Skydive. All three use `sessions/user/` for the displayed conversation. Classic runs
 with the main model and the complete runtime-filtered agent tool catalog.
 Realtime delegates work to the same Worker manager regardless of provider.
+Skydive handles conversation and device input directly, without Workers.
+
+## Skydive
+
+In Config Web, select **GPT Subscription** as the main model provider and
+sign in with a paid ChatGPT account. Then select **Voice → Skydive → Apply**.
+Skydive uses that record's OAuth login, not its model ID, an API key or a
+Realtime provider. A missing or ineligible login stops the connection rather
+than switching engines. ChatGPT determines access and quota.
+
+Typing in chat starts a text session without opening the microphone or
+sharing the screen. Starting voice from the board or browser sends microphone
+audio and **the entire connected screen** to ChatGPT over WebRTC and enables
+**direct device control**. You can also type instructions during voice.
+End the session to stop sharing and control. Video uses the board
+Frame Service's H.264 stream; the environment bridge does not supply this
+stream. If capture fails, voice continues without video.
+
+The [Skydive protocol](https://github.com/colonelpanic8/freefall/blob/main/docs/protocol.md)
+is undocumented by the provider. Aico displays `text1` ink replies as chat
+messages. Voice sessions play only audio returned by Skydive. If the service
+returns text alone, the reply stays in chat and is not read aloud.
+
+Skydive sends taps, cursor moves,
+drags, scrolls, key chords and focused text directly to the configured HID
+or ADB input provider. ADBKeyboard or a reachable Phone Bridge clipboard is
+needed for non-ASCII text. Modifier holds apply to subsequent key presses;
+ordinary keys cannot be held down.
+
+Input requires a recent video frame with a detected active area. Dark borders
+can hide the true screen edge. Skydive clamps rounded pointer coordinates up
+to 32 pixels beyond the left or right edge and 48 pixels beyond the top or
+bottom edge to the nearest active pixel. Relative moves start from the
+adjusted position. If either axis exceeds its tolerance, the point is rejected.
+Unsupported commands, requests for confirmation and input while another task
+owns the device also fail rather than being retried. Skydive
+reports the result of dispatch to the service; the next video frames show the
+effect. The Agent log records each action's sequence, type, result, failure
+category and elapsed time without recording key values or typed text.
+Successful idle waits appear only at debug level.
+
+For pointer actions, inspect `[agent][skydive] action` in
+`/userdata/agent/log/agent.log`. Each entry identifies the frame used for
+input, its active rectangle and orientation, and the cursor before the action.
+`x_mode` and `y_mode` distinguish absolute pixels, relative offsets and omitted
+axes (`cursor`). `raw_x` and `raw_y` are numeric requests; `pixel_x` and
+`pixel_y` are the resolved, rounded frame coordinates. Valid points also show
+`normalized_x` and `normalized_y` on the device's 0–1000 scale. Drag origins
+use the `from_` prefix.
+
+`overflow_x` and `overflow_y` measure the distance beyond the detected edge
+in pixels: negative means left or above, positive means right or below.
+For accepted points, `clamped_x` or `clamped_y` shows the adjusted coordinate
+on each affected axis. For `invalid_coordinates`, check `x_error` and `y_error`.
+`out_of_bounds` means the tolerance was exceeded. `malformed` means the axis
+could not be decoded; the raw payload is omitted. A skipped command (`prior_failure`) has no
+frame or resolved point. Compare it with the first failure in the batch.
+
+Existing Workers can finish independently, but Skydive does not consume
+their queued reports.
 
 ## Ownership
 
@@ -25,7 +84,7 @@ conversation; Worker interaction controls cannot end the foreground session.
 
 ## Foreground tool surfaces
 
-The unified controller does not make the two engine tool lists identical.
+The controller keeps each engine's tool access separate.
 Classic keeps the pre-refactor backend agent surface: each run resolves the
 complete runtime-filtered catalog, including device control, shell, search,
 MCP, memory, scheduling, and configuration tools that are available on the
@@ -103,9 +162,10 @@ route is available or delivery fails, the event waits in the queue. An
 in-flight attempt is stopped and checked before the session takes over. It
 uses the same queue. There is no second inbox or delivery ledger.
 
-Schedules keep the existing routines manager and tools. Due work uses the
-serialized Worker execution lane and its recorded conversation anchor. Context
-copies are installed only after the complete copy is durable.
+Scheduled work resumes from its recorded conversation anchor. A `gui`
+schedule holds device permission throughout the run; a `background` schedule
+runs without device access. Context copies are installed only after the
+complete copy is durable.
 
 ## Conversation storage
 

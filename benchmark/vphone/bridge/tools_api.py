@@ -8,6 +8,16 @@ import time
 from http.server import BaseHTTPRequestHandler
 from typing import Any, Callable
 
+from mobile_tool_validation import (
+    MAX_SWIPE_HOLD_MS,
+    MAX_SWIPE_STEPS,
+    decode_tool_input,
+    directional_swipe_end,
+    normalized_point_arg,
+    swipe_timing_options,
+    unknown_tool_fields,
+)
+
 from .client import VPhoneSocketError
 from .device import MAX_TEXT_LENGTH, unsupported_vphone_text_chars
 from .protocol import encode_screenshot
@@ -15,8 +25,6 @@ from .state import NoBridgeEnvAvailableError, VPhoneBridgeState, benchmark_task_
 
 
 MAX_ACTION_DURATION_MS = 10_000
-MAX_SWIPE_HOLD_MS = 10_000
-MAX_SWIPE_STEPS = 1_000
 MAX_REQUEST_BODY_BYTES = 10 * 1024 * 1024
 DEFAULT_ACTION_SETTLE_SEC = 0.6
 DEFAULT_DOUBLE_TAP_PAUSE_MS = 120
@@ -192,7 +200,7 @@ class VPhoneToolsAPIHandler:
         request_body = self._read_request_body(handler)
         if request_body is None:
             return
-        raw_input = _decode_tool_input(request_body)
+        raw_input = decode_tool_input(request_body)
         try:
             tool_input = _parse_tool_input(raw_input, tool_name)
         except ValueError as exc:
@@ -281,7 +289,7 @@ class VPhoneToolsAPIHandler:
         return payload
 
     def _submit_tool_call(self, tool_name: str, tool_input: dict[str, Any]) -> dict[str, Any]:
-        unknown = _unknown_tool_fields(tool_name, tool_input)
+        unknown = unknown_tool_fields(tool_name, tool_input)
         if unknown:
             return {"output": f"error: unknown fields: {unknown!r}", "is_error": True}
         dispatch: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
@@ -351,7 +359,7 @@ class VPhoneToolsAPIHandler:
                 else:
                     end = _normalized_point_arg(tool_input, field="end", x_key="end_x", y_key="end_y")
                     duration = _duration_ms_arg(tool_input.get("duration_ms"), 700)
-                timing = _swipe_timing_options(tool_input)
+                timing = swipe_timing_options(tool_input)
                 x1, y1 = _to_pixels(start, width, height)
                 x2, y2 = _to_pixels(end, width, height)
                 def swipe() -> None:
@@ -653,84 +661,10 @@ def _parse_tool_input(raw_input: str, tool_name: str) -> dict[str, Any]:
     return parsed
 
 
-def _decode_tool_input(request_body: dict[str, Any]) -> str:
-    if request_body.get("raw_input") is not None:
-        return str(request_body["raw_input"])
-    if "input" not in request_body or request_body["input"] in (None, ""):
-        return ""
-    value = request_body["input"]
-    if isinstance(value, str):
-        trimmed = value.strip()
-        if trimmed in {"", "null"}:
-            return ""
-        if trimmed.startswith('"') and trimmed.endswith('"'):
-            try:
-                decoded = json.loads(trimmed)
-                if isinstance(decoded, str):
-                    return decoded
-            except json.JSONDecodeError:
-                pass
-        return trimmed
-    return json.dumps(value)
-
-
-def _point_arg(
-    tool_input: dict[str, Any], *, field: str = "point", x_key: str = "x", y_key: str = "y"
-) -> dict[str, float]:
-    point = tool_input.get(field)
-    if isinstance(point, dict):
-        unknown = sorted(set(point) - {"x", "y"})
-        if unknown:
-            raise ValueError(f"unknown {field} fields: {unknown!r}")
-        if "x" not in point or "y" not in point:
-            raise ValueError(f"{field}.x and {field}.y are required")
-        return {"x": _finite_float(point["x"], f"{field}.x"), "y": _finite_float(point["y"], f"{field}.y")}
-    if isinstance(point, (list, tuple)):
-        if len(point) != 2:
-            raise ValueError(f"{field} must contain [x, y]")
-        return {"x": _finite_float(point[0], f"{field}[0]"), "y": _finite_float(point[1], f"{field}[1]")}
-    if x_key in tool_input and y_key in tool_input:
-        return {"x": _finite_float(tool_input[x_key], x_key), "y": _finite_float(tool_input[y_key], y_key)}
-    raise ValueError(f"{field} is required")
-
-
 def _normalized_point_arg(
     tool_input: dict[str, Any], *, field: str = "point", x_key: str = "x", y_key: str = "y"
 ) -> dict[str, float]:
-    point = _point_arg(tool_input, field=field, x_key=x_key, y_key=y_key)
-    if not 0 <= point["x"] <= 1000 or not 0 <= point["y"] <= 1000:
-        raise ValueError("coordinates must use the normalized 0-1000 scale")
-    return point
-
-
-def _unknown_tool_fields(tool_name: str, tool_input: dict[str, Any]) -> list[str]:
-    allowed = {
-        "touch_gesture": {
-            "type", "point", "start", "end", "x", "y", "start_x", "start_y",
-            "end_x", "end_y", "direction", "speed", "duration_ms", "hold_before_ms", "hold_after_ms",
-            "hold_ms", "pause_ms", "steps", "button",
-        },
-        "mouse_move": {"x", "y"},
-        "quick_action": {"action", "list", "alternative", "alternative_index"},
-    }.get(tool_name)
-    return [] if allowed is None else sorted(set(tool_input) - allowed)
-
-
-def _swipe_timing_options(tool_input: dict[str, Any]) -> dict[str, int]:
-    options: dict[str, int] = {}
-    for name in ("hold_before_ms", "hold_after_ms"):
-        value = tool_input.get(name)
-        if value is None:
-            continue
-        if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= MAX_SWIPE_HOLD_MS:
-            raise ValueError(f"{name} must be an integer in range [0, {MAX_SWIPE_HOLD_MS}]")
-        options[name] = value
-    value = tool_input.get("steps")
-    if value is not None:
-        if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= MAX_SWIPE_STEPS:
-            raise ValueError(f"steps must be an integer in range [1, {MAX_SWIPE_STEPS}]")
-        options["steps"] = value
-    return options
+    return normalized_point_arg(tool_input, field=field, x_key=x_key, y_key=y_key, nonfinite_error="must be finite")
 
 
 def _to_pixels(point: dict[str, float], width: int, height: int) -> tuple[int, int]:
@@ -754,16 +688,7 @@ def _resolve_swipe(
     if has_end:
         end = _normalized_point_arg(tool_input, field="end", x_key="end_x", y_key="end_y")
     else:
-        if not direction:
-            raise ValueError("end or direction is required for swipe")
-        if direction not in {"up", "down", "left", "right"}:
-            raise ValueError(f"unsupported swipe direction: {direction!r}; use up, down, left, or right")
-        travel = _distance_to_edge(start, direction)
-        if duration_ms is not None:
-            travel = speed * duration_ms / 1000
-        end = _direction_end(start, direction, travel)
-        if not 0 <= end["x"] <= 1000 or not 0 <= end["y"] <= 1000:
-            raise ValueError("speed and duration_ms move the swipe past the screen edge")
+        end = directional_swipe_end(start, direction, speed, duration_ms)
 
     distance = math.hypot(end["x"] - start["x"], end["y"] - start["y"])
     if distance == 0:
@@ -797,27 +722,6 @@ def _swipe_speed_arg(value: Any) -> float:
     return speed
 
 
-def _distance_to_edge(start: dict[str, float], direction: str) -> float:
-    return {
-        "up": start["y"],
-        "down": 1000 - start["y"],
-        "left": start["x"],
-        "right": 1000 - start["x"],
-    }[direction]
-
-
-def _direction_end(start: dict[str, float], direction: str, travel: float) -> dict[str, float]:
-    end = dict(start)
-    axis, sign = {
-        "up": ("y", -1),
-        "down": ("y", 1),
-        "left": ("x", -1),
-        "right": ("x", 1),
-    }[direction]
-    end[axis] += sign * travel
-    return end
-
-
 def _duration_ms_arg(value: Any, default: int, *, minimum: int = 1, maximum: int = MAX_ACTION_DURATION_MS) -> int:
     if value in (None, ""):
         return int(default)
@@ -827,16 +731,6 @@ def _duration_ms_arg(value: Any, default: int, *, minimum: int = 1, maximum: int
         raise ValueError("duration must be an integer") from exc
     if parsed < minimum or parsed > maximum:
         raise ValueError(f"duration must be between {minimum} and {maximum} milliseconds")
-    return parsed
-
-
-def _finite_float(value: Any, name: str) -> float:
-    try:
-        parsed = float(value)
-    except (TypeError, ValueError) as exc:
-        raise ValueError(f"{name} must be a number") from exc
-    if not math.isfinite(parsed):
-        raise ValueError(f"{name} must be finite")
     return parsed
 
 

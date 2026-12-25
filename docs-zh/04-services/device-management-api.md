@@ -24,8 +24,10 @@ Agent 则读取 Config Web 的存储状态镜像，用于查找归档。Config W
 | 配置 | `GET /api/config/backup` | 下载已持久化的分组 `agent.toml` 备份 |
 | 配置 | `PUT /api/config/backup` | 校验、原子恢复并应用一个分组 TOML 备份 |
 | 配置 | `POST /api/config/reset` | 持久化板端恢复出厂请求并重启；旧版确认值仍执行有限的 Agent 配置重置 |
-| 记忆 | `POST /api/memory/reset` | 清除对话历史和持久化记忆，然后重启 Agent；在主机上独立启动的本地 Agent 不会重启，而是开始新会话（`agent_restart_scheduled: false`） |
-| 对话 | `POST /api/conversation/reset` | 只清除当前对话历史；保留记忆，Agent 继续运行 |
+| 记忆 | `POST /api/memory/reset` | 清除对话历史、已保存的记忆、主动动态、待发送的动态通知、动态删除记录和评估进度。板端会重启 Agent。在主机上独立启动的本地 Agent 会开启新会话，无需重启（`agent_restart_scheduled: false`）。 |
+| 主动动态 | `GET /api/proactive-feed/sources` | 返回配套 App 上次上报的数据源信息，包括 `known` 和 `connected_apps`。仅板端提供。 |
+| 主动动态 | `POST /api/proactive-feed/clear` | 清空所有[动态条目](../05-agent/proactive-feed.md#动态条目)和对应的待发送通知，记下删除记录，保留评估进度。 |
+| 对话 | `POST /api/conversation/reset` | 清除当前对话历史、主动动态、待发送的动态通知、动态删除记录和评估进度。已保存的记忆会保留，Agent 继续运行。 |
 | 模型 | `GET /api/models?provider=...&record=...&locale=...` | 使用选中的已保存提供商记录列出模型。`provider=openrouter&output_modalities=decisions` 会从 OpenRouter 的公开目录获取原生 Decisions 模型 |
 | 模型 | `POST /api/models?locale=...` | 使用未保存的设置列出模型。通过 JSON 发送 `provider`、可选的 `api_key`、可选的已保存 `record` 和 Ollama 可选的 `base_url` |
 | STT 测试 | `POST /api/config-test/stt/start` | 使用提交的未保存设置开始一次麦克风录音测试 |
@@ -66,7 +68,7 @@ Agent 也不会在 8080 端口上重复提供模型、STT 测试或存储管理�
 
 通过普通 POST 即可重启或重置某些内容的端点（`POST
 /api/agent/restart`、`/api/device/reboot`、`/api/memory/reset`、
-`/api/conversation/reset`、`/api/config/reset`）以及 `POST /api/config/plan`
+`/api/conversation/reset`、`/api/proactive-feed/clear`、`/api/config/reset`）以及 `POST /api/config/plan`
 会以 `403` 拒绝跨站请求：即 `Sec-Fetch-Site` 为 `cross-site` 的浏览器请求，
 或 `Origin` 指向其他主机的请求。不带 `Origin` 的请求（curl、配套 App 的原生代码）
 会被接受。
@@ -250,7 +252,7 @@ Config Web 是 `StorageManager` 的唯一所有者：它负责检测和挂载 SD
 ## Wi-Fi 任务生命周期
 
 `GET /api/network/wifi/status` 返回 `wifi`（已保存的配置，代理 URL 已脱敏）和 `wifi_status`
-（当前的 `connected`、`ssid`、`state`、`ip_address`、可选的 `signal_dbm`，以及 `observed_at_unix_us`，
+（当前的 `connected`、`ipv4_ready`、`ssid`、`state`、`ip_address`、可选的 `signal_dbm`，以及 `observed_at_unix_us`，
 即主探测完成时设备的 Unix 时间戳，单位为微秒）。聚合快照携带相同的时间戳，因此客户端可以不依赖响应到达顺序来比较无线观测结果。
 该实时端点不做缓存，探测截止时间为三秒，并且在连接和回滚任务期间仍可读取。`wpa_cli` 读取卡住时，
 会为 `iw` 回退留出时间。IPv4 和信号信息的补充使用各自独立的短时预算；补充信息缺失不会使已确认的无线关联失效。
@@ -259,6 +261,9 @@ Config Web 是 `StorageManager` 的唯一所有者：它负责检测和挂载 SD
 `Wi-Fi profiles unavailable` 或 `Wi-Fi proxy profiles unavailable`，包括代理配置文件无法读取的情况。
 无线关联和任务结果是两回事：`connected` 反映关联状态，而任务成功还要求获取到地址并完成持久化。
 新关联的 SSID 可能要等其任务成功后才会被保存。
+唤醒后，`connected` 可能比 `ipv4_ready` 早几秒变为 `true`。
+后者要求 Wi-Fi 已关联、有非链路本地的单播 IPv4 地址，且 Wi-Fi 接口本身有可用的 IPv4 默认路由。
+它不检测 DNS 或互联网连通性。仅供局域网使用的网络即使没有默认路由也可以保持关联。
 
 `PUT /api/network/wifi/connection` 会立即返回 HTTP 202 和一个 `task_id`。该任务的总截止时间为 120 秒，
 涵盖候选配置的应用、验证、持久化和回滚。客户端轮询 GET 形式，直到状态为 `succeeded` 或 `failed`；

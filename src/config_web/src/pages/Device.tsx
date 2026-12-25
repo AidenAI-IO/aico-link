@@ -3,6 +3,7 @@ import type { DeviceState } from '../state/device';
 import type { PageProps, MirroringData, OperationResult } from '../types';
 import { useEffect, useRef, useState } from 'react';
 import { useAtomValue } from 'jotai';
+import { useSettings } from '../hooks/settings';
 import { Modal, confirmSheet } from '../components/overlays';
 import { msg, resolve, t } from '../lib/i18n';
 import { toast } from '../components/overlays';
@@ -14,7 +15,7 @@ import { ChoiceRow } from '../components/choices';
 import { FILESYSTEMS, BackupPanel } from './Backup';
 import { MCPTokensPanel } from './MCP';
 import { Button, Group, Icon, InlineStatus, Row, Switch, Text } from '../components/ui';
-import { QueryError } from '../components/fields';
+import { ConfigField, QueryError, ValueField } from '../components/fields';
 import { Loading } from '../components/Loading';
 import { isInitialLoading } from '../state/resource';
 import { apiError } from '../api/client';
@@ -70,7 +71,10 @@ export function USBInternet({ model }: { model: DeviceState }) {
   );
 }
 
-export function AdvancedPage({ model, navigate }: PageProps) {
+export function AdvancedPage(props: PageProps) {
+  const { model, navigate } = props;
+  const saver = useSettings(props, msg('ui.nav_advanced', '高级设置'));
+  const keepWakeup = msg('config.fields.agent.keep_wakeup.label', '保持唤醒');
   const snapshot = useAtomValue(model.current);
   const lanResource = useAtomValue(model.resources.lan.view);
   const { data: lan, stale } = lanResource;
@@ -151,6 +155,46 @@ export function AdvancedPage({ model, navigate }: PageProps) {
           chevron
           onPress={() => navigate('/advanced/mcp')}
         />
+      </Group>
+      <Group>
+        {snapshot.config ? (
+          <ConfigField
+            section="agent"
+            label={keepWakeup}
+            description={msg(
+              'config.fields.agent.keep_wakeup.help',
+              '防止 Aico 在空闲时自动进入深度休眠。',
+            )}
+            field={{ key: 'keep_wakeup', widget: 'boolean' }}
+            value={saver.config.agent?.keep_wakeup === true}
+            save={(value) => saver.change('agent.keep_wakeup', { agent: { keep_wakeup: value } })}
+          />
+        ) : (
+          <Row
+            label={keepWakeup}
+            value={msg('status.state.unknown', '未知')}
+            loading={isInitialLoading(config)}
+          />
+        )}
+        {snapshot.config && (
+          <ValueField
+            inline
+            label={msg('config.fields.agent.sleep_idle_minutes.label', '空闲时间（分钟）')}
+            description={msg(
+              'config.fields.agent.sleep_idle_minutes.help',
+              '关闭保持唤醒后，设备连续空闲多久会自动进入深度休眠。',
+            )}
+            saved={saver.config.agent?.sleep_idle_minutes ?? 1}
+            inputMode="numeric"
+            parse={(text) => {
+              const minutes = Number(text);
+              return Number.isSafeInteger(minutes) && minutes > 0 ? minutes : undefined;
+            }}
+            onCommit={(value) =>
+              saver.change('agent.sleep_idle_minutes', { agent: { sleep_idle_minutes: value } })
+            }
+          />
+        )}
       </Group>
       <USBInternet model={model} />
       {!model.local && (
@@ -699,19 +743,21 @@ export function LocalOverview({ model, navigate }: PageProps) {
           chevron
           onPress={() => navigate('/model/main')}
         />
-        <Row
-          label="API Key"
-          loading={!snapshot.config && isInitialLoading(config)}
-          value={
-            !snapshot.config
-              ? msg('status.state.unknown', '未知')
-              : snapshot.config.model_providers?.[provider || '']?.has_api_key
-                ? msg('local.key_ready', '已配置')
-                : msg('local.key_missing', '未配置')
-          }
-          chevron
-          onPress={() => navigate('/model/providers')}
-        />
+        {snapshot.config?.model_providers?.[provider || '']?.type !== 'openai-codex' && (
+          <Row
+            label="API Key"
+            loading={!snapshot.config && isInitialLoading(config)}
+            value={
+              !snapshot.config
+                ? msg('status.state.unknown', '未知')
+                : snapshot.config.model_providers?.[provider || '']?.has_api_key
+                  ? msg('local.key_ready', '已配置')
+                  : msg('local.key_missing', '未配置')
+            }
+            chevron
+            onPress={() => navigate('/model/providers')}
+          />
+        )}
         <Row
           label={msg('local.config_file', '配置文件')}
           description={snapshot.paths?.agent_config}

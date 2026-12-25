@@ -200,14 +200,7 @@ func TestAudioDialogStartRecordingRetriesUntilAudioServiceAvailable(t *testing.T
 		recordingStartRetryInterval = oldInterval
 	})
 
-	socketDir, err := os.MkdirTemp("/tmp", "aico-audio-dialog-*")
-	if err != nil {
-		t.Fatalf("create temp socket dir: %v", err)
-	}
-	t.Cleanup(func() {
-		os.RemoveAll(socketDir)
-	})
-	socketPath := filepath.Join(socketDir, "audio.sock")
+	socketPath := testSocketPath(t)
 	ready := make(chan struct{})
 	go serveDelayedStartRecording(t, socketPath, ready)
 
@@ -969,6 +962,9 @@ func TestAudioDialogCountsPartialStreamingPlaybackAsStreamedWhenCloseFails(t *te
 	}
 }
 
+// These tests check ordering, not the time taken by the runtime's file I/O.
+const audioTurnTestTimeout = 5 * time.Second
+
 // A steer queued while the final answer is generated continues the run after
 // that answer; once the run returns, steers are refused.
 func TestAudioDialogRunAgentTurnAppliesSteerQueuedDuringFinalAnswer(t *testing.T) {
@@ -1003,7 +999,7 @@ func TestAudioDialogRunAgentTurnAppliesSteerQueuedDuringFinalAnswer(t *testing.T
 		err    error
 	}, 1)
 	go func() {
-		result, err := dialog.RunAgentTurn(context.Background(), TurnInput{InputText: "original"}, runtime)
+		result, err := dialog.RunAgentTurn(t.Context(), TurnInput{InputText: "original"}, runtime)
 		resultCh <- struct {
 			result RunResult
 			err    error
@@ -1012,7 +1008,7 @@ func TestAudioDialogRunAgentTurnAppliesSteerQueuedDuringFinalAnswer(t *testing.T
 
 	select {
 	case <-firstCallStarted:
-	case <-time.After(time.Second):
+	case <-time.After(audioTurnTestTimeout):
 		t.Fatal("first model call did not start")
 	}
 	if !dialog.QueueSteer(TurnInput{InputText: "change direction", Transcript: "change direction"}) {
@@ -1026,7 +1022,7 @@ func TestAudioDialogRunAgentTurnAppliesSteerQueuedDuringFinalAnswer(t *testing.T
 	}
 	select {
 	case runResult = <-resultCh:
-	case <-time.After(time.Second):
+	case <-time.After(audioTurnTestTimeout):
 		t.Fatal("RunAgentTurn did not finish")
 	}
 	if runResult.err != nil {
@@ -1073,7 +1069,7 @@ func TestAudioDialogBeginSteerInterruptAppliesQueuedCorrection(t *testing.T) {
 		err    error
 	}, 1)
 	go func() {
-		result, err := dialog.RunAgentTurn(context.Background(), TurnInput{InputText: "original"}, runtime)
+		result, err := dialog.RunAgentTurn(t.Context(), TurnInput{InputText: "original"}, runtime)
 		resultCh <- struct {
 			result RunResult
 			err    error
@@ -1082,7 +1078,7 @@ func TestAudioDialogBeginSteerInterruptAppliesQueuedCorrection(t *testing.T) {
 
 	select {
 	case <-firstCallStarted:
-	case <-time.After(time.Second):
+	case <-time.After(audioTurnTestTimeout):
 		t.Fatal("first model call did not start")
 	}
 	if !dialog.BeginSteerInterrupt() {
@@ -1098,7 +1094,7 @@ func TestAudioDialogBeginSteerInterruptAppliesQueuedCorrection(t *testing.T) {
 	}
 	select {
 	case runResult = <-resultCh:
-	case <-time.After(time.Second):
+	case <-time.After(audioTurnTestTimeout):
 		t.Fatal("RunAgentTurn did not finish")
 	}
 	if runResult.err != nil {
@@ -1393,39 +1389,7 @@ func TestAudioDialogRunAgentTurnCommitsVoicePreRunTelemetry(t *testing.T) {
 	}
 }
 
-func TestAudioDialogRunAgentTurnDoesNotWaitForAgentSendPromptDrain(t *testing.T) {
-	audioServer := newTestAudioService(t)
-	audioServer.healthPlaybackSessions = []uint32{1}
-	model := &scriptedModel{responses: roleDirectResponses("ok")}
-	cfg := withTestConfigDir(t, Config{
-		Model:                    ModelConfig{Provider: "fake"},
-		VoiceStreamingTTSEnabled: boolPtr(false),
-	})
-	runtime := NewRuntimeWithDeps(
-		cfg,
-		&testModelResolver{model: model},
-		NewMemoryManager(""),
-		&ToolSet{tools: map[string]langtools.Tool{}},
-		NewSkillIndex(),
-	)
-	dialog := &AudioDialog{
-		config:      cfg,
-		audioClient: NewAudioServiceClient(audioServer.socketPath),
-	}
-
-	startedAt := time.Now()
-	if _, err := dialog.RunAgentTurn(context.Background(), TurnInput{InputText: "hello"}, runtime); err != nil {
-		t.Fatalf("RunAgentTurn() error = %v", err)
-	}
-	if elapsed := time.Since(startedAt); elapsed > 500*time.Millisecond {
-		t.Fatalf("RunAgentTurn waited for prompt drain: elapsed=%s", elapsed)
-	}
-	if got := audioServer.countOp("health"); got != 0 {
-		t.Fatalf("agent send prompt health polls = %d, want 0 for wait=false", got)
-	}
-}
-
-func TestAudioDialogRunAgentTurnDoesNotWaitForAgentSendPromptStart(t *testing.T) {
+func TestAudioDialogRunAgentTurnDoesNotWaitForAgentSendPromptStartOrDrain(t *testing.T) {
 	audioServer := newTestAudioService(t)
 	promptStarted := make(chan struct{})
 	releasePrompt := make(chan struct{})
@@ -1456,24 +1420,30 @@ func TestAudioDialogRunAgentTurnDoesNotWaitForAgentSendPromptStart(t *testing.T)
 		audioClient: NewAudioServiceClient(audioServer.socketPath),
 	}
 
-	startedAt := time.Now()
 	done := make(chan error, 1)
 	go func() {
-		_, err := dialog.RunAgentTurn(context.Background(), TurnInput{InputText: "hello"}, runtime)
+		_, err := dialog.RunAgentTurn(t.Context(), TurnInput{InputText: "hello"}, runtime)
 		done <- err
 	}()
 	waitForTestSignal(t, promptStarted, "prompt sound playback to start")
 
+	// The turn must finish while the audio service is still blocking playback.
 	select {
 	case err := <-done:
 		if err != nil {
 			t.Fatalf("RunAgentTurn() error = %v", err)
 		}
-	case <-time.After(500 * time.Millisecond):
+	case <-time.After(audioTurnTestTimeout):
 		t.Fatal("RunAgentTurn waited for agent send prompt start to complete")
 	}
-	if elapsed := time.Since(startedAt); elapsed > 500*time.Millisecond {
-		t.Fatalf("RunAgentTurn waited for prompt start: elapsed=%s", elapsed)
+	outputs := dialog.snapshotActiveOutputs()
+	if len(outputs) != 1 {
+		t.Fatalf("expected one blocked prompt, got %d active outputs", len(outputs))
+	}
+	release()
+	waitForTestSignal(t, outputs[0].done, "agent send prompt to finish")
+	if got := audioServer.countOp("health"); got != 0 {
+		t.Fatalf("agent send prompt health polls = %d, want 0 for wait=false", got)
 	}
 }
 

@@ -13,7 +13,7 @@ export const CONNECTION_KEYS = new Set([
   'agent_id',
   'region',
 ]);
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useAtomValue } from 'jotai';
 import type { ReactNode } from 'react';
 import { SwipeRow } from '../components/SwipeRow';
@@ -40,7 +40,7 @@ import { apiError, json } from '../api/client';
 import { getActiveLocale, msg, resolve, t } from '../lib/i18n';
 import { ChoiceRow } from '../components/choices';
 import { ProviderMark, SelectedCheck } from '../components/marks';
-import { Button, Group, Row, Text } from '../components/ui';
+import { Button, Group, InlineStatus, Row, Text } from '../components/ui';
 import { ConfigField, FieldInput, QueryError, ValueField } from '../components/fields';
 import { confirmSheet, toast } from '../components/overlays';
 import { modelScope, withModelHistory } from '../state/model-history';
@@ -51,6 +51,7 @@ function savedMainProvider(model: Configuration['model']): string {
 
 export const PROVIDER_TYPES = [
   'openai',
+  'openai-codex',
   'anthropic',
   'openrouter',
   'kimi',
@@ -64,6 +65,7 @@ export const providerLabel = (type: string) =>
   (
     ({
       openai: 'OpenAI',
+      'openai-codex': 'GPT Subscription',
       anthropic: 'Anthropic',
       openrouter: 'OpenRouter',
       deepseek: 'DeepSeek',
@@ -332,12 +334,13 @@ export function MainModelPage(props: PageProps) {
         </Group>
       )}
       <Group caption={msg('model.section_parameters', '参数设置')}>
-        {numberField(
-          'temperature',
-          msg('model.temperature', '温度'),
-          msg('model.temperature_help', '越高回答越发散；留空表示使用模型默认值'),
-          true,
-        )}
+        {type !== 'openai-codex' &&
+          numberField(
+            'temperature',
+            msg('model.temperature', '温度'),
+            msg('model.temperature_help', '越高回答越发散；留空表示使用模型默认值'),
+            true,
+          )}
         {efforts ? (
           <ChoiceRow
             label={msg('model.reasoning_effort', '推理强度')}
@@ -359,11 +362,12 @@ export function MainModelPage(props: PageProps) {
             value={msg('model.effort_unsupported', '不支持')}
           />
         )}
-        {numberField(
-          'max_response_tokens',
-          msg('model.max_response_tokens', '最大响应 Token 数'),
-          msg('model.max_response_tokens_help', '0 表示不设上限，使用提供商默认值'),
-        )}
+        {type !== 'openai-codex' &&
+          numberField(
+            'max_response_tokens',
+            msg('model.max_response_tokens', '最大响应 Token 数'),
+            msg('model.max_response_tokens_help', '0 表示不设上限，使用提供商默认值'),
+          )}
       </Group>
       <Group caption={msg('model.section_context', '上下文限制')}>
         {numberField(
@@ -430,6 +434,148 @@ export function ConnectionTest({
     </div>
   );
 }
+const codexLoginPath = '/api/models/openai-codex/login';
+
+export function useCodexStatus(model: PageProps['model'], record: string) {
+  return useQuery(
+    (signal) =>
+      record
+        ? model.send<{ connected: boolean; skydive_eligible: boolean }>(codexLoginPath, {
+            method: 'POST',
+            ...json({ action: 'status', record }),
+            signal,
+          })
+        : Promise.resolve({ connected: false, skydive_eligible: false }),
+    [model, record],
+  );
+}
+
+function CodexLogin({
+  props,
+  name,
+  existing,
+  save,
+}: {
+  props: PageProps;
+  name: string;
+  existing: boolean;
+  save: (name: string) => Promise<boolean>;
+}) {
+  const { model } = props;
+  const status = useCodexStatus(model, existing ? name : '');
+  const [code, setCode] = useState('');
+  const [loginError, setLoginError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const active = useRef<AbortController | null>(null);
+  useEffect(() => () => active.current?.abort(), []);
+
+  function cancel() {
+    active.current?.abort();
+    active.current = null;
+    setBusy(false);
+    setCode('');
+  }
+
+  async function login() {
+    if (active.current) return;
+    const controller = new AbortController();
+    active.current = controller;
+    const { signal } = controller;
+    const send = <T,>(body: JsonObject) =>
+      model.send<T>(codexLoginPath, { method: 'POST', ...json(body), signal });
+    setLoginError('');
+    setBusy(true);
+    try {
+      const { session, user_code, interval } = await send<{
+        session: string;
+        user_code: string;
+        interval: number;
+      }>({ action: 'start', record: name });
+      if (signal.aborted) return;
+      setCode(user_code);
+      while (!signal.aborted) {
+        await new Promise((resolve) => setTimeout(resolve, interval * 1000));
+        if (signal.aborted) return;
+        const { ready } = await send<{ ready: boolean }>({ action: 'poll', session });
+        if (!ready || signal.aborted) continue;
+        setCode('');
+        if (!existing && !(await save(name))) return;
+        if (signal.aborted) return;
+        await send({ action: 'finish', session });
+        if (!signal.aborted) {
+          toast(msg('model.codex_connected', '已登录 ChatGPT'));
+          props.navigate(`/model/models?provider=${encodeURIComponent(name)}`, { replace: true });
+        }
+        return;
+      }
+    } catch (error) {
+      if (!signal.aborted) {
+        const failure = apiError(error);
+        setLoginError(
+          failure.code === 'unsupported_country_region_territory'
+            ? resolve(
+                msg('model.codex_region', 'OpenAI 不支持从设备当前网络所在的国家或地区登录。'),
+              )
+            : failure.message,
+        );
+      }
+    } finally {
+      if (active.current === controller) {
+        active.current = null;
+        setBusy(false);
+        setCode('');
+      }
+    }
+  }
+  return (
+    <>
+      <QueryError inGroup {...status} />
+      {loginError && <InlineStatus error message={loginError} />}
+      {code ? (
+        <>
+          <Row
+            label={msg('model.codex_code', '一次性设备码')}
+            value={code}
+            description={msg(
+              'model.codex_help',
+              '在 OpenAI 页面输入此码并授权，然后返回此页面。请勿分享设备码。',
+            )}
+            descriptionFlush
+          />
+          <a
+            className="local-agent-link"
+            href="https://auth.openai.com/codex/device"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            auth.openai.com/codex/device
+          </a>
+          <Row
+            label={msg('model.codex_wait', '等待授权…')}
+            value={msg('action.cancel', '取消')}
+            onPress={cancel}
+          />
+        </>
+      ) : (
+        <Row
+          label={
+            status.data?.connected
+              ? msg('model.codex_connected', '已登录 ChatGPT')
+              : msg('model.codex_login', '登录 ChatGPT')
+          }
+          description={msg('model.codex_hint', '使用包含 Codex 的 ChatGPT 订阅，无需 API Key。')}
+          descriptionFlush
+          disabled={busy}
+          loading={busy}
+          value={status.data?.connected ? msg('model.codex_again', '重新登录') : undefined}
+          chevron
+          onPress={() => void login()}
+        />
+      )}
+    </>
+  );
+}
+
 export function ProviderForm({
   props,
   recordSection,
@@ -460,6 +606,7 @@ export function ProviderForm({
   const [draft, setDraft] = useState<JsonObject>({ type });
   const [busy, setBusy] = useState(false);
   const [providerType, setProviderType] = useState(type === 'custom' ? 'openai' : type);
+  const subscription = recordSection === 'model_providers' && providerType === 'openai-codex';
   const schema = useSchema(props.model);
   const voiceTypeOption =
     recordSection === 'voice_model_providers'
@@ -489,15 +636,31 @@ export function ProviderForm({
       matches(field.visibleWhen, ctx),
   );
   const fallback: Field[] = [{ key: 'api_key', secret: true }, { key: 'base_url' }];
-  const shown = fields.length ? fields : recordSection === 'model_providers' ? fallback : [];
+  const shown = subscription
+    ? []
+    : fields.length
+      ? fields
+      : recordSection === 'model_providers'
+        ? fallback
+        : [];
   const touched =
     !!createdName ||
     (!existing && recordSection === 'model_providers' && type !== 'custom') ||
     providerType !== (type === 'custom' ? 'openai' : type) ||
     Object.keys(draft).length > 1 ||
     (!existing && shown.length === 0 && !!schema.data);
+  async function saveRecord(name: string, record: JsonObject) {
+    const patch: ConfigPatch = { [recordSection]: { [name]: record } };
+    const outcome = await saver.apply(`${recordSection}.${name}`, patch, {
+      onPersistedError: () => {
+        if (!existingName) setCreatedName(name);
+      },
+    });
+    if (outcome === 'saved' && !existingName) setCreatedName(name);
+    return outcome === 'saved';
+  }
   async function submit() {
-    if (busy || !schema.data) return;
+    if (busy || subscription || !schema.data) return;
     const record: JsonObject = { type: providerType };
     for (const field of shown) {
       const value = draft[field.key];
@@ -508,13 +671,7 @@ export function ProviderForm({
       existingName || newRecordName({ type: providerType, base_url: record.base_url }, records);
     setBusy(true);
     try {
-      const patch: ConfigPatch = { [recordSection]: { [name]: record } };
-      const outcome = await saver.apply(`${recordSection}.${name}`, patch, {
-        onPersistedError: () => {
-          if (!existingName) setCreatedName(name);
-        },
-      });
-      if (outcome === 'saved') {
+      if (await saveRecord(name, record)) {
         await onSaved?.(name);
         props.navigate(afterSavePath?.(name) || back, { replace: true });
       }
@@ -525,7 +682,7 @@ export function ProviderForm({
   usePageHeader(
     props,
     existing ? msg('model.edit_provider_title', '编辑提供商') : label,
-    touched && !busy,
+    !subscription && touched && !busy,
     submit,
     'live',
     back,
@@ -544,6 +701,14 @@ export function ProviderForm({
             <ProviderMark type={type} tile />
             <Text value={title} className="page__title" />
           </div>
+          {subscription && (
+            <CodexLogin
+              props={props}
+              name={existingName || newRecordName({ type: providerType }, records)}
+              existing={!!existing}
+              save={(name) => saveRecord(name, { type: providerType })}
+            />
+          )}
           {type === 'custom' && (
             <div className="ds-form-card">
               <Text

@@ -128,7 +128,7 @@ func resolveWorkerTools(definitions []agenttask.Tool, registered []langtools.Too
 // Aico playback uses a separate audio service, not the phone or GUI session.
 func workerToolRequiresDevice(name string) bool {
 	switch name {
-	case toolAicoStatus, "audio_volume", "recall_memory", "save_memory", "forget_memory",
+	case toolAicoStatus, "audio_volume", "schedule", "recall_memory", "save_memory", "forget_memory",
 		"recall_session_chunks", "recall_device_memory", "inspect_episode",
 		"skill_list", "skill_read", "skill_manage", "skill_mark_used",
 		"weather", "wikipedia", "web_scraper", "web_search":
@@ -143,7 +143,8 @@ func (r *Runtime) runWorker(ctx context.Context, req RunRequest) (result RunResu
 	started := time.Now()
 	visible := !task.Silent && task.Kind != agenttask.KindRecap
 	var trace *recapTrace
-	if task.Kind == agenttask.KindRecap && (r.storageMonitor == nil || r.storageMonitor.AllowWrite(StorageCapabilityAgentLog)) {
+	// Keep internal Feed and memory diagnostics in the existing trace directory.
+	if !visible && (r.storageMonitor == nil || r.storageMonitor.AllowWrite(StorageCapabilityAgentLog)) {
 		trace = startRecapTrace(r.ConfigSnapshot().ConfigDir, req.StreamScope.TaskID, task.Prompt, started, r.logger)
 		if trace != nil {
 			defer func() { trace.finish(result.Output, runErr) }()
@@ -238,17 +239,31 @@ func (r *Runtime) runWorker(ctx context.Context, req RunRequest) (result RunResu
 	systemPrompt := task.SystemPrompt
 	if visible {
 		systemPrompt += "\n\n" + workerReportInstructions
+		systemPrompt, tools = withFinishTool(ctx, systemPrompt, tools)
 	}
-	cm := contextmanager.NewInMemory([]messages.Message{{Role: messages.MessageRoleSystem, Content: systemPrompt}, {Role: messages.MessageRoleUser, Content: input}})
+	conversation := []messages.Message{{Role: messages.MessageRoleSystem, Content: systemPrompt}}
+	if task.Resume != nil {
+		conversation = append(conversation, r.workerTranscript(task.Resume.TaskID)...)
+	}
+	cm := contextmanager.NewInMemory(append(conversation, messages.Message{Role: messages.MessageRoleUser, Content: input}))
 	tracked := &workerModel{Model: m, maxTokens: task.MaxTokens, logf: logf}
 	if episode != nil {
 		tracked.Model = &usageTrackingModel{inner: m, metrics: metrics}
 	}
-	iterations := task.MaxIterations
-	if iterations <= 0 {
-		iterations = cfg.MaxIterations
+	loop := AgentLoop{
+		Model:             tracked,
+		Profile:           RoleProfile{SystemPrompt: systemPrompt, Tools: tools, Worker: visible},
+		MaxIterations:     effectiveWorkerMaxIterations(task.MaxIterations, cfg.MaxIterations),
+		TerminationPolicy: NewTerminationPolicy(effectiveWorkerTerminationPolicy(cfg.TerminationPolicy, task.Timeout)),
+		contextManager:    cm,
+		Recorder:          episode,
 	}
-	loop := AgentLoop{Model: tracked, Profile: RoleProfile{SystemPrompt: systemPrompt, Tools: tools, Worker: visible}, MaxIterations: effectiveMaxIterations(iterations), contextManager: cm, Recorder: episode}
+	loop.onTakeover = func() {
+		// The run lives in memory; keep its transcript for the user's answer.
+		if err := r.saveWorkerTranscript(req.StreamScope.TaskID, cm.MessageListDump().Messages); err != nil && r.logger != nil {
+			r.logger.Warn("save conversation of task %s: %v", req.StreamScope.TaskID, err)
+		}
+	}
 	var recorder rejectionRecorder
 	for _, tool := range tools {
 		if r, ok := tool.(rejectionRecorder); ok {

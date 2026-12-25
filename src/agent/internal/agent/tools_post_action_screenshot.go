@@ -30,6 +30,12 @@ func actionNotDispatched(err *ToolError) bool {
 	return err != nil && err.Details[actionDispatchedDetail] == false
 }
 
+func actionNotDispatchedErrorf(ctx context.Context, code, format string, args ...any) string {
+	te := NewToolErrorWithDetails(code, fmt.Sprintf(format, args...), map[string]any{actionDispatchedDetail: false})
+	SetToolError(ctx, te)
+	return toolErrorString(te)
+}
+
 type postActionScreenshotResult struct {
 	screenshotResult
 	ActionOutput  string   `json:"action_output"`
@@ -218,6 +224,10 @@ func (t *postActionScreenshotTool) Call(ctx context.Context, input string) (stri
 		checkOrientation = seenWidth > 0 && seenHeight > 0
 	}
 	if !turnPending && (!deferObservation || checkOrientation) {
+		if waiter, ok := t.waitStable.(*WaitStableScreenTool); ok && !deferObservation {
+			// The baseline itself waits for lock. Keep it through the final frame.
+			defer beginStabilityCapture(ctx, waiter.client, false)()
+		}
 		var baselineOutput string
 		var plain []byte
 		baselineCtx := ctx
