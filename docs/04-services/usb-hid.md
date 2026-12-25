@@ -274,8 +274,11 @@ Every HID stays before ECM: a HID after the ECM IAD makes iOS reset the bus.
 Each profile has its own product ID and serial number so iOS never reuses
 descriptors cached for the other.
 
-A GUI Worker attaches the keyboard at task start, even for touch-only tasks.
-Ordinary conversations and scheduled runs attach it only on their first HID input.
+A GUI Worker reserves exclusive HID access at task start without switching the
+USB profile; touch-only tasks stay on the detached touchpad profile, and the
+keyboard attaches on demand on the first keyboard, text-entry, media-key, or
+system-search tool call. Ordinary conversations and scheduled runs attach it
+only on their first HID input.
 Touch, keyboard, and media-key actions reuse the profile for the rest of the run.
 On success, failure, cancellation, preemption, or panic, cleanup detaches the
 keyboard with a timeout independent of the run context. A failed attach triggers

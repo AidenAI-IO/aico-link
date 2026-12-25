@@ -53,7 +53,10 @@ func (p *VoicePreview) Cancel() {
 // command, question or unfinished verb should not occupy the phone.
 func (r *Runtime) CanPrewarmVoice(text string) bool {
 	phrase := voicePhrase(text)
-	return voiceVisualCue.MatchString(phrase) && voiceSingleClause(phrase) && r.canUseVoiceRules(text)
+	if prefix, _ := voiceSummary(phrase); prefix != "" {
+		return false
+	}
+	return isVoiceVisualCue(phrase) && voiceSingleClause(phrase) && r.canUseVoiceRules(text)
 }
 
 func (r *Runtime) PrewarmVoice(ctx context.Context, wg *sync.WaitGroup) *VoicePreview {

@@ -155,7 +155,7 @@ The caller_caption is recent speech that may be partial or mistranscribed. Prese
 	defer cancel()
 	msg := llms.TextParts(llms.ChatMessageTypeHuman, string(input))
 	eligible = eligible && voiceCanSuggest(phrase)
-	visual := eligible && voiceVisualCue.MatchString(phrase)
+	visual := eligible && isVoiceVisualCue(phrase)
 	var frame *voiceFrame
 	if visual {
 		frame = r.visualDelegationFrame(ctx, preview)

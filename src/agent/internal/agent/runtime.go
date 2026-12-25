@@ -1209,14 +1209,11 @@ func (r *Runtime) withIOSKeyboardIsolationRun(
 	runErr = controller.withBatch(ctx, func(batchCtx context.Context) error {
 		if worker != nil && worker.Kind == agenttask.KindGUI {
 			batch := controller.batchFromContext(batchCtx)
-			// Attaching the keyboard re-enumerates USB and can invalidate
-			// the phone identity or screenshot before the first step runs.
-			// Reserve HID now and let keyboard tools attach on demand.
-			if worker.FirstStep != nil {
-				if err := batch.reserve(batchCtx); err != nil {
-					return err
-				}
-			} else if err := batch.beginGUI(batchCtx); err != nil {
+			// Reserve exclusive HID access without re-enumerating USB up front.
+			// Touch and pointer gestures already work on the detached iOS
+			// touchpad profile; keyboard, text entry and Spotlight search tools
+			// attach the USB keyboard on demand and detach once when the run ends.
+			if err := batch.reserve(batchCtx); err != nil {
 				return err
 			}
 		}

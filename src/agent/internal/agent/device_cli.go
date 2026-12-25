@@ -601,18 +601,24 @@ func directBridgeOpenAppTarget(output string) string {
 // confirmedOpenAppTarget identifies an open_app call whose launch is already
 // confirmed without another screenshot/VLM pass: either a direct Phone Bridge
 // launch or a system-search launch whose internal VLM confirmed the app opened
-// with no blocking popup over it.
+// with no blocking popup over it. Note that devicecli.WriteResult strips
+// "ok": true from successful CLI JSON output, so omitted ok is valid when
+// no error is present.
 func confirmedOpenAppTarget(output string) string {
 	if target := directBridgeOpenAppTarget(output); target != "" {
 		return target
 	}
 	var out struct {
-		OK     bool     `json:"ok"`
+		OK     *bool    `json:"ok"`
+		Error  string   `json:"error"`
 		Target string   `json:"target"`
 		Steps  []string `json:"steps"`
 		Popup  any      `json:"popup"`
 	}
-	if json.Unmarshal([]byte(strings.TrimSpace(output)), &out) != nil || !out.OK || out.Popup != nil {
+	if json.Unmarshal([]byte(strings.TrimSpace(output)), &out) != nil {
+		return ""
+	}
+	if (out.OK != nil && !*out.OK) || strings.TrimSpace(out.Error) != "" || out.Popup != nil {
 		return ""
 	}
 	if !slices.Contains(out.Steps, "app open confirmed") {

@@ -579,7 +579,7 @@ var (
 func voiceSummaryCommand(s string) string {
 	_, s = voiceSummary(s)
 	s = strings.TrimSpace(voiceLocationPrefix.ReplaceAllString(s, ""))
-	if !voiceSingleClause(s) || voiceVisualCue.MatchString(s) || voiceSummaryOpenVerb.MatchString(s) ||
+	if !voiceSingleClause(s) || isVoiceVisualCue(s) || voiceSummaryOpenVerb.MatchString(s) ||
 		voiceFollowUp.MatchString(s) || voiceSummaryNonAction.MatchString(s) {
 		return ""
 	}
@@ -676,7 +676,7 @@ func (r *Runtime) voiceGoalsAgree(caller, summary string) bool {
 	if spoken != "" || planned != "" {
 		return spoken == planned && rest == more
 	}
-	return voiceVisualCue.MatchString(caller) && voiceVisualCue.MatchString(summary) &&
+	return isVoiceVisualCue(caller) && isVoiceVisualCue(summary) &&
 		voiceSingleClause(caller) && voiceSingleClause(summary) &&
 		voiceLongPress.MatchString(caller) == voiceLongPress.MatchString(summary)
 }
@@ -695,7 +695,7 @@ func (r *Runtime) voicePartialConflicts(caller, summary string) bool {
 	if spoken, _ := r.voiceObjectiveCommand(caller); spoken != "" {
 		return !r.voiceGoalsAgree(caller, summary)
 	}
-	if voiceVisualCue.MatchString(caller) {
+	if isVoiceVisualCue(caller) {
 		return !r.voiceGoalsAgree(caller, summary)
 	}
 	return false
