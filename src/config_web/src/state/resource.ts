@@ -92,7 +92,8 @@ export function createResource<T>(
     schedule();
     return true;
   }
-  function refresh(): Promise<void> {
+  function refresh({ force = false } = {}): Promise<void> {
+    if (force && pending && !writing) cancel();
     if (pending || (writing && !observeDuringWrite)) return pending || Promise.resolve();
     if (timer) clearTimeout(timer);
     const current = ++epoch;

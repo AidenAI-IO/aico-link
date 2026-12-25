@@ -56,6 +56,7 @@ const (
 	apiOTAStatus
 	apiOTAUpdate
 	apiDeviceReboot
+	apiDeviceRebootRecovery
 	apiAgentRestart
 	apiUSBReenumerate
 	apiSupportArchive
@@ -153,6 +154,7 @@ var apiRoutes = []apiRoute{
 	{apiOTAStatus, routeVariant{http.MethodGet, apiPrefix + "/ota/status"}},
 	{apiOTAUpdate, routeVariant{http.MethodPost, apiPrefix + "/ota/updates"}},
 	{apiDeviceReboot, routeVariant{http.MethodPost, apiPrefix + "/device/reboot"}},
+	{apiDeviceRebootRecovery, routeVariant{http.MethodPost, apiPrefix + "/device/reboot-recovery"}},
 	{apiAgentRestart, routeVariant{http.MethodPost, apiPrefix + "/agent/restart"}},
 	{apiUSBReenumerate, routeVariant{http.MethodPost, apiPrefix + "/device/usb/reenumerate"}},
 	{apiSupportArchive, routeVariant{http.MethodGet, apiPrefix + "/logs/support"}},
@@ -374,8 +376,8 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		s.handleOTALogs(w, r)
 	case apiOTAUpdate:
 		s.handleOTAUpdate(w, r)
-	case apiDeviceReboot:
-		s.handleReboot(w, r)
+	case apiDeviceReboot, apiDeviceRebootRecovery:
+		s.handleReboot(w, r, match.endpoint)
 	case apiAgentRestart:
 		s.handleAgentRestart(w, r)
 	case apiUSBReenumerate:
@@ -446,7 +448,7 @@ func endpointConflictsWithMaintenance(endpoint apiEndpoint) bool {
 		apiConfigBackupImport, apiWiFiScan, apiWiFiConnect, apiWiFiForget,
 		apiWiFiRegionUpdate,
 		apiSystemEnvironmentPut, apiSystemEnvironmentApply, apiOTAUpdate,
-		apiDeviceReboot, apiAgentRestart, apiUSBReenumerate, apiLLMLogImport,
+		apiDeviceReboot, apiDeviceRebootRecovery, apiAgentRestart, apiUSBReenumerate, apiLLMLogImport,
 		apiLANAccessPut, apiPasswordClear, apiUSBInternetPut, apiMCPServersChange:
 		return true
 	case apiTailscaleConnect, apiTailscaleDisconnect, apiTailscaleLogout:
