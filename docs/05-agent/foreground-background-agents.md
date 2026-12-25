@@ -258,7 +258,9 @@ Every goal has a revision. Persisting a steer in the worker's conversation
 advances the applied revision. If the run returns after an update but before
 persisting it, the manager discards that stale result and immediately runs the
 latest complete goal again. This closes the race between a direct final answer
-and an update arriving after the agent loop's last steer check.
+and an update arriving after the agent loop's last steer check. A background
+rerun starts with an empty conversation, so its prompt lists the tool calls
+that already succeeded and says not to repeat their effects.
 
 Recap and background tasks run in an in-memory conversation that holds only
 the task's system prompt, its tools and this run's user message, and they do

@@ -142,6 +142,16 @@ func StepRecorderFromContext(ctx context.Context) func(Step) {
 	return recorder
 }
 
+type completedStepRecorderContextKey struct{}
+
+// CompletedStepRecorderFromContext returns the hook a runner uses to report
+// each successful tool call, or nil outside a managed task. A background rerun
+// is told about them, because its conversation starts empty.
+func CompletedStepRecorderFromContext(ctx context.Context) func(CompletedStep) {
+	recorder, _ := ctx.Value(completedStepRecorderContextKey{}).(func(CompletedStep))
+	return recorder
+}
+
 type steerControlContextKey struct{}
 
 type SteerMessage struct {
@@ -227,15 +237,31 @@ func CancelledResult(steps []CompletedStep) string {
 		fmt.Fprintf(&out, "\n- (%d earlier steps omitted)", omitted)
 		steps = steps[omitted:]
 	}
+	writeCompletedSteps(&out, steps)
+	return out.String()
+}
+
+func writeCompletedSteps(out *strings.Builder, steps []CompletedStep) {
 	for _, step := range steps {
-		fmt.Fprintf(&out, "\n- %s", step.Tool)
+		fmt.Fprintf(out, "\n- %s", step.Tool)
 		if input := limitText(step.Input, maxCancelledStepRunes); input != "" {
-			fmt.Fprintf(&out, " input=%s", input)
+			fmt.Fprintf(out, " input=%s", input)
 		}
 		if output := limitText(step.Output, maxCancelledStepRunes); output != "" {
-			fmt.Fprintf(&out, " output=%s", output)
+			fmt.Fprintf(out, " output=%s", output)
 		}
 	}
+}
+
+// formatRerunSteps lists every step, since an early one may be the create that
+// must not be repeated.
+func formatRerunSteps(steps []CompletedStep) string {
+	if len(steps) == 0 {
+		return ""
+	}
+	var out strings.Builder
+	out.WriteString("\n\nAn earlier run of this task already completed the steps below, and their effects remain. Do not create or change the same thing again. If the new goal differs from what they did, correct that instead of adding a duplicate:")
+	writeCompletedSteps(&out, steps)
 	return out.String()
 }
 
@@ -1393,6 +1419,7 @@ func (m *Manager) runTask(taskID string) {
 		m.mu.Unlock()
 		m.signalPending()
 	}()
+	var completed []CompletedStep // Across every run of this task.
 	for {
 		m.mu.Lock()
 		item, ok := m.tasks[taskID]
@@ -1425,6 +1452,10 @@ func (m *Manager) runTask(taskID string) {
 		prompt := task.Prompt
 		if alreadyStarted {
 			prompt = formatUpdatedTaskPrompt("", task.Prompt)
+			// Other kinds keep their conversation or stage their own changes.
+			if task.Kind == KindBackground {
+				prompt += formatRerunSteps(completed)
+			}
 		} else if task.Resume != nil {
 			prompt = task.Resume.Answer
 		}
@@ -1451,6 +1482,11 @@ func (m *Manager) runTask(taskID string) {
 		})
 		runCtx = context.WithValue(runCtx, stepRecorderContextKey{}, func(step Step) {
 			m.recordStep(taskID, step)
+		})
+		runCtx = context.WithValue(runCtx, completedStepRecorderContextKey{}, func(step CompletedStep) {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			completed = append(completed, step)
 		})
 		var takeover *Takeover
 		runCtx = context.WithValue(runCtx, takeoverRecorderContextKey{}, func(declared Takeover) {
