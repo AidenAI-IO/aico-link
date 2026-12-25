@@ -35,7 +35,7 @@ Wi-Fi 为模型调用提供互联网访问。USB ECM 网络用于在本地访问
 
 ## iOS HID 前提条件
 
-当前固件使用 HID 触控板驱动 iOS。请在目标 iPhone 上开启 `Settings > Accessibility > Zoom`，并关闭 `Settings > Accessibility > Touch > AssistiveTouch`。中文界面中，iOS 27 及以上将「辅助功能」（Accessibility）改名为「无障碍」，层级不变，例如 AssistiveTouch 位于「无障碍 > 触控 > 辅助触控」。详情参见 [USB HID](../04-services/usb-hid.md)。
+当前固件使用 HID 触控板驱动 iOS。请在目标 iPhone 上开启 `Settings > Accessibility > Zoom`。中文界面中，iOS 27 及以上将「辅助功能」（Accessibility）改名为「无障碍」，层级不变，例如缩放位于「无障碍 > 缩放」。详情参见 [USB HID](../04-services/usb-hid.md)。
 
 ## 默认设备节点
 

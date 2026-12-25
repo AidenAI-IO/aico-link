@@ -239,15 +239,14 @@ The order matters: switch the language _before_ saving the configuration, becaus
 ### iPhone settings
 
 ```text
-Settings > Accessibility > Zoom                      On
-Settings > Accessibility > Touch > AssistiveTouch    Off
+Settings > Accessibility > Zoom    On
 ```
 
 With Zoom on, iOS accepts the board's digitizer touchpad (`05 0d 09 05`,
 report id 5, two contacts, 1920x1080 logical range) as direct touch: a contact
 lands where it is sent, no pointer is drawn, and there is no hover. With Zoom
-off, or AssistiveTouch on, iOS ignores every touch while keyboard input keeps
-working. A digitizer touchscreen descriptor and the absolute mouse are not
+off, iOS ignores touchpad input even if the keyboard still works. You can leave
+AssistiveTouch as it is. A digitizer touchscreen descriptor and the absolute mouse are not
 accepted this way.
 
 The touchpad's logical range covers the phone screen itself, not the HDMI

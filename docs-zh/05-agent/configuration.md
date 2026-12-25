@@ -944,7 +944,7 @@ Config Web 在记忆设置中暴露 `retention_days`。生命周期和租约字�
 
 | 字段 | 默认值 | 说明 |
 | ------------- | ------- | ----------- |
-| `device_type` | `iOS`   | 用于 USB HID 描述符和 Agent 全局设备状态的目标主机类型。可接受的值：`iOS`、`Android`、`macOS`、`windows`、`linux`。`iOS` 推导出 HID `pointer_mode = "touchpad"`（需要在 iPhone 上开启缩放并关闭辅助触控），`Android` 推导出 `"touchscreen"`，`macOS`、`windows` 和 `linux` 推导出 `"absolute"`。改变指针模式的更改需要重启，以便重新枚举 USB 描述符；在 `macOS`、`windows` 和 `linux` 之间切换则在线生效。 |
+| `device_type` | `iOS`   | 用于 USB HID 描述符和 Agent 全局设备状态的目标主机类型。可接受的值：`iOS`、`Android`、`macOS`、`windows`、`linux`。`iOS` 推导出 HID `pointer_mode = "touchpad"`（需要在 iPhone 上开启缩放），`Android` 推导出 `"touchscreen"`，`macOS`、`windows` 和 `linux` 推导出 `"absolute"`。改变指针模式的更改需要重启，以便重新枚举 USB 描述符；在 `macOS`、`windows` 和 `linux` 之间切换则在线生效。 |
 
 ## `[basic_settings.device.hid]`
 

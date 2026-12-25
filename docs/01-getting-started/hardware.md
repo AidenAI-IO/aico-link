@@ -50,8 +50,7 @@ local access to Config Web, Agent Web, and SSH; see
 ## iOS HID Prerequisites
 
 Current firmware drives iOS with a HID touchpad. On the target iPhone, turn on
-`Settings > Accessibility > Zoom` and turn off
-`Settings > Accessibility > Touch > AssistiveTouch`. See
+`Settings > Accessibility > Zoom`. See
 [USB HID](../04-services/usb-hid.md) for details.
 
 ## Default Device Nodes

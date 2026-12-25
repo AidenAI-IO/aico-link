@@ -34,7 +34,7 @@ Aico Link 是一块一体化开发板；参见 [硬件概览](hardware.md)。将
 
 开发板直连不支持 Lightning 接口的 iPhone 和 iPhone Air；视频与 HID 的连接要求以及另一种通过电脑控制 iPhone 的流程，参见[硬件概览](hardware.md#与目标设备的连接)。
 
-通过 USB HID 控制 iOS 设备时，请在目标设备上开启 `Settings > Accessibility > Zoom`，并关闭 `Settings > Accessibility > Touch > AssistiveTouch`。中文界面中，iOS 27 及以上将「辅助功能」（Accessibility）改名为「无障碍」，层级不变，例如 AssistiveTouch 位于「无障碍 > 触控 > 辅助触控」。
+通过 USB HID 控制 iOS 设备时，请在目标设备上开启 `Settings > Accessibility > Zoom`。中文界面中，iOS 27 及以上将「辅助功能」（Accessibility）改名为「无障碍」，层级不变，例如缩放位于「无障碍 > 缩放」。
 
 ## 2. 烧录固件
 
@@ -112,10 +112,7 @@ Agent 的 HTTP 服务器和 Web UI 始终会启动。`input_mode` 决定是否�
 
 ### 目标设备设置（iPhone）
 
-在当前固件上通过 USB HID 控制 iPhone 时，请在目标设备上启用以下设置：
-
-1. **Settings > Accessibility > Zoom** - 开启。HID 触控输入需要它
-2. **Settings > Accessibility > Touch > AssistiveTouch** - 关闭。开启时 iOS 会忽略开发板的触控输入
+要使用 USB HID 触控输入，请在 iPhone 上开启 **Settings > Accessibility > Zoom**。
 
 详情参见 [USB HID](../04-services/usb-hid.md)。
 
