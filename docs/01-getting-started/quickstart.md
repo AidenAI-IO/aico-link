@@ -37,7 +37,7 @@ Lightning-port iPhones and the iPhone Air are not supported by this direct
 board connection; see [Hardware Overview](hardware.md#connection-to-the-target-device)
 for the video and HID requirements and the separate computer-based iPhone workflow.
 
-To control an iOS device over USB HID, turn on `Settings > Accessibility > Zoom` and turn off `Settings > Accessibility > Touch > AssistiveTouch` on the target device.
+To control an iOS device over USB HID, turn on `Settings > Accessibility > Zoom` on the target device.
 
 ## 2. Flash the Firmware
 
@@ -120,10 +120,7 @@ target device to the board's Type-C port before verification.
 
 ### Target Device Setup (iPhone)
 
-To control an iPhone via USB HID with current firmware, enable these settings on the target device:
-
-1. **Settings > Accessibility > Zoom** - On. Required for HID touch input
-2. **Settings > Accessibility > Touch > AssistiveTouch** - Off. While it is on, iOS ignores the board's touch input
+For USB HID touch input, turn on **Settings > Accessibility > Zoom** on the iPhone.
 
 See [USB HID](../04-services/usb-hid.md) for details.
 

@@ -30,7 +30,7 @@ Gemini 通过 `turnComplete=false` 的 clientContent 进行中断，让服务器
 ## 前台工具
 
 [所有实时提供商](realtime-voice.md) 都使用客户端委派。GPT-Live、Qwen Live 和 Moss Live
-使用原生事件，不接收工具。Gemini、xAI、Volcengine 和 Speko 仅接收 `delegate(objective, context?)`。
+使用原生事件，不接收工具。Gemini、xAI、Volcengine、Speko 和 StepFun 仅接收 `delegate(objective, context?)`。
 守护进程按顺序将两种形式的请求都交给辅助模型，由它决定 Worker 类型、新建或修改任务及明确要求取消的目标。
 语音模型不直接调用任务管理工具。Realtime 把新增 GUI 目标追加到当前可修改的 GUI 任务。
 最新的委派接收进展和合并后的结果，路由日志记录 `actions=update` 和 `reason=gui_append`。

@@ -29,14 +29,15 @@ func (s *Server) RepairTaskCards(queue *eventqueue.Queue) {
 	}
 }
 
-// ObserveTaskCard runs under the manager lock. Only a new task adds a row, so
-// later updates never undo a conversation clear.
+// ObserveTaskCard runs under the manager lock. A recovered task may still need
+// its first preview. That cannot undo a conversation clear, because every clear
+// resets the event queue, and its recovery records, before the conversation.
 func (s *Server) ObserveTaskCard(task agenttask.Task, phase string) {
 	if task.ID == "" || task.Silent || task.Kind == agenttask.KindRecap {
 		return
 	}
 	switch phase {
-	case "created", "queued", "running", "goal_updated", "cancelling", "terminal":
+	case "created", "recovered", "queued", "running", "goal_updated", "cancelling", "terminal":
 	default:
 		return
 	}
@@ -47,7 +48,7 @@ func (s *Server) ObserveTaskCard(task agenttask.Task, phase string) {
 	index, exists := store.indices[id]
 	title := truncateRunes(task.Prompt, 100)
 	if !exists {
-		if phase != "created" {
+		if phase != "created" && phase != "recovered" {
 			return
 		}
 	} else {

@@ -56,7 +56,7 @@ aico-link-firmware/
 | `cmd/mcu_service` | 协处理 MCU 串口服务 |
 | `cmd/ble_service` | BLE GATT 服务 |
 | `internal/agent/runtime.go` | 模型调用、工具循环和运行时生命周期 |
-| `internal/agent/realtimevoice` | 与提供商无关的实时语音会话接口，以及原生的 Qwen、OpenAI、xAI、Gemini、Speko 和 Moss 适配器 |
+| `internal/agent/realtimevoice` | 与提供商无关的实时语音会话接口，以及原生的 Qwen、OpenAI、xAI、Gemini、Speko、Moss、Volcengine 和 StepFun 适配器 |
 | `internal/agent/server.go` | HTTP 服务器、Web UI 和工具 API |
 | `internal/agent/tools*.go` | HID、截图、音频、shell 等工具 |
 | `internal/agent/stt.go`、`internal/agent/tts/`、`vad.go` | 语音流水线 |

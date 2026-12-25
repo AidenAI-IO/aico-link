@@ -8,6 +8,7 @@ const (
 	ProviderXAI        = "xai"
 	ProviderMoss       = "moss"
 	ProviderVolcengine = "volcengine"
+	ProviderStepFun    = "stepfun"
 )
 
 type ProviderDescriptor struct {
@@ -31,6 +32,7 @@ var providerDescriptors = []ProviderDescriptor{
 	{Name: ProviderXAI, Label: "xAI Grok Voice", ModelPlaceholder: DefaultXAIRealtimeModel, VoicePlaceholder: "eve"},
 	{Name: ProviderMoss, Label: "MOSS Live", ModelPlaceholder: DefaultMossLiveModel, VoiceOnly: true, ClientDelegation: true},
 	{Name: ProviderVolcengine, Label: "Volcengine · Doubao Seed Realtime", ModelPlaceholder: DefaultSeedRealtimeModel, VoicePlaceholder: DefaultSeedRealtimeVoice, VoiceOnly: true},
+	{Name: ProviderStepFun, Label: "StepFun · StepAudio Realtime", ModelPlaceholder: DefaultStepFunRealtimeModel, VoicePlaceholder: DefaultStepFunRealtimeVoice},
 }
 
 func ProviderDescriptors() []ProviderDescriptor {

@@ -93,7 +93,7 @@ and bridge changes are reflected at the next run.
 
 All Realtime providers delegate through the helper model. GPT-Live, Qwen Live
 and Moss Live use native events with no foreground tools. Gemini, xAI,
-Volcengine and Speko receive only the `delegate` function.
+Volcengine, Speko and StepFun receive only the `delegate` function.
 
 Classic adds current state and relevant memory to each user turn. For a
 fresh screenshot before the first device command, Classic briefly acquires
@@ -137,7 +137,7 @@ query still requests the normal outstanding-work report.
 The EventQueue carries both Worker progress and final results. It keeps only
 the latest pending `task.progress` per running task in memory and persists
 Worker and scheduled outcomes in `realtime-events.json`. Native Live sends
-progress to the active delegation. Gemini, xAI and Speko receive it as
+progress to the active delegation. Gemini, xAI, Speko and StepFun receive it as
 silent session context when idle. Progress never enters result batches,
 Classic speech, or standby phone notifications. Live commentary sessions push one event
 at a time and settle it on a successful write. Other Realtime sessions keep

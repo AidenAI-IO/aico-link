@@ -95,7 +95,7 @@ timeout, and session release are logged separately for diagnosing busy reports.
 
 [All realtime providers](realtime-voice.md) use client delegation. GPT-Live,
 Qwen Live and Moss Live emit native events and receive no tools. Gemini, xAI,
-Volcengine and Speko receive only `delegate(objective, context?)`. The daemon
+Volcengine, Speko and StepFun receive only `delegate(objective, context?)`. The daemon
 routes both forms in order through the helper model. It chooses the Worker
 kind and target for new work, corrections and explicit cancellations.
 The voice model never calls a task-management tool. Realtime appends new

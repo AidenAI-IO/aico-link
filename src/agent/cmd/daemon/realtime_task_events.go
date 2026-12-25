@@ -265,8 +265,13 @@ func (s *standbyDelivery) settle(events *realtimeTaskEvents, delivered bool) {
 	s.cancel()
 	if delivered {
 		// A notification disappears, so the conversation keeps the result.
-		s.record(s.task)
-		events.delivered([]agenttask.Task{s.task})
+		committed, _ := events.tasks.CommitTaskUpdate(s.task, func() error {
+			s.record(s.task)
+			return nil
+		})
+		if committed {
+			events.delivered([]agenttask.Task{s.task})
+		}
 	}
 	s.cancel, s.done, s.task = nil, nil, agenttask.Task{}
 }

@@ -99,6 +99,29 @@ func TestTaskCardLifecycle(t *testing.T) {
 	}
 }
 
+func TestRecoveredTaskGetsItsMissingPreview(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "conversation.jsonl")
+	open := func() *Server {
+		s := &Server{conversation: newTestConversationStore(t, path, nil)}
+		s.conversationOnce.Do(func() {})
+		return s
+	}
+	s := open()
+	// The device clock can step back, so a task may look older than a clear.
+	if err := s.conversation.reset(); err != nil {
+		t.Fatal(err)
+	}
+	task := agenttask.Task{ID: "continuation", Status: agenttask.StatusQueued, CreatedAt: time.Now().Add(-time.Hour), Request: agenttask.Request{Prompt: "Continue booking"}}
+	// Settlement was committed before the first preview could be written.
+	s.ObserveTaskCard(task, "recovered")
+	s.ObserveTaskCard(task, "recovered")
+	flushConversation(t, s.conversation)
+	s = open()
+	if len(s.conversation.messages) != 1 || s.conversation.messages[0].TaskID != task.ID {
+		t.Fatal("missing persisted continuation preview")
+	}
+}
+
 // The foreground may acknowledge a result before its cards are written. The
 // queue must still produce the cards.
 func TestWorkerResultPreviews(t *testing.T) {

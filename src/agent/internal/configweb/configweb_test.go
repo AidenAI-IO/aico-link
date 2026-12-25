@@ -311,7 +311,7 @@ func TestRestartAndPlanRejectCrossSiteRequests(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{"/api/agent/restart", "/api/device/reboot", "/api/config/plan"} {
+	for _, path := range []string{"/api/agent/restart", "/api/device/reboot", "/api/device/reboot-recovery", "/api/config/plan"} {
 		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"config":{}}`))
 		req.Header.Set("Origin", "https://evil.example")
 		resp := httptest.NewRecorder()

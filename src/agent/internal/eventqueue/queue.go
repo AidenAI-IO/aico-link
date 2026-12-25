@@ -48,17 +48,24 @@ type state struct {
 // Queue has one process owner. Subscribers observe changes and the foreground
 // owns delivery scheduling. An empty path creates a volatile queue for tests.
 type Queue struct {
-	mu            sync.Mutex
-	path          string
-	state         state
+	mu sync.Mutex
+	*snapshotOwner
 	latest        map[string]Pending // Replaceable events never enter the durable snapshot.
 	changed       chan struct{}
 	syncDirectory func(*os.File) error
-	writeErr      error
+	pendingClaim  string // Checkpoint whose removal or restoration awaits directory sync.
+}
+
+// Keep the queue handle stable for subscribers and producers when replacing
+// a frozen snapshot owner. Access is serialized by Queue.mu.
+type snapshotOwner struct {
+	path     string
+	state    state
+	writeErr error
 }
 
 func Open(path string) (*Queue, error) {
-	q := &Queue{path: path, changed: make(chan struct{}), syncDirectory: (*os.File).Sync}
+	q := &Queue{snapshotOwner: &snapshotOwner{path: path}, changed: make(chan struct{}), syncDirectory: (*os.File).Sync}
 	if path == "" {
 		return q, nil
 	}
@@ -152,17 +159,17 @@ func (q *Queue) publish(events []Event, key string, value json.RawMessage) error
 	}
 	next := q.state
 	next.Pending = slices.Clone(next.Pending)
-	added := false
+	added := make(map[string]bool, len(events))
 	for _, event := range events {
-		if q.known(event.ID) {
+		if added[event.ID] || q.known(event.ID) {
 			continue
 		}
-		added = true
+		added[event.ID] = true
 		next.Sequence++
 		event.Payload = slices.Clone(event.Payload)
 		next.Pending = append(next.Pending, Pending{Sequence: next.Sequence, Event: event})
 	}
-	if !added {
+	if len(added) == 0 {
 		return nil
 	}
 	if key != "" {
@@ -171,31 +178,55 @@ func (q *Queue) publish(events []Event, key string, value json.RawMessage) error
 	return q.commit(next)
 }
 
-func (q *Queue) Ack(id string) error { return q.settle(id) }
+func (q *Queue) Ack(id string) error { return q.Withdraw(id) }
 
-// Withdraw retires an obsolete event without reporting it as delivered.
-func (q *Queue) Withdraw(id string) error { return q.settle(id) }
+// Withdraw retires obsolete events in one commit without reporting delivery.
+func (q *Queue) Withdraw(ids ...string) error { return q.WithdrawWithCheckpoint("", nil, ids...) }
 
-func (q *Queue) settle(id string) error {
+// WithdrawWithCheckpoint records the replacement work in the same snapshot as the withdrawal.
+func (q *Queue) WithdrawWithCheckpoint(key string, value json.RawMessage, ids ...string) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if key := q.latestKey(id); key != "" {
-		delete(q.latest, key)
-		q.notify()
-		return nil
-	}
-	if q.writeErr != nil {
-		return q.writeErr
-	}
-	i := q.index(id)
-	if i < 0 {
-		return nil
+	if key != "" && (q.pendingClaim == key || q.state.Checkpoints[key] != nil) {
+		return errors.New("checkpoint already pending")
 	}
 	next := q.state
-	next.Pending = slices.Delete(slices.Clone(next.Pending), i, i+1)
-	start := max(0, len(next.Settled)-(settledLimit-1))
-	next.Settled = append(slices.Clone(next.Settled[start:]), id)
-	return q.commit(next)
+	var latest []string
+	for _, id := range ids {
+		if key := q.latestKey(id); key != "" {
+			latest = append(latest, key)
+			continue
+		}
+		if q.writeErr != nil {
+			return q.writeErr
+		}
+		i := slices.IndexFunc(next.Pending, func(e Pending) bool { return e.ID == id })
+		if i < 0 {
+			continue
+		}
+		if len(next.Pending) == len(q.state.Pending) {
+			next.Pending = slices.Clone(next.Pending)
+			next.Settled = slices.Clone(next.Settled)
+		}
+		next.Pending = slices.Delete(next.Pending, i, i+1)
+		next.Settled = append(next.Settled, id)
+	}
+	if len(next.Pending) != len(q.state.Pending) {
+		if key != "" {
+			next.setCheckpoint(key, value)
+		}
+		next.Settled = next.Settled[max(0, len(next.Settled)-settledLimit):]
+		if err := q.commit(next); err != nil {
+			return err
+		}
+	}
+	for _, key := range latest {
+		delete(q.latest, key)
+	}
+	if len(latest) > 0 {
+		q.notify()
+	}
+	return nil
 }
 
 // Checkpoints returns producer state independently of event acknowledgement.
@@ -207,6 +238,80 @@ func (q *Queue) Checkpoints() map[string]json.RawMessage {
 		out[key] = slices.Clone(value)
 	}
 	return out
+}
+
+// ClaimCheckpoint removes a handoff before starting its work. Never dispatch
+// a claim unless the queue can accept the eventual result. An unconfirmed claim
+// puts the record back, so a restart before the retry can still recover it.
+func (q *Queue) ClaimCheckpoint(key string) (bool, error) {
+	return q.removeCheckpoint(key, true)
+}
+
+// RetireCheckpoint drops a handoff that must not run. Unlike a claim, an
+// unconfirmed removal stays installed, so a restart does not bring it back.
+func (q *Queue) RetireCheckpoint(key string) error {
+	_, err := q.removeCheckpoint(key, false)
+	return err
+}
+
+func (q *Queue) removeCheckpoint(key string, restore bool) (bool, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.writeErr != nil {
+		return false, q.writeErr
+	}
+	_, saved := q.state.Checkpoints[key]
+	unsynced := key != "" && q.pendingClaim == key
+	if unsynced && (restore || !saved) {
+		// The installed snapshot is visible but not yet crash-safe. Sync it
+		// before any further rename under the same fault.
+		dir, err := os.Open(filepath.Dir(q.path))
+		if err != nil {
+			return false, err
+		}
+		defer dir.Close()
+		if err := q.syncDirectory(dir); err != nil {
+			return false, err
+		}
+		q.pendingClaim, unsynced = "", false
+		if !saved {
+			return true, nil
+		}
+	}
+	if !saved {
+		return false, nil
+	}
+	previous, next := q.state, q.state
+	next.setCheckpoint(key, nil)
+	if unsynced {
+		q.pendingClaim = "" // Let this removal replace the restored record.
+	}
+	err := q.commit(next)
+	if err == nil {
+		return true, nil
+	}
+	if q.writeErr == nil {
+		if unsynced {
+			q.pendingClaim = key
+		}
+		return false, err
+	}
+	// Rename installed the removal, but it may not survive a power loss. Under
+	// the single-writer lock the installed snapshot is known exactly, so adopt
+	// it with a fresh owner. The stale owner stays frozen.
+	installed := next
+	q.pendingClaim = key
+	if restore {
+		if restored, restoreErr := writeState(q.path, previous, q.syncDirectory); restored {
+			installed = previous
+			if restoreErr == nil {
+				q.pendingClaim = ""
+			}
+		}
+	}
+	q.snapshotOwner = &snapshotOwner{path: q.path, state: installed}
+	q.notify()
+	return false, err
 }
 
 func (q *Queue) SaveCheckpoint(key string, value json.RawMessage) error {
@@ -256,6 +361,11 @@ func ResetFile(path string) error {
 func (q *Queue) commit(next state) error {
 	if q.writeErr != nil {
 		return q.writeErr
+	}
+	// A second rename under the same sync fault would freeze the fresh
+	// owner and prevent the pending claim from ever completing.
+	if q.pendingClaim != "" {
+		return errors.New("event queue claim awaiting directory sync")
 	}
 	if q.path != "" {
 		installed, err := writeState(q.path, next, q.syncDirectory)
