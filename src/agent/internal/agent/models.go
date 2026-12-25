@@ -816,10 +816,15 @@ func isUnsupportedReasoningEffortError(err error) bool {
 	if strings.Contains(text, "reasoning") || strings.Contains(text, "thinking") || strings.Contains(text, "effort") {
 		return true
 	}
-	return (strings.Contains(text, "unknown") || strings.Contains(text, "unrecognized") ||
-		strings.Contains(text, "unsupported") || strings.Contains(text, "extra_forbidden") ||
-		strings.Contains(text, "invalid_enum")) &&
-		(strings.Contains(text, "parameter") || strings.Contains(text, "field") || strings.Contains(text, "value"))
+	if strings.Contains(text, "response_format") || strings.Contains(text, "tool_choice") {
+		return false
+	}
+	// Some gateways reject an effort enum value without naming the parameter.
+	hasEffortEnum := strings.Contains(text, "'none'") || strings.Contains(text, `"none"`) ||
+		strings.Contains(text, "'minimal'") || strings.Contains(text, `"minimal"`) ||
+		strings.Contains(text, "'low'") || strings.Contains(text, `"low"`)
+	return hasEffortEnum && (strings.Contains(text, "unsupported") || strings.Contains(text, "invalid") ||
+		strings.Contains(text, "unknown") || strings.Contains(text, "unrecognized") || strings.Contains(text, "extra_forbidden"))
 }
 
 // A replacement retains the manager identity used by memory workers and tools.

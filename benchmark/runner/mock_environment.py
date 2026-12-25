@@ -144,8 +144,8 @@ class MockEnvironmentServer:
         if response.screen:
             self._screen = response.screen
 
-    def screenshot_payload(self, quality: int = 88) -> dict[str, Any]:
-        image = self._screen_image()
+    def screenshot_payload(self, quality: int = 88, *, consume_first_capture: bool = True) -> dict[str, Any]:
+        image = self._screen_image(consume_first_capture=consume_first_capture)
         width, height = image.size
         output = io.BytesIO()
         image.save(output, format="JPEG", quality=quality, subsampling=2)
@@ -174,12 +174,13 @@ class MockEnvironmentServer:
             "calls": calls,
         }
 
-    def _screen_image(self) -> Image.Image:
+    def _screen_image(self, *, consume_first_capture: bool = True) -> Image.Image:
         with self._lock:
             screen = self._screen
-            if not self._first_capture and self.spec.screen_after_first_capture:
-                screen = self.spec.screen_after_first_capture
-            self._first_capture = False
+            if consume_first_capture and self._first_capture:
+                self._first_capture = False
+                if self.spec.screen_after_first_capture:
+                    self._screen = self.spec.screen_after_first_capture
         if screen:
             screen_path = self.suite_dir / screen
             try:
@@ -337,7 +338,8 @@ def _handler_for(server: MockEnvironmentServer):
                 except ValueError as exc:
                     self._json(400, {"ok": False, "error": str(exc)})
                     return
-                shot = server.screenshot_payload(quality)
+                consume_first = self.headers.get("X-Aico-Benchmark-Observer") != "1"
+                shot = server.screenshot_payload(quality, consume_first_capture=consume_first)
                 self._json(
                     200,
                     {
@@ -401,10 +403,15 @@ def _handler_for(server: MockEnvironmentServer):
                 else:
                     response = server.invoke(tool_name, tool_input)
                     if fixture is not None:
-                        ok = not response.is_error and not (isinstance(response.output, dict)
-                                                             and response.output.get("ok") is False)
-                        fixture.device_input(tool_name, tool_input, self.headers.get("X-Aico-Backend-Task-ID", ""),
-                                             self.headers.get("X-Aico-Benchmark-Call-ID", ""), ok)
+                        ok = not response.is_error and not _output_indicates_failure(response.output)
+                        fixture.device_input(
+                            tool_name,
+                            tool_input,
+                            self.headers.get("X-Aico-Backend-Task-ID", ""),
+                            self.headers.get("X-Aico-Benchmark-Call-ID", ""),
+                            ok,
+                            dispatch_id=self.headers.get("X-Aico-Benchmark-Dispatch-ID", ""),
+                        )
                 output = (
                     response.output
                     if isinstance(response.output, str)
@@ -489,6 +496,18 @@ def _handler_for(server: MockEnvironmentServer):
             return
 
     return Handler
+
+
+def _output_indicates_failure(output: Any) -> bool:
+    if isinstance(output, dict):
+        return output.get("ok") is False
+    if isinstance(output, str):
+        try:
+            parsed = json.loads(output)
+        except (ValueError, TypeError):
+            return False
+        return isinstance(parsed, dict) and parsed.get("ok") is False
+    return False
 
 
 def _decode_tool_input(raw: Any) -> dict[str, Any]:

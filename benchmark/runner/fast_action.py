@@ -58,8 +58,10 @@ def measure_device_input(spec: dict, events: list[dict], fixture: dict, turn: st
         return metrics
     start = next((e for e in events if e["kind"] == "delegation.received" and e.get("turn_id") == turn
                   and e["payload"].get("delegation_id") == created["call_id"]), None)
+    dispatch_id = first.get("dispatch_id") or ""
     end = next((e for e in events if e["kind"] == "device.input" and e.get("task_id") == task
-                and e["payload"].get("tool") == first["tool"] and e["payload"].get("call_id") == first["call_id"]), None)
+                and e["payload"].get("tool") == first["tool"] and e["payload"].get("call_id") == first["call_id"]
+                and (not dispatch_id or e["payload"].get("dispatch_id") == dispatch_id)), None)
     if not start or not end or not start["sequence"] < created["sequence"] < end["sequence"]:
         return metrics
     before, after = start.get("collaboration") or {}, end.get("collaboration") or {}

@@ -37,7 +37,8 @@ class PhoneDataFixture:
             return copy.deepcopy({"state": self.state, "initial_state": self.initial_state,
                                   "events": self.events})
 
-    def device_input(self, tool: str, args: dict, task_id: str, call_id: str, ok: bool) -> None:
+    def device_input(self, tool: str, args: dict, task_id: str, call_id: str, ok: bool,
+                     *, dispatch_id: str = "") -> None:
         if tool not in {"touch_gesture", "open_app", "quick_action", "keyboard_tap", "enter_text",
                         "mouse_move", "mouse_scroll"}:
             return
@@ -45,10 +46,13 @@ class PhoneDataFixture:
             return
         # Count unexpected keyboard input without saving typed content.
         fields = {"action", "app", "type", "point", "start", "end"}
+        payload = {"tool": tool, "task_id": task_id, "call_id": call_id, "ok": ok,
+                   "input": {key: value for key, value in args.items() if key in fields}}
+        if dispatch_id:
+            payload["dispatch_id"] = dispatch_id
         with self._condition:
             if not self._closed:
-                self._record("fixture.device_input", tool=tool, task_id=task_id, call_id=call_id, ok=ok,
-                             input={key: value for key, value in args.items() if key in fields})
+                self._record("fixture.device_input", **payload)
 
     def release(self, gate: str, daemon_watermark: dict[str, int] | None = None) -> None:
         with self._condition:

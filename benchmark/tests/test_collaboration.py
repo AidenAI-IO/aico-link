@@ -584,7 +584,7 @@ def test_scenario_uses_bridge_setup_budget_and_records_version(tmp_path, monkeyp
     assert result.metrics["mobilegym_commit"] == "deployed"
 
 
-@pytest.mark.parametrize("case", ["hit", "wrong_point", "duplicate", "failed", "replanned", "other_clock", "other_task"])
+@pytest.mark.parametrize("case", ["hit", "wrong_point", "duplicate", "failed", "replanned", "other_clock", "other_task", "same_call_id_earlier_dispatch"])
 def test_device_input_scores_mock_execution_separately_from_routing(case):
     from runner.fast_action import measure_device_input
     from runner.metrics import aggregate_rows
@@ -595,12 +595,15 @@ def test_device_input_scores_mock_execution_separately_from_routing(case):
               event(2, "task.updated", call_id="d", payload={"phase": "created"}),
               event(3, "delegation.routed", task="", payload={"delegation_id": "d", "route": "helper_step", "helper_calls": 1}),
               event(4, "worker.model_started" if case == "replanned" else "run.started"),
-              event(5, "device.input", payload={"tool": "touch_gesture", "call_id": "c"}),
+              event(5, "device.input", payload={"tool": "touch_gesture", "call_id": "c", "dispatch_id": "disp-1"}),
               event(6, "worker.model_started")]
+    if case == "same_call_id_earlier_dispatch":
+        # An earlier excluded dispatch sharing call_id must not hijack the join.
+        events[3] = event(4, "device.input", payload={"tool": "touch_gesture", "call_id": "c", "dispatch_id": "disp-0"})
     if case == "other_clock":
         events[4]["collaboration"]["clock_id"] = "other"
     call = {"kind": "fixture.device_input", "payload": {"tool": "touch_gesture", "task_id": "B" if case == "other_task" else "A",
-            "call_id": "c", "ok": case != "failed",
+            "call_id": "c", "dispatch_id": "disp-1", "ok": case != "failed",
             "input": {"type": "tap", "point": {"x": 599 if case == "wrong_point" else 600, "y": 300}}}}
     fixture = {"events": [call] * (2 if case == "duplicate" else 1)}
     metrics = measure_device_input(spec, events, fixture, "user-1")

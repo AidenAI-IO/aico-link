@@ -262,6 +262,7 @@ func TestRealtimePhoneCommands(t *testing.T) {
 		{"返回上一頁兩次", ""}, {"open WeChat or Maps", ""}, {"打开微信支付", ""},
 		{"打开微信，然后不要打开，改成支付宝", ""}, {"做完再打开微信", ""},
 		{"打开微信，然后搜索什么", ""}, {"打开蓝牙", ""},
+		{"用户希望五分钟后返回桌面", ""}, {"在当前页面向下滑动两屏", ""}, {"往左切两屏", ""},
 	} {
 		t.Run(tc.speech, func(t *testing.T) {
 			m := &scriptedModel{responses: []*llms.ContentResponse{contentResponse(`{"actions":[]}`)}}
@@ -412,6 +413,17 @@ func TestRealtimeCaptionGuardsSingleStep(t *testing.T) {
 			}
 		})
 	}
+	// A transcript-only delegation carrying an unfinished caption must not
+	// attach a local or helper single-step shortcut before speech completes.
+	m := &scriptedModel{responses: []*llms.ContentResponse{contentResponse(`{"actions":[{"action":"create","kind":"gui","task":"go home","operation":{"type":"home"}}]}`)}}
+	rt := &Runtime{models: m, tools: &ToolSet{tools: map[string]langtools.Tool{"shell": &ShellTool{}, "quick_action": &stubTool{}}}}
+	ev := realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated, Delegation: &realtimevoice.Delegation{
+		Objective: "回桌面", CallerText: "回桌面", FromTranscript: true, CallerPartial: true,
+	}}
+	a, err := rt.DecideRealtimeDelegation(t.Context(), ev, nil)
+	if err != nil || len(a) != 1 || a[0].Local || a[0].Step != nil || m.callCount != 1 {
+		t.Fatalf("partial transcript delegation should skip shortcuts: %+v calls=%d err=%v", a, m.callCount, err)
+	}
 }
 
 func TestRealtimeLaunchCaptionAgreement(t *testing.T) {
@@ -450,6 +462,35 @@ func TestRealtimeLaunchCaptionAgreement(t *testing.T) {
 			}
 			if tc.helperStep && !strings.Contains(m.messages[0][1].Parts[0].(llms.TextContent).Text, tc.caption) {
 				t.Fatal("leading connector caption was not passed to helper")
+			}
+		})
+	}
+}
+
+func TestRealtimeLeadingConnectorCaption(t *testing.T) {
+	for _, tc := range []struct {
+		caption string
+		partial bool
+		want    string
+	}{
+		{"然后再返回上一个页面", true, "device-cli back"},
+		{"然后再返回上一个页面。", false, "device-cli back"},
+		{"然后不要返回", true, ""},
+	} {
+		t.Run(tc.caption, func(t *testing.T) {
+			m := &scriptedModel{responses: []*llms.ContentResponse{contentResponse(`{"actions":[{"action":"create","kind":"gui","task":"full goal","operation":{"type":"back"}}]}`)}}
+			rt := &Runtime{models: m, tools: &ToolSet{tools: map[string]langtools.Tool{"shell": &ShellTool{}, "quick_action": &stubTool{}}}}
+			ev := realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated, Delegation: &realtimevoice.Delegation{
+				Objective: "在当前手机界面返回上一个页面", CallerText: tc.caption, CallerPartial: tc.partial,
+			}}
+			a, err := rt.DecideRealtimeDelegation(t.Context(), ev, nil)
+			got := ""
+			if len(a) == 1 && a[0].Step != nil {
+				got = a[0].Step.Command
+			}
+			// A leading connector never runs zero-LLM, but must not block the helper step.
+			if err != nil || len(a) != 1 || a[0].Local || m.callCount != 1 || got != tc.want {
+				t.Fatalf("routing: %+v step=%q calls=%d err=%v", a, got, m.callCount, err)
 			}
 		})
 	}
@@ -581,6 +622,20 @@ func TestRealtimeWorkerExecutesFirstStepOnceBeforeVerification(t *testing.T) {
 	if refused != 1 {
 		t.Fatalf("want only the replay refused, got %d refusals", refused)
 	}
+	// A verification turn may still end with a takeover handoff via finish.
+	m.responses = append(m.responses,
+		toolCallResponse("handoff", toolFinish, `{"result":"Confirmation popup appeared.","outcome":"takeover","type":"user_action","reason":"payment","instruction":"Confirm on phone?"}`))
+	tasks := rt.TaskManager()
+	submitted, err := tasks.Submit(task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitCtx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	completed, err := tasks.Wait(waitCtx, submitted.ID)
+	if err != nil || completed.Status != agenttask.StatusCompleted || completed.Takeover == nil || completed.Takeover.Instruction != "Confirm on phone?" {
+		t.Fatalf("verify-only takeover finish failed: task=%+v err=%v", completed, err)
+	}
 }
 
 // A planned launch followed by in-app work keeps the turn's memory recall,
@@ -644,6 +699,13 @@ func TestRealtimeHelperFallback(t *testing.T) {
 		rejected                   bool
 	}{
 		{"Could you scroll down just a bit", `{"type":"swipe","direction":"up","distance":"short"}`, "device-cli swipe 500 600 500 400", false},
+		{"Could you scroll down please", `{"type":"swipe","direction":"down"}`, "", false},
+		{"Could you scroll down a little please", `{"type":"swipe","direction":"up"}`, "", false},
+		{"Could you scroll down a little please", `{"type":"swipe","direction":"up","distance":"short"}`, "device-cli swipe 500 600 500 400", false},
+		{"Could you swipe left please", `{"type":"swipe","direction":"right"}`, "", false},
+		{"用户希望五分钟后返回桌面", `{"type":"home"}`, "", false},
+		{"Go home in 5 minutes", `{"type":"home"}`, "", false},
+		{"在当前页面向下滑动两屏", `{"type":"swipe","direction":"up"}`, "", false},
 		{"Take me to the home screen", `{"type":"home"}`, "device-cli home", false},
 		{"长按文件", `{"type":"tap","point":{"x":10,"y":20}}`, "", true},
 		{"点确认付款", `{"type":"tap","point":{"x":10,"y":20}}`, "", false},
@@ -847,7 +909,7 @@ func TestFastHelperModelMinimizesReasoning(t *testing.T) {
 	}
 }
 
-func TestRealtimeVoiceWaitingCandidateAllowsLocalAndStripsContinuationStep(t *testing.T) {
+func TestRealtimeVoiceWaitingCandidateDefersLocalToHelperAndStripsContinuationStep(t *testing.T) {
 	waiting := []DelegationCandidate{{
 		ID: "wait-1", Goal: "Clean up messages", Status: DelegationWaiting, Kind: agenttask.KindGUI, Question: "Go back or delete?",
 	}}
@@ -859,9 +921,17 @@ func TestRealtimeVoiceWaitingCandidateAllowsLocalAndStripsContinuationStep(t *te
 		wantStep  bool
 	}{
 		{
-			name:      "independent local command stays zero-LLM despite waiting takeover",
+			name:      "local command answering waiting takeover defers to helper and strips continuation step",
+			objective: "返回",
+			reply:     `{"actions":[{"action":"create","kind":"gui","continues":"wait-1","task":"User chose to go back","operation":{"type":"back"}}]}`,
+			wantCalls: 1,
+			wantStep:  false,
+		},
+		{
+			name:      "unrelated local command while takeover waits goes through helper and keeps helper step",
 			objective: "打开微信",
-			wantCalls: 0,
+			reply:     `{"actions":[{"action":"create","kind":"gui","task":"Open WeChat","operation":{"type":"open_app","app":"WeChat"}}]}`,
+			wantCalls: 1,
 			wantStep:  true,
 		},
 		{
@@ -946,8 +1016,14 @@ func TestAdaptiveFastHelperStepsDownAndCachesEffort(t *testing.T) {
 	if strings.Join(got, ",") != "none,minimal,minimal" {
 		t.Fatalf("efforts tried = %v, want [none minimal minimal]", got)
 	}
-	if isUnsupportedReasoningEffortError(newProviderHTTPError(http.StatusBadRequest, []byte(`{"error":{"message":"image input unsupported"}}`))) {
-		t.Fatal("image rejection must not be misclassified as reasoning_effort rejection")
+	for _, body := range []string{
+		`{"error":{"message":"image input unsupported"}}`,
+		`{"error":{"message":"Invalid value for 'response_format': 'json_object' is not supported"}}`,
+		`{"error":{"message":"Unsupported value 'none' for tool_choice"}}`,
+	} {
+		if isUnsupportedReasoningEffortError(newProviderHTTPError(http.StatusBadRequest, []byte(body))) {
+			t.Fatalf("non-effort rejection misclassified as reasoning_effort rejection: %s", body)
+		}
 	}
 }
 

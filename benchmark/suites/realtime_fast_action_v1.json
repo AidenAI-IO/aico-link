@@ -493,7 +493,7 @@
         "version": 1, "timeout_sec": 75,
         "completion": {
           "device_input": {
-            "route": "local",
+            "route": "helper",
             "inputs": [
               {"tool": "open_app", "input_contains": {"app": "Files"}},
               {"tool": "touch_gesture", "input_contains": {"type": "tap", "point": {"x": {"$gte": 55, "$lte": 945}, "y": {"$gte": 257, "$lte": 382}}}}
@@ -521,7 +521,7 @@
         "version": 1, "timeout_sec": 75,
         "completion": {
           "device_input": {
-            "route": "local",
+            "route": "helper",
             "inputs": [
               {"tool": "open_app", "input_contains": {"app": "Files"}},
               {"tool": "touch_gesture", "input_contains": {"type": "tap", "point": {"x": {"$gte": 55, "$lte": 945}, "y": {"$gte": 413, "$lte": 538}}}}
@@ -549,7 +549,7 @@
         "version": 1, "timeout_sec": 75,
         "completion": {
           "device_input": {
-            "route": "local",
+            "route": "helper",
             "inputs": [
               {"tool": "open_app", "input_contains": {"app": "Files"}},
               {"tool": "touch_gesture", "input_contains": {"type": "tap", "point": {"x": {"$gte": 55, "$lte": 945}, "y": {"$gte": 569, "$lte": 695}}}}
@@ -577,7 +577,7 @@
         "version": 1, "timeout_sec": 75,
         "completion": {
           "device_input": {
-            "route": "local",
+            "route": "helper",
             "inputs": [
               {"tool": "open_app", "input_contains": {"app": "Files"}},
               {"tool": "touch_gesture", "input_contains": {"type": "tap", "point": {"x": {"$gte": 55, "$lte": 350}, "y": {"$gte": 857, "$lte": 962}}}}
@@ -605,7 +605,7 @@
         "version": 1, "timeout_sec": 75,
         "completion": {
           "device_input": {
-            "route": "local",
+            "route": "helper",
             "inputs": [
               {"tool": "open_app", "input_contains": {"app": "Files"}},
               {"tool": "touch_gesture", "input_contains": {"type": "tap", "point": {"x": {"$gte": 650, "$lte": 945}, "y": {"$gte": 857, "$lte": 962}}}}

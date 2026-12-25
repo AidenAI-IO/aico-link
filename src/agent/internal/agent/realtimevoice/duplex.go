@@ -134,6 +134,7 @@ func forwardDuplexTurns(label string, timeline *liveTranscript, events <-chan Ev
 	defer outputTimer.Stop()
 	var input, output strings.Builder
 	var recentInput string
+	var recentTooLong bool
 	var lastInputAt time.Time
 	var inputConsumed bool
 	var inputTurn, recentTurn uint64
@@ -198,6 +199,9 @@ func forwardDuplexTurns(label string, timeline *liveTranscript, events <-chan Ev
 				pending.event.AudioTurn = timeline.bind(pending)
 				if pending.event.AudioTurn == inputTurn && input.Len() > 0 {
 					inputConsumed = true
+					if pending.event.Delegation != nil {
+						pending.event.Delegation.CallerPartial = true
+					}
 				}
 				emit(pending.event)
 			}
@@ -235,20 +239,21 @@ func forwardDuplexTurns(label string, timeline *liveTranscript, events <-chan Ev
 					continue
 				}
 			}
-			if timeline == nil && (e.Kind == EventDelegationCreated || e.Kind == EventDelegationCancel) {
+			if timeline == nil && e.Kind == EventDelegationCreated && e.Delegation != nil && !e.Delegation.Supplement {
 				// Qwen supplies its own objective. Use only a recent, unconsumed
 				// caption for comparison, without waiting for late ASR.
-				if e.Kind == EventDelegationCreated && e.Delegation != nil && !e.Delegation.Supplement {
-					if time.Since(lastInputAt) < TranscriptPairWindow {
-						e.AudioTurn = recentTurn
-					}
-					if time.Since(lastInputAt) < 2*time.Second {
-						e.Delegation.CallerText = recentInput
-						e.Delegation.CallerPartial = input.Len() > 0
-					}
+				// Supplements and cancellations do not own new speech.
+				if time.Since(lastInputAt) < TranscriptPairWindow {
+					e.AudioTurn = recentTurn
+				}
+				if time.Since(lastInputAt) < 2*time.Second {
+					e.Delegation.CallerTooLong = recentTooLong
+					e.Delegation.CallerText = recentInput
+					e.Delegation.CallerPartial = input.Len() > 0
 				}
 				recentTurn = 0
 				recentInput = ""
+				recentTooLong = false
 				// Late punctuation must not make the same input fresh again.
 				inputConsumed = input.Len() != 0
 			}
@@ -258,8 +263,10 @@ func forwardDuplexTurns(label string, timeline *liveTranscript, events <-chan Ev
 				if timeline == nil && !inputConsumed {
 					recentTurn = inputTurn
 					lastInputAt = time.Now()
-					recentInput = ""
-					if input.Len() <= 480 {
+					recentTooLong = input.Len() > 480
+					if recentTooLong {
+						recentInput = ""
+					} else {
 						recentInput = input.String()
 					}
 				}

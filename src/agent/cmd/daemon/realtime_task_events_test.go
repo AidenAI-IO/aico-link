@@ -730,10 +730,23 @@ func TestRealtimeVoiceInputPairing(t *testing.T) {
 	if next.Delegation.CallerText != "" {
 		t.Fatal("a second delegation reused consumed speech")
 	}
-	partial.Kind, partial.Final, partial.Text = realtimevoice.EventTranscriptDelta, false, strings.Repeat("字", 161)
+	// Supplements and cancellations must not discard new speech or its preview.
+	partial.Kind, partial.Final, partial.Text, partial.AudioTurn = realtimevoice.EventTranscriptDelta, false, "点搜索", 3
+	d.observeInput(t.Context(), &wg, partial)
+	sup := realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated, AudioTurn: 3, Delegation: &realtimevoice.Delegation{ID: "s", Supplement: true, Objective: "extra"}}
+	d.takeInput(&sup)
+	cancelEv := realtimevoice.Event{Kind: realtimevoice.EventDelegationCancel, AudioTurn: 3, Delegation: &realtimevoice.Delegation{ID: "s"}}
+	d.takeInput(&cancelEv)
+	fresh := realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated, AudioTurn: 3, Delegation: &realtimevoice.Delegation{Objective: "Tap Search"}}
+	d.takeInput(&fresh)
+	if fresh.Delegation.CallerText != "点搜索" || !fresh.Delegation.CallerPartial {
+		t.Fatalf("supplement or cancellation discarded new input: %+v", fresh.Delegation)
+	}
+	partial.Kind, partial.Final, partial.Text, partial.AudioTurn = realtimevoice.EventTranscriptDelta, false, strings.Repeat("字", 161), 4
 	d.observeInput(t.Context(), &wg, partial)
 	partial.Text = "点搜索"
 	d.observeInput(t.Context(), &wg, partial)
+	next.AudioTurn = 4
 	d.takeInput(&next)
 	if !next.Delegation.CallerTooLong || next.Delegation.CallerText != "" {
 		t.Fatal("a suffix of a long request must not become a shortcut")
@@ -806,6 +819,19 @@ func TestRealtimeTranscriptStepAdmission(t *testing.T) {
 	launch.Delegation.Supplement = true
 	if d.matchTranscriptStep(launch) {
 		t.Fatal("a supplement must go through the router")
+	}
+	// A late echo of a submitted transcript step must still be deduplicated
+	// even after speech-start clearing voiceStep and a later non-command final.
+	if _, _, err := tasks.Cancel(active[1].ID); err != nil {
+		t.Fatal(err)
+	}
+	back := realtimevoice.Event{Kind: realtimevoice.EventTranscriptFinal, Role: "user", Final: true, TextSource: "audio", Text: "返回", AudioTurn: 4, ItemID: "u-back"}
+	d.startTranscriptStep(t.Context(), back)
+	d.voiceStep = transcriptStep{} // simulates EventSpeechStarted
+	d.startTranscriptStep(t.Context(), realtimevoice.Event{Kind: realtimevoice.EventTranscriptFinal, Role: "user", Final: true, TextSource: "audio", Text: "嗯", AudioTurn: 5, ItemID: "u-filler"})
+	lateBack := realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated, AudioTurn: 4, Delegation: &realtimevoice.Delegation{ID: "late-back", Objective: "返回"}}
+	if !d.matchTranscriptStep(lateBack) {
+		t.Fatal("late delegation echo was not recognized after a later utterance")
 	}
 }
 

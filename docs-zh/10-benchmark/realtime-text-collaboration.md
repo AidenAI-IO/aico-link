@@ -151,8 +151,10 @@ gh workflow run benchmark.yml --ref <branch> \
 ```
 
 使用 `completion.device_input` 的单轮场景会等待首次回复、路由和所有已创建的任务结束。
-runner 按顺序将 `inputs` 与模拟手机实际收到的请求比对。每项指定 `tool` 和 `input_contains`
-匹配条件。归一化坐标区间包含边界，允许点击同一目标内的不同位置。多余输入、调用失败或
+runner 按顺序将 `inputs` 与模拟手机实际收到的请求比对。每项指定 `tool`（仅支持
+`quick_action`、`open_app` 和 `touch_gesture`）和 `input_contains` 匹配条件；fixture
+只记录 `action`、`app`、`type`、`point`、`start` 和 `end` 六个字段，请求中的其他字段不会参与
+`input_contains` 匹配。归一化坐标区间包含边界，允许点击同一目标内的不同位置。多余输入、调用失败或
 缺少后续操作都会导致序列检查失败。这些检查依据记录的事件，跳过反馈和完成声明的模型评判。
 
 `fast_action` 汇总按预期路由分组。路由命中且输入正确才算通过。`local` 或 `helper_step`

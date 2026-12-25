@@ -79,17 +79,19 @@ func (r *Runtime) DecideRealtimeDelegationWithPreview(ctx context.Context, event
 		return nil, delegationFailure("missing_transcript")
 	}
 	request := *event.Delegation
-	canPlan := r.canPlanVoiceStep(event, candidates) && !request.CallerTooLong
-	localEligible := canPlan
+	canPlan := r.canPlanVoiceStep(event, candidates) && !request.CallerTooLong && !(request.FromTranscript && request.CallerPartial)
+	localEligible := canPlan && !hasWaitingCandidate(candidates)
 	helperEligible := canPlan
 	phrase := voicePhrase(request.Objective)
 	var caller string
 	var caption string
 	if canPlan && request.CallerText != "" && !request.FromTranscript {
 		caller = voicePhrase(request.CallerText)
-		callerCheck := caller
-		if !request.CallerPartial {
-			callerCheck = stripLeadingVoiceConnector(caller)
+		// A leading conversational "然后" is common in both partial and final
+		// captions. Compare the remaining clause, but never run it zero-LLM.
+		callerCheck := stripLeadingVoiceConnector(caller)
+		if callerCheck != caller {
+			localEligible = false
 		}
 		shortcutCandidate := r.voiceHasShortcutCue(phrase) || r.isLocalVoiceCommand(phrase) || voiceSummaryCommand(phrase) != "" ||
 			(!request.CallerPartial && r.voiceHasShortcutCue(callerCheck))

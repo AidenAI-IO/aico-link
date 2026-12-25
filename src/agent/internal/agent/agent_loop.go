@@ -656,7 +656,7 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 		Specs:  toolSpecs,
 		Action: action,
 		Before: func(ctx context.Context, call ToolCall) (ToolResult, bool) {
-			if l.verifyOnly && !verificationToolCall(call.Spec.Name, call.Input) {
+			if l.verifyOnly && !verificationToolCall(call.Spec.Name, call.Input) && !(l.Profile.Worker && toolNameEqual(call.Spec.Name, toolFinish)) {
 				return verifyOnlyRejection(), false
 			}
 			result, allowed := policy.BeforeToolCall(call.Spec.Name, call.Input)

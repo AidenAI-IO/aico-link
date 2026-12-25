@@ -83,9 +83,10 @@ func TestDelegationSettlesWaitingTakeover(t *testing.T) {
 			}
 			checkWaiting(true)
 			d := newRealtimeDelegations(&delegationTestSession{}, executor)
-			// Takeover replies must never match a local transcript shortcut, so
-			// they always reach the helper to continue or cancel the takeover.
-			for _, reply := range []string{"继续", "好的", "我弄好了", "取消", "算了"} {
+			// Takeover replies (including commands like "返回" that could answer
+			// "Go back or delete?") must never match a local transcript shortcut,
+			// so they always reach the helper to continue or settle the takeover.
+			for _, reply := range []string{"返回", "继续", "好的", "我弄好了", "取消", "算了"} {
 				d.startTranscriptStep(t.Context(), realtimevoice.Event{
 					Kind: realtimevoice.EventTranscriptFinal, Final: true, Role: "user", TextSource: "audio", ItemID: "u-" + reply, Text: reply,
 				})

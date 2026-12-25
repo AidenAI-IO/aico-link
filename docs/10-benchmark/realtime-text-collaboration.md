@@ -190,10 +190,13 @@ gh workflow run benchmark.yml --ref <branch> \
 Single-turn scenarios with `completion.device_input` wait for the initial
 reply, routing and all created tasks to settle. The runner checks the ordered
 `inputs` list against actual mock requests. Each entry specifies a `tool`
-and an `input_contains` matcher. Inclusive bounds on normalized coordinates
-allow different taps inside the same target. An extra input, a failed call
-or a missing continuation fails the sequence. These checks use recorded
-events and skip the feedback and claim judges.
+(`quick_action`, `open_app`, or `touch_gesture`) and an `input_contains`
+matcher. For `input_contains`, the fixture records only `action`, `app`,
+`type`, `point`, `start`, and `end`; other request fields cannot be matched.
+Inclusive bounds on normalized coordinates allow different taps inside the
+same target. An extra input, a failed call or a missing continuation fails the
+sequence. These checks use recorded events and skip the feedback and claim
+judges.
 
 The `fast_action` summary groups attempts by expected route. A pass requires
 both the expected route and correct inputs. A `local` or `helper_step` hit

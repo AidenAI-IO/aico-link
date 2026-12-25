@@ -24,6 +24,15 @@ func CanStartVoiceStep(candidates []DelegationCandidate) bool {
 	return true
 }
 
+func hasWaitingCandidate(candidates []DelegationCandidate) bool {
+	for _, candidate := range candidates {
+		if candidate.Status == DelegationWaiting {
+			return true
+		}
+	}
+	return false
+}
+
 // Match the delegation's current objective in either language. The reply
 // locale does not determine what language the caller or provider uses.
 func (r *Runtime) canPlanVoiceStep(event realtimevoice.Event, candidates []DelegationCandidate) bool {
@@ -736,10 +745,7 @@ func (r *Runtime) voiceCaptionConflict(caller, summary string, partial bool) boo
 	if !partial && r.voiceGoalsAgree(caller, summary) {
 		return false
 	}
-	callerBody := caller
-	if !partial {
-		callerBody = stripLeadingVoiceConnector(caller)
-	}
+	callerBody := stripLeadingVoiceConnector(caller)
 	if !voiceSingleClause(callerBody) {
 		return true
 	}
