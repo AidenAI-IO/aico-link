@@ -269,6 +269,7 @@ type Config struct {
 	Storage             StorageConfig                 `toml:"storage,omitempty"`
 	VoiceNotifications  VoiceNotificationsConfig      `toml:"voice_notifications,omitempty"`
 	QuickCapture        QuickCaptureConfig            `toml:"quick_capture,omitempty"`
+	ProactiveFeed       ProactiveFeedConfig           `toml:"proactive_feed,omitempty"`
 	Log                 LogConfig                     `toml:"log,omitempty"`
 	OTA                 OTAConfig                     `toml:"ota,omitempty"`
 	Search              SearchConfig                  `toml:"search,omitempty"`
@@ -279,7 +280,7 @@ type Config struct {
 	Timezone            string                        `toml:"timezone,omitempty"`
 	Instruction         string                        `toml:"-"` // Built-in runtime instruction; the legacy custom_instruction key is read but ignored (see applyRuntimeInstructionDefault).
 	Prompt              string                        `toml:"prompt,omitempty"`
-	InputMode           string                        `toml:"input_mode,omitempty"`  // "stt" or "realtime"
+	InputMode           string                        `toml:"input_mode,omitempty"`  // "stt", "realtime" or "skydive"
 	VADBackend          string                        `toml:"vad_backend,omitempty"` // "rknn", "cpu"
 	VADModelPath        string                        `toml:"vad_model_path,omitempty"`
 	VADHelperPath       string                        `toml:"vad_helper_path,omitempty"`
@@ -440,6 +441,9 @@ type VoiceModelConfig struct {
 // active voice_model.provider reference, or the bare provider name when no
 // named record is selected.
 func (c Config) RealtimeProviderType() string {
+	if c.InputModeOrDefault() == "skydive" {
+		return realtimevoice.ProviderSkydive
+	}
 	provider := strings.TrimSpace(c.VoiceModel.Provider)
 	// At runtime Provider already holds the type. A different record named
 	// after that type must not change the adapter or its tool policy.
@@ -1501,6 +1505,7 @@ func groupedConfigToRuntime(grouped map[string]interface{}) map[string]interface
 	moveTable([]string{"voice_settings", "classic", "audio_archive"}, "audio_archive")
 	moveTable([]string{"memory_settings", "screen"}, "quick_capture")
 	moveTable([]string{"memory_settings", "notification"}, "voice_notifications")
+	moveTable([]string{"memory_settings", "proactive_feed"}, "proactive_feed")
 	moveTable([]string{"storage_settings", "storage"}, "storage")
 	// log_raw_http is exposed through the model API contract because it
 	// controls model transport logging, but it belongs to the product's
@@ -1903,10 +1908,16 @@ func (c Config) Validate() error {
 			if err := c.VoiceModel.validateRouting(); err != nil {
 				return err
 			}
+		case "skydive":
+			// Editors keep the named reference; the daemon resolves it to
+			// the provider type and binds the account before validation.
+			if c.Model.codex.record == "" && !c.ModelProviders[strings.TrimSpace(c.Model.Provider)].UsesCodexLogin() {
+				return errors.New("input_mode=skydive requires a GPT Subscription main model provider signed in with ChatGPT")
+			}
 		case "text", "audio":
-			return fmt.Errorf("invalid input_mode: %s (text and audio modes have been removed; use stt or realtime)", c.InputMode)
+			return fmt.Errorf("invalid input_mode: %s (text and audio modes have been removed; use stt, realtime or skydive)", c.InputMode)
 		default:
-			return fmt.Errorf("invalid input_mode: %s (expected stt or realtime)", c.InputMode)
+			return fmt.Errorf("invalid input_mode: %s (expected stt, realtime or skydive)", c.InputMode)
 		}
 
 		// Validate TTS/STT config only for the legacy STT audio path.
@@ -1914,15 +1925,15 @@ func (c Config) Validate() error {
 			return errors.New("tts.provider is required when input_mode=stt")
 		}
 
-		if mode == "stt" || mode == "realtime" {
+		if mode == "stt" || mode == "realtime" || mode == "skydive" {
 			if c.Audio.SampleRate != 0 && c.Audio.SampleRate < 8000 {
 				return fmt.Errorf("audio.sample_rate must be at least 8000 when set, got %d", c.Audio.SampleRate)
 			}
 			if c.Audio.Channels != 0 && c.Audio.Channels != 1 {
-				return fmt.Errorf("audio.channels must be 1 when input_mode=stt, got %d", c.Audio.Channels)
+				return fmt.Errorf("audio.channels must be 1 when input_mode=%s, got %d", mode, c.Audio.Channels)
 			}
 			if c.Audio.BitWidth != 0 && c.Audio.BitWidth != 16 {
-				return fmt.Errorf("audio.bit_width must be 16 when input_mode=stt, got %d", c.Audio.BitWidth)
+				return fmt.Errorf("audio.bit_width must be 16 when input_mode=%s, got %d", mode, c.Audio.BitWidth)
 			}
 		}
 	}
@@ -1960,6 +1971,9 @@ func (c Config) Validate() error {
 		return fmt.Errorf("voice_max_turns must be >= 0, got %d", c.VoiceMaxTurns)
 	}
 	if err := c.QuickCapture.Validate(); err != nil {
+		return err
+	}
+	if err := c.ProactiveFeed.Validate(); err != nil {
 		return err
 	}
 	if c.VoiceNotifications.MaxPending < 0 {
@@ -2250,6 +2264,13 @@ func (t TelemetryConfig) EnvironmentOrDefault() string {
 		return strings.TrimSpace(t.Environment)
 	}
 	return "default"
+}
+
+// UsesLiveSession reports whether the media loop owns the foreground
+// conversation, including typed requests between voice sessions.
+func (c Config) UsesLiveSession() bool {
+	mode := c.InputModeOrDefault()
+	return mode == "realtime" || mode == "skydive"
 }
 
 // InputModeOrDefault honors an explicit choice. Otherwise prefer Realtime

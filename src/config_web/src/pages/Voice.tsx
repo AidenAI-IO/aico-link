@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { useAtom, useAtomValue } from 'jotai';
 import type { Configuration, PageProps, VoiceMode } from '../types';
+import { voiceModes } from '../types';
 import { useSettings, section, usePageHeader } from '../hooks/settings';
 import type { Settings } from '../hooks/settings';
 import { useQuery, useSchema } from '../hooks/query';
@@ -18,7 +19,7 @@ import { ConfigField, QueryError } from '../components/fields';
 import { ProviderMark, SelectedCheck } from '../components/marks';
 import { Button, Group, Icon, Row, Text } from '../components/ui';
 import { confirmSheet, toast } from '../components/overlays';
-import { CONNECTION_KEYS, ProviderForm, recordsOf, deleteProvider } from './Models';
+import { CONNECTION_KEYS, ProviderForm, recordsOf, deleteProvider, useCodexStatus } from './Models';
 import { SwipeRow } from '../components/SwipeRow';
 import { Loading } from '../components/Loading';
 import { isInitialLoading } from '../state/resource';
@@ -113,9 +114,14 @@ export function VoicePage(props: PageProps) {
   const [mode, setMode] = useAtom(props.model.voiceMode);
   const saved = saver.config.agent?.input_mode;
   const disabled = snapshot.agent_status?.classic_voice_enabled === false;
-  const kinds: VoiceKind[] = mode === 'realtime' ? ['realtime'] : ['stt', 'tts'];
+  const kinds: VoiceKind[] =
+    mode === 'realtime' ? ['realtime'] : mode === 'stt' ? ['stt', 'tts'] : [];
   const preview = mode !== saved;
-  const ready = hasModePrerequisites(saver.config, mode);
+  const main = saver.config.model?.provider || '';
+  const account = saver.config.model_providers?.[main]?.type === 'openai-codex' ? main : '';
+  const login = useCodexStatus(props.model, mode === 'skydive' ? account : '');
+  const ready =
+    mode === 'skydive' ? login.data?.skydive_eligible : hasModePrerequisites(saver.config, mode);
   async function applyMode() {
     if (applyingRef.current || saver.busy || !ready || !preview) return;
     applyingRef.current = true;
@@ -146,10 +152,10 @@ export function VoicePage(props: PageProps) {
       <div
         className="ds-segmented"
         role="tablist"
-        style={{ '--segmented-index': mode === 'stt' ? 1 : 0 } as React.CSSProperties}
+        style={{ '--segmented-index': voiceModes.indexOf(mode) } as React.CSSProperties}
       >
         <div className="ds-segmented__thumb" aria-hidden="true" />
-        {(['realtime', 'stt'] as const).map((value) => (
+        {voiceModes.map((value) => (
           <button
             key={value}
             type="button"
@@ -160,7 +166,7 @@ export function VoicePage(props: PageProps) {
             data-action={`voice-mode-${value}`}
             onClick={() => setMode(value)}
             onKeyDown={(event) => {
-              const choices = ['realtime', 'stt'] as const;
+              const choices = voiceModes;
               const current = choices.indexOf(value);
               const next =
                 event.key === 'ArrowRight'
@@ -190,14 +196,44 @@ export function VoicePage(props: PageProps) {
               value={
                 value === 'stt'
                   ? msg('voice.mode_classic', '经典模式')
-                  : msg('voice.mode_realtime', '实时模式')
+                  : value === 'skydive'
+                    ? 'Skydive'
+                    : msg('voice.mode_realtime', '实时模式')
               }
               className="ds-segmented__label"
             />
           </button>
         ))}
       </div>
-      {preview && (
+      {mode === 'skydive' && (
+        <Group>
+          <QueryError inGroup {...login} />
+          <Row
+            label="GPT Subscription"
+            value={account || msg('voice.not_configured', '未配置')}
+            description={
+              ready
+                ? msg('model.codex_connected', '已登录 ChatGPT')
+                : login.data?.connected
+                  ? msg('voice.skydive_subscription', 'Skydive 需要付费 ChatGPT 订阅。')
+                  : msg('voice.skydive_login', '请选择 GPT 订阅作为主模型提供商并登录 ChatGPT。')
+            }
+            loading={login.loading}
+            chevron
+            onPress={() =>
+              props.navigate(
+                account
+                  ? `/model/providers/edit?name=${encodeURIComponent(account)}`
+                  : '/model/providers',
+              )
+            }
+          />
+          <p className="ds-group__note">
+            <Text value={msg('voice.skydive_help')} />
+          </p>
+        </Group>
+      )}
+      {preview && (mode !== 'skydive' || ready) && (
         <p className="ds-group__note" role="status">
           <Text
             value={
@@ -211,7 +247,7 @@ export function VoicePage(props: PageProps) {
           />
         </p>
       )}
-      {disabled && (
+      {disabled && mode !== 'skydive' && (
         <p className="page__note">
           <Text
             value={msg(

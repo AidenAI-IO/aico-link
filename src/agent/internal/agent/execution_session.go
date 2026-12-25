@@ -122,7 +122,10 @@ func (r *Runtime) initializeUserAgent() error {
 }
 
 func userAgentMode(cfg Config) useragent.Mode {
-	if cfg.InputModeOrDefault() == "realtime" {
+	switch cfg.InputModeOrDefault() {
+	case "skydive":
+		return useragent.Skydive
+	case "realtime":
 		return useragent.Realtime
 	}
 	return useragent.Classic

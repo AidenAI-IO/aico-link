@@ -226,11 +226,15 @@ model = "gpt-5.5"
 # Voice Settings
 ################################################################################
 
-# Realtime or Classic mode
+# Realtime, Classic or Skydive mode
 # The HTTP server and Web UI run in every mode.
 # Input mode controls the device-side audio loop:
 # - stt: device audio -> STT -> LLM -> TTS (Classic Mode)
 # - realtime: run the realtime voice model directly (Realtime Mode)
+# - skydive: foreground only, using the main GPT Subscription record's
+#   ChatGPT OAuth login. Voice shares the microphone and the entire connected
+#   screen and enables direct device control. Text-only chat does neither.
+#   No Skydive API key or Worker fallback.
 [voice_settings.mode]
 # Auto-select Realtime when the selected provider is configured, otherwise Classic.
 # input_mode = "realtime"

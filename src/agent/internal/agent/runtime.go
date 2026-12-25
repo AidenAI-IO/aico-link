@@ -136,6 +136,9 @@ type Runtime struct {
 	telemetryExports        asyncRuntimeWork
 	episodeMemoryInitErr    error
 	routines                *routines.Manager
+	proactiveFeedMu         sync.Mutex
+	proactiveFeed           *proactiveFeedService
+	proactiveFeedListeners  []func()
 
 	// turnDecisionWorkerDone, when set by a test before any turn, runs after
 	// a turn decision worker has sent its result and cancelled its context.
@@ -739,6 +742,11 @@ func newRuntime(cfg Config, initializeForeground func(*Runtime) error) (*Runtime
 		}
 	} else {
 		rt.phoneBridge = NewPhoneBridge(logger)
+		if cfg.ConfigDir != "" {
+			if err := rt.phoneBridge.UseCompanionFactsFile(filepath.Join(cfg.ConfigDir, "phone-bridge", "companion.json")); err != nil && logger != nil {
+				logger.Warn("phone-bridge: restore companion facts: %v", err)
+			}
+		}
 	}
 	rt.phoneBridge.SetConfiguredPlatform(cfg.DevicePlatformOrDefault())
 	rt.stateManager.RegisterUpdater(rt.phoneBridge)
@@ -1480,7 +1488,7 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 	}
 	if streamCallbackHandler != nil && streamCallbackHandler.streamEmitter != nil {
 		contextRole := "backend"
-		if cfg.InputModeOrDefault() == "realtime" {
+		if cfg.UsesLiveSession() {
 			contextRole = "user"
 		}
 		emitAppendedStateEvents(
@@ -2033,6 +2041,9 @@ func (r *Runtime) ClearMemory(ctx context.Context) error {
 	if err := contextmanager.ClearAllSessions(agentpath.UserContextManagerSessionFolder(r.ConfigSnapshot().ConfigDir)); err != nil {
 		return fmt.Errorf("clear user context sessions: %w", err)
 	}
+	if err := r.clearProactiveFeed(); err != nil {
+		return err
+	}
 	if err := r.rotateContext(); err != nil {
 		return fmt.Errorf("create backend context session: %w", err)
 	}
@@ -2154,7 +2165,10 @@ func (r *Runtime) ClearAllMemory(ctx context.Context) error {
 	if err := contextmanager.ClearAllSessions(agentpath.UserContextManagerSessionFolder(r.ConfigSnapshot().ConfigDir)); err != nil {
 		return fmt.Errorf("clear user context sessions: %w", err)
 	}
-	if err := r.memories.ClearAll(ctx, "default"); err != nil {
+	// The feed is cleared after the memory it is derived from, and even when
+	// that removal fails. An evaluation that read the memory before is
+	// discarded, and one that starts afterwards finds none.
+	if err := errors.Join(r.memories.ClearAll(ctx, "default"), r.clearProactiveFeed()); err != nil {
 		return err
 	}
 	if err := r.rotateContext(); err != nil {
@@ -2205,7 +2219,7 @@ func (r *Runtime) WebContextDump() contextmanager.MessageListDump {
 	if r == nil {
 		return contextmanager.MessageListDump{}
 	}
-	if r.userController != nil || r.ConfigSnapshot().InputModeOrDefault() == "realtime" {
+	if r.userController != nil || r.ConfigSnapshot().UsesLiveSession() {
 		return r.UserContextDump()
 	}
 	return r.ContextDump()
@@ -2218,7 +2232,7 @@ func (r *Runtime) WebContextWindow(selectRange func(sessionID string, view []mes
 		return contextmanager.MessageListWindow{}
 	}
 	cfg := r.ConfigSnapshot()
-	realtime := r.userController != nil || cfg.InputModeOrDefault() == "realtime"
+	realtime := r.userController != nil || cfg.UsesLiveSession()
 	if !realtime && r.contextManager != nil {
 		return r.contextManager.MessageListWindow(selectRange)
 	}
@@ -3500,6 +3514,7 @@ func (r *Runtime) Close() error {
 	if r.mcpClients != nil {
 		r.mcpClients.Close()
 	}
+	r.stopProactiveFeed()
 	if r.routines != nil {
 		r.routines.Close()
 	}

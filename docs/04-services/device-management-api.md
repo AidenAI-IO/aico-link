@@ -27,8 +27,10 @@ All public endpoints use the `/api` root without an additional version prefix:
 | Configuration | `GET /api/config/backup` | Download the persisted grouped `agent.toml` backup |
 | Configuration | `PUT /api/config/backup` | Validate, atomically restore, and apply a grouped TOML backup |
 | Configuration | `POST /api/config/reset` | Queue a durable board factory reset and reboot; the legacy confirmation retains the limited Agent configuration reset |
-| Memory | `POST /api/memory/reset` | Clear conversation history and persisted memory, then restart the Agent; a host-launched local Agent is not restarted and starts a new session instead (`agent_restart_scheduled: false`) |
-| Conversation | `POST /api/conversation/reset` | Clear the current conversation history only; memory is kept and the Agent keeps running |
+| Memory | `POST /api/memory/reset` | Clear conversation history, saved memories, feed items, pending feed notifications, dismissals and evaluation progress. The board restarts the Agent. A host-launched local Agent starts a new session without restarting (`agent_restart_scheduled: false`). |
+| Proactive feed | `GET /api/proactive-feed/sources` | Return `known` and `connected_apps` from the companion App's last source report. Available on the board. |
+| Proactive feed | `POST /api/proactive-feed/clear` | Remove all [feed items](../05-agent/proactive-feed.md#items) and their pending notifications. Record the dismissals and keep evaluation progress. |
+| Conversation | `POST /api/conversation/reset` | Clear the current conversation history, proactive feed, pending feed notifications, dismissals and evaluation progress. Saved memories remain and the Agent keeps running. |
 | Models | `GET /api/models?provider=...&record=...&locale=...` | List models using the selected saved provider record. `provider=openrouter&output_modalities=decisions` fetches native Decisions models from OpenRouter's public catalog |
 | Models | `POST /api/models?locale=...` | List models using unsaved settings. Send `provider`, optional `api_key`, optional saved `record`, and optional Ollama `base_url` as JSON |
 | STT test | `POST /api/config-test/stt/start` | Start a microphone recording test using the submitted unsaved settings |
@@ -75,7 +77,7 @@ test, or storage-management handlers on port 8080.
 
 The endpoints that restart or reset something from a plain POST (`POST
 /api/agent/restart`, `/api/device/reboot`, `/api/memory/reset`,
-`/api/conversation/reset`, `/api/config/reset`) and `POST /api/config/plan`
+`/api/conversation/reset`, `/api/proactive-feed/clear`, `/api/config/reset`) and `POST /api/config/plan`
 refuse cross-site requests with `403`: a browser request whose
 `Sec-Fetch-Site` is `cross-site`, or whose `Origin` names another host.
 Requests without an `Origin` (curl, the companion app's native code) are

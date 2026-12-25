@@ -242,6 +242,9 @@ func (s *Service) update(path string, patchJSON []byte, commit bool) (Result, er
 	if err := candidate.ValidateVoiceProviders(); err != nil {
 		return Result{}, invalidConfigUpdate(fmt.Errorf("validate voice providers: %w", err))
 	}
+	if err := candidate.ValidateSkydiveLogin(resolvedPath, renames["model_providers"]); err != nil {
+		return Result{}, invalidConfigUpdate(err)
+	}
 	apply, applyReasons := agent.ConfigApplyLevel(current, candidate)
 	if !commit {
 		return newResult(candidate, changed, apply, applyReasons, false, agent.ConfigRevision(original)), nil
@@ -1240,6 +1243,8 @@ func tomlPathForWebPath(path []string) []string {
 		prefix = []string{"memory_settings", "screen"}
 	case "voice_notifications":
 		prefix = []string{"memory_settings", "notification"}
+	case "proactive_feed":
+		prefix = []string{"memory_settings", "proactive_feed"}
 	case "storage":
 		prefix = []string{"storage_settings", "storage"}
 	case "log":

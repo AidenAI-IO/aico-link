@@ -135,7 +135,7 @@ func forwardDuplexTurns(label string, timeline *liveTranscript, events <-chan Ev
 	var input, output strings.Builder
 	var delegations []pendingLiveDelegation
 	var captionGrace <-chan time.Time
-	var responseID string
+	var responseID, outputSource string
 	var inputStart, inputEnd, outputEnd int
 	// Keep the last caption's anchor after its timer fires: ASR can lag
 	// even a completed reply.
@@ -171,7 +171,7 @@ func forwardDuplexTurns(label string, timeline *liveTranscript, events <-chan Ev
 		}
 		outputTimer.Stop()
 		if output.Len() != 0 {
-			emit(Event{Kind: EventTranscriptFinal, Role: "assistant", ResponseID: responseID, Text: output.String(), TextSource: "audio", Final: true,
+			emit(Event{Kind: EventTranscriptFinal, Role: "assistant", ResponseID: responseID, Text: output.String(), TextSource: outputSource, Final: true,
 				AudioStartMS: replyStart, AudioEndMS: outputEnd})
 			logging.Infof("agent", "realtime", "%s output transcript: response_id=%s start_ms=%d end_ms=%d transcript_bytes=%d", label, responseID, replyStart, outputEnd, output.Len())
 			output.Reset()
@@ -194,7 +194,7 @@ func forwardDuplexTurns(label string, timeline *liveTranscript, events <-chan Ev
 			}
 			delegations, captionGrace = nil, nil
 		case e, ok := <-events:
-			if !ok {
+			if !ok || e.Kind == EventClosed {
 				finishInput()
 				finishOutput()
 				return
@@ -250,6 +250,12 @@ func forwardDuplexTurns(label string, timeline *liveTranscript, events <-chan Ev
 				if e.Kind == EventTranscriptDelta {
 					if firstCaption {
 						replyStart, replyID = e.AudioStartMS, responseID
+						outputSource = "audio"
+						if e.TextSource == "text" {
+							outputSource = "text"
+						}
+					} else if e.textSeparator != "" {
+						e.Text = e.textSeparator + e.Text
 					}
 					outputEnd = e.AudioEndMS
 					output.WriteString(e.Text)

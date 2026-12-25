@@ -45,7 +45,8 @@ func (s *Server) handleCodexLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	path := s.options.AgentConfigPath
 	if request.Action == "status" {
-		writeJSON(w, http.StatusOK, map[string]bool{"connected": agent.HasCodexLogin(path, request.Record)})
+		connected, eligible := agent.CodexLoginStatus(path, request.Record)
+		writeJSON(w, http.StatusOK, map[string]bool{"connected": connected, "skydive_eligible": eligible})
 		return
 	}
 	s.codexMu.Lock()

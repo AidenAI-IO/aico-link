@@ -170,6 +170,9 @@ func (s *Server) handleConfigBackupImport(w http.ResponseWriter, r *http.Request
 		currentErr = current.Validate()
 	}
 	candidate, err := validateAgentConfigBackup(filepath.Dir(target), data, mode)
+	if err == nil {
+		err = candidate.ValidateSkydiveLogin(target, nil)
+	}
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid configuration backup: "+err.Error())
 		return

@@ -37,7 +37,7 @@ func TestSubmitMemoryTaskConfirmation(t *testing.T) {
 			if tt.confirmed && err != nil {
 				t.Fatalf("confirmed answer failed: %v", err)
 			}
-			if !tt.confirmed && (!errors.Is(err, errMemoryTaskUnconfirmed) || !memoryTaskFailedDefinitively(err)) {
+			if !tt.confirmed && (!errors.Is(err, errSilentTaskUnconfirmed) || !memoryTaskFailedDefinitively(err)) {
 				t.Fatalf("unconfirmed answer: err=%v", err)
 			}
 			if !tt.confirmed && strings.Contains(err.Error(), tt.answer) {
@@ -48,7 +48,7 @@ func TestSubmitMemoryTaskConfirmation(t *testing.T) {
 }
 
 func TestMemoryTaskFailureClassification(t *testing.T) {
-	for _, err := range []error{errWorkerIncomplete, errModelOutputTruncated, errMemoryTaskUnconfirmed, errMemoryEditsRejected} {
+	for _, err := range []error{errWorkerIncomplete, errModelOutputTruncated, errSilentTaskUnconfirmed, errMemoryEditsRejected} {
 		if !memoryTaskFailedDefinitively(errors.Join(errors.New("context"), err)) {
 			t.Fatalf("%v is not definitive", err)
 		}
@@ -80,7 +80,7 @@ func TestMemoryDocsDropsMaterialAfterRepeatedDefinitiveFailures(t *testing.T) {
 	consolidator := &memoryDocsConsolidator{store: store, longTerm: longTerm, tasks: testWorkerTasks(t, nativeFixture(model), nil), location: time.UTC, now: time.Now}
 
 	for i := 1; i < memoryDocsMaxFailures; i++ {
-		if err := consolidator.ConsolidateIfStale(ctx); !errors.Is(err, errMemoryTaskUnconfirmed) {
+		if err := consolidator.ConsolidateIfStale(ctx); !errors.Is(err, errSilentTaskUnconfirmed) {
 			t.Fatalf("run %d: err=%v", i, err)
 		}
 		if failures := store.readStateForTest().Failures; failures != i {
@@ -229,7 +229,7 @@ func TestRecapToolDefinitionsKeepTheirUsageRules(t *testing.T) {
 	definition := func(tools []agenttask.Tool, name string) string {
 		for _, tool := range tools {
 			if tool.Name() == name {
-				impl := tool.Implementation.(memoryTool)
+				impl := tool.Implementation.(workerTool)
 				encoded, _ := json.Marshal(impl.schema)
 				return impl.description + "\n" + string(encoded)
 			}
@@ -303,14 +303,14 @@ func TestMemoryDocsFailureCountFollowsTheAttemptedMaterial(t *testing.T) {
 	model := &memoryDocsScriptedModel{responses: []string{"I cannot.", "I cannot.", "I cannot."}}
 	consolidator := &memoryDocsConsolidator{store: store, tasks: testWorkerTasks(t, nativeFixture(model), nil), location: time.UTC, now: time.Now}
 	for i := 0; i < 2; i++ {
-		if err := consolidator.ConsolidateIfStale(ctx); !errors.Is(err, errMemoryTaskUnconfirmed) {
+		if err := consolidator.ConsolidateIfStale(ctx); !errors.Is(err, errSilentTaskUnconfirmed) {
 			t.Fatalf("run %d: %v", i, err)
 		}
 	}
 	if err := store.AppendMaterial([]string{"以后咖啡都喝无糖"}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if err := consolidator.ConsolidateIfStale(ctx); !errors.Is(err, errMemoryTaskUnconfirmed) {
+	if err := consolidator.ConsolidateIfStale(ctx); !errors.Is(err, errSilentTaskUnconfirmed) {
 		t.Fatalf("combined batch was dropped instead of retried: %v", err)
 	}
 	if failures := store.readStateForTest().Failures; failures != 1 {

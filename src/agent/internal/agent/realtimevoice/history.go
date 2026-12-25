@@ -24,7 +24,7 @@ func (h ConversationSnapshot) Prepare(provider string, cfg *SessionConfig) []Con
 			cfg.Instructions += "\n\n" + h.Reference
 		}
 		return nil
-	case ProviderMoss, ProviderQwen:
+	case ProviderMoss, ProviderQwen, ProviderSkydive:
 		// These providers accept instructions but no history items. MOSS
 		// limits session.instructions to 16,000 Unicode characters. Drop
 		// whole blocks rather than truncating quoted data or the base prompt.

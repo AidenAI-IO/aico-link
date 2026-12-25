@@ -143,7 +143,8 @@ func (r *Runtime) runWorker(ctx context.Context, req RunRequest) (result RunResu
 	started := time.Now()
 	visible := !task.Silent && task.Kind != agenttask.KindRecap
 	var trace *recapTrace
-	if task.Kind == agenttask.KindRecap && (r.storageMonitor == nil || r.storageMonitor.AllowWrite(StorageCapabilityAgentLog)) {
+	// Keep internal Feed and memory diagnostics in the existing trace directory.
+	if !visible && (r.storageMonitor == nil || r.storageMonitor.AllowWrite(StorageCapabilityAgentLog)) {
 		trace = startRecapTrace(r.ConfigSnapshot().ConfigDir, req.StreamScope.TaskID, task.Prompt, started, r.logger)
 		if trace != nil {
 			defer func() { trace.finish(result.Output, runErr) }()

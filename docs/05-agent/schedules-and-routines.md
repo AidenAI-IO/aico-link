@@ -149,3 +149,22 @@ loss of MCU power. Persisted schedules are reconciled when the Agent and MCU
 become available again. The Agent does not power off or flash the device to
 schedule work. See [MCU service](../04-services/mcu-service.md) for the hardware
 wakeup and event-delivery limits.
+
+## System routines
+
+Agent services can own one hidden **system routine** each, identified by an
+owner name such as `feed` (the [proactive feed](proactive-feed.md)). A system
+routine is only a deadline that shares the single MCU countdown with the
+user's schedules:
+
+- It never appears in the `schedule` tool or `List`, and the tool cannot
+  update or cancel it.
+- `SaveSystem(owner, run_at)` keeps one entry per owner; saving again moves
+  its deadline.
+- When the MCU wake makes it due, the routine is marked completed and the
+  owner's handler is called instead of the scheduled-task runner. No
+  conversation turn runs. The handler usually saves the next deadline.
+- `CancelSystem(owner)` releases it. Clearing routines also clears system
+  routines.
+
+The `owner` field is persisted in `state.json`; user schedules omit it. A system routine's task is `system:<owner>` and it has no originating session. A firmware without system routines treats them as user schedules: it fails them for the missing session and writes them back without `owner`. On load, a routine without a session whose task is `system:<owner>` gets its owner back, and each owner keeps one deadline, a scheduled one first.

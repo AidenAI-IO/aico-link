@@ -24,6 +24,13 @@ func newRealtimeTaskEvents(tasks *agenttask.Manager) *realtimeTaskEvents {
 	return &realtimeTaskEvents{queue: tasks.DeliveryQueue(), tasks: tasks}
 }
 
+func (e realtimeVoiceToolExecutor) taskDelivery(bridge *realtimeChatBridge) *realtimeTaskEvents {
+	if e.tasks != nil && bridge != nil && bridge.delivery != nil && bridge.delivery.tasks == e.tasks {
+		return bridge.delivery
+	}
+	return newRealtimeTaskEvents(e.tasks)
+}
+
 // followDeliveryQueue returns a reader for the manager's current queue. ACKs
 // still owed for notices already committed carry over: a reopened queue that
 // kept those events settles them instead of offering them again, and a reset

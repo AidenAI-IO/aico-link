@@ -3,11 +3,9 @@ package configweb
 import (
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 )
 
 // handleMemoryReset exposes the product-level reset action from Config Web.
@@ -53,41 +51,23 @@ func (s *Server) proxyAgentReset(w http.ResponseWriter, r *http.Request, agentPa
 		return false
 	}
 
-	base, err := s.agentBaseURL()
-	if err != nil {
-		writeJSONError(w, http.StatusServiceUnavailable, err.Error())
-		return false
-	}
-	target, err := url.Parse(strings.TrimRight(base.String(), "/") + agentPath)
-	if err != nil {
-		writeJSONError(w, http.StatusServiceUnavailable, "agent "+action+" endpoint is invalid")
-		return false
-	}
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, target.String(), nil)
-	if err != nil {
-		writeJSONError(w, http.StatusServiceUnavailable, "create agent "+action+" request: "+err.Error())
-		return false
-	}
-	response, err := (&http.Client{Timeout: 20 * time.Second}).Do(req)
-	if err != nil {
-		s.invalidateAgentEndpoint(base)
+	status, body, err := s.agentRequest(r.Context(), http.MethodPost, agentPath)
+	if err != nil && status == 0 {
 		writeJSONError(w, http.StatusServiceUnavailable, fmt.Sprintf("agent %s request failed: %v", action, err))
 		return false
 	}
-	defer response.Body.Close()
-	body, readErr := io.ReadAll(io.LimitReader(response.Body, maxRequestBodySize+1))
-	if readErr != nil || len(body) > maxRequestBodySize || !json.Valid(body) {
+	if err != nil || !json.Valid(body) {
 		writeJSONError(w, http.StatusBadGateway, "agent "+action+" returned invalid JSON")
 		return false
 	}
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
+	if status < 200 || status >= 300 {
 		var payload map[string]any
 		_ = json.Unmarshal(body, &payload)
 		message, _ := payload["error"].(string)
 		if message == "" {
-			message = fmt.Sprintf("agent %s failed (HTTP %d)", action, response.StatusCode)
+			message = fmt.Sprintf("agent %s failed (HTTP %d)", action, status)
 		}
-		writeJSONError(w, response.StatusCode, message)
+		writeJSONError(w, status, message)
 		return false
 	}
 	return true

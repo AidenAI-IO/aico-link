@@ -39,9 +39,18 @@ type livePeer struct {
 	mic            liveMicrophone
 }
 
-// POST creates the session. Unlike the primary WebSocket, the data channel
-// never carries session.start, PCM appends or video frames.
-func (p OpenAIProvider) openWebRTC(ctx context.Context, endpoint, key string, session map[string]any, translate func([]byte) []Event) (*livePeer, error) {
+// GPT-Live and Skydive share the media contract, but use different
+// signaling credentials, event channels and wire protocols.
+type liveOffer struct {
+	client    *http.Client
+	endpoint  string
+	apiKey    string
+	session   map[string]any
+	channelID *uint16 // nil for in-band negotiation
+	translate func(*livePeer, []byte) []Event
+}
+
+func (o liveOffer) open(ctx context.Context, eventBuffer int) (*livePeer, error) {
 	engine := &webrtc.MediaEngine{}
 	if err := engine.RegisterCodec(webrtc.RTPCodecParameters{RTPCodecCapability: liveOpus, PayloadType: 111}, webrtc.RTPCodecTypeAudio); err != nil {
 		return nil, err
@@ -54,10 +63,10 @@ func (p OpenAIProvider) openWebRTC(ctx context.Context, endpoint, key string, se
 		return nil, err
 	}
 	s := &livePeer{
-		pc: pc, events: make(chan Event, buffer(p.EventBuffer)), output: make(chan Event, buffer(p.EventBuffer)),
+		pc: pc, events: make(chan Event, buffer(eventBuffer)), output: make(chan Event, buffer(eventBuffer)),
 		errs: make(chan error, 1), done: make(chan struct{}),
 	}
-	if err := s.connect(ctx, endpoint, key, session, translate); err != nil {
+	if err := s.connect(ctx, o); err != nil {
 		_ = s.Close()
 		return nil, fmt.Errorf("openai live WebRTC: %w", err)
 	}
@@ -90,7 +99,7 @@ func (s *livePeer) addTrack(codec webrtc.RTPCodecCapability, id string, directio
 	return track, nil
 }
 
-func (s *livePeer) connect(ctx context.Context, endpoint, key string, session map[string]any, translate func([]byte) []Event) error {
+func (s *livePeer) connect(ctx context.Context, o liveOffer) error {
 	var err error
 	if s.audio, err = s.addTrack(liveOpus, "microphone", webrtc.RTPTransceiverDirectionSendrecv); err != nil {
 		return err
@@ -98,20 +107,36 @@ func (s *livePeer) connect(ctx context.Context, endpoint, key string, session ma
 	if s.video, err = s.addTrack(liveH264, "screen", webrtc.RTPTransceiverDirectionSendonly); err != nil {
 		return err
 	}
-	if s.data, err = s.pc.CreateDataChannel("oai-events", nil); err != nil {
+	label := "oai-events"
+	var init *webrtc.DataChannelInit
+	if o.channelID != nil {
+		negotiated := true
+		label = ""
+		init = &webrtc.DataChannelInit{Negotiated: &negotiated, ID: o.channelID}
+	}
+	if s.data, err = s.pc.CreateDataChannel(label, init); err != nil {
 		return err
 	}
 	ready := make(chan string, 1)
+	started := false
 	s.data.OnMessage(func(msg webrtc.DataChannelMessage) {
-		for _, e := range translate(msg.Data) {
+		for _, e := range o.translate(s, msg.Data) {
 			switch e.Kind {
 			case EventReady:
+				started = true
 				select {
 				case ready <- e.SessionID:
 				default:
 				}
 			case EventClosed:
-				s.finish(nil)
+				if !started {
+					s.finish(nil)
+					return
+				}
+				// An ordered hangup can immediately follow the last reply.
+				// Flush that turn before stopping the media goroutines.
+				s.emit(e)
+				return
 			case EventError:
 				s.finish(e.Error)
 			default:
@@ -140,7 +165,7 @@ func (s *livePeer) connect(ctx context.Context, endpoint, key string, session ma
 		return ctx.Err()
 	case <-gathered:
 	}
-	answer, err := exchangeLiveSDP(ctx, endpoint, key, session, s.pc.LocalDescription().SDP)
+	answer, err := o.exchangeSDP(ctx, s.pc.LocalDescription().SDP)
 	if err != nil {
 		return err
 	}
@@ -154,7 +179,7 @@ func (s *livePeer) connect(ctx context.Context, endpoint, key string, session ma
 		if err := <-s.errs; err != nil {
 			return err
 		}
-		return errors.New("closed before session.started")
+		return errors.New("closed before session was ready")
 	case id := <-ready:
 		s.info = newPCM16SessionInfo(id, 48000, 24000, Capabilities{
 			ServerAuthoritativeTurnDetection: true, ServerAuthoritativeInterruption: true,
@@ -164,31 +189,41 @@ func (s *livePeer) connect(ctx context.Context, endpoint, key string, session ma
 	}
 }
 
-func exchangeLiveSDP(ctx context.Context, endpoint, key string, session map[string]any, offer string) (webrtc.SessionDescription, error) {
+func (o liveOffer) exchangeSDP(ctx context.Context, offer string) (webrtc.SessionDescription, error) {
 	var answer webrtc.SessionDescription
-	body, err := json.Marshal(map[string]any{"session": session, "transport": map[string]string{"type": "webrtc", "sdp": offer}})
+	transport := map[string]any{"type": "webrtc", "sdp": offer}
+	if o.channelID != nil {
+		transport["dcid"] = *o.channelID
+	}
+	body, err := json.Marshal(map[string]any{"session": o.session, "transport": transport})
 	if err != nil {
 		return answer, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, o.endpoint, bytes.NewReader(body))
 	if err != nil {
 		return answer, err
 	}
-	req.Header.Set("Authorization", bearer(key))
+	if o.apiKey != "" {
+		req.Header.Set("Authorization", bearer(o.apiKey))
+	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := o.client.Do(req)
 	if err != nil {
 		return answer, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
+		if o.endpoint == SkydiveEndpoint {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+			return answer, &providerFrameError{status: resp.StatusCode, error: fmt.Errorf("Skydive: signaling HTTP %d%s", resp.StatusCode, skydiveErrorDetail(body))}
+		}
 		return answer, &providerFrameError{status: resp.StatusCode, error: fmt.Errorf("create session: %s", resp.Status)}
 	}
 	var reply struct{ Transport struct{ Type, SDP string } }
 	if err = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&reply); err != nil {
 		return answer, err
 	}
-	if reply.Transport.Type != "webrtc" {
+	if reply.Transport.Type != "webrtc" && !(o.channelID != nil && reply.Transport.Type == "") {
 		return answer, errors.New("missing WebRTC answer")
 	}
 	answer = webrtc.SessionDescription{Type: webrtc.SDPTypeAnswer, SDP: reply.Transport.SDP}
@@ -208,6 +243,11 @@ func (s *livePeer) Info() SessionInfo     { return s.info }
 func (s *livePeer) Events() <-chan Event  { return s.output }
 func (s *livePeer) Errors() <-chan error  { return s.errs }
 func (s *livePeer) Done() <-chan struct{} { return s.done }
+
+func (s *livePeer) forwardTurns(label string, timeline *liveTranscript) {
+	defer s.finish(nil)
+	forwardDuplexTurns(label, timeline, s.events, s.output, s.done)
+}
 
 func (s *livePeer) emit(e Event) {
 	select {
@@ -239,11 +279,11 @@ func (s *livePeer) logAudioStats() {
 	s.mic.mu.Lock()
 	peak, dropped := s.mic.peak, s.mic.dropped
 	s.mic.mu.Unlock()
-	logging.Infof("agent", "realtime", "GPT-Live WebRTC microphone: peak_queue_ms=%d dropped_ms=%d",
+	logging.Infof("agent", "realtime", "WebRTC microphone: peak_queue_ms=%d dropped_ms=%d",
 		peak/liveMicBytesPerMS, dropped/liveMicBytesPerMS)
 	for _, stat := range s.pc.GetStats() {
 		if audio, ok := stat.(webrtc.InboundRTPStreamStats); ok && audio.Kind == "audio" {
-			logging.Infof("agent", "realtime", "GPT-Live WebRTC inbound audio: packets=%d lost=%d jitter_ms=%.1f",
+			logging.Infof("agent", "realtime", "WebRTC inbound audio: packets=%d lost=%d jitter_ms=%.1f",
 				audio.PacketsReceived, audio.PacketsLost, audio.Jitter*1000)
 		}
 	}
@@ -279,13 +319,33 @@ const (
 )
 
 // Capture and speaker playback share the daemon event loop. Never wait for
-// the Opus clock there: drop the oldest samples when capture catches up in
-// a burst. Bound by audio duration, not by the device's variable chunk size.
+// the Opus clock there. Only the known startup backlog may exceed the live
+// limit; bursts during ordinary capture still replace the oldest samples.
 type liveMicrophone struct {
 	mu      sync.Mutex
 	pcm     bytes.Buffer
 	peak    int
 	dropped uint64
+	preroll int // temporary capacity, in provider PCM bytes
+	pending int // preroll bytes not yet submitted by the capture reader
+}
+
+func (s *livePeer) ReservePreroll(d time.Duration) {
+	q := &s.mic
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	// Round up to whole milliseconds to cover the resampler's last sample.
+	ms := (min(max(d, 0), 10*time.Second) + time.Millisecond - 1) / time.Millisecond
+	q.preroll = int(ms) * liveMicBytesPerMS
+	q.pending = q.preroll
+}
+
+func (s *livePeer) DiscardBufferedAudio() {
+	q := &s.mic
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.pcm = bytes.Buffer{}
+	q.preroll, q.pending = 0, 0
 }
 
 func (s *livePeer) SendAudio(ctx context.Context, pcm []byte) error {
@@ -300,7 +360,8 @@ func (s *livePeer) SendAudio(ctx context.Context, pcm []byte) error {
 		return io.ErrClosedPipe
 	default:
 	}
-	if excess := q.pcm.Len() + len(pcm) - liveMicMaxBytes; excess > 0 {
+	q.pending = max(0, q.pending-len(pcm))
+	if excess := q.pcm.Len() + len(pcm) - liveMicMaxBytes - q.preroll; excess > 0 {
 		// Discard whole samples, including the prefix of an oversized write.
 		excess += excess % 2
 		q.dropped += uint64(excess)
@@ -313,12 +374,25 @@ func (s *livePeer) SendAudio(ctx context.Context, pcm []byte) error {
 	return nil
 }
 
-func (q *liveMicrophone) readFrame(frame *[liveMicFrameBytes]byte) {
+// readFrame reports whether another full frame can be sent this tick.
+func (q *liveMicrophone) readFrame(frame *[liveMicFrameBytes]byte) bool {
 	q.mu.Lock()
+	defer q.mu.Unlock()
 	// Leave any partial sample for the next capture chunk.
 	n := copy(frame[:], q.pcm.Next(min(len(frame), q.pcm.Len()&^1)))
-	q.mu.Unlock()
 	clear(frame[n:])
+	if q.preroll == 0 {
+		return false
+	}
+	if q.pending == 0 {
+		// Retire the extra capacity as the backlog drains. Leave room for
+		// live capture arriving between ticks, but never grow it again.
+		q.preroll = min(q.preroll, q.pcm.Len())
+		if q.preroll < liveMicFrameBytes {
+			q.preroll = 0
+		}
+	}
+	return q.pcm.Len() >= liveMicFrameBytes
 }
 
 // Encode and send outside the queue lock. Keep Live's input clock running
@@ -335,14 +409,21 @@ func (s *livePeer) sendMicrophone(encoder *opus.Encoder) {
 			return
 		case <-tick.C:
 		}
-		s.mic.readFrame(&frame)
-		size, err := encoder.Encode(frame[:], packet[:])
-		if err == nil {
-			err = s.audio.WriteSample(media.Sample{Data: packet[:size], Duration: interval})
-		}
-		if err != nil {
-			s.finish(fmt.Errorf("openai live: send microphone: %w", err))
-			return
+		// Catch up at most two extra packets per tick, preserving each
+		// packet's 20 ms RTP duration and the order of the original speech.
+		for range 3 {
+			more := s.mic.readFrame(&frame)
+			size, err := encoder.Encode(frame[:], packet[:])
+			if err == nil {
+				err = s.audio.WriteSample(media.Sample{Data: packet[:size], Duration: interval})
+			}
+			if err != nil {
+				s.finish(fmt.Errorf("openai live: send microphone: %w", err))
+				return
+			}
+			if !more {
+				break
+			}
 		}
 	}
 }
