@@ -41,8 +41,10 @@ Stdout is empty for acknowledgements, prints a single string verbatim or a singl
 non-string value as JSON, and uses a JSON object for multiple result fields.`
 
 // ContactCreateRule keeps a second contact from being created for someone the
-// phone already has: the companion App saves whatever it is sent.
-const ContactCreateRule = "Creating a contact never merges it with an existing one, so query the name first. If that person is already there with the same number or email, do not create another. If the name is there with different details, ask whether to update that contact or add a different person, unless the user already said; if you cannot ask, create nothing and report the match."
+// phone already has: the companion App saves whatever it is sent. A query
+// returns 20 contacts by default and does not say when it left some out; 200 is
+// the most the Android App returns in the background.
+const ContactCreateRule = "Creating a contact never merges it with an existing one, so query the full name first with limit 200. A result that reaches its limit may hide more matches, so do not take it as proof that the person is new. If that person is already there with the same number or email, do not create another. If the name is there with different details, ask whether to update that contact or add a different person, unless the user already said; if you cannot ask, create nothing and report the match."
 
 var helpNotes = map[string]string{
 	"app":                "App commands use the available companion routes. Use --help on a group or action to narrow this list.",
