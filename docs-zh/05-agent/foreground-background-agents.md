@@ -96,7 +96,7 @@ Manager 按 `kind` 调度。GUI 使用隔离的设备会话并保留状态钩子
 
 前台创建的 GUI 任务不带工具清单和系统提示词，Worker 每次运行时根据当前连接的设备、配置和工具目录生成 GUI 定义，开放当前工具目录。前台创建的 Background 任务入队时就带着完整定义：后台系统提示词、当时已注册且允许使用的工具，以及作为任务材料的当前本地时间。工具按名称入队，运行时再解析实现。前台创建的 Background 任务可使用查询和只读召回工具（`aico_status`、`web_search`、`web_scraper`、`weather`、`wikipedia`、`recall_memory`、`recall_session_chunks`、`skill_list`、`skill_read`）以及 `audio_volume`。后者通过 `audio_service` 查询或调节 Aico 自身的播放音量，无需等待 GUI 设备锁。手机、应用和通话音量仍由 GUI 任务处理。
 
-Background 任务还可以处理 Aico App 无需屏幕即可提供的手机数据：`bridge_calendar`（查询、创建、删除）、`bridge_contacts`（查询、创建）、`bridge_location` 和 `bridge_health`。这些工具绑定到任务，因此不占用 Worker 通道，也不会挂载 USB 键盘。与注册的工具不同，它们不会点击灵动岛把 App 带回前台；如果 App 无法在后台响应，结果会说明原因。BLE Wake 无法更新联系人，因此更新联系人仍由 GUI 任务处理。在 Realtime 中，系统提示辅助模型把 `app_connected_apps` 中的应用交给 Background 任务，前提是 App 能在后台响应。用户没有连接的应用，或 App 无法访问时，请求仍由能操作屏幕的 GUI 任务处理。
+Background 任务还可以处理 Aico App 无需屏幕即可提供的手机数据：`bridge_calendar`（查询、创建、删除）、`bridge_contacts`（查询、创建）、`bridge_location` 和 `bridge_health`。这些工具绑定到任务，因此不占用 Worker 通道，也不会挂载 USB 键盘。与注册的工具不同，它们不会点击灵动岛把 App 带回前台；如果 App 无法在后台响应，结果会说明原因，以及已经创建或删除了什么。系统提示前台只把未完成的部分交给 GUI 任务，避免重复创建。BLE Wake 无法更新联系人，因此更新联系人仍由 GUI 任务处理。在 Realtime 中，系统提示辅助模型把 `app_connected_apps` 中的应用交给 Background 任务，前提是 App 能在后台响应。用户没有连接的应用，或 App 无法访问时，请求仍由能操作屏幕的 GUI 任务处理。
 
 前台创建的 GUI 和 Background 任务都可以用 `{}` 调用 `aico_status` 查看 Aico Link 控制器的硬件资源，无需操作所连接的设备。
 
