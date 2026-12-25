@@ -56,7 +56,7 @@ aico-link-firmware/
 | `cmd/mcu_service` | Companion MCU UART service |
 | `cmd/ble_service` | BLE GATT service |
 | `internal/agent/runtime.go` | Model invocation, tool loop, and runtime lifecycle |
-| `internal/agent/realtimevoice` | Provider-neutral realtime voice session seam and native Qwen, OpenAI, xAI, Gemini, Speko, and Moss adapters |
+| `internal/agent/realtimevoice` | Provider-neutral realtime voice session seam and native Qwen, OpenAI, xAI, Gemini, Speko, Moss, Volcengine, and StepFun adapters |
 | `internal/agent/server.go` | HTTP server, Web UI, and tool API |
 | `internal/agent/tools*.go` | HID, screenshot, audio, shell, and other tools |
 | `internal/agent/stt.go`, `internal/agent/tts/`, `vad.go` | Voice pipeline |
