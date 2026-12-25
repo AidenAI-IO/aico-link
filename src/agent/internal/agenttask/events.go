@@ -2,7 +2,6 @@ package agenttask
 
 import (
 	"encoding/json"
-	"errors"
 	"strings"
 	"time"
 
@@ -37,30 +36,6 @@ type FinishedEvent struct {
 // SetDeliveryQueue is called before the manager is made available to callers.
 // Attaching a queue also resumes a manager that Suspend paused.
 func (m *Manager) SetDeliveryQueue(queue *eventqueue.Queue) error {
-	return m.AttachDeliveryQueue(queue, nil)
-}
-
-// AttachDeliveryQueue rebuilds runtime-only tools for a recovered handoff.
-func (m *Manager) AttachDeliveryQueue(queue *eventqueue.Queue, build func(Kind, string) Request) error {
-	var recovered continuation
-	if queue != nil {
-		if data := queue.Checkpoints()[continuationKey]; data != nil {
-			if err := json.Unmarshal(data, &recovered); err != nil {
-				return err
-			}
-			t := &recovered.Task
-			if t.ID == "" || t.Resume == nil || t.Resume.TaskID == "" || t.Resume.Answer == "" || t.Prompt == "" || (t.Kind != KindGUI && t.Kind != KindBackground) {
-				return errors.New("invalid task continuation")
-			}
-			if build != nil {
-				req := build(t.Kind, t.Prompt)
-				req.Resume = t.Resume
-				t.Request = req
-			}
-			t.Cause = recovered.Cause
-			t.GoalRevision = 1
-		}
-	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	// Retire pre-upgrade action prompts and checkpoints. They must never
@@ -81,14 +56,7 @@ func (m *Manager) AttachDeliveryQueue(queue *eventqueue.Queue, build func(Kind, 
 			}
 		}
 	}
-	if recovered.Task.ID != "" && len(m.pending) >= m.queueSize {
-		return errQueueFull
-	}
 	m.deliveryQueue = queue
-	if recovered.Task.ID != "" {
-		m.enqueueLocked(recovered.Task, true)
-		m.claimContinuationLocked(m.tasks[recovered.Task.ID])
-	}
 	if queue == nil {
 		return nil
 	}
@@ -254,7 +222,7 @@ func (m *Manager) PublishScheduledResult(queue *eventqueue.Queue, task Task) {
 	}
 	task.Result = limitText(task.Result, maxResultRunes)
 	event := finishedEvent(task)
-	m.persistTaskLocked(task.ID, func() error {
+	m.persistResultLocked(task.ID, func() error {
 		if m.deliveryQueue != queue {
 			return nil
 		}
@@ -275,20 +243,10 @@ func (m *Manager) persistFinishLocked(item *entry, task Task) {
 	item.previews = nil
 	queue := m.deliveryQueue
 	item.finishing = true
-	m.persistTaskLocked(task.ID, func() error {
-		if m.tasks[task.ID] != item {
-			// A reattached queue recovered the same continuation ID.
-			return nil
-		}
+	m.persistResultLocked(task.ID, func() error {
 		if queue != nil && m.deliveryQueue == queue {
-			// Cancellation must not leave a recoverable continuation behind.
-			if item.claiming {
-				return errors.New("waiting for continuation claim")
-			}
-			if !item.silent {
-				if err := queue.Publish(events...); err != nil {
-					return err
-				}
+			if err := queue.Publish(events...); err != nil {
+				return err
 			}
 		}
 		m.applyFinishLocked(item, task)
@@ -297,11 +255,11 @@ func (m *Manager) persistFinishLocked(item *entry, task Task) {
 }
 
 // A failed write retries only the snapshot, never the Worker or device work.
-func (m *Manager) persistTaskLocked(id string, persist func() error) {
+func (m *Manager) persistResultLocked(id string, persist func() error) {
 	if err := persist(); err == nil {
 		return
 	} else {
-		logging.Errorf("agent", "tasks", "Persist task %s: %v", id, err)
+		logging.Errorf("agent", "tasks", "Persist task result %s: %v", id, err)
 	}
 	m.wg.Add(1)
 	go func() {

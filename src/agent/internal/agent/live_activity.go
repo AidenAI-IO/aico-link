@@ -136,8 +136,7 @@ type LiveActivityManager struct {
 	mu                 sync.Mutex
 	states             map[string]LiveActivityState
 	activeRequestID    string
-	waitingPhones      map[string]string // Retained after the completed activity expires.
-	waitingTasks       []agenttask.Task  // Oldest first; see SetWaiting.
+	waitingTasks       []agenttask.Task // Oldest first; see SetWaiting.
 	logger             *Logger
 	locale             atomic.Value
 	localNotifyMu      sync.RWMutex
@@ -761,14 +760,10 @@ func (m *LiveActivityManager) selectActiveLocked(match func(LiveActivityState) b
 			best = &candidate
 		}
 	}
-	for i := len(m.waitingTasks) - 1; i >= 0; i-- {
-		task := m.waitingTasks[i]
-		if best != nil && (best.EndedAt == nil || !best.EndedAt.Before(task.UpdatedAt)) {
-			break
-		}
-		if state := m.waitingStateLocked(task.ID); state != nil && match(*state) {
-			best = state
-			break
+	if n := len(m.waitingTasks); n > 0 {
+		latest := m.waitingTasks[n-1]
+		if best == nil || (best.EndedAt != nil && best.EndedAt.Before(latest.UpdatedAt)) {
+			best = m.waitingStateLocked(latest.ID)
 		}
 	}
 	if best != nil {
@@ -786,15 +781,6 @@ func (m *LiveActivityManager) SetWaiting(tasks []agenttask.Task) {
 	sameTask := func(a, b agenttask.Task) bool { return a.ID == b.ID }
 	m.mu.Lock()
 	changed := !slices.EqualFunc(m.waitingTasks, tasks, sameTask)
-	phones := make(map[string]string, len(tasks))
-	for _, task := range tasks {
-		phone := m.waitingPhones[task.ID]
-		if phone == "" {
-			phone = m.states[task.ID].PhoneID
-		}
-		phones[task.ID] = phone
-	}
-	m.waitingPhones = phones
 	m.waitingTasks = tasks
 	m.mu.Unlock()
 	if changed {
@@ -814,7 +800,7 @@ func (m *LiveActivityManager) waitingStateLocked(requestID string) *LiveActivity
 	task, locale := m.waitingTasks[index], m.currentLocale()
 	words := liveActivityTakeovers[task.Takeover.Type]
 	return &LiveActivityState{
-		RequestID: task.ID, PhoneID: m.waitingPhones[task.ID], Locale: locale, Status: LiveActivityStatusNeedsUser,
+		RequestID: task.ID, Locale: locale, Status: LiveActivityStatusNeedsUser,
 		TaskTitle: truncateLiveActivityText(task.Prompt, 80), CanStop: true,
 		VoiceActive: m.voiceActive.Load(), StartedAt: task.CreatedAt, UpdatedAt: task.UpdatedAt,
 		Display: LiveActivityDisplay{

@@ -48,24 +48,17 @@ type state struct {
 // Queue has one process owner. Subscribers observe changes and the foreground
 // owns delivery scheduling. An empty path creates a volatile queue for tests.
 type Queue struct {
-	mu sync.Mutex
-	*snapshotOwner
+	mu            sync.Mutex
+	path          string
+	state         state
 	latest        map[string]Pending // Replaceable events never enter the durable snapshot.
 	changed       chan struct{}
 	syncDirectory func(*os.File) error
-	pendingClaim  string // Installed removal awaiting directory sync.
-}
-
-// Keep the queue handle stable for subscribers and producers when replacing
-// a frozen snapshot owner. Access is serialized by Queue.mu.
-type snapshotOwner struct {
-	path     string
-	state    state
-	writeErr error
+	writeErr      error
 }
 
 func Open(path string) (*Queue, error) {
-	q := &Queue{snapshotOwner: &snapshotOwner{path: path}, changed: make(chan struct{}), syncDirectory: (*os.File).Sync}
+	q := &Queue{path: path, changed: make(chan struct{}), syncDirectory: (*os.File).Sync}
 	if path == "" {
 		return q, nil
 	}
@@ -159,17 +152,17 @@ func (q *Queue) publish(events []Event, key string, value json.RawMessage) error
 	}
 	next := q.state
 	next.Pending = slices.Clone(next.Pending)
-	added := make(map[string]bool, len(events))
+	added := false
 	for _, event := range events {
-		if added[event.ID] || q.known(event.ID) {
+		if q.known(event.ID) {
 			continue
 		}
-		added[event.ID] = true
+		added = true
 		next.Sequence++
 		event.Payload = slices.Clone(event.Payload)
 		next.Pending = append(next.Pending, Pending{Sequence: next.Sequence, Event: event})
 	}
-	if len(added) == 0 {
+	if !added {
 		return nil
 	}
 	if key != "" {
@@ -178,55 +171,31 @@ func (q *Queue) publish(events []Event, key string, value json.RawMessage) error
 	return q.commit(next)
 }
 
-func (q *Queue) Ack(id string) error { return q.Withdraw(id) }
+func (q *Queue) Ack(id string) error { return q.settle(id) }
 
-// Withdraw retires obsolete events in one commit without reporting delivery.
-func (q *Queue) Withdraw(ids ...string) error { return q.WithdrawWithCheckpoint("", nil, ids...) }
+// Withdraw retires an obsolete event without reporting it as delivered.
+func (q *Queue) Withdraw(id string) error { return q.settle(id) }
 
-// WithdrawWithCheckpoint records the replacement work in the same snapshot as the withdrawal.
-func (q *Queue) WithdrawWithCheckpoint(key string, value json.RawMessage, ids ...string) error {
+func (q *Queue) settle(id string) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if key != "" && (q.pendingClaim == key || q.state.Checkpoints[key] != nil) {
-		return errors.New("checkpoint already pending")
+	if key := q.latestKey(id); key != "" {
+		delete(q.latest, key)
+		q.notify()
+		return nil
+	}
+	if q.writeErr != nil {
+		return q.writeErr
+	}
+	i := q.index(id)
+	if i < 0 {
+		return nil
 	}
 	next := q.state
-	var latest []string
-	for _, id := range ids {
-		if key := q.latestKey(id); key != "" {
-			latest = append(latest, key)
-			continue
-		}
-		if q.writeErr != nil {
-			return q.writeErr
-		}
-		i := slices.IndexFunc(next.Pending, func(e Pending) bool { return e.ID == id })
-		if i < 0 {
-			continue
-		}
-		if len(next.Pending) == len(q.state.Pending) {
-			next.Pending = slices.Clone(next.Pending)
-			next.Settled = slices.Clone(next.Settled)
-		}
-		next.Pending = slices.Delete(next.Pending, i, i+1)
-		next.Settled = append(next.Settled, id)
-	}
-	if len(next.Pending) != len(q.state.Pending) {
-		if key != "" {
-			next.setCheckpoint(key, value)
-		}
-		next.Settled = next.Settled[max(0, len(next.Settled)-settledLimit):]
-		if err := q.commit(next); err != nil {
-			return err
-		}
-	}
-	for _, key := range latest {
-		delete(q.latest, key)
-	}
-	if len(latest) > 0 {
-		q.notify()
-	}
-	return nil
+	next.Pending = slices.Delete(slices.Clone(next.Pending), i, i+1)
+	start := max(0, len(next.Settled)-(settledLimit-1))
+	next.Settled = append(slices.Clone(next.Settled[start:]), id)
+	return q.commit(next)
 }
 
 // Checkpoints returns producer state independently of event acknowledgement.
@@ -238,49 +207,6 @@ func (q *Queue) Checkpoints() map[string]json.RawMessage {
 		out[key] = slices.Clone(value)
 	}
 	return out
-}
-
-// ClaimCheckpoint removes a handoff before starting its work. Never dispatch
-// a claim unless the queue can accept the eventual result.
-func (q *Queue) ClaimCheckpoint(key string) (bool, error) {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	if q.writeErr != nil {
-		return false, q.writeErr
-	}
-	if key != "" && q.pendingClaim == key {
-		// The removal is visible but not yet crash-safe. Retry only the sync;
-		// never replay a write from the frozen owner.
-		dir, err := os.Open(filepath.Dir(q.path))
-		if err != nil {
-			return false, err
-		}
-		defer dir.Close()
-		if err := q.syncDirectory(dir); err != nil {
-			return false, err
-		}
-		q.pendingClaim = ""
-		return true, nil
-	}
-	if _, ok := q.state.Checkpoints[key]; !ok {
-		return false, nil
-	}
-	next := q.state
-	next.setCheckpoint(key, nil)
-	if err := q.commit(next); err != nil {
-		if q.writeErr == nil {
-			return false, err
-		}
-		// Rename installed the claim and removed the only recovery record.
-		// Under the single-writer lock, next is exactly the installed snapshot.
-		// Adopt it with a fresh owner rather than risk losing the claim to a
-		// second I/O failure reading it back. The stale owner stays frozen.
-		q.snapshotOwner = &snapshotOwner{path: q.path, state: next}
-		q.pendingClaim = key
-		q.notify()
-		return false, err
-	}
-	return true, nil
 }
 
 func (q *Queue) SaveCheckpoint(key string, value json.RawMessage) error {
@@ -330,11 +256,6 @@ func ResetFile(path string) error {
 func (q *Queue) commit(next state) error {
 	if q.writeErr != nil {
 		return q.writeErr
-	}
-	// A second rename under the same sync fault would freeze the fresh
-	// owner and prevent the pending claim from ever completing.
-	if q.pendingClaim != "" {
-		return errors.New("event queue claim awaiting directory sync")
 	}
 	if q.path != "" {
 		installed, err := writeState(q.path, next, q.syncDirectory)

@@ -172,57 +172,14 @@ func (m *Manager) ContinueTakeover(taskID, said string, cause Cause, build func(
 	return m.applyTaskChanges(nil, "", &next, submitNew, taskID)
 }
 
-// Settle each wait and its unannounced result in the same queue transaction.
-func (m *Manager) settleTakeoversLocked(next Task, taskIDs ...string) error {
-	ids := make([]string, 0, 2*len(taskIDs))
-	for _, id := range taskIDs {
-		ids = append(ids, FinishedEventID(id), TakeoverEventID(id))
-	}
-	if next.Resume == nil {
-		return m.deliveryQueue.Withdraw(ids...)
-	}
-	// Only one handoff can be in progress under the manager lock. A failed
-	// settlement must leave either the original wait or its replacement.
-	if !slices.Contains(taskIDs, next.Resume.TaskID) {
-		return ErrTakeoverSettled
-	}
-	data, err := json.Marshal(continuation{Task: next, Cause: next.Cause})
-	if err != nil {
+// settleTakeoverLocked ends the wait for the user. A result still waiting to
+// be told goes with it, so the user is not asked again.
+func (m *Manager) settleTakeoverLocked(taskID string) error {
+	// Keep the takeover available for retry until both writes succeed.
+	if err := m.deliveryQueue.Withdraw(FinishedEventID(taskID)); err != nil {
 		return err
 	}
-	// This commit accepts the answer. Claim failures after this point are
-	// retried against the queued task, not reported as a rejected answer.
-	return m.deliveryQueue.WithdrawWithCheckpoint(continuationKey, data, ids...)
-}
-
-const continuationKey = "task-continuation/v1"
-
-type continuation struct {
-	Task  Task  `json:"task"`
-	Cause Cause `json:"cause"`
-}
-
-// Keep the queued task visible and cancellable, but never dispatch before
-// its recovery record has been durably removed.
-func (m *Manager) claimContinuationLocked(item *entry) {
-	queue := m.deliveryQueue
-	item.claiming = true
-	m.persistTaskLocked(item.task.ID, func() error {
-		if m.deliveryQueue != queue || m.tasks[item.task.ID] != item {
-			return nil
-		}
-		claimed, err := queue.ClaimCheckpoint(continuationKey)
-		if err != nil {
-			return err
-		}
-		item.claiming = false
-		if !claimed {
-			m.cancelLocked(item)
-		} else {
-			m.signalPending()
-		}
-		return nil
-	})
+	return m.deliveryQueue.Withdraw(TakeoverEventID(taskID))
 }
 
 type takeoverAnswer struct {

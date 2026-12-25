@@ -48,9 +48,6 @@ const (
 // the caller read the queue.
 var ErrStaleOrder = errors.New("queued tasks changed; refresh and try again")
 
-// ErrTaskReplaced means recovery installed a new execution for the same ID.
-var ErrTaskReplaced = errors.New("agent task replaced during recovery")
-
 // ErrTaskNotFound means the requested ID is unknown to the operation.
 var ErrTaskNotFound = errors.New("agent task not found")
 
@@ -299,7 +296,6 @@ type entry struct {
 	// silent marks a task the user stopped as a whole: its cancellation
 	// is not announced to the foreground.
 	silent          bool
-	claiming        bool
 	finishing       bool
 	inFlight        bool
 	goalRevision    uint64
@@ -510,21 +506,12 @@ func (m *Manager) CreateKindWithCause(kind Kind, prompt string, cause Cause) (Ta
 var errQueueFull = errors.New("agent task queue is full")
 
 // Callers check capacity under the same lock before committing changes.
-func (m *Manager) enqueueLocked(task Task, recovered bool) Task {
+func (m *Manager) enqueueLocked(task Task) Task {
 	m.pending = append(m.pending, task.ID)
 	m.signalPending()
 	task.Status = StatusQueued
-	if old := m.tasks[task.ID]; old != nil && old.done != nil {
-		close(old.done)
-		old.done = nil
-	}
 	m.tasks[task.ID] = &entry{task: task, goalRevision: 1, silent: task.Silent}
-	// A recovered continuation re-enters the queue but is not a new task.
-	if recovered {
-		m.observeLocked(m.tasks[task.ID], "recovered", task.Cause)
-	} else {
-		m.observeLocked(m.tasks[task.ID], "created", task.Cause)
-	}
+	m.observeLocked(m.tasks[task.ID], "created", task.Cause)
 	m.observeLocked(m.tasks[task.ID], "queued", task.Cause)
 	return task
 }
@@ -745,7 +732,7 @@ func (m *Manager) Query(taskID string) (Task, bool) {
 	return task, ok
 }
 
-// Wait follows one execution and returns ErrTaskReplaced if recovery replaces it. Cancelling a wait leaves the task running.
+// Wait returns the terminal snapshot. Cancelling a wait leaves the task running.
 func (m *Manager) Wait(ctx context.Context, taskID string) (Task, error) {
 	if m == nil {
 		return Task{}, errors.New("agent task manager is unavailable")
@@ -772,8 +759,12 @@ func (m *Manager) Wait(ctx context.Context, taskID string) (Task, error) {
 	case <-done:
 		m.mu.RLock()
 		defer m.mu.RUnlock()
+		// A task restored from its checkpoint is a new entry.
+		if current, ok := m.tasks[item.task.ID]; ok {
+			item = current
+		}
 		if !item.task.Status.terminal() {
-			return Task{}, ErrTaskReplaced
+			return Task{}, errors.New("agent task was discarded before it finished")
 		}
 		return item.task, nil
 	}
@@ -859,10 +850,16 @@ func (m *Manager) Cancel(taskID string) (Task, bool, error) {
 	var cancel context.CancelFunc
 	if item.task.Status.terminal() {
 		if m.deliveryQueue != nil {
-			_, notificationCleared = m.pendingFinishes()[taskID]
-			if err := m.settleTakeoversLocked(Task{}, taskID); err != nil {
+			if err := m.deliveryQueue.Withdraw(TakeoverEventID(taskID)); err != nil {
 				m.mu.Unlock()
 				return Task{}, false, err
+			}
+			_, notificationCleared = m.pendingFinishes()[taskID]
+			if notificationCleared {
+				if err := m.deliveryQueue.Withdraw(FinishedEventID(taskID)); err != nil {
+					m.mu.Unlock()
+					return Task{}, false, err
+				}
 			}
 		} else {
 			notificationCleared = m.suppressTerminalNotificationLocked(taskID)
@@ -992,12 +989,12 @@ func (m *Manager) applyTaskChanges(stopIDs []string, updateID string, next *Requ
 	}
 	// Settle first: a failed write must not leave a request that can start
 	// the same work twice.
-	if len(settled) > 0 {
-		if err := m.settleTakeoversLocked(task, settled...); err != nil {
+	for _, id := range settled {
+		if err := m.settleTakeoverLocked(id); err != nil {
 			return Task{}, err
 		}
 		if next == nil {
-			task = waiting[settled[len(settled)-1]]
+			task = waiting[id]
 		}
 	}
 	for _, id := range stopIDs {
@@ -1012,10 +1009,7 @@ func (m *Manager) applyTaskChanges(stopIDs []string, updateID string, next *Requ
 	if update != nil {
 		task = m.updateLocked(update, goal, addition, next.Cause)
 	} else if next != nil {
-		task = m.enqueueLocked(task, false)
-		if len(settled) > 0 && task.Resume != nil {
-			m.claimContinuationLocked(m.tasks[task.ID])
-		}
+		task = m.enqueueLocked(task)
 	}
 	return task, nil
 }
@@ -1359,7 +1353,7 @@ func (m *Manager) takeRunnableLocked() []string {
 			continue
 		}
 		kind := kindSlot(item.task.Kind)
-		if item.claiming || item.inFlight || (kind != "" && blocking[kind]) {
+		if item.inFlight || (kind != "" && blocking[kind]) {
 			rest = append(rest, id)
 			continue
 		}
@@ -1534,7 +1528,7 @@ func (m *Manager) finishLocked(item *entry, status Status, result, taskError str
 	task.Error = taskError
 	task.UpdatedAt = now
 	task.CompletedAt = &now
-	if m.deliveryQueue != nil && (!item.silent || item.claiming) {
+	if m.deliveryQueue != nil && !item.silent {
 		m.persistFinishLocked(item, task)
 		return
 	}
