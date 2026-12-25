@@ -37,7 +37,17 @@ func TestRecoveryRebootUsesUSBLoaderAndRespectsUpdateLock(t *testing.T) {
 	}
 	reboot(http.StatusConflict)
 	lock.Close()
+	server.options.SystemctlBinary = "/bin/false"
+	reboot(http.StatusServiceUnavailable)
+	server.options.SystemctlBinary = options.SystemctlBinary
 	reboot(http.StatusAccepted)
+
+	// Simulate a competing update that passed dispatch before the reboot.
+	response := httptest.NewRecorder()
+	server.handleOTAUpdate(response, httptest.NewRequest(http.MethodPost, "/api/ota/updates", nil))
+	if response.Code != http.StatusLocked || server.otaUpdateRunning() {
+		t.Fatalf("OTA after accepted reboot: status=%d body=%s", response.Code, response.Body.String())
+	}
 	args, err := os.ReadFile(argsPath)
 	if err != nil || string(args) != "reboot\n--no-block\n--reboot-argument=loader\n" {
 		t.Fatalf("systemctl args=%q err=%v", args, err)
@@ -74,10 +84,12 @@ func TestHybridUpdateQueuesSystemdAndRejectsDuplicateAcrossRestart(t *testing.T)
 	if !server.otaUpdateRunning() {
 		t.Fatal("queued update disappeared after Config Web restart")
 	}
-	response = httptest.NewRecorder()
-	server.APIHandler().ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/ota/updates", nil))
-	if response.Code != http.StatusConflict {
-		t.Fatalf("duplicate status=%d", response.Code)
+	for _, path := range []string{"/api/ota/updates", "/api/device/reboot-recovery"} {
+		response = httptest.NewRecorder()
+		server.APIHandler().ServeHTTP(response, httptest.NewRequest(http.MethodPost, path, nil))
+		if response.Code != http.StatusConflict {
+			t.Fatalf("%s during queued update: status=%d", path, response.Code)
+		}
 	}
 }
 

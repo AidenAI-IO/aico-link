@@ -74,6 +74,10 @@ Agent 也不会在 8080 端口上重复提供模型、STT 测试或存储管理�
 或 `Origin` 指向其他主机的请求。不带 `Origin` 的请求（curl、配套 App 的原生代码）
 会被接受。
 
+如果 OTA 更新已排队或正在进行，`POST /api/device/reboot-recovery` 返回 `409`。
+恢复模式重启请求被接受后，新的 OTA 请求在关机前均返回 `423`。
+如果 systemd 拒绝重启请求，系统会释放维护锁。
+
 `POST /api/config/reset` 使用 `{"confirm":"factory-reset"}` 时，会排队执行仅限板端的
 恢复出厂操作。HTTP 202 表示请求已持久化接受；清理在重启后、用户数据服务启动前执行。
 它会清除用户配置与 Agent 数据、Wi-Fi/代理设置、设备密码、授权，以及已插入 SD 卡中

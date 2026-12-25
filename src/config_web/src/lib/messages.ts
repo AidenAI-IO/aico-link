@@ -1018,6 +1018,8 @@ export const messages: Record<string, Record<string, string>> = {
     'advanced.reboot': 'Reboot',
     'advanced.reboot_body':
       'The connection will drop during the reboot. This page will reload when the device is back online.',
+    'advanced.reboot_ota_blocked':
+      'Could not confirm that updates are idle. Check firmware update status and try again.',
     'advanced.reboot_recovery': 'Reboot into recovery',
     'advanced.reboot_recovery_hint': 'Enter USB Loader mode for firmware flashing',
     'advanced.reboot_recovery_body':
@@ -2411,6 +2413,7 @@ export const messages: Record<string, Record<string, string>> = {
     'advanced.terminal': '终端',
     'advanced.reboot': '重启设备',
     'advanced.reboot_body': '重启期间连接会断开，设备重新上线后页面会自动刷新。',
+    'advanced.reboot_ota_blocked': '无法确认设备空闲，请在固件更新结束后重试。',
     'advanced.reboot_recovery': '重启进入恢复模式',
     'advanced.reboot_recovery_hint': '通过 USB 刷写固件（Loader 模式）',
     'advanced.reboot_recovery_body':

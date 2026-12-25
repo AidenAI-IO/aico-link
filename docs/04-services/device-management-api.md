@@ -84,6 +84,10 @@ refuse cross-site requests with `403`: a browser request whose
 Requests without an `Origin` (curl, the companion app's native code) are
 accepted.
 
+`POST /api/device/reboot-recovery` returns `409` if an OTA update is queued
+or running. Once recovery is accepted, new OTA requests return `423` until
+shutdown. If systemd rejects the reboot, the reservation is released.
+
 `POST /api/config/reset` with `{"confirm":"factory-reset"}` queues a board-only
 factory reset. HTTP 202 means the request is durably accepted; cleanup runs
 after reboot, before user-data services start. It erases user configuration and

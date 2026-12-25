@@ -194,11 +194,39 @@ describe('live React views', () => {
     expect(control.getAttribute('aria-checked')).toBe('true');
   });
 
+  it('checks for updates after reboot confirmation even with an older poll in flight', async () => {
+    applyLocale('en-US', false);
+    const restart = vi.spyOn(apply, 'performRestart').mockResolvedValue(true);
+    const send = vi
+      .fn()
+      .mockImplementationOnce(() => new Promise(() => {}))
+      .mockResolvedValue({ ota_update_running: true });
+    const value = model(send);
+    value.resources.ota.publish({ ota_update_running: false });
+    mount(
+      value,
+      <>
+        <AdvancedPage {...props(value, '/advanced')} />
+        <OverlayHost />
+      </>,
+    );
+    const reboot = screen.getByRole('button', { name: 'Reboot' });
+    fireEvent.click(reboot);
+    void value.resources.ota.refresh();
+    await act(flush);
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Reboot' }));
+    await act(flush);
+    expect(reboot.getAttribute('aria-disabled')).toBe('true');
+    expect(value.store.get(value.resources.ota.view).data?.ota_update_running).toBe(true);
+    expect(restart).not.toHaveBeenCalled();
+  });
+
   it('confirms recovery separately from a normal reboot and allows retry on failure', async () => {
     applyLocale('en-US', false);
     const restart = vi.spyOn(apply, 'performRestart').mockResolvedValue(true);
     const send = vi
       .fn()
+      .mockResolvedValueOnce({ ota_update_running: false })
       .mockRejectedValueOnce(new Error('Update in progress'))
       .mockResolvedValue({});
     const value = model(send);
@@ -215,6 +243,7 @@ describe('live React views', () => {
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Reboot' }));
     await act(flush);
     expect(restart).toHaveBeenCalledWith('reboot');
+    send.mockClear();
     fireEvent.click(recovery);
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }));
     await act(flush);

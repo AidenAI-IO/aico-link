@@ -83,10 +83,41 @@ export function AdvancedPage(props: PageProps) {
   const ota = useAtomValue(model.resources.ota.view);
   const [resetting, setResetting] = useState(false);
   const resetInFlight = useRef(false);
-  const [recoveryState, setRecoveryState] = useState<'idle' | 'sending' | 'scheduled'>('idle');
-  const rebootDisabled = resetting || recoveryState !== 'idle' || ota.data?.ota_update_running;
+  const [rebootState, setRebootState] = useState<'idle' | 'checking' | 'sending' | 'scheduled'>(
+    'idle',
+  );
+  const rebootDisabled = resetting || rebootState !== 'idle' || ota.data?.ota_update_running;
   const reboot = msg('advanced.reboot', '重启设备');
   const recovery = msg('advanced.reboot_recovery', '重启进入恢复模式');
+
+  async function rebootNormally() {
+    const confirmed = await confirmSheet({
+      title: reboot,
+      body: msg('advanced.reboot_body', '重启期间连接会断开，设备重新上线后页面会自动刷新。'),
+      confirmLabel: reboot,
+    });
+    if (!confirmed) return;
+    setRebootState('checking');
+    try {
+      // A poll started before confirmation can predate a newly queued update.
+      const status = model.resources.ota;
+      const version = status.version;
+      await status.refresh({ force: true });
+      const latest = model.store.get(status.view);
+      if (
+        status.version === version ||
+        latest.stale ||
+        latest.busy ||
+        latest.data?.ota_update_running !== false
+      ) {
+        toast(msg('advanced.reboot_ota_blocked', '无法确认设备空闲，请在固件更新结束后重试。'));
+        return;
+      }
+      await performRestart(APPLY_REBOOT);
+    } finally {
+      setRebootState('idle');
+    }
+  }
 
   async function rebootIntoRecovery() {
     const confirmed = await confirmSheet({
@@ -99,12 +130,12 @@ export function AdvancedPage(props: PageProps) {
       danger: true,
     });
     if (!confirmed) return;
-    setRecoveryState('sending');
+    setRebootState('sending');
     try {
       await model.send('/api/device/reboot-recovery', { method: 'POST' });
-      setRecoveryState('scheduled');
+      setRebootState('scheduled');
     } catch (error) {
-      setRecoveryState('idle');
+      setRebootState('idle');
       report(error);
     }
   }
@@ -230,22 +261,13 @@ export function AdvancedPage(props: PageProps) {
           <Row
             label={reboot}
             disabled={rebootDisabled}
-            onPress={async () => {
-              const confirmed = await confirmSheet({
-                title: reboot,
-                body: msg(
-                  'advanced.reboot_body',
-                  '重启期间连接会断开，设备重新上线后页面会自动刷新。',
-                ),
-                confirmLabel: reboot,
-              });
-              if (confirmed) await performRestart(APPLY_REBOOT);
-            }}
+            loading={rebootState === 'checking'}
+            onPress={rebootNormally}
           />
           <Row
             label={recovery}
             description={
-              recoveryState === 'scheduled'
+              rebootState === 'scheduled'
                 ? msg(
                     'advanced.reboot_recovery_started',
                     '已请求进入恢复模式。正常启动后请刷新页面。',
@@ -253,7 +275,7 @@ export function AdvancedPage(props: PageProps) {
                 : msg('advanced.reboot_recovery_hint', '通过 USB 刷写固件（Loader 模式）')
             }
             disabled={rebootDisabled}
-            loading={recoveryState === 'sending'}
+            loading={rebootState === 'sending'}
             onPress={rebootIntoRecovery}
           />
         </Group>
@@ -280,7 +302,7 @@ export function AdvancedPage(props: PageProps) {
             )}
             action="reset-config"
             loading={resetting}
-            disabled={recoveryState !== 'idle'}
+            disabled={rebootState !== 'idle'}
             onPress={
               resetting
                 ? undefined
