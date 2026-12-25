@@ -504,6 +504,12 @@ func (m *responsesModel) generateContentWithInput(ctx context.Context, input []r
 	}
 	if callOpts.JSONMode {
 		payload.Text = &responsesTextConfig{Format: map[string]string{"type": "json_object"}}
+		// Codex and stateful OpenAI requests move system prompts to instructions,
+		// but JSON mode checks input. Keep structured user data intact.
+		if (m.dialect == responsesDialectCodex || m.dialect == responsesDialectOpenAI) && !responsesInputMentionsJSON(payload.Input) {
+			hint := responsesInputItem{Role: "developer", Content: "Return only a JSON object."}
+			payload.Input = append([]responsesInputItem{hint}, payload.Input...)
+		}
 	}
 
 	generationInfo := map[string]any{
@@ -574,6 +580,24 @@ func (m *responsesModel) generateContentWithInput(ctx context.Context, input []r
 		return nil, fmt.Errorf("decode responses response: %w", err)
 	}
 	return responsesContentResponse(decoded, callStarted, generationInfo)
+}
+
+func responsesInputMentionsJSON(input []responsesInputItem) bool {
+	for _, item := range input {
+		switch content := item.Content.(type) {
+		case string:
+			if strings.Contains(strings.ToLower(content), "json") {
+				return true
+			}
+		case []responsesInputContent:
+			for _, part := range content {
+				if strings.Contains(strings.ToLower(part.Text), "json") {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // providerManagedContextInput translates the durable local transcript into the
