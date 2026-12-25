@@ -66,7 +66,13 @@ func (s *Server) followResultCards(controller AgentTaskController, replaced <-ch
 			var retry <-chan time.Time
 			if len(shown) > 0 {
 				err := store.flush(resultCardRetry)
-				if err == nil && !attached(func() { err = queue.Withdraw(shown...) }) {
+				if err == nil && !attached(func() {
+					for _, id := range shown {
+						if err = queue.Withdraw(id); err != nil {
+							return
+						}
+					}
+				}) {
 					return
 				}
 				if err != nil {
@@ -133,7 +139,9 @@ func recordList(ctx context.Context, source, title string, items []previewItem) 
 	b.Record(source, false, makePreview(title, map[string]any{"view": "list", "items": items}))
 }
 
-func previewSchedule(ctx context.Context, rows []routines.Routine) {
+// previewSchedule writes times in the user's timezone, because clients show the
+// digits as they are. Routines are stored in UTC.
+func previewSchedule(ctx context.Context, rows []routines.Routine, timezone string) {
 	if agenttask.Previews(ctx) == nil {
 		return
 	}
@@ -146,9 +154,20 @@ func previewSchedule(ctx context.Context, rows []routines.Routine) {
 	slices.SortStableFunc(pending, func(a, b routines.Routine) int { return a.RunAt.Compare(b.RunAt) })
 	var items []previewItem
 	for _, r := range pending[:min(maxPreviewItems, len(pending))] {
-		items = append(items, previewItem{truncateRunes(r.Task, 120), r.RunAt.Format(time.RFC3339)})
+		items = append(items, previewItem{truncateRunes(r.Task, 120), configuredTime(r.RunAt, timezone).Format(time.RFC3339)})
 	}
 	recordList(ctx, "schedule", "schedule", items)
+}
+
+// userTimezone is the phone's zone when the App reported one, else the
+// configured zone.
+func (r *Runtime) userTimezone() string {
+	if tools := r.toolSnapshot(); tools != nil {
+		if timezone := tools.phoneBridge.CompanionAppFacts().TimeZone; timezone != "" {
+			return timezone
+		}
+	}
+	return r.ConfigSnapshot().TimezoneOrDefault()
 }
 
 func previewCalendar(ctx context.Context, events []map[string]any) {

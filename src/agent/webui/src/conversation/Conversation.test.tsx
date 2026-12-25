@@ -456,6 +456,33 @@ it("pages through every picture of a result, starting at the one opened", async 
   expect(view.store.get(galleryAtom)?.images).toHaveLength(6);
 });
 
+it("still opens the hidden pictures when every one in the grid is gone", async () => {
+  const { galleryAtom } = await import("./overlays");
+  const images = Array.from({ length: 6 }, (_, i) => ({
+    file: { name: `${i}.png`, size: 1, download_url: `/share/${i}.png` },
+  }));
+  const view = mount([
+    {
+      ...message("p", "card", "0.png"),
+      kind: "result",
+      schema_version: 1,
+      data: { view: "images", images },
+    },
+  ]);
+  for (let i = 0; i < 4; i++) fireEvent.error(screen.getByAltText(`${i}.png`));
+  const buttons = screen.getAllByRole<HTMLButtonElement>("button", {
+    name: /View picture/,
+  });
+  expect(buttons.map((button) => button.disabled)).toEqual([
+    true,
+    true,
+    true,
+    false,
+  ]);
+  fireEvent.click(screen.getByRole("button", { name: /picture 5 \/ 6/ }));
+  expect(view.store.get(galleryAtom)).toMatchObject({ index: 4 });
+});
+
 it("opens a chart full screen and closes it with Escape", () => {
   mount([
     {

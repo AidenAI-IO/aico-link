@@ -13,6 +13,7 @@ import (
 
 	"aico-agent/internal/agenttask"
 	"aico-agent/internal/eventqueue"
+	"aico-agent/internal/routines"
 )
 
 func TestTaskCardLifecycle(t *testing.T) {
@@ -98,8 +99,8 @@ func TestTaskCardLifecycle(t *testing.T) {
 	}
 }
 
-// The foreground may acknowledge a result before its cards are written, and the
-// server may restart in between. The queue must still produce the cards.
+// The foreground may acknowledge a result before its cards are written. The
+// queue must still produce the cards.
 func TestWorkerResultPreviews(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("AICO_SHARE_DIR", dir)
@@ -161,6 +162,73 @@ func TestWorkerResultPreviews(t *testing.T) {
 		data := string(row.Data)
 		if row.Kind != "result" || strings.Contains(data, "private") || strings.Contains(data, "report.html") == private || strings.Contains(data, "420") != private {
 			t.Fatal(data)
+		}
+	}
+}
+
+// A restart can come before the card is written, or after it is written but
+// before its event settles. Either way the conversation ends up with one card.
+func TestResultCardsSurviveRestart(t *testing.T) {
+	dir := t.TempDir()
+	queuePath, conversationPath := filepath.Join(dir, "queue.json"), filepath.Join(dir, "conversation.jsonl")
+	queue, err := eventqueue.Open(queuePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := &scriptedTaskRunner{runs: make(chan scriptedRun, 1)}
+	tasks := agenttask.NewManager(runner)
+	defer tasks.Close()
+	if err := tasks.SetDeliveryQueue(queue); err != nil {
+		t.Fatal(err)
+	}
+	task, err := tasks.Create("List my reminders")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := runner.next(t)
+	previewSchedule(run.ctx, []routines.Routine{{Task: "Stretch", Status: "scheduled", RunAt: time.Date(2027, 1, 1, 16, 30, 0, 0, time.UTC)}}, "Asia/Shanghai")
+	run.done <- "One reminder"
+	if _, err := tasks.Wait(t.Context(), task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := queue.Ack(agenttask.FinishedEventID(task.ID)); err != nil {
+		t.Fatal(err)
+	}
+	unsettled, err := os.ReadFile(queuePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stage := range []string{"before the card", "after settling", "between the card and settling"} {
+		if stage == "between the card and settling" {
+			if err := os.WriteFile(queuePath, unsettled, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		queue, err := eventqueue.Open(queuePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := stage != "after settling"; (len(queue.ListPending()) == 1) != want {
+			t.Fatalf("restart %s: pending = %+v", stage, queue.ListPending())
+		}
+		tasks := agenttask.NewManager(runner)
+		if err := tasks.SetDeliveryQueue(queue); err != nil {
+			t.Fatal(err)
+		}
+		s := &Server{conversation: newTestConversationStore(t, conversationPath, nil)}
+		s.conversationOnce.Do(func() {})
+		s.SetAgentTasks(tasks)
+		for deadline := time.Now().Add(3 * time.Second); len(queue.ListPending()) > 0; time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("restart %s: the card was not settled", stage)
+			}
+		}
+		s.SetAgentTasks(nil)
+		tasks.Close()
+		// Read the file again: the event is gone, so only the journal has the card.
+		rows := newTestConversationStore(t, conversationPath, nil).messages
+		if len(rows) != 1 || rows[0].Kind != "result" || rows[0].TaskID != task.ID || !strings.Contains(string(rows[0].Data), "2027-01-02T00:30:00+08:00") {
+			t.Fatalf("restart %s: rows = %+v", stage, rows)
 		}
 	}
 }

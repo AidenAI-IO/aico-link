@@ -203,6 +203,12 @@ func (s *conversationStore) put(message ConversationMessage) {
 	}
 }
 
+// durable reports whether a row must reach the disk before persist returns:
+// the user's words, and result cards, whose queue event is dropped after that.
+func (m *ConversationMessage) durable() bool {
+	return m != nil && (m.Type == "user" || m.Card != nil && m.Kind == "result")
+}
+
 func (s *conversationStore) persist(record conversationUpdate) bool {
 	if s.path == "" {
 		return true
@@ -226,7 +232,7 @@ func (s *conversationStore) persist(record conversationUpdate) bool {
 		return false
 	}
 	err, healthy := appendConversationRecord(file, append(data, '\n'))
-	if err == nil && record.Message != nil && record.Message.Type == "user" {
+	if err == nil && record.Message.durable() {
 		err = file.Sync()
 	}
 	if !healthy {
@@ -241,7 +247,7 @@ func (s *conversationStore) persist(record conversationUpdate) bool {
 		s.appendDisabled = true
 		return false
 	}
-	if record.Message != nil && record.Message.Type == "user" {
+	if record.Message.durable() {
 		if err := s.syncDirectory(filepath.Dir(s.path)); err != nil {
 			s.report(err)
 			return false

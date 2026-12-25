@@ -117,7 +117,8 @@ export function tickText(value: number, unit: string, zh: boolean) {
 const MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ");
 const DAYS = "Sun Mon Tue Wed Thu Fri Sat".split(" ");
 
-// Read the digits as written: the phone already used its own time zone.
+// Read the digits as written: the phone and the board already used the user's
+// time zone.
 function dateParts(label: string) {
   const match = /^(\d{4})-(\d\d)-(\d\d)(?:T(\d\d:\d\d))?/.exec(label);
   if (!match || !MONTHS[Number(match[2]) - 1]) return null;

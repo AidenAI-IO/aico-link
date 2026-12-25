@@ -150,7 +150,7 @@ func (t *ScheduleTool) Call(ctx context.Context, input string) (string, error) {
 	switch args.Action {
 	case "list":
 		rows, _ := t.manager.List()
-		previewSchedule(ctx, rows)
+		previewSchedule(ctx, rows, t.runtime.userTimezone())
 		result = rows
 	case "cancel":
 		r, err := t.manager.Cancel(ctx, args.ID)

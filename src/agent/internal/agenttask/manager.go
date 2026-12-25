@@ -304,6 +304,7 @@ type entry struct {
 	pendingSteer    *SteerMessage
 	steerSignal     chan struct{}
 	previews        []Preview // Result cards, until the finish is queued.
+	sensitive       bool      // A run read sensitive data; holds for later runs.
 }
 
 type terminalNotificationState uint8
@@ -1435,6 +1436,7 @@ func (m *Manager) runTask(taskID string) {
 		item.appliedRevision = item.goalRevision
 		item.pendingSteer = nil
 		item.steerSignal = make(chan struct{})
+		previews := &PreviewBuffer{sensitive: item.sensitive}
 
 		m.observeLocked(item, "running")
 		if advanced {
@@ -1453,7 +1455,6 @@ func (m *Manager) runTask(taskID string) {
 		runCtx = context.WithValue(runCtx, stepRecorderContextKey{}, func(step Step) {
 			m.recordStep(taskID, step)
 		})
-		previews := new(PreviewBuffer)
 		runCtx = context.WithValue(runCtx, previewKey{}, previews)
 		var takeover *Takeover
 		runCtx = context.WithValue(runCtx, takeoverRecorderContextKey{}, func(declared Takeover) {
@@ -1469,6 +1470,7 @@ func (m *Manager) runTask(taskID string) {
 			return
 		}
 		item.cancel = nil
+		item.sensitive = previews.isSensitive()
 		if item.task.Status == StatusCancelled || item.task.Status == StatusFailed || item.task.Status == StatusCompleted {
 			m.mu.Unlock()
 			return

@@ -27,29 +27,35 @@ export function ResultImages({
   return (
     <div className="message-body result-images">
       <div className="result-image-grid" data-count={shown.length}>
-        {shown.map((image, index) => (
-          <button
-            key={index}
-            type="button"
-            aria-haspopup="dialog"
-            aria-label={`${zh ? "查看图片" : "View picture"} ${index + 1} / ${gallery.length}`}
-            disabled={missing.includes(index)}
-            onClick={() => show({ images: gallery, index })}
-          >
-            {missing.includes(index) ? (
-              <small>{zh ? "图片已删除" : "Picture deleted"}</small>
-            ) : (
-              <img
-                src={image.src}
-                alt={image.caption}
-                loading="lazy"
-                decoding="async"
-                onError={() => setMissing((all) => [...all, index])}
-              />
-            )}
-            {hidden > 0 && index === SHOWN - 1 && <span>+{hidden}</span>}
-          </button>
-        ))}
+        {shown.map((image, index) => {
+          const deleted = missing.includes(index);
+          const more = hidden > 0 && index === SHOWN - 1;
+          // The last tile also leads to the pictures the grid leaves out.
+          const target = deleted && more ? SHOWN : index;
+          return (
+            <button
+              key={index}
+              type="button"
+              aria-haspopup="dialog"
+              aria-label={`${zh ? "查看图片" : "View picture"} ${target + 1} / ${gallery.length}`}
+              disabled={deleted && !more}
+              onClick={() => show({ images: gallery, index: target })}
+            >
+              {!deleted ? (
+                <img
+                  src={image.src}
+                  alt={image.caption}
+                  loading="lazy"
+                  decoding="async"
+                  onError={() => setMissing((all) => [...all, index])}
+                />
+              ) : (
+                !more && <small>{zh ? "图片已删除" : "Picture deleted"}</small>
+              )}
+              {more && <span>+{hidden}</span>}
+            </button>
+          );
+        })}
       </div>
       {sources.length > 0 && (
         <p>

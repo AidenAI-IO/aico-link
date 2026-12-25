@@ -16,6 +16,7 @@ type Preview struct {
 
 // PreviewBuffer collects one run's previews. Reading sensitive data drops the
 // file preview, since a file could carry that data outside the conversation.
+// That also holds for later runs of the task, which start with sensitive set.
 type PreviewBuffer struct {
 	mu        sync.Mutex
 	sensitive bool
@@ -58,4 +59,10 @@ func (b *PreviewBuffer) snapshot() []Preview {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return append([]Preview(nil), b.rows...)
+}
+
+func (b *PreviewBuffer) isSensitive() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.sensitive
 }
