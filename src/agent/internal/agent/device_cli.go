@@ -28,6 +28,7 @@ import (
 type deviceCLIRuntimeKey struct{}
 type deviceCLICaptureKey struct{}
 type deviceCLIActivityKey struct{}
+type deterministicStepKey struct{}
 
 type deviceCLIToolEvidence struct {
 	Tool          string         `json:"tool"`
@@ -112,7 +113,8 @@ type deviceCLICapture struct {
 	progress          deviceCLIProgress
 	changeWait        *changeWaitResult // only when the last command was wait --change
 	calls             []deviceCLIToolEvidence
-	deferObservation  bool // foreground shell, not standalone HTTP
+	directOutput      string // result of a direct single device-cli command
+	deferObservation  bool   // foreground shell, not standalone HTTP
 	needsScreenshot   bool
 	keyError          *ToolError // first failed key request, even if shell masks its exit status
 	permissionError   *ToolError // permission denial must survive a masked shell exit
@@ -585,6 +587,32 @@ func (c *deviceCLICapture) waitForFinalScreen(ctx context.Context, tools *ToolSe
 	return result
 }
 
+func directBridgeOpenAppTarget(output string) string {
+	var out struct {
+		Method string `json:"method"`
+		Target string `json:"target"`
+	}
+	if json.Unmarshal([]byte(strings.TrimSpace(output)), &out) != nil || out.Method != "open_app" {
+		return ""
+	}
+	return strings.TrimSpace(out.Target)
+}
+
+func isDeterministicNavOrSwipeCall(call deviceCLIToolEvidence) bool {
+	switch call.Tool {
+	case "quick_action":
+		action, _ := call.Input["action"].(string)
+		switch action {
+		case "back", "home", "app_switch", "notification_center", "control_center":
+			return true
+		}
+	case "touch_gesture":
+		kind, _ := call.Input["type"].(string)
+		return kind == "swipe"
+	}
+	return false
+}
+
 // Finalize only after the shell and all in-flight CLI requests have stopped.
 // Use the parent tool context so a shell deadline can still show partial effects.
 func (c *deviceCLICapture) finishShell(ctx context.Context, r *Runtime, succeeded bool) error {
@@ -612,16 +640,43 @@ func (c *deviceCLICapture) finishShell(ctx context.Context, r *Runtime, succeede
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	deterministic := succeeded && ctx.Value(deterministicStepKey{}) == true &&
+		len(c.calls) == 1 && !c.calls[0].IsError && !c.calls[0].NotDispatched
+	if deterministic {
+		bridgeOpened := c.calls[0].Tool == "open_app" && directBridgeOpenAppTarget(c.directOutput) != "" && (!settled.OK || settled.Stable)
+		gestureMoved := isDeterministicNavOrSwipeCall(c.calls[0]) && settled.OK && settled.Stable &&
+			settled.IgnoredMotionBlocks == 0 && settled.FramesDiffered != nil && *settled.FramesDiffered
+		if bridgeOpened || gestureMoved {
+			if settled.OK {
+				c.frame.Result.ScreenStable = &settled.Stable
+				c.frame.Result.StableWaitMs = &settled.ElapsedMs
+				if settled.FramesDiffered != nil && settled.IgnoredMotionBlocks == 0 {
+					c.frame.Result.FramesDiffered = settled.FramesDiffered
+				}
+			}
+			r.waitReference.Store(nil)
+			logging.Infof("agent", "device_cli", "observation_timing: wait_ms=%d screenshot_ms=0 prepare_ms=0 grounding_ms=0 compress_ms=0 total_ms=%d skipped=deterministic",
+				waited.Sub(start).Milliseconds(), time.Since(start).Milliseconds())
+			c.drag.release = nil
+			return nil
+		}
+	}
 	// The inline request returns the plain JPEG and optional annotation
 	// together. Bound the annotation, not the tool delivering the original:
 	// otherwise a late successful response is discarded by tool execution.
 	ground := tools.UIGroundingEnabled()
+	// When a deterministic gesture already settled without frames_differed
+	// (e.g. a fast swipe that finished before polling started), capture a plain
+	// frame first so progress_compare can verify movement without paying NPU
+	// grounding latency; fall back to grounding only if the screen did not move.
+	deferInlineGround := deterministic && isDeterministicNavOrSwipeCall(c.calls[0]) &&
+		settled.OK && settled.Stable && settled.IgnoredMotionBlocks == 0 && c.progress.started
 	groundDeadline := waited.Add(5 * time.Second)
-	if ground {
+	if ground && !deferInlineGround {
 		ctx = context.WithValue(ctx, deferredGroundingKey{}, &deferredGrounding{})
 	}
 	shotCtx := withProgressSample(context.WithValue(ctx, deviceCLICaptureKey{}, c), &c.progress.final, c.progress.tap)
-	if !ground {
+	if !ground || deferInlineGround {
 		var cancel context.CancelFunc
 		shotCtx, cancel = context.WithDeadline(shotCtx, groundDeadline)
 		defer cancel()
@@ -669,6 +724,11 @@ func (c *deviceCLICapture) finishShell(ctx context.Context, r *Runtime, succeede
 	} else if touch, _ := tools.Get("touch_gesture"); touch != nil {
 		if action, ok := touch.(*postActionScreenshotTool); ok && action.dragHeld != nil {
 			c.progress.dragHeld = action.dragHeld.Load()
+		}
+	}
+	if deferInlineGround {
+		if ratio, feedback, ok := c.progress.compare(nil); ok && (ratio > 0 || feedback > tapFeedbackLumaThreshold) {
+			ground = false
 		}
 	}
 	// Ground only the final model-facing frame.

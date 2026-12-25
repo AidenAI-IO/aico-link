@@ -641,6 +641,9 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 	// calls in the transcript.
 	unexecuted := max(0, validCalls-1)
 	toolCtx := withUnexecutedToolCalls(WithEpisodeRecorder(ctx, l.Recorder), unexecuted)
+	if singleInput && l.firstStepMayBeDeterministic() {
+		toolCtx = context.WithValue(toolCtx, deterministicStepKey{}, true)
+	}
 	toolExecution := l.executeToolCall(toolCtx, ToolCallExecution{
 		Specs:  toolSpecs,
 		Action: action,
@@ -905,6 +908,18 @@ func (l *AgentLoop) firstStepIsLaunch() bool {
 	return strings.HasPrefix(l.firstStep.Command, "device-cli open ")
 }
 
+func (l *AgentLoop) firstStepMayBeDeterministic() bool {
+	if l.firstStep == nil || l.firstStep.Continue {
+		return false
+	}
+	cmd := strings.TrimSpace(l.firstStep.Command)
+	return strings.HasPrefix(cmd, "device-cli open ") ||
+		cmd == "device-cli back" ||
+		cmd == "device-cli home" ||
+		strings.HasPrefix(cmd, "device-cli quick ") ||
+		strings.HasPrefix(cmd, "device-cli swipe ")
+}
+
 // After a planned single input, only observation may run: a screenshot, a
 // device-cli look or a bounded wait. Anything else could replay the gesture.
 func verificationToolCall(name, input string) bool {
@@ -944,21 +959,13 @@ func deterministicFirstStepAnswer(execution *ToolCallExecutionResult) string {
 		return ""
 	}
 	frame := execution.Result.deviceFrame
-	if len(frame.ImageBytes) == 0 {
-		return ""
-	}
 	if stable := frame.Result.ScreenStable; stable != nil && !*stable {
 		return ""
 	}
 	call := calls[0]
 	if call.Tool == "open_app" {
-		var out struct {
-			Method string `json:"method"`
-			Target string `json:"target"`
-		}
-		if json.Unmarshal([]byte(strings.TrimSpace(execution.Result.Output)), &out) == nil &&
-			out.Method == "open_app" && strings.TrimSpace(out.Target) != "" {
-			return fmt.Sprintf("Opened %s.", strings.TrimSpace(out.Target))
+		if target := directBridgeOpenAppTarget(execution.Result.Output); target != "" {
+			return fmt.Sprintf("Opened %s.", target)
 		}
 		return ""
 	}

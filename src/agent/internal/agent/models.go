@@ -45,7 +45,7 @@ type ModelManager struct {
 	proxy           ProxyConfig
 	model           llms.Model
 	helper          *ModelManager
-	fastHelper      *ModelManager
+	fastHelper      *adaptiveFastHelper
 	modelMu         sync.Mutex
 	bindingsMu      sync.Mutex
 	runtimeBindings *ModelRuntimeBindings
@@ -642,13 +642,76 @@ func configuredHelper(primary llms.Model) *ModelManager {
 // disabled or pinned to the lowest supported effort, without altering offline
 // memory and skill workflows that share workflowModel.
 func fastHelperModel(main llms.Model) llms.Model {
-	if helper := configuredFastHelper(main); helper != nil {
+	if helper := configuredAdaptiveFastHelper(main); helper != nil {
 		return struct{ llms.Model }{helper}
 	}
 	return main
 }
 
 func configuredFastHelper(primary llms.Model) *ModelManager {
+	if helper := configuredAdaptiveFastHelper(primary); helper != nil {
+		return helper.currentManager()
+	}
+	return nil
+}
+
+// adaptiveFastHelper minimizes reasoning latency for routing calls across both
+// cataloged models and unseen/new models. For models without known reasoning
+// metadata it tries the provider's lowest-latency effort ladder once per model
+// generation and caches the first accepted setting.
+type adaptiveFastHelper struct {
+	parent  *ModelManager
+	base    ModelConfig
+	efforts []string
+	mu      sync.Mutex
+	index   int
+	active  *ModelManager
+}
+
+func (h *adaptiveFastHelper) currentManager() *ModelManager {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.active == nil {
+		cfg := h.base
+		cfg.ReasoningEffort = h.efforts[h.index]
+		h.active = h.parent.sibling(cfg)
+	}
+	return h.active
+}
+
+func (h *adaptiveFastHelper) GenerateContent(ctx context.Context, messages []llms.MessageContent, options ...llms.CallOption) (*llms.ContentResponse, error) {
+	for {
+		h.mu.Lock()
+		idx := h.index
+		if h.active == nil {
+			cfg := h.base
+			cfg.ReasoningEffort = h.efforts[idx]
+			h.active = h.parent.sibling(cfg)
+		}
+		mgr := h.active
+		h.mu.Unlock()
+
+		resp, err := mgr.GenerateContent(ctx, messages, options...)
+		if err == nil || idx+1 >= len(h.efforts) || !isUnsupportedReasoningEffortError(err) {
+			return resp, err
+		}
+		h.mu.Lock()
+		if h.index == idx {
+			prev := h.efforts[idx]
+			h.index = idx + 1
+			h.active = nil
+			logging.Infof("agent", "models", "fast helper reasoning_effort=%q rejected for %s/%s; switching to %q",
+				prev, h.base.Provider, h.base.Model, h.efforts[h.index])
+		}
+		h.mu.Unlock()
+	}
+}
+
+func (h *adaptiveFastHelper) Call(ctx context.Context, prompt string, options ...llms.CallOption) (string, error) {
+	return llms.GenerateFromSinglePrompt(ctx, h, prompt, options...)
+}
+
+func configuredAdaptiveFastHelper(primary llms.Model) *adaptiveFastHelper {
 	current, ok := primary.(*ModelManager)
 	if !ok || current == nil {
 		return nil
@@ -668,41 +731,86 @@ func configuredFastHelper(primary llms.Model) *ModelManager {
 		Provider: main.Provider, BaseURL: main.BaseURL, APIKey: main.APIKey, codex: main.codex,
 		APIMode: main.APIMode, LogRawHTTP: main.LogRawHTTP, Model: id,
 	}
-	if cfg.Model == strings.TrimSpace(main.Model) && main.Temperature != nil {
+	sameAsMain := cfg.Model == strings.TrimSpace(main.Model)
+	if sameAsMain && main.Temperature != nil {
 		cfg.Temperature = main.Temperature
 	}
 	applyModelTemperatureDefault(&cfg)
-	cfg.ReasoningEffort = fastRoutingReasoningEffort(cfg)
-	if cfg.Model == strings.TrimSpace(main.Model) &&
-		cfg.ReasoningEffort == strings.TrimSpace(main.ReasoningEffort) &&
+	var runtimeSpec model.ModelSpec
+	if sameAsMain {
+		runtimeSpec = current.cachedProviderModelSpec()
+	}
+	efforts := fastRoutingEffortCandidates(cfg, runtimeSpec)
+	if sameAsMain && len(efforts) == 1 &&
+		efforts[0] == strings.TrimSpace(main.ReasoningEffort) &&
 		main.ReasoningBudgetTokens == 0 {
 		return nil
 	}
 	current.modelMu.Lock()
 	defer current.modelMu.Unlock()
 	if current.fastHelper == nil {
-		current.fastHelper = current.sibling(cfg)
+		current.fastHelper = &adaptiveFastHelper{parent: current, base: cfg, efforts: efforts}
 	}
 	return current.fastHelper
 }
 
-func fastRoutingReasoningEffort(cfg ModelConfig) string {
+func fastRoutingEffortCandidates(cfg ModelConfig, runtimeSpec model.ModelSpec) []string {
 	spec, ok := LookupModelSpec(cfg.Provider, cfg.Model)
-	if !ok || spec.Reasoning == nil || !spec.Reasoning.Supported {
-		return ""
+	if (!ok || spec.Reasoning == nil) && runtimeSpec.Reasoning != nil {
+		spec = scopeModelSpecToProvider(cfg.Provider, runtimeSpec)
+		ok = true
 	}
-	for _, effort := range spec.Reasoning.Efforts {
-		if effort == "none" {
-			return "none"
+	if ok && spec.Reasoning != nil {
+		if !spec.Reasoning.Supported {
+			return []string{""}
 		}
+		for _, effort := range spec.Reasoning.Efforts {
+			if effort == "none" {
+				return []string{"none"}
+			}
+		}
+		if spec.Reasoning.CanDisable {
+			return []string{""}
+		}
+		if len(spec.Reasoning.Efforts) > 0 {
+			return []string{spec.Reasoning.Efforts[0]}
+		}
+		return []string{""}
 	}
-	if spec.Reasoning.CanDisable {
-		return ""
+	// Unknown or newly released model: use a provider-aware ladder so thinking
+	// is minimized without maintaining a static per-model whitelist.
+	switch effectiveModelProviderType(cfg.Provider, cfg.BaseURL) {
+	case "anthropic", "fake", "ollama":
+		return []string{""}
+	case "gemini":
+		return []string{"minimal", "low", ""}
+	default:
+		return []string{"none", "minimal", "low", ""}
 	}
-	if len(spec.Reasoning.Efforts) > 0 {
-		return spec.Reasoning.Efforts[0]
+}
+
+func isUnsupportedReasoningEffortError(err error) bool {
+	var providerErr *ProviderHTTPError
+	if !errors.As(err, &providerErr) {
+		return false
 	}
-	return ""
+	if providerErr.StatusCode != http.StatusBadRequest && providerErr.StatusCode != http.StatusUnprocessableEntity {
+		return false
+	}
+	text := strings.ToLower(strings.TrimSpace(providerErr.ProviderCode + " " + providerErr.Message + " " + providerErr.Body))
+	if text == "" {
+		return false
+	}
+	if strings.Contains(text, "image") || strings.Contains(text, "vision") || strings.Contains(text, "multimodal") {
+		return false
+	}
+	if strings.Contains(text, "reasoning") || strings.Contains(text, "thinking") || strings.Contains(text, "effort") {
+		return true
+	}
+	return (strings.Contains(text, "unknown") || strings.Contains(text, "unrecognized") ||
+		strings.Contains(text, "unsupported") || strings.Contains(text, "extra_forbidden") ||
+		strings.Contains(text, "invalid_enum")) &&
+		(strings.Contains(text, "parameter") || strings.Contains(text, "field") || strings.Contains(text, "value"))
 }
 
 // A replacement retains the manager identity used by memory workers and tools.

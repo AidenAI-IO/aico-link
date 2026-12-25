@@ -215,7 +215,7 @@ func (t *ShellTool) Call(ctx context.Context, input string) (string, error) {
 	execution := t.execution
 	start := time.Now()
 	var direct func() (string, error)
-	var finishDeviceCLI func(bool) error
+	var finishDeviceCLI func(bool, string) error
 	var cliKeyError, cliPermissionError *ToolError
 	if rt, ok := ctx.Value(deviceCLIRuntimeKey{}).(*Runtime); ok && t.execution.deviceCLIDisabled == "" {
 		if capture, ok := ctx.Value(deviceCLICaptureKey{}).(*deviceCLICapture); ok {
@@ -233,12 +233,13 @@ func (t *ShellTool) Call(ctx context.Context, input string) (string, error) {
 				closeScope = closeFn
 				execution.deviceCLIURL, execution.deviceCLIToken = u, token
 			}
-			finishDeviceCLI = func(succeeded bool) error {
+			finishDeviceCLI = func(succeeded bool, output string) error {
 				if closeScope != nil {
 					closeScope()
 				}
 				cliKeyError = capture.keyError
 				cliPermissionError = capture.permissionError
+				capture.directOutput = output
 				return capture.finishShell(ctx, rt, succeeded && cliKeyError == nil)
 			}
 		}
@@ -258,7 +259,7 @@ func (t *ShellTool) Call(ctx context.Context, input string) (string, error) {
 			logging.Infof("agent", "device_cli", "shell_timing: direct=%t setup_ms=%d run_ms=%d finish_ms=%d", direct != nil,
 				ready.Sub(start).Milliseconds(), done.Sub(ready).Milliseconds(), time.Since(done).Milliseconds())
 		}()
-		if err := finishDeviceCLI(runErr == nil && commandContextErr == nil); err != nil && commandContextErr == nil {
+		if err := finishDeviceCLI(runErr == nil && commandContextErr == nil, result); err != nil && commandContextErr == nil {
 			if runErr == nil && cliKeyError == nil {
 				return toolErrorResultf(ctx, CodeToolExecutionFailed, "%s\n%s", result, err), nil
 			}

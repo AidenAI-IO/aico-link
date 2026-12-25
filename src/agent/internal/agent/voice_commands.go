@@ -339,9 +339,11 @@ func (r *Runtime) voiceLaunch(s string) (app string, more bool) {
 	_, s = voiceSummary(s)
 	_, s = splitVoicePrefix(s, "在手机上", "在当前手机上", "在设备上", "在当前设备上", "在用户手机上",
 		"在手機上", "在目前裝置上", "在裝置上", "on the phone")
+	s = trimLeadingRepeat(s)
+	_, s = splitVoicePrefix(s, "帮我", "幫我", "给我", "給我", "请", "請")
 	verb, target := splitVoicePrefix(s, "打开", "打開", "启动", "啟動", "开启", "開啟", "进入", "進入", "open", "launch", "start")
 	if verb == "" {
-		if verb, target := splitVoicePrefix(s, "开", "開", "回到", "你回到", "切换到", "切換到"); verb != "" {
+		if verb, target := splitVoicePrefix(s, "开", "開", "回到", "返回到", "你回到", "切回", "切换回", "切换到", "切換回", "切換到", "switch to", "return to", "go back to"); verb != "" {
 			return r.exactVoiceApp(target), false
 		}
 		return "", false
@@ -395,11 +397,13 @@ func (r *Runtime) leadingVoiceApp(target string) string {
 }
 
 func voiceShortcut(s string) string {
+	s = trimLeadingRepeat(s)
 	switch s {
 	case "返回", "后退", "後退", "返回上一页", "返回上一頁", "上一页", "上一頁", "back", "go back", "previous page",
 		"go back to the previous screen", "go back to the previous page", "return to the previous screen":
 		return "back"
-	case "回桌面", "回到桌面", "返回桌面", "回主屏", "回到主屏", "回主屏幕", "返回主屏幕", "回到主屏幕", "回主螢幕", "回到主螢幕", "回到手机桌面",
+	case "回桌面", "回到桌面", "返回桌面", "回到桌面首页", "回桌面首页", "返回桌面首页", "回到主桌面", "返回主桌面",
+		"回主屏", "回到主屏", "回主屏幕", "返回主屏幕", "回到主屏幕", "回到主屏首页", "回主螢幕", "回到主螢幕", "回到手机桌面",
 		"home", "go home", "home screen", "go to home screen", "go to the home screen", "return to the home screen":
 		return "home"
 	case "打开多任务", "打開多工", "打开最近任务", "show recent apps", "open app switcher", "open the app switcher", "open the multitask screen":
@@ -413,6 +417,7 @@ func voiceShortcut(s string) string {
 }
 
 func voiceSwipe(s string) (direction, distance string) {
+	s = trimLeadingRepeat(s)
 	s = strings.TrimSuffix(s, " on the screen")
 	for _, suffix := range []string{"一点", "一點", " a little", " slightly"} {
 		if prefix, ok := strings.CutSuffix(s, suffix); ok {
@@ -428,9 +433,11 @@ func voiceSwipe(s string) (direction, distance string) {
 	case "向上滚动", "向上滾動", "往上滚动", "往上滾動", "往上滚", "往上滾", "往上滑", "上滑", "往上翻", "往上翻一页", "往上翻一頁",
 		"翻上一页", "翻上一頁", "scroll up", "page up", "swipe down", "手指向下滑", "向下滑":
 		return "down", distance
-	case "左滑", "向左滑", "往左滑", "swipe left":
+	case "左滑", "向左滑", "往左滑", "往左切一屏", "向左切一屏", "左切一屏", "往左切换一屏", "向左切换一屏",
+		"往左翻一页", "向左翻一页", "往左滑一屏", "向左滑一屏", "swipe left":
 		return "left", distance
-	case "右滑", "向右滑", "往右滑", "swipe right":
+	case "右滑", "向右滑", "往右滑", "往右切一屏", "向右切一屏", "右切一屏", "往右切换一屏", "向右切换一屏",
+		"往右翻一页", "向右翻一页", "往右滑一屏", "向右滑一屏", "swipe right":
 		return "right", distance
 	}
 	return "", ""
@@ -532,10 +539,63 @@ func (r *Runtime) VoiceCommandKey(objective string) string {
 	}
 	_, s := voiceSummary(voicePhrase(objective))
 	cmd, more := r.voiceObjectiveCommand(s)
+	if cmd == "" && !more {
+		cmd = voiceSummaryCommand(s)
+	}
 	if cmd == "" || more {
 		return ""
 	}
 	return "device-cli " + cmd
+}
+
+var (
+	voiceSummarySwipeDown  = regexp.MustCompile(`(向下|往下)(滑动|滑動|滑|滚动|滾動|滚|滾|翻页|翻頁|翻)|(^|[^往向])下滑|手指向上滑|\b(scroll down|page down|swipe up)\b`)
+	voiceSummarySwipeUp    = regexp.MustCompile(`(向上|往上)(滚动|滾動|滚|滾|翻页|翻頁|翻)|往上滑|(^|[^往向])上滑|手指向下滑|\b(scroll up|page up|swipe down)\b`)
+	voiceSummarySwipeLeft  = regexp.MustCompile(`(向左|往左)(滑动|滑動|滑|切一屏|切换一屏|切換一屏|翻一页|翻一頁)|(^|[^往向])左滑|\bswipe left\b`)
+	voiceSummarySwipeRight = regexp.MustCompile(`(向右|往右)(滑动|滑動|滑|切一屏|切换一屏|切換一屏|翻一页|翻一頁)|(^|[^往向])右滑|\bswipe right\b`)
+	voiceSummaryShort      = regexp.MustCompile(`一点|一點|\b(a little|slightly)\b`)
+	voiceSummaryBack       = regexp.MustCompile(`(返回|退回|回到)(上一页|上一頁|上一界面|上一屏|上一级|上一級)|\b(go back|previous screen|previous page)\b`)
+	voiceSummaryHome       = regexp.MustCompile(`(回|返回)(到)?.*(桌面|主屏|主螢幕|主画面|主畫面)|\b(home screen|go home)\b`)
+	voiceSummaryOpenVerb   = regexp.MustCompile(`打开|打開|启动|啟動|开启|開啟|进入|進入|\b(open|launch|start)\b`)
+)
+
+// Match paraphrased single-clause provider summaries (for example "在当前页面向下滑动")
+// strictly for deduplicating an already-dispatched local transcript step.
+func voiceSummaryCommand(s string) string {
+	if !voiceSingleClause(s) || voiceVisualCue.MatchString(s) || voiceSummaryOpenVerb.MatchString(s) {
+		return ""
+	}
+	var dir string
+	for _, entry := range []struct {
+		direction string
+		re        *regexp.Regexp
+	}{
+		{"up", voiceSummarySwipeDown},
+		{"down", voiceSummarySwipeUp},
+		{"left", voiceSummarySwipeLeft},
+		{"right", voiceSummarySwipeRight},
+	} {
+		if entry.re.MatchString(s) {
+			if dir != "" {
+				return "" // Conflicting directions.
+			}
+			dir = entry.direction
+		}
+	}
+	if dir != "" {
+		distance := ""
+		if voiceSummaryShort.MatchString(s) {
+			distance = "short"
+		}
+		return swipeCommand(dir, distance)
+	}
+	if voiceSummaryHome.MatchString(s) && !voiceSummaryBack.MatchString(s) {
+		return "home"
+	}
+	if voiceSummaryBack.MatchString(s) && !voiceSummaryHome.MatchString(s) {
+		return "back"
+	}
+	return ""
 }
 
 func (r *Runtime) voiceObjectiveCommand(s string) (string, bool) {

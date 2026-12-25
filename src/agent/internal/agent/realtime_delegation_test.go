@@ -3,8 +3,11 @@ package agent
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"image"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -217,6 +220,15 @@ func TestRealtimePhoneCommands(t *testing.T) {
 		{"open software update settings", "open Settings"},
 		{"打开通知中心", "quick notification_center"},
 		{"Scroll down", "swipe 500 750 500 250"},
+		{"再往下滑。", "swipe 500 750 500 250"},
+		{"继续往下滑", "swipe 500 750 500 250"},
+		{"再返回", "back"},
+		{"再帮我打开X.", "open X"},
+		{"回到桌面首页", "home"},
+		{"回到首页", ""},
+		{"返回携程旅行首页", ""},
+		{"往左切一屏", "swipe 750 500 250 500"},
+		{"往右切一屏", "swipe 250 500 750 500"},
 		{"往下滾動一點", "swipe 500 600 500 400"},
 		{"翻上一页", "swipe 500 250 500 750"},
 		{"Swipe down", "swipe 500 250 500 750"},
@@ -660,23 +672,24 @@ func TestRealtimeWorkerDeterministicCompletion(t *testing.T) {
 	settledWithMotion := waitStableScreenResult{OK: true, Stable: true, FramesDiffered: &yes, IgnoredMotionBlocks: 2}
 	unsettled := waitStableScreenResult{OK: true, Stable: false, FramesDiffered: &yes}
 	for _, tc := range []struct {
-		name       string
-		objective  string
-		visualStep bool
-		openOutput string
-		wait       waitStableScreenResult
-		wantModel  int
+		name          string
+		objective     string
+		visualStep    bool
+		openOutput    string
+		wait          waitStableScreenResult
+		wantModel     int
+		wantPostShots int
 	}{
-		{"back moved and settled", "返回", false, "", settledMoved, 0},
-		{"back unchanged screen", "返回", false, "", settledUnchanged, 1},
-		{"back continuous motion ambiguous", "返回", false, "", settledWithMotion, 1},
-		{"back unsettled transition", "返回", false, "", unsettled, 1},
-		{"swipe moved and settled", "往下滑", false, "", settledMoved, 0},
-		{"swipe unchanged screen", "往下滑", false, "", settledUnchanged, 1},
-		{"bridge open settled", "打开微信", false, `{"ok":true,"method":"open_app","target":"WeChat"}`, settledUnchanged, 0},
-		{"bridge open unsettled splash", "打开微信", false, `{"ok":true,"method":"open_app","target":"WeChat"}`, unsettled, 1},
-		{"search open fallback", "打开微信", false, `{"ok":true,"target":"WeChat","steps":["spotlight"]}`, settledMoved, 1},
-		{"visual tap moved and settled", "点第二条搜索结果", true, "", settledMoved, 1},
+		{"back moved and settled", "返回", false, "", settledMoved, 0, 0},
+		{"back unchanged screen", "返回", false, "", settledUnchanged, 1, 1},
+		{"back continuous motion ambiguous", "返回", false, "", settledWithMotion, 1, 1},
+		{"back unsettled transition", "返回", false, "", unsettled, 1, 1},
+		{"swipe moved and settled", "往下滑", false, "", settledMoved, 0, 0},
+		{"swipe unchanged screen", "往下滑", false, "", settledUnchanged, 1, 1},
+		{"bridge open settled", "打开微信", false, `{"ok":true,"method":"open_app","target":"WeChat"}`, settledUnchanged, 0, 0},
+		{"bridge open unsettled splash", "打开微信", false, `{"ok":true,"method":"open_app","target":"WeChat"}`, unsettled, 1, 1},
+		{"search open fallback", "打开微信", false, `{"ok":true,"target":"WeChat","steps":["spotlight"]}`, settledMoved, 1, 1},
+		{"visual tap moved and settled", "点第二条搜索结果", true, "", settledMoved, 1, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}})
@@ -703,6 +716,7 @@ func TestRealtimeWorkerDeterministicCompletion(t *testing.T) {
 				t.Fatalf("routing: %+v %v", actions, err)
 			}
 			helperCalls := m.callCount
+			preShots := len(shot.inputs)
 			task := agenttask.Request{Kind: agenttask.KindGUI, Prompt: actions[0].Task, FirstStep: actions[0].Step}
 			res, err := rt.RunWorker(t.Context(), "task-det", RunRequest{Input: task.Prompt, Worker: &task})
 			if err != nil || strings.TrimSpace(res.Output) == "" {
@@ -710,6 +724,14 @@ func TestRealtimeWorkerDeterministicCompletion(t *testing.T) {
 			}
 			if workerCalls := m.callCount - helperCalls; workerCalls != tc.wantModel {
 				t.Fatalf("worker model calls = %d, want %d (output=%q)", workerCalls, tc.wantModel, res.Output)
+			}
+			wantTotalShots := preShots + tc.wantPostShots
+			if tc.visualStep {
+				// Visual steps also take one pre-input freshness check frame.
+				wantTotalShots++
+			}
+			if len(shot.inputs) != wantTotalShots {
+				t.Fatalf("screenshot calls = %d, want %d (pre=%d post=%d)", len(shot.inputs), wantTotalShots, preShots, tc.wantPostShots)
 			}
 		})
 	}
@@ -743,6 +765,16 @@ func TestFastHelperModelMinimizesReasoning(t *testing.T) {
 			name:       "separate gemini flash helper pins minimal effort",
 			cfg:        ModelConfig{Provider: "gemini", Model: "gemini-2.5-pro", HelperModel: "gemini-3.6-flash", ReasoningEffort: "high"},
 			wantHelper: true, wantModel: "gemini-3.6-flash", wantEffort: "minimal",
+		},
+		{
+			name:       "unknown openai-compatible model starts adaptive ladder at none",
+			cfg:        ModelConfig{Provider: "openai", Model: "gpt-6.1-terra"},
+			wantHelper: true, wantModel: "gpt-6.1-terra", wantEffort: "none",
+		},
+		{
+			name:       "unknown gemini model starts adaptive ladder at minimal",
+			cfg:        ModelConfig{Provider: "gemini", Model: "gemini-4-hydrogen"},
+			wantHelper: true, wantModel: "gemini-4-hydrogen", wantEffort: "minimal",
 		},
 		{
 			name:       "already non-thinking model without helper reuses main",
@@ -813,5 +845,71 @@ func TestRealtimeVoiceWaitingCandidateDefersToHelperWithoutBlockingSingleStep(t 
 				t.Fatalf("step = %+v, wantStep=%t", actions[0].Step, tc.wantStep)
 			}
 		})
+	}
+}
+
+func TestAdaptiveFastHelperStepsDownAndCachesEffort(t *testing.T) {
+	var seen []string
+	var mu sync.Mutex
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			ReasoningEffort string `json:"reasoning_effort"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		seen = append(seen, body.ReasoningEffort)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if body.ReasoningEffort == "none" {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"Unsupported value: 'reasoning_effort' does not support 'none'"}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":"chatcmpl-1","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"{\"actions\":[]}"},"finish_reason":"stop"}]}`))
+	}))
+	defer server.Close()
+
+	mgr := NewModelManager(ModelConfig{
+		Provider: "openai", BaseURL: server.URL + "/v1", APIKey: "test-key",
+		Model: "gpt-6.1-terra", APIMode: "chat_completions",
+	}, ProxyConfig{})
+	helper := fastHelperModel(mgr)
+	msg := []llms.MessageContent{llms.TextParts(llms.ChatMessageTypeHuman, "hi")}
+	for range 2 {
+		resp, err := helper.GenerateContent(t.Context(), msg, llms.WithJSONMode())
+		if err != nil || resp == nil || len(resp.Choices) == 0 {
+			t.Fatalf("GenerateContent failed: resp=%+v err=%v", resp, err)
+		}
+	}
+	mu.Lock()
+	got := append([]string(nil), seen...)
+	mu.Unlock()
+	if strings.Join(got, ",") != "none,minimal,minimal" {
+		t.Fatalf("efforts tried = %v, want [none minimal minimal]", got)
+	}
+	if isUnsupportedReasoningEffortError(newProviderHTTPError(http.StatusBadRequest, []byte(`{"error":{"message":"image input unsupported"}}`))) {
+		t.Fatal("image rejection must not be misclassified as reasoning_effort rejection")
+	}
+}
+
+func TestVoiceCommandKeyDeduplicatesParaphrasedSummaries(t *testing.T) {
+	rt := &Runtime{tools: &ToolSet{tools: map[string]langtools.Tool{
+		"shell": &ShellTool{deviceCLI: true}, "quick_action": &stubTool{}, "touch_gesture": &stubTool{}, "open_app": &stubTool{},
+	}}}
+	for _, tc := range []struct{ objective, want string }{
+		{"在当前页面向下滑动", "device-cli swipe 500 750 500 250"},
+		{"向下滚动列表", "device-cli swipe 500 750 500 250"},
+		{"切换回微信应用", "device-cli open WeChat"},
+		{"帮用户回到微信", "device-cli open WeChat"},
+		{"回到手机桌面", "device-cli home"},
+		{"在当前页面返回上一页", "device-cli back"},
+		{"向左切换一屏", "device-cli swipe 750 500 250 500"},
+		{"先往下滑再点第一个", ""},
+		{"返回携程旅行首页", ""},
+		{"打开微信然后向下滑动", ""},
+	} {
+		if got := rt.VoiceCommandKey(tc.objective); got != tc.want {
+			t.Errorf("VoiceCommandKey(%q) = %q, want %q", tc.objective, got, tc.want)
+		}
 	}
 }
