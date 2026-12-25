@@ -62,12 +62,13 @@ The board sends reduced phone snapshots to the configured model. The feed's run 
 
 ## Evaluation tools
 
-Evaluations and refreshes can use the same read-only tools when registered on the board. These are `recall_memory`, `recall_session_chunks`, `web_search`, `web_scraper` and `weather`. The board binds the following two tools only for the current evaluation and schedules the next check itself.
+Evaluations and refreshes can use the same read-only tools when registered on the board. These are `recall_memory`, `recall_session_chunks`, `web_search`, `web_scraper` and `weather`. The board binds the following three tools only for the current evaluation and schedules the next check itself.
 
 | Tool | Effect |
 | --- | --- |
 | `feed_list` | Lists the 20 newest live items and the items staged in this run |
 | `feed_publish` | Stages up to 10 items per evaluation. Reusing a `dedupe_key` updates the matching item. |
+| `feed_remove` | Stages removal of an existing item whose date has passed or whose matter is confirmed completed or cancelled, without recording a user dismissal. |
 
 If the model tries to stage an eleventh distinct item, the board rejects it and schedules a follow-up in 30 minutes. After `DONE`, the board saves the staged items and keeps the material for that follow-up. If the original evaluation was a full evaluation, the follow-up is also a full evaluation. If the same material exceeds the cap again, the board marks it as evaluated and stops scheduling follow-ups for that item limit.
 
@@ -77,6 +78,7 @@ If the model tries to stage an eleventh distinct item, the board rejects it and 
 - A `web` source without a URL, or with a URL that did not appear in the material or the lookups of this run.
 - A discovery outside the limits below (see [Discoveries](#discoveries)).
 - A missing `dedupe_key`. Every item needs one, so that a retry of the same material updates the item instead of adding a copy.
+- An invalid `timing`, or `event`/`deadline` without `happens_at`.
 - A malformed time, or a matter whose notification would not come before `expires_at`.
 - A title or body with a relative day such as "tomorrow", once per item. The same words can be part of a name, so the item is accepted when it is published again.
 - An item over the limits: title 80 characters, body 2000, 1–10 sources.
@@ -91,7 +93,7 @@ An evaluation can publish zero to ten items. Coverage of individual events depen
 - Check the user's actual reminders. Skip a reminder that already meets the user's request. If the times disagree, show both times.
 - Use other material only when it can save the user work or help them avoid missing something.
 
-During a **full evaluation**, the model also checks what has become actionable as time has passed. It works back from open plans and deadlines in the user's time zone, giving priority to steps that cannot wait another four hours. For example, a flight booking may be unchanged while check-in has just opened. The model should verify the timing, compare it with existing reminders and update the same item only if the facts or next action have changed. Missing information alone does not establish a cancellation. The review can end without publishing anything.
+During a **full evaluation**, the model also checks what has become actionable as time has passed. It works back from open plans and deadlines in the user's time zone, giving priority to steps that cannot wait another four hours. For example, a flight booking may be unchanged while check-in has just opened. The model should verify the timing, compare it with existing reminders and update the same item only if the facts or next action have changed. It can remove an existing item with `feed_remove` when its date has passed or it is clearly completed or cancelled. Missing information alone does not establish a cancellation. The review can end without publishing anything.
 
 Before writing, the model is asked to recall the user's plans, look up missing details and check the weather for outings. It should verify facts the user will act on against the source page. For a procedure, useful details include steps, documents, cost, duration, location and the latest date to start. If only earlier information is available, it should name the year. If a lookup fails, it should omit uncertain figures, dates and local rules.
 
@@ -177,7 +179,8 @@ Delivery outcomes:
 | --- | --- |
 | The App is in the foreground, also when it was opened while a notification was being prepared | No system notification. The item is marked `in_app` and clients receive `feed.updated`. This counts toward the frequency unless the batch contains only discoveries. |
 | The App can receive the command in the background | The board sends `notification_send` and marks the item `sent` after the App accepts it. Just before sending, the board excludes deleted, cleared or postponed items, checks that the feed is still enabled and applies the latest frequency setting. An evaluation ready to publish waits for the send to finish. |
-| The App is unreachable or the board fails to send | The item stays `pending`. After an MCU wake, the board waits up to 60 seconds for Wi-Fi and the App. It retries when the phone reconnects or the App's ability to receive commands in the background changes, until the item expires. The board still schedules a wake-up for items due later. |
+| The App is unreachable or the board fails to send | The item stays `pending`. After an MCU wake, the board waits up to 60 seconds for Wi-Fi and the App. It retries when the phone reconnects or the App's ability to receive commands in the background changes, until the item expires or its notification window passes. The board still schedules a wake-up for items due later. |
+| A pending item without `expires_at` is 24 hours or more past `notify_at` | The item is marked `skipped` and stays in the feed until its 30-day retention ends. |
 | The item cites phone data the user no longer shares | The item is marked `skipped`. |
 | The item cites phone data, and the App has not reported `connected_apps` yet, or not since it reconnected | The item stays `pending` until the report arrives. Other items are sent. |
 | The App answers and rejects the notification | The item is marked `failed` and is not retried. |

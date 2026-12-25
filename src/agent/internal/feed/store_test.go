@@ -546,3 +546,80 @@ func TestPublishKeepsTheKindOfAnItem(t *testing.T) {
 		}
 	}
 }
+
+func TestStalePendingNotificationWithoutExpiryIsSkipped(t *testing.T) {
+	s, c, dir := newTestStore(t)
+	loose, err := s.Publish(item("Loose"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bounded := item("Trip")
+	expires := c.now().Add(72 * time.Hour)
+	bounded.ExpiresAt = &expires
+	savedBounded, err := s.Publish(bounded)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	c.add(PendingNotificationTTL - time.Minute)
+	if due := s.DueNotifications(); len(due) != 2 {
+		t.Fatalf("due before cutoff = %v, want both items", titles(due))
+	}
+
+	c.add(time.Minute)
+	if due := s.DueNotifications(); len(due) != 1 || due[0].ID != savedBounded.ID {
+		t.Fatalf("due at cutoff = %v, want only bounded item", titles(due))
+	}
+	if pending := s.Pending(); len(pending) != 1 || pending[0].ID != savedBounded.ID {
+		t.Fatalf("pending at cutoff = %v, want only bounded item", titles(pending))
+	}
+
+	// Reopening after a restart persists the skipped state while keeping the
+	// item readable in the feed until RetentionWithoutExpiry.
+	reopened, err := Open(dir, c.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok := reopened.Get(loose.ID)
+	if !ok {
+		t.Fatal("stale-notification item disappeared from the feed before retention")
+	}
+	if got.Notification.Status != NotifySkipped || got.Notification.At == nil || !got.Notification.At.Equal(c.now()) {
+		t.Fatalf("notification = %+v, want skipped at %s", got.Notification, c.now())
+	}
+	if gotBounded, ok := reopened.Get(savedBounded.ID); !ok || gotBounded.Notification.Status != NotifyPending {
+		t.Fatalf("bounded item = %+v (%t), want still pending", gotBounded.Notification, ok)
+	}
+}
+
+func TestRemoveFromChecksVersionAndDoesNotRecordDismissal(t *testing.T) {
+	s, _, _ := newTestStore(t)
+	in := item("Old meeting")
+	in.DedupeKey = "meeting:2026-12-22"
+	first, err := s.Publish(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revised, err := s.Revise(first, "Updated meeting", "rescheduled")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if removed, err := s.RemoveFrom(first); removed || !errors.Is(err, ErrChanged) {
+		t.Fatalf("stale remove = %t, %v, want false, ErrChanged", removed, err)
+	}
+	if removed, err := s.RemoveFrom(revised); err != nil || !removed {
+		t.Fatalf("remove = %t, %v, want true, nil", removed, err)
+	}
+	if removed, err := s.RemoveFrom(revised); err != nil || removed {
+		t.Fatalf("second remove = %t, %v, want false, nil", removed, err)
+	}
+	if page, _ := s.List(10, ""); len(page) != 0 {
+		t.Fatalf("list after remove = %v", titles(page))
+	}
+	if got := s.Dismissed(); len(got) != 0 {
+		t.Fatalf("dismissed = %+v, want none for evaluator removal", got)
+	}
+	if _, err := s.Publish(in); err != nil {
+		t.Fatalf("republish after evaluator removal failed: %v", err)
+	}
+}

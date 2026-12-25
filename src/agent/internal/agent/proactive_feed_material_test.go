@@ -530,6 +530,18 @@ func TestFeedAgentPublishValidation(t *testing.T) {
 	if got := work.publish(feedAgentAction{Title: "No key", Body: "x", Sources: memory}); !strings.HasPrefix(got, "Rejected") {
 		t.Fatalf("item without dedupe_key accepted: %s", got)
 	}
+	for _, tc := range []struct {
+		name   string
+		timing string
+	}{
+		{"event without happens_at", feedTimingEvent},
+		{"deadline without happens_at", feedTimingDeadline},
+		{"unknown timing", "later"},
+	} {
+		if got := work.publish(feedAgentAction{Title: "Meeting", Body: "x", DedupeKey: "k", Timing: tc.timing, Sources: memory}); !strings.HasPrefix(got, "Rejected") {
+			t.Fatalf("%s accepted: %s", tc.name, got)
+		}
+	}
 	work.material.Dismissed = []feedDismissedSummary{{DedupeKey: "trip:beijing", Title: "Beijing trip"}}
 	if got := work.publish(feedAgentAction{Title: "Beijing trip", Body: "x", DedupeKey: "trip:beijing", Sources: memory}); !strings.HasPrefix(got, "Rejected") {
 		t.Fatalf("dismissed dedupe_key accepted: %s", got)
@@ -675,7 +687,7 @@ func TestFeedEvaluationAndRefreshWhileRecapBusy(t *testing.T) {
 		evaluated <- rt.runFeedEvaluation(ctx, &feedAgentRun{material: &feedMaterial{}})
 	}()
 	evaluation := runner.next(t)
-	checkTools(evaluation, "feed_list", "feed_publish", "weather")
+	checkTools(evaluation, "feed_list", "feed_publish", "feed_remove", "weather")
 	refreshed := make(chan error, 1)
 	go func() {
 		_, _, err := rt.runFeedRefresh(ctx, stagedFeedItem("Trip"), nil, time.Now(), time.UTC)
@@ -984,5 +996,40 @@ func TestFeedCollectorReadsNothingFromAnOutdatedList(t *testing.T) {
 	}
 	if _, err := collector.collect(context.Background(), feedRequest(time.Now())); err != nil || len(phone.calls) != 0 {
 		t.Fatalf("calls = %v, %v, want none before the App reports", phone.calls, err)
+	}
+}
+
+func TestFeedAgentRemoveStagesAndReconcilesWithPublish(t *testing.T) {
+	now := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	existing := feed.Item{
+		ID:        "feed_old",
+		Title:     "12月22日 周二 20:00 开会",
+		Body:      "12月22日周二20:00开会",
+		DedupeKey: "meeting:2026-12-22:2000",
+		Sources:   []feed.Source{{Type: feed.SourceConversation}},
+	}
+	work := &feedAgentRun{now: now, material: &feedMaterial{}, existing: []feed.Item{existing}}
+	if got := work.remove(feedAgentAction{}); !strings.HasPrefix(got, "Rejected") {
+		t.Fatalf("empty id accepted: %s", got)
+	}
+	if got := work.remove(feedAgentAction{ID: "feed_missing"}); !strings.HasPrefix(got, "Rejected") {
+		t.Fatalf("unknown id accepted: %s", got)
+	}
+	// Staging a removal drops an earlier staged update for the same matter.
+	if got := work.publish(feedAgentAction{Title: "Updated", Body: "x", DedupeKey: existing.DedupeKey, Timing: feedTimingNow, Sources: []feedSourceArg{{Type: feed.SourceMemory}}}); !strings.HasPrefix(got, "Staged") {
+		t.Fatalf("publish: %s", got)
+	}
+	if got := work.remove(feedAgentAction{ID: existing.ID}); got != "Staged for removal." {
+		t.Fatalf("remove: %s", got)
+	}
+	if len(work.staged) != 0 || !slices.Equal(work.removed, []string{existing.ID}) {
+		t.Fatalf("staged=%+v removed=%v", work.staged, work.removed)
+	}
+	// Republishing the same dedupe_key afterwards cancels the staged removal.
+	if got := work.publish(feedAgentAction{Title: "Keep", Body: "y", DedupeKey: existing.DedupeKey, Timing: feedTimingNow, Sources: []feedSourceArg{{Type: feed.SourceMemory}}}); !strings.HasPrefix(got, "Staged") {
+		t.Fatalf("republish: %s", got)
+	}
+	if len(work.staged) != 1 || len(work.removed) != 0 {
+		t.Fatalf("staged=%+v removed=%v", work.staged, work.removed)
 	}
 }
