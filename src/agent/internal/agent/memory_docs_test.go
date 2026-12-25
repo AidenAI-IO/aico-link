@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math/bits"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -189,10 +190,11 @@ func TestMemoryDocsBatchesRecordsAndRetriesRejectedRewrites(t *testing.T) {
 	responses := []string{
 		`{"actions": [{"tool": "edit", "file": "user.md", "op": "add", "line": "- a"}], "done": true}`,
 	}
-	// Alternate files to exercise the step limit without hitting the identical-call guard.
+	// Follow the Thue-Morse sequence, which never repeats a group three times in
+	// a row, to exercise the step limit without hitting the loop guard.
 	files := []string{"user.md", "now.md"}
 	for i := 0; i < memoryAgentMaxSteps; i++ {
-		responses = append(responses, fmt.Sprintf(`{"actions": [{"tool": "view", "file": %q}], "done": false}`, files[i%len(files)]))
+		responses = append(responses, fmt.Sprintf(`{"actions": [{"tool": "view", "file": %q}], "done": false}`, files[bits.OnesCount(uint(i))%len(files)]))
 	}
 	responses = append(responses, `{"actions": [{"tool": "edit", "file": "user.md", "op": "add", "line": "- b"}, {"tool": "edit", "file": "user.md", "op": "add", "line": "- 用户喝茶"}], "done": true}`)
 	scripted := &memoryDocsScriptedModel{responses: responses}

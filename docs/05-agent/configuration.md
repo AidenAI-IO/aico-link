@@ -600,6 +600,10 @@ Identical screenshots count as the same result. The guard adds notices at
 By default, consecutive identical calls with the same result trigger a notice
 on the second call, a final warning on the third and a `loop_detected` stop on
 the sixth. The stop threshold is `max(repeat_action_limit, same_result_limit) + 3`.
+The same thresholds apply to a group of two to four calls that repeats in the
+same order with the same results, such as two searches that alternate. The
+guard then counts rounds of the whole group instead of single calls.
+Results that differ only in the query strings of their links count as the same.
 Repeated reads of identical saved tool results count even if the file path
 changes. A different result or a UI action breaks the streak. The guard ignores
 identical stdout after Device CLI sends UI input, even when the screenshot is

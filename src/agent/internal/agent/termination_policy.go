@@ -30,9 +30,16 @@ const (
 	screenshotProgressGridRows              = 80
 	screenshotProgressBlockChannelThreshold = 8
 	screenshotProgressChangedBlockThreshold = 0.01
+	// toolCycleMaxPeriod is the longest group of alternating tool calls the
+	// loop guard recognizes. Longer loops are left to the iteration budget.
+	toolCycleMaxPeriod = 4
 )
 
 var toolResultArtifactFilePattern = regexp.MustCompile(`(^|[/\\])tool-results([/\\])tr_[A-Za-z0-9][A-Za-z0-9_-]*\.data([^A-Za-z0-9_.-]|$)`)
+
+// urlQueryPattern matches the query string of a web address. Search engines and
+// share links put a fresh token there on every request.
+var urlQueryPattern = regexp.MustCompile(`(https?://[^\s?"'<>|\\]+)\?[^\s"'<>|]*`)
 
 // StopReason explains why the agent loop stopped or intervened.
 type StopReason string
@@ -176,6 +183,12 @@ type TerminationPolicy struct {
 	lastResultHash   string
 	sameResultStreak int
 
+	// recentCalls holds the latest call-and-result pairs, newest last.
+	// cycleMatches[n] counts consecutive calls equal to the one n+1 calls
+	// earlier, which exposes loops that alternate between several calls.
+	recentCalls  []string
+	cycleMatches [toolCycleMaxPeriod]int
+
 	// lastScreen is the previous screenshot returned by a tool that is not
 	// a UI action, for the identical-result check on observations.
 	lastScreen image.Image
@@ -296,6 +309,41 @@ func (p *TerminationPolicy) resetTextRepeatStreak() {
 	p.sameResultStreak = 0
 	p.artifactResultHash = ""
 	p.artifactResultStreak = 0
+	p.resetToolCycle()
+}
+
+func (p *TerminationPolicy) resetToolCycle() {
+	p.recentCalls = nil
+	p.cycleMatches = [toolCycleMaxPeriod]int{}
+}
+
+// recordToolCycle returns how many times in a row the latest group of two to
+// toolCycleMaxPeriod calls has run with the same inputs and results. A changed
+// result breaks the cycle, so polling that returns new data is not counted.
+func (p *TerminationPolicy) recordToolCycle(signature, resultHash string) int {
+	if signature == "" || resultHash == "" {
+		p.resetToolCycle()
+		return 1
+	}
+	call := signature + "|" + resultHash
+	rounds := 1
+	for i := range p.cycleMatches {
+		period := i + 1
+		if len(p.recentCalls) < period || p.recentCalls[len(p.recentCalls)-period] != call {
+			p.cycleMatches[i] = 0
+			continue
+		}
+		p.cycleMatches[i]++
+		// Period one is the same call repeated, which the streaks below cover.
+		if period > 1 {
+			rounds = max(rounds, 1+p.cycleMatches[i]/period)
+		}
+	}
+	p.recentCalls = append(p.recentCalls, call)
+	if len(p.recentCalls) > toolCycleMaxPeriod {
+		p.recentCalls = p.recentCalls[1:]
+	}
+	return rounds
 }
 
 func (p *TerminationPolicy) repeatTerminateLimit() int {
@@ -430,6 +478,12 @@ func (p *TerminationPolicy) AfterToolCall(toolName, input, observation string, i
 	if resultHash != "" && previousResultHash != "" && !sameResult && resultHash != previousResultHash && !isError {
 		madeProgress = true
 	}
+	// Alternating calls differ from their predecessor every time, but a
+	// repeated group brings nothing new.
+	cycleRounds := p.recordToolCycle(signature, resultHash)
+	if cycleRounds >= 2 {
+		madeProgress = false
+	}
 
 	if madeProgress {
 		p.recordProgress()
@@ -445,6 +499,14 @@ func (p *TerminationPolicy) AfterToolCall(toolName, input, observation string, i
 	}
 	if p.sameSigStreak >= p.cfg.RepeatActionLimit && p.sameResultStreak >= p.cfg.SameResultLimit {
 		p.tier = TierFinalWarning
+	}
+	switch {
+	case cycleRounds >= p.repeatTerminateLimit():
+		return p.terminate(StopReasonLoopDetected, "the same group of tool calls repeated without new information")
+	case cycleRounds >= max(p.cfg.RepeatActionLimit, p.cfg.SameResultLimit):
+		p.tier = TierFinalWarning
+	case cycleRounds >= 2:
+		p.tier = max(p.tier, TierSoftNotice)
 	}
 	return p.interventionDecision()
 }
@@ -626,6 +688,9 @@ func observationProgressHash(toolName, observation string) string {
 	if _, ok := extractScreenshotData(observation); ok {
 		return "screen:jpeg"
 	}
+	// The same page fetched twice is not new information just because its links
+	// carry new tokens.
+	observation = urlQueryPattern.ReplaceAllString(observation, "$1")
 	hash := fnv.New64a()
 	_, _ = hash.Write([]byte(strings.ToLower(strings.TrimSpace(toolName))))
 	_, _ = hash.Write([]byte{0})
