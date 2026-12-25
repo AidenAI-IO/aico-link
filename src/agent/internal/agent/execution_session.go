@@ -265,7 +265,9 @@ func (r *Runtime) RunWorker(ctx context.Context, taskID string, req RunRequest) 
 		req.onWorkerTurn = func(turn workerProgressTurn) { r.workerProgress.set(taskID, turn) }
 		defer r.workerProgress.retain(taskID)
 	}
-	if task := req.Worker; task != nil && task.Resume != nil && len(r.workerTranscript(task.Resume.TaskID)) == 0 {
+	resume := req.Worker != nil && req.Worker.Resume != nil
+	if task := req.Worker; resume && len(r.workerTranscript(task.Resume.TaskID)) == 0 {
+		resume = false
 		// The conversation is gone, so the answer needs its goal back.
 		req.Input = task.Prompt + "\n\n" + req.Input
 		req.Turn = NewTextTurnInput(req.Input, nil)
@@ -300,7 +302,7 @@ func (r *Runtime) RunWorker(ctx context.Context, taskID string, req RunRequest) 
 			r.workerSessionsMu.Unlock()
 			return RunResult{}, err
 		}
-		if req.Worker != nil && req.Worker.Resume != nil {
+		if resume {
 			if err := r.resumeWorkerConversation(worker, req.Worker.Resume.TaskID); err != nil {
 				r.workerSessionsMu.Unlock()
 				return RunResult{}, err

@@ -398,7 +398,19 @@ func TestHistoryClearKeepsTheSharedTaskManagerOpen(t *testing.T) {
 	if c.tasks != r.TaskManager() {
 		t.Fatal("the daemon does not use the runtime's shared task manager")
 	}
-	if err := c.clearHistory(context.Background(), func(context.Context) error { return nil }); err != nil {
+	// Previews of recovered tasks rely on every recovery record being gone
+	// before the conversation is cleared.
+	const continuation = "task-continuation/v1"
+	if err := c.tasks.DeliveryQueue().SaveCheckpoint(continuation, []byte(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.clearHistory(context.Background(), func(context.Context) error {
+		queue, err := eventqueue.Open(agentpath.RealtimeEventQueueFile(cfg.ConfigDir))
+		if err == nil && queue.Checkpoints()[continuation] != nil {
+			err = errors.New("conversation cleared before the recovery record")
+		}
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	c.mu.Lock()
