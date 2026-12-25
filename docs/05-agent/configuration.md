@@ -752,7 +752,7 @@ configuration:
 - **Decision models:** TypeSafe, OpenAI, Gemini, and OpenRouter share two retries
   with 400 ms and 800 ms delays and a 15-second
   overall budget (or a shorter caller deadline).
-- **Realtime:** OpenAI, Qwen, Gemini Live, xAI, Moss, and Speko retry failed
+- **Realtime:** OpenAI, Qwen, Gemini Live, xAI, Moss, StepFun, and Speko retry failed
   connection/session setup twice, with 500 ms and 1 s delays. WebSocket upgrade
   failures preserve HTTP status and `Retry-After`; setup timeouts and structured
   transient server errors are retryable. Setup remains bounded by the caller's
@@ -934,22 +934,22 @@ The following providers are supported:
 - `gemini`: Google's Gemini Decisions API (`gemini-decision-1`). Answers
   choice, yes/no, and score questions but has no box answer, so the same
   tap-target decisions stay with the helper model.
-- `openrouter`: OpenRouter's native `/api/alpha/decisions` API. The default is
-  Jev (`~typesafe/jev-latest`), which currently resolves to Jev 1.14 and answers
+- `openrouter`: OpenRouter's native [Decisions API](https://openrouter.ai/docs/guides/features/decisions)
+  (`POST /api/v1/decisions`). The default model, `~typesafe/jev-latest`, answers
   choice, yes/no, score, and box questions. Other models are drawn from the
   [Decisions model catalog](https://openrouter.ai/models?output_modalities=decisions&order=top-weekly).
   Entries that only serve Extractions are excluded. Non-Jev models and Jev
   versions before 1.14 omit box questions, leaving tap-target decisions to the
   helper model. Screenshot decisions require image input; unsupported
-  capabilities retain the existing fallback behavior. The native Decisions
-  endpoint is currently an alpha API.
+  capabilities retain the existing fallback behavior. The Agent automatically
+  uses v1 for the former official alpha base URL. Custom URLs are unchanged.
 
 | Field            | Default                      | Description                                                                   |
 | ---------------- | ---------------------------- | ----------------------------------------------------------------------------- |
 | `enabled`        | `false`                      | Turns the decision model on. Requires `api_key`.                              |
 | `provider`       | `typesafe`                   | `typesafe` (TypeSafe Jev), `openai` (OpenAI Luna), `gemini` (Gemini Decision 1), or `openrouter`. |
 | `api_key`        | empty                        | Provider API key. Config Web treats it as write-only and reports `has_api_key`. |
-| `base_url`       | provider default             | Provider endpoint; must be an absolute `http(s)` URL. Defaults to `https://api.typesafe.ai/v1`, `https://api.openai.com/v1`, `https://generativelanguage.googleapis.com/v1beta`, or `https://openrouter.ai/api/alpha`. |
+| `base_url`       | provider default             | Provider endpoint; must be an absolute `http(s)` URL. Defaults to `https://api.typesafe.ai/v1`, `https://api.openai.com/v1`, `https://generativelanguage.googleapis.com/v1beta`, or `https://openrouter.ai/api/v1`. |
 | `model`          | provider default             | Decision model name. Defaults to `jev-preview` (Jev 1.14, which box questions need), `gpt-6-luna`, `gemini-decision-1`, or `~typesafe/jev-latest`. |
 | `min_confidence` | `0.8`                        | Answers below this confidence (0 to 1) are handed back to the helper model. A yes/no answer counts as confident at `p >= min_confidence` or `p <= 1 - min_confidence`. `0` selects the default. |
 
@@ -967,7 +967,7 @@ enabled = true
 provider = "openrouter"
 api_key = "sk-or-..."
 # model = "~typesafe/jev-latest"
-# base_url = "https://openrouter.ai/api/alpha"
+# base_url = "https://openrouter.ai/api/v1"
 ```
 
 When enabled, the decision model runs alongside the helper for the checks below.
@@ -1119,7 +1119,7 @@ Use `input_mode = "stt"` to select the existing VAD/STT/LLM/TTS wakeup loop.
 Config Web renders the selector when `agent.input_mode = "realtime"`. Provider
 credentials and model settings live in `[voice_settings.realtime.providers.<name>]`, so
 switching the selector never overwrites another provider's saved configuration.
-The current adapters are Qwen Live, Speko S2S, OpenAI GPT-Live, Google Gemini Live, xAI Grok Voice, Moss Live, and Volcengine Seed Realtime.
+The current adapters are Qwen Live, Speko S2S, OpenAI GPT-Live, Google Gemini Live, xAI Grok Voice, Moss Live, Volcengine Seed Realtime, and StepFun StepAudio Realtime.
 The session always starts with the built-in realtime voice instruction. If
 `[conversation_settings.agent].prompt` is non-empty, it is appended after that
 base instruction; it does not replace it.
@@ -1181,6 +1181,12 @@ api_key = "$VOLCENGINE_SPEECH_API_KEY"
 model = "1.3.0.0"
 voice = "zh_female_xiaohe_jupiter_bigtts"
 
+[voice_settings.realtime.providers.stepfun-main]
+type = "stepfun"
+api_key = "$STEPFUN_API_KEY"
+model = "stepaudio-3-realtime"
+voice = "jingdiannvsheng"
+
 [voice_settings.realtime]
 provider = "speko-main"
 ```
@@ -1222,16 +1228,25 @@ With a backend model configured, Seed can delegate tasks to Workers and
 announce the results during the call. It uses `speech_text_buffer.commit`
 for both task reports and voice notifications, without another user turn.
 
+To use [StepAudio 3 Realtime](https://platform.stepfun.com/docs/zh/guides/models/stepaudio-3-realtime),
+select `provider = "stepfun-main"` above or choose **StepFun · StepAudio Realtime**
+in Config Web. The adapter connects to `wss://api.stepfun.com/v1/realtime`
+with 24 kHz mono PCM16 both ways and exposes only `delegate`. Use a StepFun
+API key. Override `endpoint` for the global `wss://api.stepfun.ai/v1/realtime`
+gateway. The `stepaudio-3-realtime-preview` ID expires on 31 December 2026.
+StepFun keeps text and audio output together, so text-only realtime sessions
+are rejected.
+
 | Field | Providers | Description |
 | ----- | --------- | ----------- |
-| `type` | all | Adapter type: `qwen`, `speko`, `openai`, `gemini`, `xai`, `moss`, or `volcengine`. |
+| `type` | all | Adapter type: `qwen`, `speko`, `openai`, `gemini`, `xai`, `moss`, `volcengine`, or `stepfun`. |
 | `api_key` | all | Provider credential; supports `$ENV_VAR` expansion. For Gemini Vertex, this is an OAuth access token. |
 | `model` / `voice` | all | Provider-specific model and voice. Speko requires an explicit model; voice may stay empty for the selected upstream default. Moss Live uses its default persona and ignores `voice`. |
 | `model` / `voice` | Qwen Live | Foreground model: `qwen-audio-4.0-realtime-preview` (default, duplex) or `qwen-audio-3.1-realtime-flash`. The adapter defaults to `zhixia`. The URL always selects `qwen-audio-3.1-live`. |
 | `workspace_id` / `region` | Qwen Live | Beijing workspace ID required unless `endpoint` overrides routing. Leave region empty or use `cn-beijing`. |
 | `auth_mode` | Gemini | `api_key` (default) for the Gemini Developer API, or `vertex` for Vertex OAuth. |
 | `project_id` / `location` | Gemini Vertex | Required Google Cloud project and Vertex region, for example `us-central1`. |
-| `endpoint` | Qwen, OpenAI, Gemini, xAI, Moss, Volcengine | Optional WebSocket endpoint override, primarily for regional gateways and protocol tests. |
+| `endpoint` | Qwen, OpenAI, Gemini, xAI, Moss, Volcengine, StepFun | Optional WebSocket endpoint override, primarily for regional gateways and protocol tests. |
 | `thinking_level` | Gemini | Thinking depth for Live Extended Thinking models: `LOW` (default), `MINIMAL`, `MEDIUM`, or `HIGH`. Only applies to models that support thinking; other models ignore it. |
 | `upstream_provider` | Speko | Required S2S upstream: `google` (or `gemini`) or `xai`, paired with `model`. Automatic routing is disabled because it may select an unsupported WebRTC route. OpenAI is not a supported Speko route in Aico; use the top-level `openai` provider instead. |
 | `agent_id` / `base_url` | Speko | Optional Speko agent ID and API base URL override. |

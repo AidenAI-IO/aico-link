@@ -8,7 +8,7 @@ import (
 func TestConversationSnapshotDelivery(t *testing.T) {
 	const question = "which flight?"
 	const answer = "the morning flight"
-	for _, provider := range []string{ProviderGemini, ProviderXAI, ProviderSpeko, ProviderVolcengine, ProviderOpenAI, ProviderQwen, ProviderMoss} {
+	for _, provider := range []string{ProviderGemini, ProviderXAI, ProviderSpeko, ProviderVolcengine, ProviderStepFun, ProviderOpenAI, ProviderQwen, ProviderMoss} {
 		t.Run(provider, func(t *testing.T) {
 			for _, recent := range []bool{false, true} {
 				cfg := SessionConfig{Instructions: "base"}

@@ -577,7 +577,7 @@ func ConfigMeta() ConfigMetadata {
 					{Key: "endpoint", Label: "WebSocket Endpoint", Widget: WidgetText, Layout: "wide",
 						Help:        "Optional provider WebSocket endpoint override. Leave empty to use the provider default.",
 						Advanced:    true,
-						VisibleWhen: all(in("voice_model_providers.type", "qwen", "openai", "gemini", "xai", "moss", "volcengine"))},
+						VisibleWhen: all(in("voice_model_providers.type", "qwen", "openai", "gemini", "xai", "moss", "volcengine", "stepfun"))},
 					{Key: "screen_video", Label: "Share connected screen", Widget: WidgetBoolean, Default: false,
 						Help:        "Send the connected device's entire screen to the provider during voice sessions, including notifications. Microphone mute does not stop video.",
 						VisibleWhen: all(eq("voice_model_providers.type", realtimevoice.ProviderOpenAI), eq("voice_model_providers.model", realtimevoice.OpenAILiveVideoModel))},

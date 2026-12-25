@@ -317,6 +317,12 @@ func (pb *PhoneBridge) bleCapabilities(ctx context.Context) phoneBridgeBLECapabi
 		if pb.logger != nil {
 			pb.logger.Warn("phone-bridge: BLE capability status unavailable: %v", err)
 		}
+		// Running out of the caller's time says nothing about BLE, so leave the
+		// next caller free to ask again. The socket can time out just before the
+		// context reports it.
+		if deadline, ok := ctx.Deadline(); ctx.Err() != nil || (ok && !time.Now().Before(deadline)) {
+			return phoneBridgeBLECapabilities{}
+		}
 		pb.bleCapabilityCache = phoneBridgeBLECapabilities{}
 		pb.bleCapabilityAt = time.Now()
 		return pb.bleCapabilityCache

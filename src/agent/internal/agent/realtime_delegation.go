@@ -139,7 +139,7 @@ func (r *Runtime) DecideRealtimeDelegationWithPreview(ctx context.Context, event
 `
 	prompt := rules + `To end the current voice conversation with Aico (e.g. “结束对话”), return {"actions":[{"action":"end_conversation"}]} alone. Judge the user's intent, not the assistant's reply. Do not use it for a pause, an interruption, a task cancellation, a quoted conversation or a phone call.
 For task work, list all explicit cancellations first, then at most one create or update:
-- Use kind "background" for device-free lookups, calculations and standalone Aico speaker volume requests. Use "gui" for a phone, screen, apps, user data or other external actions.
+` + r.delegationKindRule(ctx) + `
 - Managing Aico timers, reminders and schedules is "background" work. Pass the requested timing and action to the Worker. Tell it to use schedule with an explicit kind on create: "background" for reminders and device-free work, "gui" for future phone operations. The schedule's task should describe only what to do when due. Setting an alarm in the phone's Clock app is itself "gui" work.
 - Default volume requests to Aico's own speaker. Talking to Aico is not a phone call. For Aico playback, tell the Worker to use audio_volume and report the current or verified new volume without touching the phone. If the user or context clearly targets phone, app or call volume, use "gui" instead.
 - For an additional GUI goal, return create with kind "gui" and only the added goal. The client appends it to the current GUI task if one exists, otherwise starts a new task. Preserve explicit timing and order. Do not restate existing work. For example, while cleaning up alarms, "这些做完之后打开B站" means {"actions":[{"action":"create","kind":"gui","task":"完成前面的操作后打开哔哩哔哩App；看到应用界面后即完成，无需继续浏览。"}]}.
@@ -221,6 +221,16 @@ The caller_caption is recent speech that may be partial or mistranscribed. Prese
 		}
 	}
 	return actions, err
+}
+
+// delegationKindRule sends work on phone data to the background while the App
+// can handle it. Otherwise a GUI Worker has to use the screen.
+func (r *Runtime) delegationKindRule(ctx context.Context) string {
+	data := r.backgroundPhoneData(ctx)
+	if len(data) == 0 {
+		return `- Use kind "background" for device-free lookups, calculations and standalone Aico speaker volume requests. Use "gui" for a phone, screen, apps, user data or other external actions.`
+	}
+	return `- Use kind "background" for device-free lookups, calculations and standalone Aico speaker volume requests. The Aico App also handles this phone data without the screen, so use "background" for a goal that needs only it: ` + strings.Join(data, "; ") + `. Use "gui" for a phone, screen, apps, other user data or other external actions, and for a goal that combines them with this phone data.`
 }
 
 func decodeDelegationActions(resp *llms.ContentResponse) ([]DelegationAction, error) {

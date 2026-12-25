@@ -22,7 +22,7 @@ outputs of the same provider session. The provider consumes microphone audio
 directly to produce a response. The client uses the final user transcript for
 Web history and local phone shortcuts without sending a second text prompt.
 
-GPT-Live, Qwen, xAI, Gemini, and Volcengine use their provider-native transcription paths. The
+GPT-Live, Qwen, xAI, Gemini, Volcengine, and StepFun use their provider-native transcription paths. The
 ordinary `[stt]` configuration applies only to `input_mode = "stt"` and does
 not configure a realtime session. The configured Agent locale controls the
 realtime response language through the session instructions; it does not set
@@ -41,7 +41,7 @@ internal/agent/realtimevoice
   device/provider media negotiation, and managed resampling
               │
               ▼
-  Native: qwen.go, openai.go, xai.go, gemini.go, moss.go, volcengine.go
+  Native: qwen.go, openai.go, xai.go, gemini.go, moss.go, volcengine.go, stepfun.go
   Broker: speko.go → mint credential, then delegate to Gemini Live or xAI
 ```
 
@@ -86,6 +86,7 @@ them:
 | Gemini | Gemini Live WebSocket | `setup`/`serverContent` protocol; input/output transcription and function responses; server VAD does not expose Aico speech boundary events |
 | Speko S2S | HTTP mint + delegated provider WebSocket | Mints a short-lived provider credential, then uses the selected Gemini or xAI adapter; OpenAI/WebRTC routing is intentionally rejected |
 | Moss | JSON + binary WebSocket | [MOSS-Live 1.1](https://platform.moss.cn/docs/reference/moss-live) (`moss-live-1.0` compatibility ID); 16 kHz PCM uplink / 48 kHz PCM downlink; immediate playback chunk acknowledgements and client delegation. Voice input only (no `/api/chat` text injection, configurable `voice`, or camera/screen frames). |
+| StepFun | JSON WebSocket | [StepAudio 3 Realtime](https://platform.stepfun.com/docs/zh/api-reference/realtime/chat) (`stepaudio-3-realtime`); 24 kHz PCM16 both ways; server VAD, nested function tools, and `delegate` routing. Tool results require an explicit `response.create`. Modalities stay `text` plus `audio`; text-only sessions are rejected. No native Live delegation events. |
 
 Speko is a control-plane adapter, not another PCM relay. Its lease wrapper
 emits `ErrSessionRotated` before expiry so the daemon can reconnect and replay
@@ -102,7 +103,7 @@ requesting a response:
 - Qwen Live and MOSS Live receive quoted history blocks in `session.update`
   instructions. MOSS omits blocks that would exceed its 16,000-character limit
   rather than truncating the base instructions.
-- Gemini and xAI replay text and a separate reference after connecting. Speko
+- Gemini, xAI and StepFun replay text and a separate reference after connecting. Speko
   uses the same upstream replay, never the broker's credential request.
 - Volcengine replays complete pairs. If the dialogue contains unpaired messages,
   it sends the dialogue as reference text to avoid losing interrupted turns.
@@ -137,7 +138,7 @@ realtime tool executor; tool results are sent back through
 new `CreateResponse` after all results for that response have arrived.
 
 All Realtime providers use client delegation. GPT-Live, Qwen Live and Moss Live
-emit native events without tools. Gemini, xAI, Volcengine and Speko expose
+emit native events without tools. Gemini, xAI, Volcengine, Speko and StepFun expose
 **one function**, `delegate(objective, context?)`. Both arguments are strings.
 The daemon converts the call into a delegation using the provider call ID.
 The client routes both forms through the same ordered queue.
@@ -269,8 +270,8 @@ background task and creates a GUI goal instead. A bound provider supplement
 can only update its original task, not change its kind.
 Explicitly cancelled tasks cannot receive additions.
 If the previous task finished during routing, the new goal starts on its own.
-Background lookups and standalone Aico speaker volume requests run
-independently of GUI work. The helper defaults volume requests to Aico's
+Background lookups, standalone Aico speaker volume requests and work that needs
+only phone data the user connected in the Aico App run independently of GUI work. The helper defaults volume requests to Aico's
 speaker unless the user or context indicates another target. Phone, app
 and call volume requests use GUI work. When nothing should change,
 the helper can return `{"actions":[]}`. Live sends
@@ -278,7 +279,7 @@ no failure commentary and function calls receive `{"status":"noop"}`.
 Missing or null `actions` is still an invalid response.
 
 The function response acknowledges routing, not completion. It does not wait
-for the Worker. Once the foreground is idle, Gemini, xAI and Speko receive
+for the Worker. Once the foreground is idle, Gemini, xAI, Speko and StepFun receive
 the latest pending milestone for each running task through `SendText()` alone.
 This updates the current session without requesting a reply, sending another
 function response or adding progress to replayable history. While the user

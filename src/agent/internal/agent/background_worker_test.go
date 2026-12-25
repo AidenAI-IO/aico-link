@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"aico-agent/internal/agenttask"
+	"aico-agent/internal/ble"
 
 	"github.com/tmc/langchaingo/llms"
 	langtools "github.com/tmc/langchaingo/tools"
@@ -205,5 +206,172 @@ func TestBackgroundToolsRunWhileGUIHoldsTheDeviceLane(t *testing.T) {
 				t.Fatalf("expected tool output %q in %+v", tc.want, m.messages[1])
 			}
 		})
+	}
+}
+
+// newPhoneDataRuntime registers the phone data tools the way production does,
+// including the restorer that would tap the Dynamic Island.
+func newPhoneDataRuntime(t *testing.T, m *scriptedModel, bridge *PhoneBridge, tapped *bool) *Runtime {
+	t.Helper()
+	tools := &ToolSet{tools: map[string]langtools.Tool{}, phoneBridgeRestorer: NewPhoneBridgeRestorer(bridge, nil)}
+	tools.phoneBridgeRestorer.tapReturnEntry = func(context.Context, PhoneBridgeStatus) error {
+		*tapped = true
+		return nil
+	}
+	tools.RegisterPhoneBridge(bridge)
+	rt := NewRuntimeWithDeps(withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}}),
+		&testModelResolver{model: m}, NewMemoryManager(""), tools, NewSkillIndex())
+	t.Cleanup(func() { _ = rt.Close() })
+	return rt
+}
+
+func backgroundTool(t *testing.T, req agenttask.Request, name string) langtools.Tool {
+	t.Helper()
+	for _, tool := range req.Tools {
+		if tool.Name() == name {
+			if tool.Implementation == nil {
+				t.Fatalf("%s is queued by name, want a bound tool", name)
+			}
+			return tool.Implementation
+		}
+	}
+	t.Fatalf("background request has no %s", name)
+	return nil
+}
+
+// The App serves phone data in the background, so this work runs while a GUI task
+// holds the device.
+func TestBackgroundWorkerReadsPhoneDataWhileGUIHoldsTheDevice(t *testing.T) {
+	bridge := newTestPhoneBridgeWithApp(t, func(cmd BridgeCommand) BridgeCommandResponse {
+		if cmd.Type != "health_query" {
+			t.Errorf("command = %q, want health_query", cmd.Type)
+		}
+		return BridgeCommandResponse{ID: cmd.ID, Data: []byte(`{"metrics":{"heart_rate":{"unit":"bpm","avg":72}}}`)}
+	})
+	m := &scriptedModel{responses: []*llms.ContentResponse{
+		toolCallResponse("call-1", toolBridgeHealth, `{"metrics":["heart_rate"],"from":"2026-12-24T00:00:00+08:00","to":"2026-12-24T17:00:00+08:00"}`),
+		contentResponse("Your average heart rate is 72."),
+	}}
+	tapped := false
+	rt := newPhoneDataRuntime(t, m, bridge, &tapped)
+	unlock, err := rt.devicePermission.acquire(context.Background(), "task-gui")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req := rt.BackgroundWorkerRequest("Check my heart rate today.")
+	result, err := rt.RunWorker(ctx, "task-background", RunRequest{Input: req.Prompt, Worker: &req})
+	if err != nil || result.Output != "Your average heart rate is 72." {
+		t.Fatalf("result = %+v, err = %v", result, err)
+	}
+	if !runtimeModelCallToolResponseContains(m.messages[1], `"avg": 72`) {
+		t.Fatalf("health data did not reach the model: %+v", m.messages[1])
+	}
+}
+
+// Calendar changes need no screen. A contact update does not work over BLE Wake,
+// and the clipboard and app launching belong to GUI work.
+func TestBackgroundPhoneDataToolsOfferOnlyBackgroundActions(t *testing.T) {
+	var sent []string
+	bridge := newTestPhoneBridgeWithApp(t, func(cmd BridgeCommand) BridgeCommandResponse {
+		sent = append(sent, cmd.Type)
+		return BridgeCommandResponse{ID: cmd.ID, Data: []byte(`{"event_id":"1"}`)}
+	})
+	tapped := false
+	req := newPhoneDataRuntime(t, &scriptedModel{}, bridge, &tapped).BackgroundWorkerRequest("Add lunch to my calendar.")
+	backgroundTool(t, req, toolBridgeLocation)
+	backgroundTool(t, req, toolBridgeHealth)
+
+	ctx, _ := WithToolError(context.Background())
+	if _, err := backgroundTool(t, req, toolBridgeCalendar).Call(ctx, `{"action":"create","title":"Lunch","start_at":"2026-12-25T12:00:00+08:00","end_at":"2026-12-25T13:00:00+08:00"}`); err != nil {
+		t.Fatal(err)
+	}
+	if got := ToolErrorFromContext(ctx); got != nil {
+		t.Fatalf("calendar create: ToolError = %+v", got)
+	}
+	ctx, _ = WithToolError(context.Background())
+	if _, err := backgroundTool(t, req, toolBridgeContacts).Call(ctx, `{"action":"update","contact_id":"1","name":"Lin"}`); err != nil {
+		t.Fatal(err)
+	}
+	if got := ToolErrorFromContext(ctx); got == nil || got.Code != CodeModuleUnavailable {
+		t.Fatalf("contact update: ToolError = %+v, want module_unavailable", got)
+	}
+	if !slices.Equal(sent, []string{"calendar_create"}) {
+		t.Fatalf("commands sent = %v, want only calendar_create", sent)
+	}
+	for _, tool := range req.Tools {
+		if tool.Name() == toolBridgeClipboard || tool.Name() == toolBridgeOpenApp {
+			t.Errorf("background request offers %s", tool.Name())
+		}
+	}
+}
+
+// Only apps the user connected go to the background. Before the first environment
+// report the list is unknown, so every data tool stays available.
+func TestDelegationKindRuleFollowsConnectedApps(t *testing.T) {
+	bridge := newTestPhoneBridgeWithApp(t, func(cmd BridgeCommand) BridgeCommandResponse {
+		return BridgeCommandResponse{ID: cmd.ID}
+	})
+	tapped := false
+	rt := newPhoneDataRuntime(t, &scriptedModel{}, bridge, &tapped)
+	for _, tc := range []struct {
+		facts CompanionFacts
+		want  []string
+	}{
+		{CompanionFacts{}, []string{"calendar", "contacts", "location", "health"}},
+		{CompanionFacts{Known: true, ConnectedApps: []string{"health", "notifications"}}, []string{"health"}},
+		{CompanionFacts{Known: true}, nil},
+	} {
+		bridge.mu.Lock()
+		bridge.companionFacts = tc.facts
+		bridge.mu.Unlock()
+		rule := rt.delegationKindRule(context.Background())
+		for _, app := range []string{"calendar", "contacts", "location", "health"} {
+			if got, want := strings.Contains(rule, app), slices.Contains(tc.want, app); got != want {
+				t.Errorf("facts %+v: rule names %s = %t, want %t: %s", tc.facts, app, got, want, rule)
+			}
+		}
+	}
+}
+
+// Without a background route, a read fails with the reason. It must not tap the
+// Dynamic Island, and new requests go back to GUI work.
+func TestBackgroundPhoneDataReadNeverTapsTheReturnEntry(t *testing.T) {
+	bridge := newTestPhoneBridgeWithApp(t, func(cmd BridgeCommand) BridgeCommandResponse {
+		t.Errorf("sent %q to an App that cannot answer", cmd.Type)
+		return BridgeCommandResponse{ID: cmd.ID}
+	})
+	bridge.bleStatus = func(context.Context) (ble.RuntimeStatus, error) { return ble.RuntimeStatus{}, nil }
+	tapped := false
+	rt := newPhoneDataRuntime(t, &scriptedModel{}, bridge, &tapped)
+	if rule := rt.delegationKindRule(context.Background()); !strings.Contains(rule, "health data") {
+		t.Fatalf("connected App: routing rule = %q, want phone data reads in the background", rule)
+	}
+	bridge.mu.Lock()
+	bridge.platform = "ios"
+	bridge.configuredPlatform = "ios"
+	bridge.appState = "background"
+	bridge.appStateAt = time.Now()
+	bridge.returnEntry = "dynamic_island"
+	bridge.returnEntrySeen = true
+	bridge.returnEntryOK = true
+	bridge.mu.Unlock()
+
+	req := rt.BackgroundWorkerRequest("Check my calendar.")
+	ctx, _ := WithToolError(context.Background())
+	if _, err := backgroundTool(t, req, toolBridgeCalendar).Call(ctx, `{"action":"query","from":"2026-12-24T00:00:00+08:00","to":"2026-12-25T00:00:00+08:00"}`); err != nil {
+		t.Fatal(err)
+	}
+	if got := ToolErrorFromContext(ctx); got == nil || got.Code != CodeBridgeNotConnected {
+		t.Fatalf("ToolError = %+v, want bridge_not_connected", got)
+	}
+	if tapped {
+		t.Fatal("background read tapped the Dynamic Island")
+	}
+	if rule := rt.delegationKindRule(context.Background()); strings.Contains(rule, "health data") {
+		t.Fatalf("unreachable App: routing rule = %q, want GUI work", rule)
 	}
 }

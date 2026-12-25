@@ -58,7 +58,8 @@ daemon:
   before calling the helper model. Workers use
   the main model;
 - requests text-only output from Qwen and xAI. GPT-Live and native-audio
-  Gemini Live models are scored from their output transcripts;
+  Gemini Live models are scored from their output transcripts. StepFun keeps
+  audio output and rejects a text-only session;
 - replaces audio devices with a silent sink and skips MCU wakeup, spoken
   failure announcements, and voice notifications;
 - records foreground, task-manager, and backend events in one ordered stream.

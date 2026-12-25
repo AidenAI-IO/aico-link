@@ -105,6 +105,14 @@ func TestDecisionModelDefaultsFollowProvider(t *testing.T) {
 	if cfg.BaseURLOrDefault() != defaultOpenAIBaseURL || cfg.ModelOrDefault() != defaultOpenAIModel {
 		t.Fatalf("openai defaults = %s %s", cfg.BaseURLOrDefault(), cfg.ModelOrDefault())
 	}
+	cfg = DecisionModelConfig{Provider: " OpenRouter ", BaseURL: "https://openrouter.ai/api/alpha/"}
+	if got := cfg.BaseURLOrDefault(); got != "https://openrouter.ai/api/v1" {
+		t.Fatalf("saved OpenRouter default resolved to %q", got)
+	}
+	cfg.BaseURL = "https://proxy.example/api/alpha/"
+	if got := cfg.BaseURLOrDefault(); got != cfg.BaseURL {
+		t.Fatalf("custom OpenRouter endpoint changed to %q", got)
+	}
 	cfg = DecisionModelConfig{Provider: DecisionProviderGemini}
 	if cfg.BaseURLOrDefault() != defaultGeminiBaseURL || cfg.ModelOrDefault() != defaultGeminiModel {
 		t.Fatalf("gemini defaults = %s %s", cfg.BaseURLOrDefault(), cfg.ModelOrDefault())

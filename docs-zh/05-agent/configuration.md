@@ -578,7 +578,7 @@ model = "gpt-5.5"
 - **STT：** Whisper、OpenRouter、Google Cloud、腾讯 ASR 和 DashScope 允许重试两次，延迟为 500 ms 和 1 s，每次缓冲 WAV 尝试都有新的 30 秒超时。完整录音会被保留，并在每次尝试时重建。腾讯和 DashScope 的流式上传器会在上传音频之前重试连接/会话建立；一旦开始上传，识别失败仍由现有的完整录音回退机制负责。
 - **TTS：** 通过共享提供商持有者打开的所有提供商会话，在连接建立和合成操作中共享一个两次重试的预算，延迟为 500 ms 和 1 s。第一次写入 PCM 之前的阻塞式建立/合成操作被限制在 30 秒内。输入只保留到音频开始播放为止（最多 256 KiB）；失败的尝试会在重放之前被取消并关闭，且不能结束共享的播放接收端。一旦有任何 PCM 被提交播放，失败就会直接返回，不会重放语音。音频开始后，提供商特定的合成/播放超时仍然适用。
 - **决策模型：** TypeSafe、OpenAI、Gemini 和 OpenRouter 共享两次重试，延迟为 400 ms 和 800 ms，总预算为 15 秒（或更短的调用方截止时间）。
-- **实时语音：** OpenAI、Qwen、Gemini Live、xAI、Moss 和 Speko 会将失败的连接/会话建立重试两次，延迟为 500 ms 和 1 s。WebSocket 升级失败会保留 HTTP 状态和 `Retry-After`；建立超时和结构化的瞬时服务端错误可以重试。建立过程仍受调用方连接截止时间以及适配器握手/就绪超时的约束。嵌套的 mint 和 WebSocket 请求共享建立预算，Speko 在多次尝试之间保留相同的 mint 幂等键。活动会话中的音频、工具结果和对话轮次从不自动重放。
+- **实时语音：** OpenAI、Qwen、Gemini Live、xAI、Moss、阶跃和 Speko 会将失败的连接/会话建立重试两次，延迟为 500 ms 和 1 s。WebSocket 升级失败会保留 HTTP 状态和 `Retry-After`；建立超时和结构化的瞬时服务端错误可以重试。建立过程仍受调用方连接截止时间以及适配器握手/就绪超时的约束。嵌套的 mint 和 WebSocket 请求共享建立预算，Speko 在多次尝试之间保留相同的 mint 幂等键。活动会话中的音频、工具结果和对话轮次从不自动重放。
 
 所有这些路径都会遵守更长的有效 `Retry-After`，并在调用方取消时立即停止。未知的提供商业务代码除非经过显式映射，否则都被视为永久失败；仅凭错误消息文本不会触发重试。
 
@@ -689,14 +689,14 @@ api_mode = "responses"
 - `typesafe`：TypeSafe 的 System One API（Jev）。可回答选择、是/否和框选问题，因此也能定位点按目标。
 - `openai`：OpenAI 的 Decisions API（GPT-6 Luna，公开测试版）。可回答选择和是/否（谓词）问题，但没有框选答案，因此点按目标类决策（`app_search`、`paste_menu`、Android 搜索框）始终由辅助模型完成。
 - `gemini`：Google 的 Gemini Decisions API（`gemini-decision-1`）。可回答选择、是/否和评分问题，但没有框选答案，因此同样的点按目标类决策仍由辅助模型完成。
-- `openrouter`：OpenRouter 原生的 `/api/alpha/decisions` API。默认使用 Jev（`~typesafe/jev-latest`），目前解析为 Jev 1.14，可回答选择、是/否、评分和框选问题。其他模型来自 [Decisions 模型目录](https://openrouter.ai/models?output_modalities=decisions&order=top-weekly)。只提供 Extractions 的条目会被排除。非 Jev 模型和 1.14 之前的 Jev 版本不处理框选问题，点按目标类决策交给辅助模型。截图类决策需要图像输入；不支持的能力保留现有的回退行为。原生 Decisions 端点目前是 alpha API。
+- `openrouter`：OpenRouter 原生的 [Decisions API](https://openrouter.ai/docs/guides/features/decisions)（`POST /api/v1/decisions`）。默认模型 `~typesafe/jev-latest` 可回答选择、是/否、评分和框选问题。其他模型来自 [Decisions 模型目录](https://openrouter.ai/models?output_modalities=decisions&order=top-weekly)。只提供 Extractions 的条目会被排除。非 Jev 模型和 1.14 之前的 Jev 版本不处理框选问题，点按目标类决策交给辅助模型。截图类决策需要图像输入；不支持的能力保留现有的回退行为。对于原先的官方 alpha 基础地址，Agent 会自动改用 v1。自定义地址保持不变。
 
 | 字段 | 默认值 | 说明 |
 | --- | --- | --- |
 | `enabled`        | `false`                      | 开启决策模型。需要 `api_key`。 |
 | `provider`       | `typesafe`                   | `typesafe`（TypeSafe Jev）、`openai`（OpenAI Luna）、`gemini`（Gemini Decision 1）或 `openrouter`。 |
 | `api_key`        | 空                        | 提供商 API key。Config Web 将其视为只写字段，并报告 `has_api_key`。 |
-| `base_url`       | 提供商默认值             | 提供商端点；必须是绝对的 `http(s)` URL。默认分别为 `https://api.typesafe.ai/v1`、`https://api.openai.com/v1`、`https://generativelanguage.googleapis.com/v1beta` 或 `https://openrouter.ai/api/alpha`。 |
+| `base_url`       | 提供商默认值             | 提供商端点；必须是绝对的 `http(s)` URL。默认分别为 `https://api.typesafe.ai/v1`、`https://api.openai.com/v1`、`https://generativelanguage.googleapis.com/v1beta` 或 `https://openrouter.ai/api/v1`。 |
 | `model`          | 提供商默认值             | 决策模型名称。默认分别为 `jev-preview`（Jev 1.14，框选问题需要它）、`gpt-6-luna`、`gemini-decision-1` 或 `~typesafe/jev-latest`。 |
 | `min_confidence` | `0.8`                        | 置信度低于此值（0 到 1）的答案会交还给辅助模型。是/否答案在 `p >= min_confidence` 或 `p <= 1 - min_confidence` 时视为置信。`0` 表示使用默认值。 |
 
@@ -714,7 +714,7 @@ enabled = true
 provider = "openrouter"
 api_key = "sk-or-..."
 # model = "~typesafe/jev-latest"
-# base_url = "https://openrouter.ai/api/alpha"
+# base_url = "https://openrouter.ai/api/v1"
 ```
 
 开启决策模型后，下列判断会同时询问决策模型和辅助模型。辅助模型成功返回的答案与决策模型达到置信度的答案，先到者生效。辅助模型失败时，仍会等待决策模型达到置信度的答案。`screen_analysis` 则使用辅助模型转写的文本，最多等待决策模型两秒来修正标志位。辅助模型失败时，该检查直接返回错误。设置了 `req.InsertionBefore` 时，由辅助模型比较两帧，跳过决策模型。
@@ -778,7 +778,7 @@ SkillOpt 样本分类器（`--sample-classifier typesafe`）可以离线使用 J
 对于具备文本输入能力的提供商，`/api/chat` 可以启动会话，并将排队的文本作为其第一条用户消息发送。Speko S2S 以音频为先；它所委托的原生提供商可能暴露可选的文本能力，但开发板麦克风路径仍是标准的全双工路径。所选的直连提供商负责轮次检测和打断；Speko 不中继 PCM，也不会另外合成一个 VAD 循环。
 使用 `input_mode = "stt"` 可选择现有的 VAD/STT/LLM/TTS 唤醒循环。
 当 `agent.input_mode = "realtime"` 时，Config Web 会渲染选择器。提供商凭据和模型设置位于 `[voice_settings.realtime.providers.<name>]` 中，因此切换选择器永远不会覆盖其他提供商已保存的配置。
-当前的适配器包括 Qwen Live、Speko S2S、OpenAI GPT-Live、Google Gemini Live、xAI Grok Voice、Moss Live 和火山引擎 Seed Realtime。
+当前的适配器包括 Qwen Live、Speko S2S、OpenAI GPT-Live、Google Gemini Live、xAI Grok Voice、Moss Live、火山引擎 Seed Realtime 和阶跃 StepAudio Realtime。
 会话始终以内置的实时语音指令开始。如果 `[conversation_settings.agent].prompt` 非空，它会被追加在该基础指令之后，而不会替换它。
 
 | 字段 | 默认值 | 说明 |
@@ -835,6 +835,12 @@ api_key = "$VOLCENGINE_SPEECH_API_KEY"
 model = "1.3.0.0"
 voice = "zh_female_xiaohe_jupiter_bigtts"
 
+[voice_settings.realtime.providers.stepfun-main]
+type = "stepfun"
+api_key = "$STEPFUN_API_KEY"
+model = "stepaudio-3-realtime"
+voice = "jingdiannvsheng"
+
 [voice_settings.realtime]
 provider = "speko-main"
 ```
@@ -867,16 +873,23 @@ provider = "speko-main"
 配置后端模型后，Seed 可以把任务委派给 Worker，并在通话中主动播报结果。
 任务汇报和语音通知均使用 `speech_text_buffer.commit`，无需用户再次开口。
 
+要使用 [StepAudio 3 Realtime](https://platform.stepfun.com/docs/zh/guides/models/stepaudio-3-realtime)，
+请将上面的选择改为 `provider = "stepfun-main"`，或在 Config Web 中选择 **阶跃 · StepAudio Realtime**。
+适配器连接到 `wss://api.stepfun.com/v1/realtime`，双向使用 24 kHz 单声道 PCM16，
+并且只提供 `delegate`。请使用阶跃 API Key。国际站网关可通过 `endpoint`
+覆盖为 `wss://api.stepfun.ai/v1/realtime`。`stepaudio-3-realtime-preview` 将于 2026 年 12 月 31 日失效。
+阶跃会同时输出文本和音频，因此纯文本实时会话会被拒绝。
+
 | 字段 | 提供商 | 说明 |
 | ----- | --------- | ----------- |
-| `type` | 全部 | 适配器类型：`qwen`、`speko`、`openai`、`gemini`、`xai`、`moss` 或 `volcengine`。 |
+| `type` | 全部 | 适配器类型：`qwen`、`speko`、`openai`、`gemini`、`xai`、`moss`、`volcengine` 或 `stepfun`。 |
 | `api_key` | 全部 | 提供商凭据；支持 `$ENV_VAR` 展开。对于 Gemini Vertex，这里是 OAuth access token。 |
 | `model` / `voice` | 全部 | 提供商特定的模型和音色。Speko 要求显式指定模型；音色可以留空，以使用所选上游的默认值。Moss Live 使用其默认人设，忽略 `voice`。 |
 | `model` / `voice` | Qwen Live | 前台语音模型为 `qwen-audio-4.0-realtime-preview`（默认，双工）或 `qwen-audio-3.1-realtime-flash`。适配器默认音色为 `zhixia`。URL 始终选择 `qwen-audio-3.1-live` 服务。 |
 | `workspace_id` / `region` | Qwen Live | 未通过 `endpoint` 指定路由时，必须填写北京地域的业务空间 ID。地域可留空或填 `cn-beijing`。 |
 | `auth_mode` | Gemini | `api_key`（默认）表示使用 Gemini Developer API，`vertex` 表示使用 Vertex OAuth。 |
 | `project_id` / `location` | Gemini Vertex | 必填的 Google Cloud 项目和 Vertex 区域，例如 `us-central1`。 |
-| `endpoint` | Qwen, OpenAI, Gemini, xAI, Moss, Volcengine | 可选的 WebSocket 端点覆盖，主要用于区域网关和协议测试。 |
+| `endpoint` | Qwen, OpenAI, Gemini, xAI, Moss, Volcengine, StepFun | 可选的 WebSocket 端点覆盖，主要用于区域网关和协议测试。 |
 | `thinking_level` | Gemini | Live Extended Thinking 模型的思考深度：`LOW`（默认）、`MINIMAL`、`MEDIUM` 或 `HIGH`。只适用于支持思考的模型；其他模型会忽略它。 |
 | `upstream_provider` | Speko | 必填的 S2S 上游：`google`（或 `gemini`）或 `xai`，与 `model` 配对。自动路由已禁用，因为它可能选择不受支持的 WebRTC 路由。在 Aico 中，OpenAI 不是受支持的 Speko 路由；请改用顶层的 `openai` 提供商。 |
 | `agent_id` / `base_url` | Speko | 可选的 Speko agent ID 和 API Base URL 覆盖。 |

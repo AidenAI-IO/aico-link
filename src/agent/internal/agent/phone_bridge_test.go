@@ -4,6 +4,7 @@ import (
 	"aico-agent/internal/ble"
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -118,6 +119,47 @@ func TestPhoneBridgeBLECapabilitiesCachesConcurrentStatusRequests(t *testing.T) 
 	}
 	if got := calls.Load(); got != 2 {
 		t.Fatalf("BLE status calls after expiry = %d, want 2", got)
+	}
+}
+
+func TestPhoneBridgeBLECapabilitiesDoesNotCacheCallerTimeout(t *testing.T) {
+	bridge := newPhoneBridgeForTest()
+	defer bridge.queue.Stop()
+	available := ble.RuntimeStatus{BackendAvailable: true, Connected: true, WakeSubscriber: true}
+	bridge.bleStatus = func(ctx context.Context) (ble.RuntimeStatus, error) {
+		if _, ok := ctx.Deadline(); ok {
+			<-ctx.Done()
+			return ble.RuntimeStatus{}, ctx.Err()
+		}
+		return available, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Millisecond)
+	defer cancel()
+	if got := bridge.bleCapabilities(ctx); got.Wake {
+		t.Fatalf("timed-out capabilities = %#v, want none", got)
+	}
+	if got := bridge.bleCapabilities(context.Background()); !got.Wake {
+		t.Fatalf("capabilities after a caller timeout = %#v, want Wake", got)
+	}
+}
+
+func TestPhoneBridgeBLECapabilitiesCachesServiceFailure(t *testing.T) {
+	bridge := newPhoneBridgeForTest()
+	defer bridge.queue.Stop()
+	calls := 0
+	bridge.bleStatus = func(context.Context) (ble.RuntimeStatus, error) {
+		calls++
+		return ble.RuntimeStatus{}, errors.New("ble_service is not running")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	for range 2 {
+		if got := bridge.bleCapabilities(ctx); got.Wake {
+			t.Fatalf("capabilities = %#v, want none", got)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("BLE status calls = %d, want 1", calls)
 	}
 }
 

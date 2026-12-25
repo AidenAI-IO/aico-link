@@ -20,7 +20,7 @@ func TestAskOpenRouterUsesNativeDecisions(t *testing.T) {
 				Questions map[string]Question `json:"questions"`
 			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodPost || r.URL.Path != "/api/alpha/decisions" || r.Header.Get("Authorization") != "Bearer sk-or-test" {
+				if r.Method != http.MethodPost || r.URL.Path != "/api/v1/decisions" || r.Header.Get("Authorization") != "Bearer sk-or-test" {
 					t.Errorf("request = %s %s, authorization = %q", r.Method, r.URL.Path, r.Header.Get("Authorization"))
 				}
 				if r.Header.Get("X-OpenRouter-Title") != "Aico Link" || r.Header.Get("HTTP-Referer") != "https://aico.link" {
@@ -40,7 +40,7 @@ func TestAskOpenRouterUsesNativeDecisions(t *testing.T) {
                     "usage":{"input_tokens":12,"output_tokens":20}}`)
 			}))
 			defer server.Close()
-			client := &Client{Provider: ProviderOpenRouter, BaseURL: server.URL + "/api/alpha/", APIKey: "sk-or-test", Model: model, HTTP: server.Client()}
+			client := &Client{Provider: ProviderOpenRouter, BaseURL: server.URL + "/api/v1/", APIKey: "sk-or-test", Model: model, HTTP: server.Client()}
 			resp, err := client.Ask(context.Background(), Request{
 				State:  map[string]any{"before": "first", "screen": "second", "query": "微信"},
 				Assets: map[string]Asset{"first": {Format: "jpg", DataBase64: "before"}, "second": {Format: "png", DataBase64: "after"}},
