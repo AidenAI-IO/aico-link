@@ -274,6 +274,12 @@ Duplicate cancellations are ignored during routing. If routing fails, the
 Worker remains bound and a new cancellation can retry. A request withdrawn
 before a Worker was assigned never starts work.
 
+Qwen closes a delegation that has waited about two minutes. It may then tell
+the user the lookup timed out, although the Worker is still running. The only
+signal is an error on the next update. The adapter keeps the session open,
+sends the result again without a delegation ID or `error` field, and drops
+progress updates for that delegation.
+
 Speaking over a reply stops playback without cancelling delegated work.
 
 Workers keep screenshots in their own execution context. The voice model

@@ -194,6 +194,46 @@ func TestQwenLiveClientSession(t *testing.T) {
 			next(EventResponseDone)
 		}
 	}
+	// The service closes a delegation it waited on too long and rejects the
+	// next update. The session survives and the result goes out unbound.
+	const closed = `{"type":"error","error":{"message":"This delegation is closed and cannot accept further replies or updates."}}`
+	send(`{"type":"session.delegation.created","event_id":"e3","delegation_id":"slow","summary":"Long search"}`)
+	next(EventDelegationCreated)
+	sendSlow := func(status string) []string {
+		t.Helper()
+		ids, err := c.CommentarySender.SendCommentary(ctx, "found it", status, "slow")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ids
+	}
+	unbound := func(ids []string) {
+		t.Helper()
+		msg := read("session.commentary.append")
+		if msg["delegation_id"] != nil || msg["error"] != nil || msg["content"] != "found it" {
+			t.Fatalf("resent result = %v", msg)
+		}
+		send(`{"type":"session.commentary.appended","client_event_id":"` + msg["event_id"].(string) + `"}`)
+		if got := next(EventCommentaryAccepted); len(ids) != 1 || got.ItemID != ids[0] {
+			t.Fatalf("receipt %q does not match writes %v", got.ItemID, ids)
+		}
+	}
+	sendSlow("in_progress")
+	ids := sendSlow("completed")
+	read("session.thinking.append")
+	if msg := read("session.commentary.append"); msg["delegation_id"] != "slow" {
+		t.Fatalf("first attempt = %v", msg)
+	}
+	send(closed) // rejects the progress, which is dropped
+	send(closed) // rejects the result, which is resent
+	unbound(ids)
+	// Once known to be closed, the delegation isn't tried again.
+	if ids := sendSlow("in_progress"); ids != nil {
+		t.Fatalf("progress sent to a closed delegation: %v", ids)
+	}
+	unbound(sendSlow("completed"))
+	unbound(sendSlow("failed")) // an error field needs a delegation
+
 	send(`{"type":"session.input_transcript.delta","delta":"what "}`)
 	send(`{"type":"session.input_transcript.delta","delta":"time?"}`)
 	next(EventTranscriptDelta)
