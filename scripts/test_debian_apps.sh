@@ -16,6 +16,7 @@ apps_scripts=(
     "${APPS_DIR}/container-build-opencv-mobile.sh"
     "${APPS_DIR}/container-build-apps.sh"
     "${APPS_DIR}/container-build-ekho.sh"
+    "${APPS_DIR}/container-build-ltvox.sh"
     "${APPS_DIR}/container-build-rootfs-cli-tools.sh"
     "${APPS_DIR}/audit-apps.sh"
     "${APPS_DIR}/g0-remote-dir.sh"
@@ -333,6 +334,9 @@ chmod +x \
     "${apps_dir}/bin/tailscaled"
 chmod +x "${apps_dir}/bin/ttyd"
 chmod +x "${apps_dir}/bin/ekho"
+printf 'LtVox fixture\n' >"${apps_dir}/bin/ltvox"
+chmod +x "${apps_dir}/bin/ltvox"
+(cd "${apps_dir}" && sha256sum bin/ltvox) >"${apps_dir}/metadata/ltvox-files.sha256"
 printf 'Mandarin fixture\n' >"${apps_dir}/share/ekho-data/pinyin.voice"
 (
     cd "${apps_dir}"
@@ -475,6 +479,12 @@ grep -qx 'status=pass' "${TEST_ROOT}/report-pass/summary.txt"
 awk -F '\t' '$1 == "static-go" && $9 == "bin/device-cli" { found = 1 } END { exit !found }' \
     "${TEST_ROOT}/report-pass/elf-audit.tsv" || fail "device-cli was not audited as a static Go binary"
 
+printf 'tampered\n' >>"${apps_dir}/bin/ltvox"
+expect_audit_failure changed-ltvox
+printf 'LtVox fixture\n' >"${apps_dir}/bin/ltvox"
+chmod -x "${apps_dir}/bin/ltvox"
+expect_audit_failure nonexecutable-ltvox
+chmod +x "${apps_dir}/bin/ltvox"
 printf 'tampered\n' >>"${apps_dir}/share/ekho-data/pinyin.voice"
 expect_audit_failure changed-ekho-data
 printf 'Mandarin fixture\n' >"${apps_dir}/share/ekho-data/pinyin.voice"

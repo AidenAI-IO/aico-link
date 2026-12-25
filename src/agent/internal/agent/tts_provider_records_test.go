@@ -1,6 +1,13 @@
 package agent
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"aico-agent/internal/agent/tts"
+)
 
 // Runtime switching must read the target provider's own credentials instead of
 // falling back to the active provider's key.
@@ -94,5 +101,50 @@ func TestBuildTTSProviderConfigForFallsBackWhenRecordCredentialIsBlank(t *testin
 	got := buildTTSProviderConfigFor(cfg, "fish-main")
 	if got.APIKey != "active-provider-secret" {
 		t.Fatalf("api_key = %q, want blank record to use the flat TTS fallback", got.APIKey)
+	}
+}
+
+func TestLocalTTSDefaultsAndSwitching(t *testing.T) {
+	cfg := DefaultConfig()
+	if cfg.TTS.Provider != "ltvox" {
+		t.Fatalf("default provider = %q", cfg.TTS.Provider)
+	}
+	cfg.TTS.APIKey = "cloud-key"
+	cfg.TTS.VoiceID = "cloud-voice"
+	cfg.TTSProviders = map[string]TTSProvider{"ltvox-local": {Type: "ltvox"}, "ekho-local": {Type: "ekho"}}
+	for name, rate := range map[string]int{"ltvox": 16000, "ekho": 22050} {
+		local := buildTTSProviderConfigFor(cfg, name+"-local")
+		if local.Provider != name || local.APIKey != "" || local.Voice != "" || len(local.Extra) != 1 || local.Extra["pace_audio"] != true {
+			t.Fatalf("local config: %#v", local)
+		}
+		p, err := tts.New(local)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if f := ttsPlaybackFormat(cfg, p.Capabilities()); f.SampleRate != rate || f.BitWidth != 16 || f.Channels != 1 {
+			t.Fatal(f)
+		}
+		p.Close()
+	}
+}
+
+func TestLocalTTSTemplate(t *testing.T) {
+	data, err := os.ReadFile("../../config/agent.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"ltvox", "ekho"} {
+		path := filepath.Join(t.TempDir(), "agent.toml")
+		source := strings.Replace(string(data), `provider = "ltvox-local"`, `provider = "`+want+`-local"`, 1)
+		if err := os.WriteFile(path, []byte(source), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := LoadRuntimeConfig(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.TTS.Provider != want {
+			t.Fatalf("resolved %q, want %q", cfg.TTS.Provider, want)
+		}
 	}
 }

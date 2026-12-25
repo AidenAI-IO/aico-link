@@ -27,7 +27,7 @@ const (
 	minReasoningBudgetTokens               = 1024
 	defaultModelLogRawHTTP                 = true
 	defaultModelReasoningEffort            = ""
-	defaultTTSProvider                     = "ekho"
+	defaultTTSProvider                     = "ltvox"
 	defaultTTSVoiceID                      = ""
 	defaultTTSEmotion                      = ""
 	defaultTTSSpeed                        = 1.0

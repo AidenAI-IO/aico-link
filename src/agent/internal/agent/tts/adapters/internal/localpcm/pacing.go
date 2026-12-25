@@ -1,4 +1,4 @@
-package ekho
+package localpcm
 
 import (
 	"context"
@@ -6,6 +6,11 @@ import (
 
 	"aico-agent/internal/agent/tts"
 )
+
+// Pace limits delivery to the PCM16 mono rate advertised by the sink.
+func Pace(ctx context.Context, sink tts.AudioSink) tts.AudioSink {
+	return &pacedSink{AudioSink: sink, ctx: ctx}
+}
 
 // pacedSink keeps local synthesis from flooding audio_service's bounded queue.
 // Track all sentences together so sentence transitions cannot add another
@@ -38,6 +43,6 @@ func (s *pacedSink) WritePCM(p []byte) error {
 	if err := s.AudioSink.WritePCM(p); err != nil {
 		return err
 	}
-	s.next = s.next.Add(time.Duration(len(p)) * time.Second / (sampleRate * 2))
+	s.next = s.next.Add(time.Duration(len(p)) * time.Second / time.Duration(s.Format().SampleRate*2))
 	return nil
 }

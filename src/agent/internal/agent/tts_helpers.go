@@ -90,8 +90,8 @@ func buildTTSProviderConfigFor(cfg Config, providerRef string) tts.ProviderConfi
 	// Provider-specific parameter cleanup to avoid cross-provider pollution.
 	// Each provider should only receive parameters it actually uses.
 	switch provider {
-	case "ekho":
-		// The local bilingual voice uses a fixed Mandarin preset. Do not pass
+	case "ltvox", "ekho":
+		// Both local engines have a fixed bilingual preset. Do not pass
 		// credentials or voice settings inherited from a cloud provider.
 		apiKey, voice = "", ""
 		extra = map[string]any{"pace_audio": cfg.AudioBackendOrDefault() == AudioBackendAudioService}
