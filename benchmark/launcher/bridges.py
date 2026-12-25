@@ -48,7 +48,6 @@ from .net import container_side_url, host_side_url
 from .system import System
 
 ADB_READY_TIMEOUT_SEC = 180
-MAX_MOBILEGYM_ENVS = 8
 PROBE_TIMEOUT_SEC = 300
 LOOPBACK = "127.0.0.1"
 HOST_DOCKER_INTERNAL = "host.docker.internal"
@@ -1153,40 +1152,73 @@ class MobileGymBridge(HostProcessBridge):
             return container in containers
         return super().has_leftovers(runtime, containers, system)
 
-    def availability(self, host: "HostFacts") -> tuple[bool, str]:
-        env = host.system.environ()
-        try:
-            validate_service(env.get("MOBILEGYM_PHONE_API_URL", ""), env.get("MOBILEGYM_API_KEY", ""))
-        except ValueError as exc:
-            return False, str(exc)
-        return True, ""
+    @staticmethod
+    def phone_api_url(value: Any) -> str:
+        url = validation.optional_http_url(value, field="MobileGym phone API URL")
+        if url.endswith("/v1"):
+            raise validation.ValidationError("Enter the MobileGym phone API URL without /v1.")
+        return url
 
     def fields(self, host: "HostFacts") -> list[dict[str, Any]]:
+        try:
+            default_url = self.phone_api_url(host.system.environ().get("MOBILEGYM_PHONE_API_URL"))
+        except validation.ValidationError:
+            # Never expose a malformed URL (possibly containing credentials) in /api/state.
+            default_url = ""
         return [
             field_spec(
-                "envs",
-                "Parallel environments",
-                "number",
-                default=1,
-                placeholder="1",
-                help=f"Phones leased from the service (1 to {MAX_MOBILEGYM_ENVS}). One is enough for chat.",
-            )
+                "phone_api_url",
+                "MobileGym phone API URL",
+                "text",
+                required=True,
+                default=default_url,
+                placeholder="https://mobilegym.example.com",
+                help="Enter the API root without /v1.",
+            ),
+            field_spec(
+                "api_key",
+                "MobileGym API key",
+                "password",
+                help=(
+                    "Kept in memory for this instance until Launcher exits. Leave blank to keep the key "
+                    "for the same URL or use MOBILEGYM_API_KEY from the Launcher environment."
+                ),
+            ),
         ]
 
     def normalize(self, config: Any) -> dict[str, Any]:
         config = config_dict(config)
-        raw = config.get("envs")
-        envs = 1 if raw in (None, "") else validation.integer(
-            raw, field="Parallel environments", minimum=1, maximum=MAX_MOBILEGYM_ENVS
-        )
-        return {"envs": envs}
+        url = self.phone_api_url(config.get("phone_api_url"))
+        key = config.get("api_key", "")
+        if not isinstance(key, str):
+            raise validation.ValidationError("MobileGym API key must be a string.")
+        key = key.strip()
+        if url and key:
+            self.validate_key(url, key)
+        return {"phone_api_url": url, "api_key": key}
+
+    def require_complete(self, config: dict[str, Any], host: "HostFacts") -> None:
+        if not config.get("phone_api_url"):
+            raise validation.ValidationError("MobileGym phone API URL is required. Edit the instance to set it.")
+
+    @staticmethod
+    def validate_key(url: str, key: str) -> None:
+        try:
+            validate_service(url, key)
+        except ValueError as exc:
+            raise validation.ValidationError("Enter a valid MobileGym API key or set MOBILEGYM_API_KEY.") from exc
+
+    def service_key(self, config: dict[str, Any], system: System) -> str:
+        key = config.get("api_key") or system.environ().get("MOBILEGYM_API_KEY", "")
+        self.validate_key(config["phone_api_url"], key)
+        return key
 
     def probe(self, config: dict[str, Any], host: "HostFacts") -> dict[str, Any]:
-        ok, reason = self.availability(host)
-        if not ok:
-            return probe_result([check("MobileGym", False, reason)])
-        url = host.system.environ().get("MOBILEGYM_PHONE_API_URL", "")
+        url = config["phone_api_url"]
+        if not url:
+            return probe_result([check("MobileGym", False, "Enter the MobileGym phone API URL first.")])
         try:
+            self.service_key(config, host.system)
             health = host.system.read_health(url, timeout=5)
             checks = [check("MobileGym API", health.get("api_version") == 1, "Requires phone API v1")]
         except Exception as exc:
@@ -1197,10 +1229,11 @@ class MobileGymBridge(HostProcessBridge):
         bind_host = ctx.system.bridge_bind_host()
         port = ctx.system.free_port()
         env = bridge_environment(ctx.system.environ())
-        validate_service(env.get("MOBILEGYM_PHONE_API_URL", ""), env.get("MOBILEGYM_API_KEY", ""))
+        env["MOBILEGYM_PHONE_API_URL"] = ctx.config["phone_api_url"]
+        env["MOBILEGYM_API_KEY"] = self.service_key(ctx.config, ctx.system)
         command = self.python_command(
             self.launcher_python(), self.module, "--bridge-host", bind_host, "--bridge-port", port,
-            "--parallel-envs", ctx.config.get("envs", 1), "--default-aico-app",
+            "--parallel-envs", "1", "--default-aico-app",
         )
         self.launch(ctx, command, bind_host=bind_host, port=port, process_env=env)
         return BridgeStart(endpoint=f"http://host.docker.internal:{port}", device_type="Android")

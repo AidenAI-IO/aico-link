@@ -36,7 +36,9 @@ Docker 沙箱是在没有 Aico Link 开发板的情况下运行 Aico 的最快�
 启动环境桥接，并一键运行镜像。桥接类型包括：
 
 - **No device**：仅聊天；
-- **MobileGym simulator**：通过 MobileGym API 访问的模拟 Android 手机；
+- **MobileGym simulator**：模拟 Android 手机。在实例设置中填写必填项 **MobileGym phone API URL**
+  （不含 `/v1` 的 API 根地址）和 **MobileGym API key**。Launcher 只在内存中保留密钥，退出后即清除。
+  也可以在启动 Launcher 前设置 `MOBILEGYM_API_KEY` 来提供密钥；
 - **Android (ADB)**：通过 `adb` 连接的手机、模拟器或虚拟机；
 - **Host desktop**：这台电脑的屏幕、鼠标和键盘（macOS 和 Linux）；
 - **iOS device**：通过 WebDriverAgent 经 USB 连接的真实 iPhone（macOS 或 Windows）；

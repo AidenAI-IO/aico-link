@@ -1321,17 +1321,81 @@ def test_an_errored_instance_keeps_its_device_and_bridge_until_its_bridge_stops(
     assert wait_settled(app, second["id"])["status"] == "running"
 
 
+def test_mobilegym_is_selectable_before_service_setup(app: Launcher, fake: FakeSystem):
+    spec = next(item for item in app.state()["bridge_types"] if item["type"] == "mobilegym")
+    assert spec["available"]
+    assert not app.probe("mobilegym", {"config": {}})["ok"]
+    config = {"phone_api_url": "http://phone"}
+    result = app.probe("mobilegym", {"config": config})
+    assert not result["ok"] and "MOBILEGYM_API_KEY" in result["checks"][0]["detail"]
+    assert not fake.health_urls
+
+    created = app.instances.create(body("Sim", "mobilegym", config))
+    with pytest.raises(validation.ValidationError, match="MOBILEGYM_API_KEY"):
+        app.instances.start(created["id"])
+    # Instances saved by older Launchers have only the environment count.
+    app.store.patch_instance(created["id"], bridge={"type": "mobilegym", "config": {"envs": 1}})
+    with pytest.raises(validation.ValidationError, match="URL is required"):
+        app.instances.start(created["id"])
+
+
+@pytest.mark.parametrize("url", [None, "  ", "not-a-url", "http://user:pass@phone", "https://phone/v1/"])
+def test_mobilegym_requires_an_explicit_api_root(app: Launcher, fake: FakeSystem, url):
+    fake.env["MOBILEGYM_PHONE_API_URL"] = "https://default.example.com"
+    with pytest.raises(validation.ValidationError, match="MobileGym phone API URL"):
+        app.instances.create(body("Sim", "mobilegym", {"phone_api_url": url}))
+
+
+def test_mobilegym_web_key_is_private_and_scoped_to_the_instance_and_url(app: Launcher, fake: FakeSystem):
+    fake.health["api_version"] = 1
+    config = {"phone_api_url": "https://phone"}
+    supplied = {**config, "api_key": "web-key"}
+    assert app.probe("mobilegym", {"config": supplied})["ok"]
+    created = app.instances.create(body("Sim", "mobilegym", supplied))
+    instance_id = created["id"]
+    edited = app.instances.update(instance_id, body("Renamed", "mobilegym", config))
+    assert edited["bridge"]["config"]["has_api_key"]
+    assert "web-key" not in json.dumps([created, edited, app.state()])
+    assert "web-key" not in app.store.path.read_text(encoding="utf-8")
+
+    assert app.probe("mobilegym", {"config": config, "instance_id": instance_id})["ok"]
+    assert not app.probe("mobilegym", {"config": config})["ok"]
+    other = {"phone_api_url": "https://other"}
+    assert not app.probe("mobilegym", {"config": other, "instance_id": instance_id})["ok"]
+    fake.env["MOBILEGYM_API_KEY"] = "environment-key"
+    app.instances.start(instance_id)
+    assert wait_settled(app, instance_id)["status"] == "running"
+    assert fake.bridge_env["MOBILEGYM_API_KEY"] == "web-key"
+    assert "web-key" not in json.dumps([fake.started, docker_run(fake)])
+    app.instances.stop(instance_id)
+    assert wait_settled(app, instance_id)["status"] == "stopped"
+    changed = app.instances.update(instance_id, body("Sim", "mobilegym", other))
+    assert not changed["bridge"]["config"]["has_api_key"]
+
+
 def test_launcher_starts_mobilegym_with_the_simulated_app(app: Launcher, fake: FakeSystem):
     fake.env["BENCHMARK_AGENT_API_KEY"] = "model-key"
-    fake.env.update(MOBILEGYM_PHONE_API_URL="http://phone", MOBILEGYM_API_KEY="phone-key")
-    created = app.instances.create(body("Sim", "mobilegym"))
+    fake.env.update(MOBILEGYM_PHONE_API_URL="http://default", MOBILEGYM_API_KEY="phone-key")
+    fake.health["api_version"] = 1
+    config = {"phone_api_url": " https://phone/service/ "}
+    assert app.probe("mobilegym", {"config": config})["ok"]
+    assert fake.health_urls == ["https://phone/service"]
+    created = app.instances.create(body("Sim", "mobilegym", config))
+    # Even a stale parallel count in a saved record must not lease extra phones.
+    bridge = app.store.instance(created["id"])["bridge"]
+    bridge["config"]["envs"] = 4
+    app.store.patch_instance(created["id"], bridge=bridge)
     app.instances.start(created["id"])
     instance = wait_settled(app, created["id"])
     assert instance["status"] == "running", instance["error"]
     (argv,) = fake.started
+    assert argv[argv.index("--parallel-envs") + 1] == "1"
     assert "--default-aico-app" in argv and "phone-key" not in argv
     assert "BENCHMARK_AGENT_API_KEY" not in fake.bridge_env
     assert fake.bridge_env["MOBILEGYM_API_KEY"] == "phone-key"
+    assert fake.bridge_env["MOBILEGYM_PHONE_API_URL"] == "https://phone/service"
+    assert fake.env["MOBILEGYM_PHONE_API_URL"] == "http://default"
+    assert "phone-key" not in json.dumps(app.state())
     assert fake.pids
     app.instances.stop(created["id"])
     assert wait_settled(app, created["id"])["status"] == "stopped"
