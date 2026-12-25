@@ -36,6 +36,7 @@ type conversationUpdate struct {
 	SessionID     string               `json:"session_id"`
 	Revision      uint64               `json:"revision"`
 	Message       *ConversationMessage `json:"message,omitempty"`
+	ClearedAt     time.Time            `json:"cleared_at,omitzero"`
 	Reset         bool                 `json:"reset,omitempty"`
 	FirstRevision uint64               `json:"first_revision,omitempty"`
 }
@@ -47,6 +48,7 @@ type conversationStore struct {
 	persistence       *conversationPersistence
 	diskSessionID     string
 	journalHasSession bool
+	clearedAt         time.Time
 	recoveryWrites    []conversationWrite
 	sessionID         string
 	revision          uint64
@@ -146,6 +148,7 @@ func (s *conversationStore) load() error {
 		s.journalHasSession = record.SessionID != ""
 		s.revision = record.Revision
 		if record.Reset {
+			s.clearedAt = record.ClearedAt
 			s.messages = nil
 			s.indices = make(map[string]int)
 			s.firstRevisions = make(map[string]uint64)

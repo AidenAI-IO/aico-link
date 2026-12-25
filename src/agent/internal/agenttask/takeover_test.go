@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"aico-agent/internal/eventqueue"
@@ -95,7 +96,7 @@ func TestReopenStartsRetiredTakeoverContinuationOnce(t *testing.T) {
 	build := func(kind Kind, prompt string) Request {
 		return Request{Kind: kind, Prompt: prompt, Material: "runtime context"}
 	}
-	next := Task{ID: "continuation", Request: old.resume("signed in", build)}
+	next := Task{ID: "continuation", CreatedAt: time.Now().UTC(), Request: old.resume("signed in", build)}
 	data, err := json.Marshal(continuation{Task: next, Cause: Cause{TurnID: "turn"}})
 	if err != nil {
 		t.Fatal(err)
@@ -107,8 +108,17 @@ func TestReopenStartsRetiredTakeoverContinuationOnce(t *testing.T) {
 	runner := &fakeRunner{started: make(chan string, 2), result: "done"}
 	m := NewManager(runner)
 	defer m.Close()
+	var recovered Task
+	m.SetLifecycleObserver(func(task Task, phase string) {
+		if phase == "recovered" {
+			recovered = task
+		}
+	})
 	if err := m.AttachDeliveryQueue(open(), build); err != nil {
 		t.Fatal(err)
+	}
+	if recovered.ID != next.ID || !recovered.CreatedAt.Equal(next.CreatedAt) {
+		t.Fatal("recovery did not announce the checkpointed task and its original creation time")
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -177,4 +187,35 @@ func TestCommittedAnswerRetriesClaimWithoutReopen(t *testing.T) {
 	if err != nil || task.Status != StatusCompleted || len(runner.started) != 1 || q.Checkpoints()[continuationKey] != nil {
 		t.Fatalf("retry did not complete once: %+v, %v", task, err)
 	}
+}
+
+func TestRecoveryReleasesReplacedWaiters(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := NewManager(&fakeRunner{})
+		defer m.Close()
+		m.Suspend()
+		task := Task{ID: "continuation", Status: StatusQueued}
+		m.mu.Lock()
+		m.tasks[task.ID] = &entry{task: task, finishing: true}
+		m.mu.Unlock()
+		results := make(chan error, 2)
+		for range cap(results) {
+			go func() { _, err := m.Wait(t.Context(), task.ID); results <- err }()
+		}
+		synctest.Wait()
+		m.mu.Lock()
+		m.enqueueLocked(task, true)
+		m.mu.Unlock()
+		synctest.Wait()
+		for range cap(results) {
+			select {
+			case err := <-results:
+				if err != ErrTaskReplaced {
+					t.Fatalf("wait returned %v", err)
+				}
+			default:
+				t.Fatal("waiter still blocked after replacement")
+			}
+		}
+	})
 }
