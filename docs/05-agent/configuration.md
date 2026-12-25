@@ -47,13 +47,14 @@ load boundary; Config Web writes only the grouped paths below.
    - Optional Decision Model: `[model_settings.decision]`
 
 5. **Voice Settings**:
-   - Mode Selection: `[voice_settings.mode].input_mode` (`stt` for Classic or `realtime` for Realtime)
+   - Mode Selection: `[voice_settings.mode].input_mode` (`stt` for Classic, `realtime` for Realtime or `skydive` for [Skydive](user-agent.md#skydive))
    - **Realtime Mode**: `[voice_settings.realtime.providers.<name>]`, `[voice_settings.realtime]`
    - **Classic Mode**: `[voice_settings.classic.runtime]`, `[voice_settings.classic.stt]`, `[voice_settings.classic.stt.providers.<name>]`, `[voice_settings.classic.tts]`, `[voice_settings.classic.tts.providers.<name>]`, `[voice_settings.classic.audio]`, `[voice_settings.classic.audio_archive]`
 
 6. **Memory Settings**:
    - Screen Memory Retention: `[memory_settings.screen].screen_memory_ttl`
    - Notification Memory: `[memory_settings.notification]` and expiration policies
+   - Proactive Feed: `[memory_settings.proactive_feed]` switch, notification frequency and phone data sources
    - Reset Conversation: Handled through Config Web UI
 
 7. **Storage Settings**:
@@ -100,6 +101,7 @@ creating another top-level section.
 - [`[voice_settings.realtime.providers.<name>]`](#voice_settingsrealtimeprovidersname)
 - [Quick Capture](#quick-capture)
 - [`[memory_settings.notification]`](#memory_settingsnotification)
+- [`[memory_settings.proactive_feed]`](#memory_settingsproactive_feed)
 - [`[advanced_settings.hardware.hid]`](#advanced_settingshardwarehid)
 - [`[voice_settings.classic.stt]` and `[voice_settings.classic.tts]`](#voice_settingsclassicstt-and-voice_settingsclassictts)
 - [`[advanced_settings.runtime.live_activity]`](#advanced_settingsruntimelive_activity)
@@ -241,6 +243,7 @@ The page renders the following config sections. The Language & Time Zone control
 - `[voice_settings.realtime]`: selected realtime provider and session options
 - `[memory_settings.screen]`: GPIO capture and Screen Memory retention
 - `[memory_settings.notification]`: notification retention and expiration policies
+- `[memory_settings.proactive_feed]`: proactive feed switch, notification frequency and phone data sources
 - `[advanced_settings.log]`: LLM HTTP log retention
 - `[advanced_settings.runtime.ota]`: optional GitHub download proxy URL
 - `[basic_settings.device]`: device_type
@@ -463,7 +466,7 @@ frame_socket = "/run/frame_service/frame_service.sock"
 | `context_prune_threshold`   | `0.5`                       | Fraction of the usable model input budget that triggers deterministic cleanup of stale state snapshots and older tool exchanges, including while one long-running tool loop is still executing. It cleans down to 6/7 of the trigger (so the default cleans from 50% to ~43%). Must be `0` or within `(0, 1)`; `0` (or an omitted value) uses `0.5`. The effective value is capped at `context_compaction_threshold`, so this cheap deterministic pass always gets a chance to free tokens before the LLM summary runs. A value of `1` or greater is rejected, as are `nan` and `inf`; a legacy absolute token count (for example `12000`) is detected on load, logged, and replaced by the default. |
 | `context_prune_state_limit` | `6`                       | Runs the stale-state cleanup once more `<state>` messages than this carry a screenshot, keeping the latest state of the current turn; does not compact tool results. Must be `0` or greater; `0` uses `6` |
 | `context_compaction_threshold` | `0.8`                    | Fraction of the usable model input budget at which the conversation is summarized into a compaction message. Must be `0` or within `(0, 1)`; `0` (or an omitted value) uses `0.8`. Values of `1` or greater, `nan`, and `inf` are rejected. Compaction itself has no token target: the transcript is reduced structurally by retaining head and tail messages and replacing the middle with one LLM summary, so the post-compaction size follows from the summary rather than from a budget. |
-| `input_mode` | `realtime` (shipped default) / `stt` | An explicit `stt` selects Classic. At startup, `realtime` requires a usable `api_key` for the selected provider. If the key is unavailable or the mode is unset, the Agent selects automatically: Realtime with a usable key, then Classic if both STT and TTS are configured, otherwise HTTP/Web UI only. Other values, including `text` and `audio`, are rejected. |
+| `input_mode` | `realtime` (shipped default) / `stt` / `skydive` | `stt` selects Classic. `skydive` requires the selected `openai-codex` main provider's paid ChatGPT OAuth login and never falls back. If the mode is unset or the selected Realtime provider lacks a usable API key at startup, the Agent selects Realtime with a usable key, then Classic if both STT and TTS are configured, otherwise HTTP/Web UI only. Other values, including `text` and `audio`, are rejected. |
 
 Before each model request, the Agent prunes stale state and older completed
 tool-call/result pairs, normally protecting the latest three exchanges.
@@ -768,9 +771,14 @@ subscription access to Codex, not a platform API key or a custom base URL.
 Leave `api_mode` unset or use `responses`. Requests always stream with local
 context (`store=false`); temperature and maximum response tokens are not sent.
 
+The same login enables [Skydive](user-agent.md#skydive) on eligible paid plans.
+Skydive uses its own WebRTC session, not the Codex Responses API. Select
+another voice mode before switching to a non-subscription main provider.
+
 The Agent refreshes tokens automatically and stores them in an owner-only
 `agent.toml.codex.json` file beside the configuration. Config exports do not
-include it. Sign in again on a new device. To remove the local credentials,
+include it. On a new device, sign in under the same record name before
+restoring a backup with Skydive enabled. To remove the local credentials,
 switch to another provider and delete the subscription record in Config Web.
 
 ### Moonshot Kimi K3
@@ -1213,6 +1221,31 @@ for both task reports and voice notifications, without another user turn.
 | `thinking_level` | Gemini | Thinking depth for Live Extended Thinking models: `LOW` (default), `MINIMAL`, `MEDIUM`, or `HIGH`. Only applies to models that support thinking; other models ignore it. |
 | `upstream_provider` | Speko | Required S2S upstream: `google` (or `gemini`) or `xai`, paired with `model`. Automatic routing is disabled because it may select an unsupported WebRTC route. OpenAI is not a supported Speko route in Aico; use the top-level `openai` provider instead. |
 | `agent_id` / `base_url` | Speko | Optional Speko agent ID and API base URL override. |
+
+## `[memory_settings.proactive_feed]`
+
+The [proactive feed](proactive-feed.md) reviews memory and recent conversations on a schedule and publishes feed items. Each item is queued for a phone notification; whether one is shown depends on the delivery conditions, for example the App being in the foreground.
+
+```toml
+[memory_settings.proactive_feed]
+enabled = true
+notification_frequency = "medium"
+
+[memory_settings.proactive_feed.sources]
+calendar = true
+location = false
+health = false
+```
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `enabled` | `true` | Run evaluations and send notifications. `false` keeps existing items. |
+| `notification_frequency` | `medium` | `high`: at least 30 minutes apart. `medium`: at least 2 hours apart, at most 4 a day. `low`: one a day. A [discovery](proactive-feed.md#discoveries) may add one a day. |
+| `sources.calendar` | `true` | Read the next 48 hours of calendar events |
+| `sources.location` | `false` | Read the current city and district |
+| `sources.health` | `false` | Read a daily health summary in the full evaluation |
+
+A source is read only when the companion App also reports it in `connected_apps`. Config Web shows toggles only for those sources. On a PC agent, Config Web offers the `enabled` switch and a button to clear the feed.
 
 ## `[memory_settings.notification]`
 

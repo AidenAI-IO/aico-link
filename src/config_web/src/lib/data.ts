@@ -1,4 +1,5 @@
 import type { Snapshot, WiFiData } from '../types';
+import { voiceModes } from '../types';
 export { request } from '../api/client';
 export { applyLocale, initI18n, t } from './i18n';
 import { applyLocale } from './i18n';
@@ -11,9 +12,7 @@ export const savedNetworks = (snapshot: Partial<WiFiData>) => snapshot.wifi?.net
 export const savedNetwork = (snapshot: Partial<WiFiData>, ssid: string) =>
   savedNetworks(snapshot).find((network) => network.ssid === ssid);
 export const voiceMode = (snapshot: Snapshot) =>
-  ['stt', 'realtime'].includes(snapshot.config?.agent?.input_mode || '')
-    ? snapshot.config?.agent?.input_mode
-    : '';
+  voiceModes.find((mode) => mode === snapshot.config?.agent?.input_mode) ?? '';
 export const storageStatus = (snapshot: Snapshot) =>
   snapshot.storage?.card?.mounted
     ? 'mounted'

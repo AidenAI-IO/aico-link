@@ -654,7 +654,7 @@ func (r webRealtimeRecording) StartRecording(format AudioFormat) (*RecordStartRe
 	// The first capture takes over the audio the client sent while the
 	// provider connected, if the client already captures in its format.
 	continuesPreroll := w.prerolling && w.captureFormat != nil && *w.captureFormat == captureFormat
-	held := w.preroll
+	held, heldBytes := w.preroll, w.prerollBytes
 	w.prerolling = false
 	// A reconnected session reuses this endpoint; audio captured for the
 	// previous one must not reach it.
@@ -664,14 +664,16 @@ func (r webRealtimeRecording) StartRecording(format AudioFormat) (*RecordStartRe
 	w.recordingStop = make(chan struct{})
 	w.captureFormat = &captureFormat
 	overflow := false
+	var preroll time.Duration
 	if continuesPreroll {
-		w.preroll = held
+		w.preroll, w.prerollBytes = held, heldBytes
+		preroll = time.Duration(heldBytes) * time.Second / (time.Duration(captureFormat.SampleRate) * 2)
 	} else {
 		overflow = w.enqueueLocked(captureStartFrame(captureFormat))
 	}
 	w.mu.Unlock()
 	w.finishEnqueue(overflow)
-	return &RecordStartResult{SessionID: id}, nil
+	return &RecordStartResult{SessionID: id, Preroll: preroll}, nil
 }
 
 // stopRecordingLocked ends the current capture and its reader, and drops

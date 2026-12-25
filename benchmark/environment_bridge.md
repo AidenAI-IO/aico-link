@@ -343,7 +343,7 @@ disconnected, hides the `bridge_*` tools, and launches apps through the screen.
 | Endpoint | Response |
 | --- | --- |
 | `GET /api/phone-bridge/status` | The native `PhoneBridgeStatus` object, without the `{ok,data}` envelope. `{"connected": false}` when the task has no app |
-| `GET /api/phone-bridge?benchmark_relay=1` | WebSocket. Each text message is one `BridgeCommand`; the bridge replies with one `BridgeCommandResponse` |
+| `GET /api/phone-bridge?benchmark_relay=1` | WebSocket. Each text message is one `BridgeCommand`; the bridge replies with one `BridgeCommandResponse`. An optional `"bridge_error": true` marks an error the bridge built itself because the App did not answer; without it, the Agent takes the response as the App's answer |
 | `POST /api/phone-bridge/commands` | Queues `{"command": {...}}` for the background route; HTTP 202 `{command_id, status, queued_at}`, HTTP 409 for a duplicate id |
 | `GET /api/phone-bridge/results/{id}` | `{command_id, status, result}`; the Agent polls until `status` is `completed` |
 | `DELETE /api/phone-bridge/commands/{id}` | Cancels a queued command after the Agent's wait times out |

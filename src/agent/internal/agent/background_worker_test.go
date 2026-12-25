@@ -16,7 +16,7 @@ import (
 )
 
 func namedTestTool(name, output string) langtools.Tool {
-	return memoryTool{
+	return workerTool{
 		name: name, description: "Test tool " + name, schema: objectArgsSchema(nil),
 		call: func(context.Context, string) (string, error) { return output, nil },
 	}

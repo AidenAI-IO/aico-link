@@ -258,6 +258,10 @@ func voiceConfig(cfg agent.Config) agent.Config {
 func activeVoiceConfig(cfg agent.Config) agent.Config {
 	active := voiceConfig(cfg)
 	active.InputMode = cfg.InputModeOrDefault()
+	if active.InputMode == "skydive" {
+		// The selected model record owns the subscription login.
+		active.Model = cfg.Model
+	}
 	switch active.InputMode {
 	case "stt":
 		active.VoiceModel = agent.VoiceModelConfig{}
@@ -304,7 +308,7 @@ func (c *inputLifecycle) buildDialog(cfg agent.Config) (*agent.AudioDialog, erro
 func (c *inputLifecycle) startVoice(cfg agent.Config, dialog *agent.AudioDialog) {
 	if c.runtime != nil {
 		c.runtime.NextUserAgentEngineEpoch()
-		if cfg.InputModeOrDefault() != "realtime" {
+		if !cfg.UsesLiveSession() {
 			c.server.SetRealtimeChatHandler(nil)
 		}
 	}
@@ -342,6 +346,10 @@ func (c *inputLifecycle) startVoice(cfg agent.Config, dialog *agent.AudioDialog)
 			runWakeupModeWithLifecycle(cfg, dialog, c.runtime, voice, shutdown, c.newVoiceWatcher, c, stop)
 		case "realtime":
 			runRealtimeWakeupModeWithServer(cfg, shutdown, c.server, c.runtime, c.tasks, c.newVoiceWatcher, stop)
+		case "skydive":
+			// Existing Workers survive a mode switch, but this foreground
+			// engine neither delegates nor consumes their delivery queue.
+			runRealtimeWakeupModeWithServer(cfg, shutdown, c.server, c.runtime, nil, c.newVoiceWatcher, stop)
 		default:
 			select {
 			case <-stop:
@@ -560,7 +568,7 @@ func (c *inputLifecycle) clearHistory(ctx context.Context, clear func(context.Co
 		return err
 	}
 	cfg := c.cfg
-	voiceStopped := cfg.InputModeOrDefault() == "realtime" && c.shutdown != nil
+	voiceStopped := cfg.UsesLiveSession() && c.shutdown != nil
 	if voiceStopped {
 		c.shutdownVoice()
 		<-c.done

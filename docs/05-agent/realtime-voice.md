@@ -242,8 +242,11 @@ If capture fails, audio continues and the Agent tells the model to disregard
 old frames and delegate screen inspection. The subscription closes before
 session teardown or reconnect.
 
-The WebRTC microphone queue keeps at most 160 ms of audio. Capture bursts
-replace the oldest samples rather than blocking speaker playback. At session
+GPT-Live and Skydive reserve space for browser microphone audio captured while
+WebRTC connects (up to 10 seconds). They send up to three 20 ms packets per
+tick until caught up. The regular queue then keeps at most 160 ms of audio.
+Capture bursts replace the oldest samples rather than blocking speaker playback.
+Muting the microphone clears queued WebRTC audio. At session
 close, the Agent logs the peak microphone queue depth and discarded duration,
 plus inbound audio RTP packet count, loss and jitter when available. Compare
 these to distinguish local backlog from network issues.

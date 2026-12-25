@@ -174,6 +174,7 @@ func pointerCapabilities(runtime *Runtime, provider mnk.Provider) coordinatePoin
 // lock and device permission through cleanup, never for an idle viewer.
 type coordinatePointerSession struct {
 	runtime        *Runtime
+	checkFrame     func(mnk.CoordinateMapping) error
 	provider       mnk.Provider
 	pointer        mnk.LivePointerProvider
 	mapping        mnk.CoordinateMapping
@@ -291,6 +292,17 @@ func validateCoordinatePointerMapping(e coordinatePointerEvent, provider mnk.Pro
 	return nil
 }
 
+func (s *coordinatePointerSession) validateMapping(e coordinatePointerEvent) error {
+	if err := validateCoordinatePointerMapping(e, s.provider); err != nil {
+		return err
+	}
+	// Acquiring the lease may have waited for a pending pointer release.
+	if s.checkFrame != nil {
+		return s.checkFrame(e.Mapping)
+	}
+	return nil
+}
+
 func (s *coordinatePointerSession) dispatch(ctx context.Context, e coordinatePointerEvent) error {
 	switch e.Type {
 	case "ping":
@@ -313,7 +325,7 @@ func (s *coordinatePointerSession) dispatch(ctx context.Context, e coordinatePoi
 		if err := s.acquire(ctx); err != nil {
 			return err
 		}
-		if err := validateCoordinatePointerMapping(e, s.provider); err != nil {
+		if err := s.validateMapping(e); err != nil {
 			s.release()
 			return err
 		}

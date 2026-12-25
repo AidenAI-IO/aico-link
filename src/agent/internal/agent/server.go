@@ -583,6 +583,7 @@ func NewServer(runtime *Runtime, addr string) *Server {
 		runtime.screenState.SetPhoneScreenFallback(cache)
 	}
 	s.quickCapture = newServerQuickCapture(runtime, s.screenCaptureClient)
+	runtime.OnProactiveFeedChange(s.announceFeedUpdated)
 	runtime.toolSnapshot().RegisterPhoneBridge(s.bridge)
 	// Initialize speech clients if configured.
 	cfg := runtime.ConfigSnapshot()
@@ -667,6 +668,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/conversation", s.handleConversation)
 	mux.HandleFunc("/api/conversation/events", s.handleConversationEvents)
 	mux.HandleFunc("/api/proactive", s.handleProactive)
+	mux.HandleFunc("/api/feed", s.handleFeed)
+	mux.HandleFunc("/api/feed/", s.handleFeedItem)
 	mux.HandleFunc("/api/context", s.handleContext)
 	mux.HandleFunc("/api/context/attachment", s.handleContextAttachment)
 	mux.HandleFunc("/api/episodes", s.handleEpisodes)
@@ -4679,7 +4682,7 @@ func (s *Server) webHistoryWindow(selectRange func(sessionID string, view []mess
 	window := s.runtime.WebContextWindow(selectRange)
 	result := make([]Message, 0, len(window.Messages))
 	role := "backend"
-	if s.runtime.userController != nil || s.runtime.ConfigSnapshot().InputModeOrDefault() == "realtime" {
+	if s.runtime.userController != nil || s.runtime.ConfigSnapshot().UsesLiveSession() {
 		role = "user"
 	}
 	for i, item := range window.Messages {
@@ -4831,7 +4834,7 @@ func (s *Server) webAudioInputMode() string {
 	switch s.runtime.ConfigSnapshot().InputModeOrDefault() {
 	case "stt":
 		return "stt"
-	case "realtime":
+	case "realtime", "skydive":
 		return "text"
 	default:
 		if s.sttClientSnapshot() != nil {
@@ -4955,6 +4958,12 @@ func (s *Server) handleBridgeStatus(w http.ResponseWriter, r *http.Request) {
 	status := PhoneBridgeStatus{}
 	if s.bridge != nil {
 		status = s.bridge.getStatus()
+		facts := s.bridge.CompanionAppFacts()
+		apps := facts.ConnectedApps
+		if apps == nil {
+			apps = []string{}
+		}
+		status.Companion = &CompanionStatus{Known: facts.Known, ConnectedApps: apps}
 	}
 	if s.runtime != nil {
 		status.DeviceType = s.runtime.deviceTypeFromState()

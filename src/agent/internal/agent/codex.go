@@ -12,8 +12,11 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
+
+	"aico-agent/internal/agent/realtimevoice"
 
 	"github.com/tmc/langchaingo/llms"
 )
@@ -56,23 +59,66 @@ type codexToken struct {
 	Expires time.Time `json:"expires"`
 }
 
-// The token comes from the fixed TLS token endpoint. Read its routing claim;
-// this is not used to authenticate an incoming request.
-func (t codexToken) accountID() string {
+type codexClaims struct {
+	AccountID string `json:"chatgpt_account_id"`
+	Plan      string `json:"chatgpt_plan_type"`
+}
+
+// The token comes from the fixed TLS token endpoint. These claims are not
+// used to authenticate an incoming request; ChatGPT checks service access.
+func (t codexToken) claims() codexClaims {
 	parts := strings.Split(t.Access, ".")
 	if len(parts) != 3 {
-		return ""
+		return codexClaims{}
 	}
 	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
 	var claims struct {
-		Auth struct {
-			AccountID string `json:"chatgpt_account_id"`
-		} `json:"https://api.openai.com/auth"`
+		Auth codexClaims `json:"https://api.openai.com/auth"`
 	}
 	if err != nil || json.Unmarshal(payload, &claims) != nil {
-		return ""
+		return codexClaims{}
 	}
-	return claims.Auth.AccountID
+	return claims.Auth
+}
+
+func (t codexToken) accountID() string { return t.claims().AccountID }
+
+func (t codexToken) checkSkydive() error {
+	claims := t.claims()
+	if t.Refresh == "" || claims.AccountID == "" {
+		return errors.New("sign in to GPT Subscription in Config Web to use Skydive")
+	}
+	// Match Codex's KnownPlan claim values. Do not assume that an unknown
+	// tier (or a token with no plan claim) represents a subscription.
+	switch strings.ToLower(claims.Plan) {
+	case "go", "plus", "pro", "prolite", "promax", "team", "business",
+		"self_serve_business_prolite", "self_serve_business_usage_based",
+		"enterprise", "ent26", "hc", "hc_consumption", "law", "finserv",
+		"enterprise_cbp_automation", "enterprise_cbp_usage_based",
+		"edu", "education", "edu_plus", "edu_pro", "sci", "sci_plus":
+		return nil
+	}
+	return errors.New("Skydive requires a paid ChatGPT subscription; check your plan and sign in again")
+}
+
+// ValidateSkydiveLogin uses the real config path, not the temporary TOML
+// candidate. Refresh and verify the account again when signaling.
+func (c Config) ValidateSkydiveLogin(configPath string, renames map[string]string) error {
+	if c.InputModeOrDefault() != "skydive" {
+		return nil
+	}
+	record := strings.TrimSpace(c.Model.Provider)
+	if previous := renames[record]; previous != "" {
+		record = previous
+	}
+	tokens, err := readCodexTokens(codexPath(configPath))
+	if err != nil {
+		return err
+	}
+	if err := tokens[record].checkSkydive(); err != nil {
+		return fmt.Errorf("input_mode=skydive: %w", err)
+	}
+	return nil
 }
 
 func noCodexRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
@@ -191,9 +237,17 @@ func writeCodexTokens(path string, tokens map[string]codexToken) error {
 	return os.Rename(tmp.Name(), path)
 }
 
-func HasCodexLogin(configPath, record string) bool {
+// CodexLoginStatus checks both capabilities against the same stored token.
+// An ordinary Codex login does not imply a paid Skydive subscription.
+func CodexLoginStatus(configPath, record string) (connected, skydiveEligible bool) {
 	tokens, _ := readCodexTokens(codexPath(configPath))
-	return tokens[record].Refresh != ""
+	token := tokens[record]
+	return token.Refresh != "", token.checkSkydive() == nil
+}
+
+func HasCodexLogin(configPath, record string) bool {
+	connected, _ := CodexLoginStatus(configPath, record)
+	return connected
 }
 
 // ClearCodexLogins also removes unreadable or damaged credentials during handoff.
@@ -249,10 +303,26 @@ func CommitWithCodexLogins(configPath string, current, next map[string]ModelProv
 type codexTransport struct {
 	account codexAccount
 	base    http.RoundTripper
+	skydive bool
+}
+
+func (c Config) SkydiveClient() (*http.Client, error) {
+	account := c.Model.codex
+	if c.InputModeOrDefault() != "skydive" || c.Model.Provider != CodexProvider || account.record == "" || account.path == "" {
+		return nil, errors.New("select a GPT Subscription record in Config Web to use Skydive")
+	}
+	return &http.Client{
+		Transport:     codexTransport{account: account, base: ProxyConfigFromEnvironment().Transport(), skydive: true},
+		CheckRedirect: noCodexRedirect,
+	}, nil
 }
 
 func (t codexTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.URL.String() != codexBaseURL+"/responses" {
+	endpoint := codexBaseURL + "/responses"
+	if t.skydive {
+		endpoint = realtimevoice.SkydiveEndpoint
+	}
+	if req.URL.String() != endpoint {
 		return nil, errors.New("unexpected GPT subscription endpoint")
 	}
 	var token codexToken
@@ -293,8 +363,17 @@ func (t codexTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	out := req.Clone(req.Context())
 	out.Header.Set("Authorization", "Bearer "+token.Access)
 	out.Header.Set("ChatGPT-Account-ID", token.accountID())
-	out.Header.Set("OpenAI-Beta", "responses=experimental")
-	out.Header.Set("Originator", "aico")
+	if t.skydive {
+		if err := token.checkSkydive(); err != nil {
+			return nil, err
+		}
+		// Advertise our event protocol, not an official desktop app version.
+		out.Header.Set("User-Agent", fmt.Sprintf("Aico/%s (%s) SkydiveEvents/1", AgentBuildVersion(), runtime.GOOS))
+		out.Header.Set("Accept", "application/json")
+	} else {
+		out.Header.Set("OpenAI-Beta", "responses=experimental")
+		out.Header.Set("Originator", "aico")
+	}
 	return t.base.RoundTrip(out)
 }
 
@@ -313,7 +392,7 @@ func buildCodexModel(ctx ModelBuildContext, cfg ModelConfig) (llms.Model, error)
 		client.Transport = http.DefaultTransport
 	}
 	client.CheckRedirect = noCodexRedirect
-	client.Transport = codexTransport{cfg.codex, client.Transport}
+	client.Transport = codexTransport{account: cfg.codex, base: client.Transport}
 	return newResponsesModel(codexBaseURL, cfg.Model, "", &client, responsesModelOptions{
 		dialect:           responsesDialectCodex,
 		rawLogger:         ctx.RawHTTPLogger,

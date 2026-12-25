@@ -1,0 +1,148 @@
+:where(.feed-dialog) button,
+:where(.feed-trigger) {
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+
+.topbar-icon-btn.feed-trigger {
+  width: auto;
+  gap: 6px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  margin-right: 6px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.state-modal-card.feed-dialog {
+  width: min(560px, 100%);
+  min-width: 0;
+  max-height: min(84dvh, 760px);
+  background: var(--app-bg);
+  border-radius: 16px;
+}
+
+.feed-dialog header {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 16px 16px 4px 22px;
+}
+
+.feed-dialog h2 {
+  flex: 1;
+  font-size: 20px;
+}
+
+.feed-content {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0 20px;
+}
+
+.feed-message {
+  padding: 44px 12px;
+  color: var(--muted-strong);
+  text-align: center;
+  font-size: 14px;
+}
+
+.feed-row {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  gap: 9px;
+  padding: 20px 2px;
+  font-size: 18px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.feed-row + .feed-row,
+.feed-dialog footer {
+  border-top: 1px solid var(--line);
+}
+
+.feed-row h3 {
+  font-size: 16px;
+  font-weight: 650;
+}
+
+.feed-row p {
+  margin-top: 5px;
+  white-space: pre-wrap;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--muted-strong);
+}
+
+.feed-preview {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.feed-content a,
+.feed-row button[aria-expanded],
+.feed-message button {
+  color: var(--accent);
+  font-size: 13px;
+}
+
+.feed-row a,
+.feed-row button[aria-expanded] {
+  display: block;
+  width: fit-content;
+  margin-top: 8px;
+}
+
+.feed-actions {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  margin-top: 14px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.feed-actions .feed-delete {
+  margin-left: auto;
+  width: 44px;
+  border-radius: 18px;
+  background: var(--surface-soft);
+}
+
+.feed-actions svg {
+  width: 16px;
+  height: 16px;
+}
+
+.feed-dialog footer {
+  padding: 10px 0;
+  text-align: right;
+}
+
+.feed-dialog footer button {
+  padding: 8px 10px;
+  color: var(--tool-error-text);
+  font-size: 13px;
+}
+
+.feed-dialog button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.feed-dialog footer button:enabled:hover,
+.feed-dialog .feed-delete:enabled:hover {
+  background: var(--tool-error);
+  color: var(--tool-error-text);
+}
+
+@media (max-width: 410px) {
+  .topbar-subtitle {
+    display: none;
+  }
+}

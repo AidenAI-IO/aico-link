@@ -58,6 +58,9 @@ const (
 	// EventMessageAppended reports a message added to the displayed history
 	// outside a run, such as a proactive message. Clients reload history.
 	EventMessageAppended EventKind = "message.appended"
+	// EventFeedUpdated reports that the proactive feed changed: an item was
+	// published, revised, notified or deleted. Clients reload the feed.
+	EventFeedUpdated EventKind = "feed.updated"
 )
 
 // EventSink accepts validated semantic events. Implementations may apply
