@@ -1,3 +1,4 @@
+import DOMPurify from "dompurify";
 import { sharedURL } from "../conversation/presentation";
 import type { SharedFile } from "./model";
 
@@ -182,39 +183,35 @@ export async function readPreview(
   return { kind, blob };
 }
 
-// Preserve the original document while adding the first base element. Ignore
-// markup in comments and raw-text elements; HTML runs in an opaque sandbox.
-export function withPreviewBase(html: string, baseUrl?: string) {
-  if (!baseUrl) return html;
-  const markup = html.replace(
-    /<!--[\s\S]*?(?:-->|$)|(<(script|style|textarea|title)\b[^>]*>)([\s\S]*?)(<\/\2\s*>|$)/gi,
-    (
-      match,
-      open: string | undefined,
-      _name: string,
-      body: string,
-      close: string,
-    ) =>
-      open === undefined
-        ? " ".repeat(match.length)
-        : open + " ".repeat(body.length) + close,
-  );
-  let href: string;
-  try {
-    href = new URL(baseUrl, window.location.href).href;
-    const own = new DOMParser()
-      .parseFromString(html, "text/html")
-      .querySelector("base[href]")
-      ?.getAttribute("href");
-    if (own != null) href = new URL(own.trim(), href).href;
-  } catch {
-    return html;
-  }
-  const tag = `<base href="${href.replace(/&/g, "&amp;").replace(/"/g, "&quot;")}">`;
-  const tags = Array.from(markup.matchAll(/<(?:[^"'<>]|"[^"]*"|'[^']*')*>/g));
-  const anchor =
-    tags.find(([tag]) => /^<head(?:\s|>)/i.test(tag)) ||
-    tags.find(([tag]) => /^<!doctype\b/i.test(tag));
-  const at = anchor ? anchor.index + anchor[0].length : 0;
-  return html.slice(0, at) + tag + html.slice(at);
+// SVG draws shapes and fills defined elsewhere in the same document. Any other
+// reference would leave it.
+const purifier = DOMPurify(window);
+purifier.addHook("uponSanitizeAttribute", (_, attribute) => {
+  if (
+    /^(xlink:)?href$/.test(attribute.attrName) &&
+    !attribute.attrValue.startsWith("#")
+  )
+    attribute.keepAttr = false;
+});
+
+// The same generated file can also be opened from the files panel or a hover.
+export function offlineDocument(html: string) {
+  const body = purifier.sanitize(html, {
+    WHOLE_DOCUMENT: true,
+    USE_PROFILES: { html: true, svg: true },
+    ADD_TAGS: ["use"],
+    FORBID_TAGS: [
+      "meta",
+      "base",
+      "link",
+      "form",
+      "iframe",
+      "object",
+      "embed",
+      "a",
+      "foreignObject",
+    ],
+    FORBID_ATTR: ["srcset", "target", "action", "ping"],
+  });
+  return `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">${body}`;
 }
