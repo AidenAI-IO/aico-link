@@ -41,6 +41,63 @@ func TestTerminationPolicyRepeatedShellWarnsThenTerminates(t *testing.T) {
 	}
 }
 
+func TestSearchLinkProgress(t *testing.T) {
+	hash := func(query string) string {
+		return observationProgressHash("web_search", "Result | https://example.com/link?"+query)
+	}
+	first := hash("m=one&id=1&page=2&token=a")
+	if first != hash("m=two&id=1&page=2&token=b") {
+		t.Fatal("rotating search tokens counted as progress")
+	}
+	if first == hash("id=2&page=2") || first == hash("id=1&page=3") {
+		t.Fatal("different search targets counted as the same result")
+	}
+}
+
+func TestTerminationPolicyDetectsAlternatingCalls(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		period int
+		result func(i, period int) string
+		loops  bool
+	}{
+		{"two calls with different results", 2, func(i, period int) string { return fmt.Sprintf("page %d", i%period) }, true},
+		{"two calls with the same result", 2, func(int, int) string { return "(no output)" }, true},
+		{"four calls", 4, func(i, period int) string { return fmt.Sprintf("page %d", i%period) }, true},
+		{"shell links with different tokens", 2, func(i, period int) string {
+			return fmt.Sprintf("Result %d | https://example.com/link?m=token%d", i%period, i)
+		}, false},
+		{"polling with new results", 2, func(i, _ int) string { return fmt.Sprintf("progress %d%%", i) }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			policy := NewTerminationPolicy(DefaultTerminationPolicyConfig())
+			// Earlier distinct work must not count toward the loop.
+			policy.AfterToolCall("web_search", `{"query":"first"}`, "first result", false)
+			for i := range 6 * tc.period {
+				input := fmt.Sprintf(`{"command":"curl https://example.com/%d"}`, i%tc.period)
+				decision := policy.AfterToolCall("shell", input, tc.result(i, tc.period), false)
+				want := TierNone
+				if tc.loops {
+					switch i + 1 {
+					case 2 * tc.period:
+						want = TierSoftNotice
+					case 3 * tc.period:
+						want = TierFinalWarning
+					case 6 * tc.period:
+						if !decision.Stop || decision.Reason != StopReasonLoopDetected {
+							t.Fatalf("call %d: got %+v, want loop_detected stop", i+1, decision)
+						}
+						return
+					}
+				}
+				if decision.Stop || (decision.Notice != "") != (want != TierNone) || (want != TierNone && decision.Tier != want) {
+					t.Fatalf("call %d: got %+v, want notice tier %d", i+1, decision, want)
+				}
+			}
+		})
+	}
+}
+
 func TestTerminationPolicyVisualDeviceCLIResetsTextStreak(t *testing.T) {
 	unstable := false
 	for _, tc := range []struct {
