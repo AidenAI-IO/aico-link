@@ -421,8 +421,21 @@ func voiceShortcut(s string) string {
 	case "打开控制中心", "打開控制中心", "open control center":
 		return "control_center"
 	}
+	// Structural forms with an optional device qualifier (e.g. 返回当前手机桌面,
+	// 回到手机的主画面, 退回到上一个界面) instead of listing each spelling.
+	switch {
+	case voiceHomePhrase.MatchString(s):
+		return "home"
+	case voiceBackPhrase.MatchString(s):
+		return "back"
+	}
 	return ""
 }
+
+var (
+	voiceHomePhrase = regexp.MustCompile(`^(?:回|返回|回到|返回到|退回到?)(?:当前|當前|目前)?(?:手机|手機|设备|設備|裝置)?(?:上)?(?:的)?(?:桌面|主桌面|主屏幕?|主螢幕|主画面|主畫面)(?:首页|首頁)?$`)
+	voiceBackPhrase = regexp.MustCompile(`^(?:返回|回到|退回)(?:到)?上一(?:个|個)?(?:页面|頁面|页|頁|界面|屏|级|級)$`)
+)
 
 func voiceSwipe(s string) (direction, distance string) {
 	s = trimLeadingRepeat(s)

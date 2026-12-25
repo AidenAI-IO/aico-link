@@ -204,6 +204,9 @@ func TestRealtimePhoneCommands(t *testing.T) {
 		{"你回到微信。", "open WeChat"},
 		{"然后你再回到微信。", ""},
 		{"返回上一个页面。", "back"},
+		{"返回当前手机桌面。", "home"},
+		{"回到手机的主画面", "home"},
+		{"退回到上一个界面", "back"},
 		{"打开手机设置。", "open Settings"},
 		{"打开当前手机的系统设置。", "open Settings"},
 		{"用户希望在当前设备上打开微信应用程序。", "open WeChat"},
@@ -640,7 +643,7 @@ func TestRealtimeHelperFallback(t *testing.T) {
 		rejected                   bool
 	}{
 		{"Could you scroll down just a bit", `{"type":"swipe","direction":"up","distance":"short"}`, "device-cli swipe 500 600 500 400", false},
-		{"回到手机的主画面", `{"type":"home"}`, "device-cli home", false},
+		{"Take me to the home screen", `{"type":"home"}`, "device-cli home", false},
 		{"长按文件", `{"type":"tap","point":{"x":10,"y":20}}`, "", true},
 		{"点确认付款", `{"type":"tap","point":{"x":10,"y":20}}`, "", false},
 		{"点同意", `{"type":"tap","element_id":17}`, "", false},
