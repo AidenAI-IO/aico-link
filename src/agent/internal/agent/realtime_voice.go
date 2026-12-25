@@ -264,6 +264,17 @@ var (
 	errRealtimeVoiceBusy        = errors.New("a realtime voice session is already active")
 )
 
+// takePendingLocked ends the pending start's idle veto. If it becomes a
+// session, the active session continues that veto until its own teardown.
+func (c *realtimeVoiceController) takePendingLocked() *webRealtimeAudio {
+	web := c.pending
+	if web != nil {
+		c.pending = nil
+		c.lastEnd = time.Now()
+	}
+	return web
+}
+
 // SetRealtimeVoiceActivation installs the callback that wakes the realtime
 // session loop. Passing nil marks realtime voice as unavailable and rejects a
 // browser session still waiting to start.
@@ -274,12 +285,12 @@ func (s *Server) SetRealtimeVoiceActivation(activate func()) {
 	c := &s.realtimeVoice
 	c.mu.Lock()
 	c.activate = activate
-	pending := c.pending
+	var pending *webRealtimeAudio
 	if activate == nil {
-		c.pending = nil
+		pending = c.takePendingLocked()
 	}
 	c.mu.Unlock()
-	if activate == nil && pending != nil {
+	if pending != nil {
 		pending.Close(errRealtimeVoiceUnavailable.Error())
 	}
 	s.notifyLiveActivityVoice()
@@ -302,17 +313,17 @@ func (s *Server) ClaimRealtimeVoiceSession(cfg Config, requested RealtimeAudioRo
 		s.notifyLiveActivityVoice()
 	}()
 	var audio RealtimeAudioIO
+	pending := c.takePendingLocked()
 	switch {
-	case c.pending != nil && !c.pending.closed():
+	case pending != nil && !pending.closed():
 		// A closed endpoint is not replaced by the device: the browser asked
 		// for its own audio.
-		audio = c.pending
+		audio = pending
 	case requested == RealtimeAudioRouteDevice:
 		audio = NewDeviceRealtimeAudioIO(cfg)
 	case requested == RealtimeAudioRouteText:
 		audio = textRealtimeAudio{}
 	}
-	c.pending = nil
 	if audio == nil {
 		return nil
 	}
@@ -456,7 +467,7 @@ func (s *Server) releaseWebRealtimeVoice(web *webRealtimeAudio) {
 	c := &s.realtimeVoice
 	c.mu.Lock()
 	if c.pending == web {
-		c.pending = nil
+		c.takePendingLocked()
 	}
 	if active := c.active; active != nil && active.audio == web {
 		active.RequestStop()
@@ -470,8 +481,7 @@ func (s *Server) releaseWebRealtimeVoice(web *webRealtimeAudio) {
 func (s *Server) stopRealtimeVoice() {
 	c := &s.realtimeVoice
 	c.mu.Lock()
-	pending := c.pending
-	c.pending = nil
+	pending := c.takePendingLocked()
 	if c.active != nil && c.active.voice() {
 		c.active.RequestStop()
 	}

@@ -44,6 +44,21 @@ func TestUserAgentDeepSleepNeedsUninterruptedIdle(t *testing.T) {
 		}
 		check(time.Now().Add(time.Hour), !keep)
 	}
+	s.SetRealtimeVoiceActivation(func() {})
+	for _, withdraw := range []func(*webRealtimeAudio){
+		s.releaseWebRealtimeVoice,
+		func(*webRealtimeAudio) { s.stopRealtimeVoice() },
+	} {
+		web := newWebRealtimeAudio(false)
+		if err := s.startWebRealtimeVoice(web); err != nil {
+			t.Fatal(err)
+		}
+		check(time.Now().Add(time.Hour), false)
+		before := time.Now()
+		withdraw(web)
+		check(before.Add(time.Minute), false)
+		check(time.Now().Add(time.Minute+time.Second), true)
+	}
 	for _, route := range []RealtimeAudioRoute{RealtimeAudioRouteDevice, RealtimeAudioRouteText} {
 		session := s.ClaimRealtimeVoiceSession(Config{}, route)
 		check(time.Now().Add(time.Hour), false)

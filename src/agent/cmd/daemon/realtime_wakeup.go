@@ -836,10 +836,11 @@ func runRealtimeWakeupModeWithServer(cfg agent.Config, sigChan chan os.Signal, s
 			if server != nil && route == agent.RealtimeAudioRouteDevice {
 				if ready := server.WiFiResuming(); ready != nil {
 					logging.Infof("agent", "realtime", "Waiting for Wi-Fi after suspend")
+					// Only waitForWiFi owns the timeout: preparation may
+					// still be running when the activation arrives.
 					select {
 					case <-ready:
 					case <-voice.StopRequested():
-					case <-time.After(resumeWiFiTimeout):
 					case <-sigChan:
 						return
 					case <-reloadStop(reload):

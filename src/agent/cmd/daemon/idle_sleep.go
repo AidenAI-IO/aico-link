@@ -38,21 +38,27 @@ func startIdleSleep(cfg agent.Config, server *agent.Server) func() {
 			if err != nil || state == nil || state.RVState != "ready" || !state.ChargingSupported {
 				return
 			}
-			if !server.WakeTimerReady(ctx) || ctx.Err() != nil || !stillIdle(time.Now()) {
+			if !server.WakeTimerReady(ctx) || ctx.Err() != nil {
 				return
 			}
 			// Never wait for a network the board didn't have before sleep.
 			wifi := func() bool { return configweb.WiFiReady("wlan0") }
-			if wifi() {
+			hadWiFi := wifi()
+			if hadWiFi {
 				resume := server.BeginWiFiSuspend()
-				defer func() {
-					waitForWiFi(ctx, wifi)
-					resume()
-				}()
+				defer resume()
+			}
+			// Publish the wait before rechecking idle. Both use the session
+			// claim lock: an earlier claim vetoes suspend, a later one waits.
+			if !stillIdle(time.Now()) {
+				return
 			}
 			logging.Infof("agent", "sleep", "Idle; requesting deep sleep")
 			if err := requestIdleSleep(ctx, stillIdle); err != nil && ctx.Err() == nil {
 				logging.Warnf("agent", "sleep", "Deep sleep failed: %v", err)
+			}
+			if hadWiFi {
+				waitForWiFi(ctx, wifi)
 			}
 		})
 	}()
