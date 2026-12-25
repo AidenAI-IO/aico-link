@@ -24,6 +24,7 @@ import (
 // model context, compaction, retries and context-session rotation. A draft and
 // its final message always update the same ID in the same list position.
 type ConversationMessage struct {
+	*Card
 	Message
 	ID       string `json:"id"`
 	BeforeID string `json:"before_id,omitempty"`
@@ -412,7 +413,11 @@ func (s *conversationStore) loadCheckpoints() error {
 	// A daemon restart ends its streams. Keep their received text under the
 	// same IDs and mark them interrupted rather than reviving stale drafts.
 	for _, message := range append([]ConversationMessage(nil), s.messages...) {
-		if message.Status == "streaming" || recovered[message.ID] {
+		if message.Card != nil && message.Kind == "task" && (message.Status == "queued" || message.Status == "running" || message.Status == "cancelling") {
+			// Worker executions do not survive a restart. A pending finish can still replace this snapshot.
+			message.Status = "interrupted"
+			s.publish(message, true)
+		} else if message.Status == "streaming" || recovered[message.ID] {
 			if message.Status == "streaming" {
 				message.Status = "interrupted"
 			}

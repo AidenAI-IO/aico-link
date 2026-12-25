@@ -42,6 +42,7 @@ import {
   conversationLiveAtom,
   conversationPrependAtom,
 } from "./store";
+import { TaskCard } from "./TaskCard";
 import { TakeoverCard } from "./TakeoverCard";
 import { ToolGroup } from "./ToolGroup";
 import { ConversationScroll, useRevealedMessage } from "./useRevealedMessage";
@@ -354,6 +355,11 @@ export function Conversation() {
                 <ToolGroup key={`tools:${item.key}`} messages={item.messages} />
               ) : isContextMarkerMessage(item.message) ? (
                 <Marker
+                  key={messageIdentity(item.message)}
+                  message={item.message}
+                />
+              ) : item.message.type === "card" ? (
+                <TaskCard
                   key={messageIdentity(item.message)}
                   message={item.message}
                 />

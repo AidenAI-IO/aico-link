@@ -387,11 +387,12 @@ func (c *inputLifecycle) Start(cfg agent.Config) error {
 // The manager is the runtime's process-lifetime one, shared with memory
 // maintenance, so it is attached and suspended here but never closed.
 func (c *inputLifecycle) startTasks(cfg agent.Config) error {
-	tasks := newAgentTaskManager(c.runtime, c.server.BackgroundTaskActivity())
+	tasks := newAgentTaskManager(c.runtime, c.server)
 	if err := attachDeliveryQueue(tasks, cfg.ConfigDir); err != nil {
 		tasks.Suspend()
 		return err
 	}
+	c.server.RepairTaskCards(tasks.DeliveryQueue())
 	c.tasks = tasks
 	c.stopIncidents = agent.StartServiceIncidents(tasks.DeliveryQueue())
 	c.runtime.SetWorkerTasks(tasks, classicTaskTools(c.runtime, tasks)...)

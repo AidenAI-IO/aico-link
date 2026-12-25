@@ -48,6 +48,13 @@ export interface ConversationMessage {
   audio_duration_ms?: number;
   is_error?: boolean;
   tool_error?: unknown;
+  card_id?: string;
+  kind?: string;
+  schema_version?: number;
+  title?: string;
+  locale?: string;
+  data?: unknown;
+  task_id?: string;
   takeover?: MessageTakeover;
   [key: string]: unknown;
 }
