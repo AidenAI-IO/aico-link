@@ -689,14 +689,14 @@ api_mode = "responses"
 - `typesafe`：TypeSafe 的 System One API（Jev）。可回答选择、是/否和框选问题，因此也能定位点按目标。
 - `openai`：OpenAI 的 Decisions API（GPT-6 Luna，公开测试版）。可回答选择和是/否（谓词）问题，但没有框选答案，因此点按目标类决策（`app_search`、`paste_menu`、Android 搜索框）始终由辅助模型完成。
 - `gemini`：Google 的 Gemini Decisions API（`gemini-decision-1`）。可回答选择、是/否和评分问题，但没有框选答案，因此同样的点按目标类决策仍由辅助模型完成。
-- `openrouter`：OpenRouter 原生的 `/api/alpha/decisions` API。默认使用 Jev（`~typesafe/jev-latest`），目前解析为 Jev 1.14，可回答选择、是/否、评分和框选问题。其他模型来自 [Decisions 模型目录](https://openrouter.ai/models?output_modalities=decisions&order=top-weekly)。只提供 Extractions 的条目会被排除。非 Jev 模型和 1.14 之前的 Jev 版本不处理框选问题，点按目标类决策交给辅助模型。截图类决策需要图像输入；不支持的能力保留现有的回退行为。原生 Decisions 端点目前是 alpha API。
+- `openrouter`：OpenRouter 原生的 [Decisions API](https://openrouter.ai/docs/guides/features/decisions)（`POST /api/v1/decisions`）。默认模型 `~typesafe/jev-latest` 可回答选择、是/否、评分和框选问题。其他模型来自 [Decisions 模型目录](https://openrouter.ai/models?output_modalities=decisions&order=top-weekly)。只提供 Extractions 的条目会被排除。非 Jev 模型和 1.14 之前的 Jev 版本不处理框选问题，点按目标类决策交给辅助模型。截图类决策需要图像输入；不支持的能力保留现有的回退行为。对于原先的官方 alpha 基础地址，Agent 会自动改用 v1。自定义地址保持不变。
 
 | 字段 | 默认值 | 说明 |
 | --- | --- | --- |
 | `enabled`        | `false`                      | 开启决策模型。需要 `api_key`。 |
 | `provider`       | `typesafe`                   | `typesafe`（TypeSafe Jev）、`openai`（OpenAI Luna）、`gemini`（Gemini Decision 1）或 `openrouter`。 |
 | `api_key`        | 空                        | 提供商 API key。Config Web 将其视为只写字段，并报告 `has_api_key`。 |
-| `base_url`       | 提供商默认值             | 提供商端点；必须是绝对的 `http(s)` URL。默认分别为 `https://api.typesafe.ai/v1`、`https://api.openai.com/v1`、`https://generativelanguage.googleapis.com/v1beta` 或 `https://openrouter.ai/api/alpha`。 |
+| `base_url`       | 提供商默认值             | 提供商端点；必须是绝对的 `http(s)` URL。默认分别为 `https://api.typesafe.ai/v1`、`https://api.openai.com/v1`、`https://generativelanguage.googleapis.com/v1beta` 或 `https://openrouter.ai/api/v1`。 |
 | `model`          | 提供商默认值             | 决策模型名称。默认分别为 `jev-preview`（Jev 1.14，框选问题需要它）、`gpt-6-luna`、`gemini-decision-1` 或 `~typesafe/jev-latest`。 |
 | `min_confidence` | `0.8`                        | 置信度低于此值（0 到 1）的答案会交还给辅助模型。是/否答案在 `p >= min_confidence` 或 `p <= 1 - min_confidence` 时视为置信。`0` 表示使用默认值。 |
 
@@ -714,7 +714,7 @@ enabled = true
 provider = "openrouter"
 api_key = "sk-or-..."
 # model = "~typesafe/jev-latest"
-# base_url = "https://openrouter.ai/api/alpha"
+# base_url = "https://openrouter.ai/api/v1"
 ```
 
 开启决策模型后，下列判断会同时询问决策模型和辅助模型。辅助模型成功返回的答案与决策模型达到置信度的答案，先到者生效。辅助模型失败时，仍会等待决策模型达到置信度的答案。`screen_analysis` 则使用辅助模型转写的文本，最多等待决策模型两秒来修正标志位。辅助模型失败时，该检查直接返回错误。设置了 `req.InsertionBefore` 时，由辅助模型比较两帧，跳过决策模型。

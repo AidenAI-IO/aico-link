@@ -210,7 +210,7 @@ model = "gpt-5.5"
 # of the main model key.
 # base_url and model default per provider (api.typesafe.ai/v1 + jev-preview,
 # api.openai.com/v1 + gpt-6-luna, or generativelanguage.googleapis.com/v1beta +
-# gemini-decision-1). OpenRouter ("openrouter") uses openrouter.ai/api/alpha +
+# gemini-decision-1). OpenRouter ("openrouter") uses openrouter.ai/api/v1 +
 # ~typesafe/jev-latest through the native Decisions API. Its model list comes
 # from OpenRouter's decisions-output catalog.
 # OpenAI and Gemini have no box answers, so tap-target decisions stay with the
