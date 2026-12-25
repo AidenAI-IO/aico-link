@@ -380,6 +380,23 @@ func (s *proactiveFeedService) commitEvaluation(generation uint64, now time.Time
 		return
 	}
 	published, removed, failed, discovered := 0, 0, 0, false
+	// Apply removals before publishing so freed slots are available before
+	// PublishFrom enforces MaxItems capacity pruning.
+	for _, id := range work.removed {
+		base := work.existingByID(id)
+		if base == nil {
+			continue
+		}
+		ok, err := s.store.RemoveFrom(*base)
+		if err != nil {
+			s.warn("remove %s: %v", id, err)
+			failed++
+			continue
+		}
+		if ok {
+			removed++
+		}
+	}
 	for _, item := range work.staged {
 		item.Trigger, item.RunID = work.trigger, work.runID
 		// A refresh can finish after the evaluation took its snapshot. Keep
@@ -397,21 +414,6 @@ func (s *proactiveFeedService) commitEvaluation(generation uint64, now time.Time
 		published++
 		if stored.Kind == feed.KindDiscovery && base == nil {
 			discovered = true
-		}
-	}
-	for _, id := range work.removed {
-		base := work.existingByID(id)
-		if base == nil {
-			continue
-		}
-		ok, err := s.store.RemoveFrom(*base)
-		if err != nil {
-			s.warn("remove %s: %v", id, err)
-			failed++
-			continue
-		}
-		if ok {
-			removed++
 		}
 	}
 	state := s.loadStateLocked()

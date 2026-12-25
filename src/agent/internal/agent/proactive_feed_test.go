@@ -1743,3 +1743,40 @@ func TestProactiveFeedCommitsStagedRemovalAndRespectsConcurrentRefresh(t *testin
 		t.Fatalf("state = %+v, want retry after concurrent refresh", state)
 	}
 }
+
+func TestProactiveFeedAppliesRemovalsBeforePublishingAtCapacity(t *testing.T) {
+	h := newFeedHarness(t)
+	var oldestID, removeID string
+	for i := range feed.MaxItems {
+		h.clock.add(time.Second)
+		saved, err := h.store.Publish(stagedFeedItem(h.clock.now().String()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			oldestID = saved.ID
+		}
+		if i == 1 {
+			removeID = saved.ID
+		}
+	}
+	h.clock.add(feed.TickInterval)
+	h.evaluate = func(_ context.Context, work *feedAgentRun) error {
+		if got := work.remove(feedAgentAction{ID: removeID}); got != "Staged for removal." {
+			t.Fatalf("remove = %s", got)
+		}
+		work.staged = []feed.Item{stagedFeedItem("Replacement")}
+		return nil
+	}
+	h.service.evaluateOnce(context.Background())
+	items, _ := h.store.List(feed.MaxItems+10, "")
+	if len(items) != feed.MaxItems {
+		t.Fatalf("items = %d, want %d", len(items), feed.MaxItems)
+	}
+	if _, ok := h.store.Get(oldestID); !ok {
+		t.Fatal("oldest unrelated item was evicted before staged removal freed a slot")
+	}
+	if _, ok := h.store.Get(removeID); ok {
+		t.Fatal("removed item still present")
+	}
+}
