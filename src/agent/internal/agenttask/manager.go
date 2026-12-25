@@ -222,6 +222,10 @@ type CompletedStep struct {
 const (
 	maxCancelledSteps     = 20
 	maxCancelledStepRunes = 300
+
+	// A rerun's step list shares the model's input budget with everything else.
+	maxRerunStepsRunes = 16_000
+	minRerunStepRunes  = 60
 )
 
 // CancelledResult describes the successful steps a cancelled run completed,
@@ -237,31 +241,36 @@ func CancelledResult(steps []CompletedStep) string {
 		fmt.Fprintf(&out, "\n- (%d earlier steps omitted)", omitted)
 		steps = steps[omitted:]
 	}
-	writeCompletedSteps(&out, steps)
+	writeCompletedSteps(&out, steps, maxCancelledStepRunes)
 	return out.String()
 }
 
-func writeCompletedSteps(out *strings.Builder, steps []CompletedStep) {
+func writeCompletedSteps(out *strings.Builder, steps []CompletedStep, maxRunes int) {
 	for _, step := range steps {
 		fmt.Fprintf(out, "\n- %s", step.Tool)
-		if input := limitText(step.Input, maxCancelledStepRunes); input != "" {
+		if input := limitText(step.Input, maxRunes); input != "" {
 			fmt.Fprintf(out, " input=%s", input)
 		}
-		if output := limitText(step.Output, maxCancelledStepRunes); output != "" {
+		if output := limitText(step.Output, maxRunes); output != "" {
 			fmt.Fprintf(out, " output=%s", output)
 		}
 	}
 }
 
-// formatRerunSteps lists every step, since an early one may be the create that
-// must not be repeated.
+// formatRerunSteps shortens a long list before it drops anything, since an early
+// step may be the create that must not be repeated. What it drops, it says so.
 func formatRerunSteps(steps []CompletedStep) string {
 	if len(steps) == 0 {
 		return ""
 	}
 	var out strings.Builder
 	out.WriteString("\n\nAn earlier run of this task already completed the steps below, and their effects remain. Do not create or change the same thing again. If the new goal differs from what they did, correct that instead of adding a duplicate:")
-	writeCompletedSteps(&out, steps)
+	maxRunes := min(maxCancelledStepRunes, max(minRerunStepRunes, maxRerunStepsRunes/(2*len(steps))))
+	if omitted := len(steps) - maxRerunStepsRunes/(2*maxRunes); omitted > 0 {
+		fmt.Fprintf(&out, "\n- (%d earlier steps omitted; check that something does not exist yet before creating it)", omitted)
+		steps = steps[omitted:]
+	}
+	writeCompletedSteps(&out, steps, maxRunes)
 	return out.String()
 }
 
