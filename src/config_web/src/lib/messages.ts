@@ -522,7 +522,11 @@ export const messages: Record<string, Record<string, string>> = {
     'backup.error.unsupported_format': 'This backup format is not supported by this firmware.',
     'backup.error.not_aico_backup': 'This file is not an Aico Link backup.',
     'backup.error.source_device_mismatch':
-      'This backup belongs to a different device. Use portable mode or deselect the device identity.',
+      'This backup comes from another device. Its device identity cannot be restored here.',
+    'backup.skip_identity_title': 'Restore without the device identity?',
+    'backup.skip_identity_body':
+      'This backup comes from another device. Continuing will keep this device’s machine ID, SSH host keys and Bluetooth pairings, and replace other data and settings with the backup.',
+    'backup.skip_identity_continue': 'Skip identity and restore',
     'backup.error.identity_confirmation_required':
       'Confirm the identity restore explicitly before continuing.',
     'backup.error.identity_not_portable': 'Portable backups cannot restore a device identity.',
@@ -1947,8 +1951,11 @@ export const messages: Record<string, Record<string, string>> = {
     'backup.error.manifest_invalid': '备份清单无效。',
     'backup.error.unsupported_format': '当前固件不支持此备份格式。',
     'backup.error.not_aico_backup': '该文件不是 Aico Link 备份。',
-    'backup.error.source_device_mismatch':
-      '该备份来自其他设备。请使用可移植模式或取消勾选设备身份。',
+    'backup.error.source_device_mismatch': '该备份来自其他设备，无法在本机恢复其设备身份。',
+    'backup.skip_identity_title': '跳过设备身份并继续恢复？',
+    'backup.skip_identity_body':
+      '该备份来自其他设备。继续恢复会保留本机的机器标识、SSH 主机密钥和蓝牙配对信息，其他数据和设置将由备份覆盖。',
+    'backup.skip_identity_continue': '跳过设备身份并继续恢复',
     'backup.error.identity_confirmation_required': '请先明确确认恢复设备身份。',
     'backup.error.identity_not_portable': '可移植备份不能恢复设备身份。',
     'backup.error.insufficient_space': '设备剩余空间不足，无法恢复。',

@@ -30,6 +30,11 @@ export interface BackupView {
   finished: boolean;
   rebootRequired: boolean;
 }
+interface RestoreOptions {
+  selection: number;
+  confirmIdentity: boolean;
+  confirmSkipIdentity?: () => Promise<boolean>;
+}
 interface Session {
   expires_at: string;
   csrf_token: string;
@@ -129,7 +134,6 @@ export function createBackupEngine(onChange: (state: BackupView) => void) {
   let selectionID = 0;
   let operationID = 0;
   let attachedDriver: { jobId: string; owner: number } | null = null;
-  let identityConfirmed = false;
   let view: BackupView = {
     kind: null,
     running: false,
@@ -359,21 +363,48 @@ export function createBackupEngine(onChange: (state: BackupView) => void) {
     };
   }
 
-  async function submitPlan(payload: BackupJob, owner: number) {
+  async function submitPlan(payload: BackupJob, owner: number, options: RestoreOptions) {
     const manifest =
       payload.manifest || (await jobRequest(jobPath('restore', payload.job_id))).manifest;
+    if (owner !== operationID) throw new Error('restore_cancelled');
     if (!manifest || !Array.isArray(manifest.components)) throw new Error('manifest_invalid');
-    const response = await maintenance(jobPath('restore', payload.job_id, '/plan'), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        components: manifest.components.map((item) => item.id),
-        sd_strategy: RESTORE_SD_STRATEGY,
-        confirm_conflicts: true,
-        confirm_identity: identityConfirmed,
-      }),
-    });
-    if (owner !== operationID) return;
+    const components = manifest.components.map((item) => item.id);
+    const postPlan = (ids: string[], confirmIdentity: boolean) =>
+      maintenance(jobPath('restore', payload.job_id, '/plan'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          components: ids,
+          sd_strategy: RESTORE_SD_STRATEGY,
+          confirm_conflicts: true,
+          confirm_identity: confirmIdentity,
+        }),
+      });
+
+    let response: BackupJob;
+    try {
+      response = await postPlan(components, options.confirmIdentity);
+    } catch (caught) {
+      if (
+        owner !== operationID ||
+        apiError(caught).error !== 'source_device_mismatch' ||
+        !options.confirmSkipIdentity ||
+        !components.includes('device_identity')
+      )
+        throw caught;
+
+      // An empty component list means "restore everything" to the device.
+      const remaining = components.filter((id) => id !== 'device_identity');
+      if (!remaining.length) throw caught;
+      const proceed = await options.confirmSkipIdentity();
+      if (owner !== operationID) throw caught;
+      if (!proceed) {
+        await cancel();
+        throw new Error('restore_cancelled', { cause: caught });
+      }
+      response = await postPlan(remaining, false);
+    }
+    if (owner !== operationID) throw new Error('restore_cancelled');
     job = { ...job, ...response };
   }
 
@@ -439,19 +470,12 @@ export function createBackupEngine(onChange: (state: BackupView) => void) {
     else await poll('restore', jobId, owner);
   }
 
-  async function startRestore({
-    confirmIdentity,
-    selection,
-  }: {
-    confirmIdentity: boolean;
-    selection: number;
-  }) {
+  async function startRestore(options: RestoreOptions) {
     const selectedFile = file;
     const selectedHeader = header;
-    if (!selectedFile || !selectedHeader || selectionID !== selection) return;
+    if (!selectedFile || !selectedHeader || selectionID !== options.selection) return;
     const owner = ++operationID;
     let uploadComplete = false;
-    identityConfirmed = Boolean(confirmIdentity);
     emit({
       kind: 'restore',
       running: true,
@@ -491,7 +515,7 @@ export function createBackupEngine(onChange: (state: BackupView) => void) {
               error: response.error.code,
             });
           progress({ ...response, received_bytes: offset, archive_size: total });
-          if (response.state === 'awaiting_plan') await submitPlan(response, owner);
+          if (response.state === 'awaiting_plan') await submitPlan(response, owner, options);
         },
       );
       if (owner !== operationID) return;

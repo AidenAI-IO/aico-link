@@ -474,7 +474,13 @@ func TestRestorePlanRejectsIdentityDuringPendingBootAndOnForeignDevice(t *testin
 	if err := os.WriteFile(filepath.Join(source, "system/machine-id"), []byte("0123456789abcdef0123456789abcdef\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	archive, header := buildTestArchive(t, source, backup.ModeSameDevice, []backup.ComponentID{backup.ComponentDeviceIdentity}, "hw-serial-1")
+	if err := os.MkdirAll(filepath.Join(source, "agent"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(source, "agent/agent.toml"), testAgentConfig, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	archive, header := buildTestArchive(t, source, backup.ModeSameDevice, []backup.ComponentID{backup.ComponentDeviceIdentity, backup.ComponentAgentConfig}, "hw-serial-1")
 
 	run := func(t *testing.T, prepare func(server *Server), body map[string]any) (*Server, *restoreClient, *httptest.ResponseRecorder) {
 		t.Helper()
@@ -512,12 +518,38 @@ func TestRestorePlanRejectsIdentityDuringPendingBootAndOnForeignDevice(t *testin
 		}
 	})
 	t.Run("foreign device", func(t *testing.T) {
+		const originalID = "abcdef0123456789abcdef0123456789\n"
+		machineID := filepath.Join(target, "system/machine-id")
+		if err := os.MkdirAll(filepath.Dir(machineID), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(machineID, []byte(originalID), 0o600); err != nil {
+			t.Fatal(err)
+		}
 		_, client, resp := run(t, func(server *Server) {
 			_ = os.WriteFile(server.options.HardwareIDPath, []byte("hw-serial-2"), 0o600)
 		}, map[string]any{})
-		defer cleanup(client)
 		if resp.Code != http.StatusConflict || !strings.Contains(resp.Body.String(), "source_device_mismatch") {
 			t.Fatalf("plan status=%d body=%s", resp.Code, resp.Body.String())
+		}
+		// Retry the same job without identity, as Config Web does after confirmation.
+		plan := client.post("plan", map[string]any{"components": []string{"agent_config"}})
+		if plan.Code != http.StatusOK {
+			t.Fatalf("retry plan status=%d body=%s", plan.Code, plan.Body.String())
+		}
+		if resp := client.post("validate", map[string]any{}); resp.Code != http.StatusOK {
+			t.Fatalf("validate status=%d body=%s", resp.Code, resp.Body.String())
+		}
+		digest := decodeJSON(t, plan)["plan_digest"]
+		applied := client.post("apply", map[string]any{"plan_digest": digest, "confirm": "RESTORE"})
+		if applied.Code != http.StatusAccepted || decodeJSON(t, applied)["state"] != restoreJobCompleted {
+			t.Fatalf("apply status=%d body=%s", applied.Code, applied.Body.String())
+		}
+		if data, err := os.ReadFile(filepath.Join(target, "agent/agent.toml")); err != nil || !bytes.Equal(data, testAgentConfig) {
+			t.Fatalf("restored config=%q err=%v", data, err)
+		}
+		if data, err := os.ReadFile(machineID); err != nil || string(data) != originalID {
+			t.Fatalf("target machine-id=%q err=%v", data, err)
 		}
 	})
 	t.Run("unknown hardware requires confirmation", func(t *testing.T) {
