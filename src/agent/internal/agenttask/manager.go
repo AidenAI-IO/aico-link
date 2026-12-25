@@ -319,7 +319,6 @@ const (
 type Manager struct {
 	runner        Runner
 	deliveryQueue *eventqueue.Queue
-	cardSink      func(Task)
 	now           func() time.Time
 
 	ctx       context.Context
@@ -358,24 +357,10 @@ func (m *Manager) SetEventSink(sink stream.EventSink) {
 	m.mu.Unlock()
 }
 
-// SetCardSink installs the conversation writer before the queue is attached.
-// Like the lifecycle observer, it must not call back into the manager.
-func (m *Manager) SetCardSink(sink func(Task)) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.cardSink = sink
-}
-
-func (m *Manager) publishCardLocked(item *entry) {
-	if m.cardSink != nil && !item.task.Silent && item.task.Kind != KindRecap {
-		m.cardSink(item.task)
-	}
-}
-
 func (m *Manager) observeLocked(item *entry, phase string, cause ...Cause) {
 	m.recordPhaseLocked(item, phase)
-	if phase == "queued" || phase == "running" || phase == "goal_updated" || phase == "cancelling" || phase == "terminal" {
-		m.publishCardLocked(item)
+	if phase == "running" || phase == "goal_updated" || phase == "cancelling" {
+		m.publishStatusLocked(item.task, false)
 	}
 	m.observationSequence++
 	observation := Observation{Task: item.task, Phase: phase, GoalRevision: item.goalRevision,
@@ -524,12 +509,13 @@ func (m *Manager) CreateKindWithCause(kind Kind, prompt string, cause Cause) (Ta
 var errQueueFull = errors.New("agent task queue is full")
 
 // Callers check capacity under the same lock before committing changes.
-func (m *Manager) enqueueLocked(task Task) Task {
+func (m *Manager) enqueueLocked(task Task, recovered bool) Task {
 	m.pending = append(m.pending, task.ID)
 	m.signalPending()
 	task.Status = StatusQueued
 	m.tasks[task.ID] = &entry{task: task, goalRevision: 1, silent: task.Silent}
 	m.observeLocked(m.tasks[task.ID], "created", task.Cause)
+	m.publishStatusLocked(task, !recovered)
 	m.observeLocked(m.tasks[task.ID], "queued", task.Cause)
 	return task
 }
@@ -652,7 +638,6 @@ func (m *Manager) recordStep(taskID string, step Step) {
 		item.task.Progress = text
 		item.task.UpdatedAt = m.now().UTC()
 		m.publishProgressLocked(item)
-		m.publishCardLocked(item)
 	}
 	m.recordStepLocked(taskID, step)
 }
@@ -1022,7 +1007,7 @@ func (m *Manager) applyTaskChanges(stopIDs []string, updateID string, next *Requ
 	if update != nil {
 		task = m.updateLocked(update, goal, addition, next.Cause)
 	} else if next != nil {
-		task = m.enqueueLocked(task)
+		task = m.enqueueLocked(task, false)
 		if len(settled) > 0 && task.Resume != nil {
 			m.claimContinuationLocked(m.tasks[task.ID])
 		}
@@ -1550,6 +1535,10 @@ func (m *Manager) applyFinishLocked(item *entry, task Task) {
 	item.task = task
 	item.finishing = false
 	item.pendingSteer = nil
+	// CancelAll suppresses announcements, not the final state of visible work.
+	if item.silent && !task.Silent && m.deliveryQueue != nil {
+		_ = m.deliveryQueue.PublishLocal(finishedEvent(task))
+	}
 	m.observeLocked(item, "terminal")
 	if m.deliveryQueue == nil {
 		m.terminalSeq++
