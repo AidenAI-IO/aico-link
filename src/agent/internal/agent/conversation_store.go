@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bufio"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -469,6 +470,16 @@ func (s *conversationStore) publish(message ConversationMessage, final bool) {
 			close(channel)
 		}
 	}
+}
+
+// flush waits until every row published so far is on disk.
+func (s *conversationStore) flush(timeout time.Duration) error {
+	if s.persistence == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	return s.persistence.flush(ctx)
 }
 
 func (s *conversationStore) draft(requestID string, source string) ConversationMessage {

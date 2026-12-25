@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -50,8 +51,24 @@ func (r *Runtime) PrepareRoutines() (func(), error) {
 	return m.Start, nil
 }
 
+// scheduledTaskPromptPattern matches the start of scheduledTaskPrompt. Stored
+// conversations keep that message, so the pattern must still match the old
+// wording after a change.
+var scheduledTaskPromptPattern = regexp.MustCompile(`^\s*Scheduled task \S+ is due \(scheduled for \d{4}-\d{2}-\d{2}T[^)]+\)\. `)
+
+// scheduledTaskPrompt is the user-role message a due routine adds to the
+// conversation.
+func scheduledTaskPrompt(routine routines.Routine) string {
+	return fmt.Sprintf("Scheduled task %s is due (scheduled for %s). Continue this task in the existing conversation, checking prior results and current device state before acting. Execute this occurrence now; do not create another schedule for it.\n\n%s", routine.ID, routine.RunAt.Format(time.RFC3339), routine.Task)
+}
+
+// isScheduledTaskPrompt tells a due routine's message from the user's words.
+func isScheduledTaskPrompt(text string) bool {
+	return scheduledTaskPromptPattern.MatchString(text)
+}
+
 func (r *Runtime) runRoutine(ctx context.Context, routine routines.Routine) (string, error) {
-	prompt := fmt.Sprintf("Scheduled task %s is due (scheduled for %s). Continue this task in the existing conversation, checking prior results and current device state before acting. Execute this occurrence now; do not create another schedule for it.\n\n%s", routine.ID, routine.RunAt.Format(time.RFC3339), routine.Task)
+	prompt := scheduledTaskPrompt(routine)
 	if r.userController == nil {
 		result, err := r.Run(ctx, RunRequest{Input: prompt, WaitForIdle: true, ResumeSessionID: routine.SessionID, AsyncEpisodeMaintenance: true})
 		return result.Output, err

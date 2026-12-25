@@ -95,8 +95,9 @@ func TestCodexDeviceLogin(t *testing.T) {
 	}
 	post("finish", session, 200)
 	post("finish", session, 410)
-	if post("status", "", 200)["connected"] != true || agent.HasCodexLogin(options.AgentConfigPath, "other") {
-		t.Fatal("login must be scoped to the saved provider")
+	status := post("status", "", 200)
+	if status["connected"] != true || status["skydive_eligible"] != false || agent.HasCodexLogin(options.AgentConfigPath, "other") {
+		t.Fatal("login must be scoped to the saved provider and must not imply a paid subscription")
 	}
 	data, err := os.ReadFile(options.AgentConfigPath)
 	if err != nil || strings.Contains(string(data), "private") {

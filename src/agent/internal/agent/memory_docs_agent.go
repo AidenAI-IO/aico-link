@@ -319,7 +319,7 @@ func removedDocLines(beforeDocs, afterDocs memoryDocs, beforeTopics, afterTopics
 	return removed
 }
 
-var documentTools = recapTools[memoryAgentRun, memoryAgentAction]{
+var documentTools = workerTools[memoryAgentRun, memoryAgentAction]{
 	"view": {"Show a document: user.md, now.md or topics/<slug>.md.",
 		objectArgsSchema(map[string]any{"file": stringArgSchema(`"user.md", "now.md" or "topics/<slug>.md"`)}, "file"), (*memoryAgentRun).view},
 	"search": {"Search the documents, topics and saved records for related entries; returns record ids.",

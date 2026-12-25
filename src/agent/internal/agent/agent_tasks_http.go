@@ -45,6 +45,7 @@ func (s *Server) SetAgentTasks(controller AgentTaskController) {
 	s.agentTasks.mu.Unlock()
 	if controller != nil {
 		s.followTakeovers(controller, replaced)
+		s.followResultCards(controller, replaced)
 	}
 }
 
@@ -293,7 +294,7 @@ func (s *Server) BackgroundTaskActivity() *BackgroundTaskActivity {
 // several times after a goal update, so the Live Activity starts on the
 // first "running" and settles only on "terminal".
 func (a *BackgroundTaskActivity) Observe(task agenttask.Task, phase string) {
-	if a == nil || task.ID == "" || task.Kind == agenttask.KindRecap {
+	if a == nil || task.ID == "" || task.Silent || task.Kind == agenttask.KindRecap {
 		return
 	}
 	live := a.server.liveActivity

@@ -6,11 +6,12 @@ import (
 	"sync"
 )
 
-// Preview is transient: only the conversation owns the rendered result, not
-// task history or the delivery queue.
+// Preview is one result card. It travels in EventResult only, never in the
+// task, its history or the finished event the foreground reads.
 type Preview struct {
-	Source, Title string
-	Data          json.RawMessage
+	Source string          `json:"source"`
+	Title  string          `json:"title"`
+	Data   json.RawMessage `json:"data"`
 }
 
 // PreviewBuffer collects one run's previews. Reading sensitive data drops the

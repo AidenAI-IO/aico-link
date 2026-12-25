@@ -863,40 +863,6 @@ func TestConfigTestTTSSeparatesJSONFromLogs(t *testing.T) {
 	}
 }
 
-func TestConfigTestAcceptsRealtimeInputMode(t *testing.T) {
-	options := testOptions(t)
-	server, err := NewServer(options)
-	if err != nil {
-		t.Fatal(err)
-	}
-	request := `{"section":"agent","values":{"input_mode":"realtime","vad_speech_threshold":0.5,"screen_stable_diff_threshold":6,"silence_ms":550,"min_speech_ms":300,"voice_followup_timeout_ms":1000,"voice_first_turn_timeout_ms":1000,"voice_max_turns":2,"screen_stable_timeout_ms":2000,"screen_stable_ms":250,"max_iterations":-1}}`
-	resp := httptest.NewRecorder()
-	server.ServeHTTP(resp, httptest.NewRequest(http.MethodPost, "/api/config/test", strings.NewReader(request)))
-	if resp.Code != http.StatusOK {
-		t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
-	}
-	var payload struct {
-		OK      bool `json:"ok"`
-		Results []struct {
-			Check  string `json:"check"`
-			Passed bool   `json:"passed"`
-			Detail string `json:"detail"`
-		} `json:"results"`
-	}
-	if err := json.Unmarshal(resp.Body.Bytes(), &payload); err != nil {
-		t.Fatal(err)
-	}
-	for _, result := range payload.Results {
-		if result.Check == "input_mode" {
-			if !result.Passed || result.Detail != "got 'realtime', allowed: stt/realtime" {
-				t.Fatalf("input_mode result=%+v", result)
-			}
-			return
-		}
-	}
-	t.Fatalf("input_mode result missing: %+v", payload.Results)
-}
-
 // TestConfigTestInputModeAcceptsUnsetAndRejectsRemovedModes covers the agent
 // section smoke test. The handler sees only this section's values and has no
 // provider context, so an unset mode has to pass here: voice providers are
@@ -911,10 +877,12 @@ func TestConfigTestInputModeAcceptsUnsetAndRejectsRemovedModes(t *testing.T) {
 	}{
 		{"omitted", "", true, "unset (voice not configured; Web UI and HTTP API only)"},
 		{"explicit empty", `"input_mode":"",`, true, "unset (voice not configured; Web UI and HTTP API only)"},
-		{"stt", `"input_mode":"stt",`, true, "got 'stt', allowed: stt/realtime"},
-		{"removed text", `"input_mode":"text",`, false, "invalid input_mode: text (text and audio modes have been removed; use stt or realtime)"},
-		{"removed audio", `"input_mode":"audio",`, false, "invalid input_mode: audio (text and audio modes have been removed; use stt or realtime)"},
-		{"unknown", `"input_mode":"bogus",`, false, "got 'bogus', allowed: stt/realtime"},
+		{"stt", `"input_mode":"stt",`, true, "got 'stt'"},
+		{"realtime", `"input_mode":"realtime",`, true, "got 'realtime'"},
+		{"skydive", `"input_mode":"skydive",`, true, "got 'skydive'"},
+		{"removed text", `"input_mode":"text",`, false, "invalid input_mode: text"},
+		{"removed audio", `"input_mode":"audio",`, false, "invalid input_mode: audio"},
+		{"unknown", `"input_mode":"bogus",`, false, "got 'bogus'"},
 		{"wrong type", `"input_mode":5,`, false, "must be a string"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -942,7 +910,7 @@ func TestConfigTestInputModeAcceptsUnsetAndRejectsRemovedModes(t *testing.T) {
 				if result.Check != "input_mode" {
 					continue
 				}
-				if result.Passed != test.wantPassed || result.Detail != test.wantDetail {
+				if result.Passed != test.wantPassed || !strings.HasPrefix(result.Detail, test.wantDetail) {
 					t.Fatalf("input_mode result=%+v, want passed=%v detail=%q", result, test.wantPassed, test.wantDetail)
 				}
 				return

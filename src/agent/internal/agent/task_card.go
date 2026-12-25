@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"aico-agent/internal/agenttask"
+	"aico-agent/internal/eventqueue"
 )
 
 type Card struct {
@@ -19,32 +20,54 @@ type Card struct {
 	CreatedAt     time.Time       `json:"created_at"`
 }
 
-// PublishTaskCard updates the original row. Replaying a finish can repair an
-// interrupted preview, but must not recreate a cleared task or scheduled report.
-func (s *Server) PublishTaskCard(task agenttask.Task) {
+// RepairTaskCards reconciles interrupted previews before foreground delivery starts.
+func (s *Server) RepairTaskCards(queue *eventqueue.Queue) {
+	for _, pending := range queue.ListPending() {
+		if task, ok := agenttask.DecodeFinished(pending.Event); ok {
+			s.ObserveTaskCard(task, "terminal")
+		}
+	}
+}
+
+// ObserveTaskCard runs under the manager lock. Only creation may insert a row:
+// later transitions and recovered tasks must respect cleared conversation history.
+func (s *Server) ObserveTaskCard(task agenttask.Task, phase string) {
+	if task.ID == "" || task.Silent || task.Kind == agenttask.KindRecap {
+		return
+	}
+	switch phase {
+	case "created", "queued", "running", "goal_updated", "cancelling", "terminal":
+	default:
+		return
+	}
 	store := s.rawConversation()
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	id := "task:" + task.ID
 	index, exists := store.indices[id]
-	final := task.CompletedAt != nil
-	if !exists && task.Status != agenttask.StatusQueued {
-		return
-	}
-	if !final || store.messages[index].Status != string(task.Status) {
-		title := truncateRunes(task.Prompt, 100)
-		data, _ := json.Marshal(map[string]any{"summary": title, "handoff": task.Takeover != nil})
-		card := &Card{
-			CardID: id, Kind: "task", SchemaVersion: 1, TaskID: task.ID,
-			SourceTool: "task_manager", Locale: liveActivityLocale(s.runtime.ConfigSnapshot().LocaleOrDefault()),
-			Title: title, CreatedAt: task.CreatedAt, Data: data,
+	title := truncateRunes(task.Prompt, 100)
+	if !exists {
+		if phase != "created" {
+			return
 		}
-		store.publish(ConversationMessage{ID: id, Card: card, Message: Message{
-			Type: "card", Source: "worker", Status: string(task.Status),
-			Timestamp: task.CreatedAt, Content: title,
-		}}, final)
-		if final && task.Status == agenttask.StatusCompleted {
-			publishResultCards(store, task, card.Locale)
+	} else {
+		previous := store.messages[index]
+		switch agenttask.Status(previous.Status) {
+		case agenttask.StatusCompleted, agenttask.StatusFailed, agenttask.StatusCancelled:
+			return
+		}
+		if previous.Status == string(task.Status) && previous.Content == title {
+			return
 		}
 	}
+	data, _ := json.Marshal(map[string]any{"summary": title, "handoff": task.Takeover != nil})
+	card := &Card{
+		CardID: id, Kind: "task", SchemaVersion: 1, TaskID: task.ID,
+		SourceTool: "task_manager", Locale: liveActivityLocale(s.runtime.ConfigSnapshot().LocaleOrDefault()),
+		Title: title, CreatedAt: task.CreatedAt, Data: data,
+	}
+	store.publish(ConversationMessage{ID: id, Card: card, Message: Message{
+		Type: "card", Source: "worker", Status: string(task.Status),
+		Timestamp: task.CreatedAt, Content: title,
+	}}, phase == "terminal")
 }

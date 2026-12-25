@@ -30,7 +30,12 @@ type MCU interface {
 }
 
 type Routine struct {
-	ID        string    `json:"id"`
+	ID string `json:"id"`
+	// Owner is empty for a user routine created with the schedule tool. A
+	// system owner keeps one hidden deadline that only wakes the controller:
+	// it is never listed, updated or cancelled through user operations, and
+	// its due occurrence calls the owner's handler instead of the Runner.
+	Owner     string    `json:"owner,omitempty"`
 	Task      string    `json:"task"`
 	SessionID string    `json:"session_id"`
 	RunAt     time.Time `json:"run_at"`
@@ -67,6 +72,8 @@ type Manager struct {
 	wg         sync.WaitGroup
 	activeID   string
 	activeStop context.CancelFunc
+	systemMu   sync.Mutex
+	handlers   map[string]func(Routine)
 }
 
 func Open(path string, client MCU, run Runner) (*Manager, error) {
@@ -84,7 +91,8 @@ func Open(path string, client MCU, run Runner) (*Manager, error) {
 			return nil, errors.New("unsupported routines version")
 		}
 		// Never replay a run whose side effects may have happened before a crash.
-		changed := false
+		var changed bool
+		m.state.Routines, changed = restoreSystemOwners(m.state.Routines)
 		for i := range m.state.Routines {
 			r := &m.state.Routines[i]
 			if r.Status == "running" {
@@ -104,6 +112,50 @@ func Open(path string, client MCU, run Runner) (*Manager, error) {
 	return m, nil
 }
 
+// systemTaskPrefix names a system routine's task, followed by its owner.
+const systemTaskPrefix = "system:"
+
+// restoreSystemOwners repairs system routines written back by a firmware that
+// does not know them: it ran them as user routines and dropped their owner.
+// A user routine always has an originating session, so a routine without one
+// whose task is a system task belongs to that owner. Each owner keeps one
+// deadline, preferring a scheduled one, then the latest.
+func restoreSystemOwners(items []Routine) ([]Routine, bool) {
+	changed := false
+	keep := map[string]int{}
+	for i := range items {
+		r := &items[i]
+		if r.Owner == "" && r.SessionID == "" {
+			if owner, ok := strings.CutPrefix(r.Task, systemTaskPrefix); ok && strings.TrimSpace(owner) != "" {
+				r.Owner, changed = strings.TrimSpace(owner), true
+			}
+		}
+		if r.Owner == "" {
+			continue
+		}
+		best, seen := keep[r.Owner]
+		if !seen || preferSystemRoutine(*r, items[best]) {
+			keep[r.Owner] = i
+		}
+	}
+	out := make([]Routine, 0, len(items))
+	for i, r := range items {
+		if r.Owner != "" && keep[r.Owner] != i {
+			changed = true
+			continue
+		}
+		out = append(out, r)
+	}
+	return out, changed
+}
+
+func preferSystemRoutine(a, b Routine) bool {
+	if (a.Status == "scheduled") != (b.Status == "scheduled") {
+		return a.Status == "scheduled"
+	}
+	return a.RunAt.After(b.RunAt)
+}
+
 // Start is called once after tools and runtime dependencies have been installed.
 func (m *Manager) Start() {
 	m.wg.Add(2)
@@ -117,10 +169,87 @@ func (m *Manager) Close() {
 	m.wg.Wait()
 }
 
+// List returns the user routines. System routines are internal deadlines.
 func (m *Manager) List() ([]Routine, string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return slices.Clone(m.state.Routines), m.timerErr
+	out := make([]Routine, 0, len(m.state.Routines))
+	for _, r := range m.state.Routines {
+		if r.Owner == "" {
+			out = append(out, r)
+		}
+	}
+	return out, m.timerErr
+}
+
+// HandleSystem registers the callback for an owner's due deadline. The
+// routine is already settled when the callback runs, so the callback may call
+// SaveSystem for the next deadline; it must return promptly. A deadline that
+// falls due without a handler only wakes the controller.
+func (m *Manager) HandleSystem(owner string, handler func(Routine)) {
+	m.systemMu.Lock()
+	defer m.systemMu.Unlock()
+	if m.handlers == nil {
+		m.handlers = make(map[string]func(Routine))
+	}
+	m.handlers[owner] = handler
+}
+
+// SaveSystem schedules the one deadline an owner keeps, replacing its
+// previous deadline. A deadline that has already passed is due in a second.
+func (m *Manager) SaveSystem(ctx context.Context, owner string, runAt time.Time) (Routine, error) {
+	owner = strings.TrimSpace(owner)
+	if owner == "" {
+		return Routine{}, errors.New("system routine owner is required")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.ctx.Err(); err != nil {
+		return Routine{}, err
+	}
+	if earliest := m.now().Add(time.Second); runAt.Before(earliest) {
+		runAt = earliest
+	}
+	r := Routine{Owner: owner, Task: systemTaskPrefix + owner, RunAt: runAt}
+	index := m.systemIndex(m.state.Routines, owner)
+	if index >= 0 {
+		r.ID = m.state.Routines[index].ID
+	}
+	return m.saveLocked(ctx, r, index)
+}
+
+// CancelSystem stops an owner's deadline. An absent owner is not an error.
+func (m *Manager) CancelSystem(ctx context.Context, owner string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.ctx.Err(); err != nil {
+		return err
+	}
+	next := m.snapshot()
+	i := m.systemIndex(next.Routines, owner)
+	if i < 0 || next.Routines[i].Status == "cancelled" {
+		return nil
+	}
+	next.Routines[i].Status = "cancelled"
+	if err := m.commit(next); err != nil {
+		return err
+	}
+	m.reconcileLocked(ctx)
+	m.signal(m.changed)
+	return nil
+}
+
+func (m *Manager) systemIndex(items []Routine, owner string) int {
+	if owner == "" {
+		return -1
+	}
+	return slices.IndexFunc(items, func(r Routine) bool { return r.Owner == owner })
+}
+
+// userIndex finds a user routine; system routines are invisible to the
+// schedule tool's update and cancel.
+func userIndex(items []Routine, id string) int {
+	return slices.IndexFunc(items, func(r Routine) bool { return r.ID == id && r.Owner == "" })
 }
 
 func (m *Manager) OwnsTimer() bool {
@@ -148,10 +277,25 @@ func (m *Manager) Save(ctx context.Context, r Routine) (Routine, error) {
 	if err := m.ctx.Err(); err != nil {
 		return Routine{}, err
 	}
+	r.Owner = ""
 	r.Task, r.SessionID = strings.TrimSpace(r.Task), strings.TrimSpace(r.SessionID)
 	if r.Task == "" || len(r.Task) > 16000 || r.SessionID == "" || !r.RunAt.After(m.now()) || r.IntervalS < 0 || r.IntervalS > maxDelay {
 		return Routine{}, errors.New("task, originating session and future run_at are required; interval_s must be 0..604800")
 	}
+	index := -1
+	if r.ID != "" {
+		index = userIndex(m.state.Routines, r.ID)
+		if index < 0 {
+			return Routine{}, errors.New("routine not found")
+		}
+		r.SessionID = m.state.Routines[index].SessionID
+	}
+	return m.saveLocked(ctx, r, index)
+}
+
+// saveLocked stores a new routine (index < 0) or replaces the routine at
+// index, then arms the shared countdown.
+func (m *Manager) saveLocked(ctx context.Context, r Routine, index int) (Routine, error) {
 	// An empty state that still owns the timer was persisted by reset or
 	// Clear. Confirm the previous timer is inactive before scheduling again.
 	if m.state.OwnsTimer && len(m.state.Routines) == 0 {
@@ -160,16 +304,10 @@ func (m *Manager) Save(ctx context.Context, r Routine) (Routine, error) {
 		}
 	}
 	next := m.snapshot()
-	index := -1
-	if r.ID != "" {
-		index = slices.IndexFunc(next.Routines, func(old Routine) bool { return old.ID == r.ID })
-		if index < 0 {
-			return Routine{}, errors.New("routine not found")
-		}
-		if next.Routines[index].Status == "running" || m.activeID == r.ID {
+	if index >= 0 {
+		if next.Routines[index].Status == "running" || m.activeID == next.Routines[index].ID {
 			return Routine{}, errors.New("wait for the running routine to stop before updating it")
 		}
-		r.SessionID = next.Routines[index].SessionID
 	} else {
 		if len(next.Routines) >= 1000 {
 			return Routine{}, errors.New("routine storage is full")
@@ -210,7 +348,7 @@ func (m *Manager) Cancel(ctx context.Context, id string) (Routine, error) {
 		return Routine{}, err
 	}
 	next := m.snapshot()
-	i := slices.IndexFunc(next.Routines, func(r Routine) bool { return r.ID == id })
+	i := userIndex(next.Routines, id)
 	if i < 0 {
 		return Routine{}, errors.New("routine not found")
 	}
@@ -519,6 +657,27 @@ func (m *Manager) worker() {
 			if i < 0 {
 				m.mu.Unlock()
 				break
+			}
+			if next.Routines[i].Owner != "" {
+				// A system deadline only wakes its owner. Settle it before the
+				// callback so the owner can schedule its next deadline at once.
+				next.Routines[i].Status = "completed"
+				next.Routines[i].LastRunAt = m.now().UTC()
+				if err := m.commit(next); err != nil {
+					m.timerErr = err.Error()
+					m.mu.Unlock()
+					break
+				}
+				r := next.Routines[i]
+				m.mu.Unlock()
+				m.systemMu.Lock()
+				handler := m.handlers[r.Owner]
+				m.systemMu.Unlock()
+				if handler != nil {
+					handler(r)
+				}
+				m.signal(m.changed)
+				continue
 			}
 			next.Routines[i].Status = "running"
 			next.Routines[i].LastRunAt = m.now().UTC()

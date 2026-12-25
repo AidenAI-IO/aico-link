@@ -92,12 +92,11 @@ func normalizeKind(kind Kind) (Kind, error) {
 
 type Task struct {
 	Request
-	ID       string    `json:"id"`
-	Status   Status    `json:"status"`
-	Result   string    `json:"result,omitempty"`
-	Progress string    `json:"progress,omitempty"`
-	Error    string    `json:"error,omitempty"`
-	Previews []Preview `json:"-"`
+	ID       string `json:"id"`
+	Status   Status `json:"status"`
+	Result   string `json:"result,omitempty"`
+	Progress string `json:"progress,omitempty"`
+	Error    string `json:"error,omitempty"`
 	// Takeover is set when the run completed by handing over to the user.
 	Takeover *Takeover `json:"takeover,omitempty"`
 	// Err keeps the runner's error so in-process producers can classify a
@@ -297,6 +296,7 @@ type entry struct {
 	// silent marks a task the user stopped as a whole: its cancellation
 	// is not announced to the foreground.
 	silent          bool
+	claiming        bool
 	finishing       bool
 	inFlight        bool
 	goalRevision    uint64
@@ -304,6 +304,7 @@ type entry struct {
 	progressID      string
 	pendingSteer    *SteerMessage
 	steerSignal     chan struct{}
+	previews        []Preview // Result cards, until the finish is queued.
 }
 
 type terminalNotificationState uint8
@@ -319,7 +320,6 @@ const (
 type Manager struct {
 	runner        Runner
 	deliveryQueue *eventqueue.Queue
-	cardSink      func(Task)
 	now           func() time.Time
 
 	ctx       context.Context
@@ -358,28 +358,8 @@ func (m *Manager) SetEventSink(sink stream.EventSink) {
 	m.mu.Unlock()
 }
 
-// SetCardSink installs the conversation writer before the queue is attached.
-// Like the lifecycle observer, it must not call back into the manager.
-func (m *Manager) SetCardSink(sink func(Task)) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.cardSink = sink
-}
-
-func (m *Manager) publishCardLocked(item *entry) {
-	if m.cardSink != nil && !item.task.Silent && item.task.Kind != KindRecap {
-		m.cardSink(item.task)
-	}
-}
-
 func (m *Manager) observeLocked(item *entry, phase string, cause ...Cause) {
 	m.recordPhaseLocked(item, phase)
-	if phase == "queued" || phase == "running" || phase == "goal_updated" || phase == "cancelling" || phase == "terminal" {
-		m.publishCardLocked(item)
-		if phase == "terminal" {
-			item.task.Previews = nil
-		}
-	}
 	m.observationSequence++
 	observation := Observation{Task: item.task, Phase: phase, GoalRevision: item.goalRevision,
 		AppliedRevision: item.appliedRevision, Sequence: m.observationSequence, StreamSink: m.streamSink}
@@ -527,12 +507,15 @@ func (m *Manager) CreateKindWithCause(kind Kind, prompt string, cause Cause) (Ta
 var errQueueFull = errors.New("agent task queue is full")
 
 // Callers check capacity under the same lock before committing changes.
-func (m *Manager) enqueueLocked(task Task) Task {
+func (m *Manager) enqueueLocked(task Task, recovered bool) Task {
 	m.pending = append(m.pending, task.ID)
 	m.signalPending()
 	task.Status = StatusQueued
 	m.tasks[task.ID] = &entry{task: task, goalRevision: 1, silent: task.Silent}
-	m.observeLocked(m.tasks[task.ID], "created", task.Cause)
+	// A recovered continuation re-enters the queue but is not a new task.
+	if !recovered {
+		m.observeLocked(m.tasks[task.ID], "created", task.Cause)
+	}
 	m.observeLocked(m.tasks[task.ID], "queued", task.Cause)
 	return task
 }
@@ -655,7 +638,6 @@ func (m *Manager) recordStep(taskID string, step Step) {
 		item.task.Progress = text
 		item.task.UpdatedAt = m.now().UTC()
 		m.publishProgressLocked(item)
-		m.publishCardLocked(item)
 	}
 	m.recordStepLocked(taskID, step)
 }
@@ -1025,7 +1007,10 @@ func (m *Manager) applyTaskChanges(stopIDs []string, updateID string, next *Requ
 	if update != nil {
 		task = m.updateLocked(update, goal, addition, next.Cause)
 	} else if next != nil {
-		task = m.enqueueLocked(task)
+		task = m.enqueueLocked(task, false)
+		if len(settled) > 0 && task.Resume != nil {
+			m.claimContinuationLocked(m.tasks[task.ID])
+		}
 	}
 	return task, nil
 }
@@ -1369,7 +1354,7 @@ func (m *Manager) takeRunnableLocked() []string {
 			continue
 		}
 		kind := kindSlot(item.task.Kind)
-		if item.inFlight || (kind != "" && blocking[kind]) {
+		if item.claiming || item.inFlight || (kind != "" && blocking[kind]) {
 			rest = append(rest, id)
 			continue
 		}
@@ -1513,7 +1498,7 @@ func (m *Manager) runTask(taskID string) {
 			return
 		}
 		if takeover == nil {
-			item.task.Previews = previews.snapshot()
+			item.previews = previews.snapshot()
 		}
 		item.task.Takeover = takeover
 		m.finishLocked(item, StatusCompleted, limitText(result, maxResultRunes), "")
@@ -1544,7 +1529,7 @@ func (m *Manager) finishLocked(item *entry, status Status, result, taskError str
 	task.Error = taskError
 	task.UpdatedAt = now
 	task.CompletedAt = &now
-	if m.deliveryQueue != nil && !item.silent {
+	if m.deliveryQueue != nil && (!item.silent || item.claiming) {
 		m.persistFinishLocked(item, task)
 		return
 	}

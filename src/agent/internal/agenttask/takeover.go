@@ -190,13 +190,9 @@ func (m *Manager) settleTakeoversLocked(next Task, taskIDs ...string) error {
 	if err != nil {
 		return err
 	}
-	if m.deliveryQueue.Checkpoints()[continuationKey] != nil {
-		return errors.New("unclaimed task continuation: reopen required")
-	}
-	if err := m.deliveryQueue.WithdrawWithCheckpoint(continuationKey, data, ids...); err != nil {
-		return err
-	}
-	return claimContinuation(m.deliveryQueue)
+	// This commit accepts the answer. Claim failures after this point are
+	// retried against the queued task, not reported as a rejected answer.
+	return m.deliveryQueue.WithdrawWithCheckpoint(continuationKey, data, ids...)
 }
 
 const continuationKey = "task-continuation/v1"
@@ -206,15 +202,27 @@ type continuation struct {
 	Cause Cause `json:"cause"`
 }
 
-func claimContinuation(q *eventqueue.Queue) error {
-	claimed, err := q.ClaimCheckpoint(continuationKey)
-	if err != nil {
-		return err
-	}
-	if !claimed {
-		return ErrTakeoverSettled
-	}
-	return nil
+// Keep the queued task visible and cancellable, but never dispatch before
+// its recovery record has been durably removed.
+func (m *Manager) claimContinuationLocked(item *entry) {
+	queue := m.deliveryQueue
+	item.claiming = true
+	m.persistTaskLocked(item.task.ID, func() error {
+		if m.deliveryQueue != queue || m.tasks[item.task.ID] != item {
+			return nil
+		}
+		claimed, err := queue.ClaimCheckpoint(continuationKey)
+		if err != nil {
+			return err
+		}
+		item.claiming = false
+		if !claimed {
+			m.cancelLocked(item)
+		} else {
+			m.signalPending()
+		}
+		return nil
+	})
 }
 
 type takeoverAnswer struct {

@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"aico-agent/internal/agenttask"
+	"aico-agent/internal/eventqueue"
+	"aico-agent/internal/logging"
 	"aico-agent/internal/routines"
 )
 
@@ -26,20 +28,90 @@ const (
 	maxPreviewImageBytes = 5 << 20
 )
 
-// publishResultCards adds one card per preview after the finished task's own
-// card. The caller holds the store lock.
-func publishResultCards(store *conversationStore, task agenttask.Task, locale string) {
-	for i, preview := range task.Previews {
-		id := fmt.Sprintf("result:%s:%d", task.ID, i)
-		card := &Card{
-			CardID: id, Kind: "result", SchemaVersion: 1, TaskID: task.ID,
-			SourceTool: preview.Source, Locale: locale,
-			Title: preview.Title, Data: preview.Data, CreatedAt: *task.CompletedAt,
-		}
-		store.publish(ConversationMessage{ID: id, Card: card, Message: Message{
-			Type: "card", Source: "worker", Timestamp: *task.CompletedAt, Content: preview.Title,
-		}}, true)
+const resultCardRetry = 5 * time.Second
+
+// followResultCards turns the queue's result events into conversation rows
+// until another controller replaces this one. An event settles only after its
+// rows are saved, so a restart in between shows them again under the same IDs.
+func (s *Server) followResultCards(controller AgentTaskController, replaced <-chan struct{}) {
+	source, ok := controller.(interface{ DeliveryQueue() *eventqueue.Queue })
+	if !ok {
+		return
 	}
+	queue := source.DeliveryQueue()
+	if queue == nil {
+		return
+	}
+	// SetAgentTasks takes this lock, so nothing is written after a history
+	// clear detached the controller.
+	attached := func(do func()) bool {
+		s.agentTasks.mu.RLock()
+		defer s.agentTasks.mu.RUnlock()
+		select {
+		case <-replaced:
+			return false
+		default:
+			do()
+			return true
+		}
+	}
+	go func() {
+		store := s.rawConversation()
+		for {
+			changed := queue.Subscribe()
+			var shown []string
+			if !attached(func() { shown = s.publishResultCards(store, queue) }) {
+				return
+			}
+			var retry <-chan time.Time
+			if len(shown) > 0 {
+				err := store.flush(resultCardRetry)
+				if err == nil && !attached(func() { err = queue.Withdraw(shown...) }) {
+					return
+				}
+				if err != nil {
+					logging.Warnf("agent", "conversation", "Save result cards: %v", err)
+					retry = time.After(resultCardRetry)
+				}
+			}
+			select {
+			case <-replaced:
+				return
+			case <-changed:
+			case <-retry:
+			}
+		}
+	}()
+}
+
+// publishResultCards adds the rows that are missing and returns the events
+// they came from.
+func (s *Server) publishResultCards(store *conversationStore, queue *eventqueue.Queue) (shown []string) {
+	for _, pending := range queue.ListPending() {
+		result, ok := agenttask.DecodeResult(pending.Event)
+		if !ok {
+			continue
+		}
+		shown = append(shown, pending.ID)
+		locale := liveActivityLocale(s.runtime.ConfigSnapshot().LocaleOrDefault())
+		store.mu.Lock()
+		for i, preview := range result.Previews {
+			id := fmt.Sprintf("result:%s:%d", result.TaskID, i)
+			if _, exists := store.indices[id]; exists {
+				continue
+			}
+			card := &Card{
+				CardID: id, Kind: "result", SchemaVersion: 1, TaskID: result.TaskID,
+				SourceTool: preview.Source, Locale: locale,
+				Title: preview.Title, Data: preview.Data, CreatedAt: result.CompletedAt,
+			}
+			store.publish(ConversationMessage{ID: id, Card: card, Message: Message{
+				Type: "card", Source: "worker", Timestamp: result.CompletedAt, Content: preview.Title,
+			}}, true)
+		}
+		store.mu.Unlock()
+	}
+	return shown
 }
 
 func makePreview(title string, data any) agenttask.Preview {

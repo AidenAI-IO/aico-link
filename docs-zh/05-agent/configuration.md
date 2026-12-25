@@ -34,13 +34,14 @@ Agent 守护进程接受 `-dir` 参数，即它工作所用的数据目录。`ag
    - 可选的决策模型：`[model_settings.decision]`
 
 5. **语音设置**：
-   - 模式选择：`[voice_settings.mode].input_mode`（`stt` 表示 Classic，`realtime` 表示 Realtime）
+   - 模式选择：`[voice_settings.mode].input_mode`（`stt` 表示 Classic，`realtime` 表示 Realtime，`skydive` 表示 [Skydive](user-agent.md#skydive)）
    - **Realtime 模式**：`[voice_settings.realtime.providers.<name>]`、`[voice_settings.realtime]`
    - **Classic 模式**：`[voice_settings.classic.runtime]`、`[voice_settings.classic.stt]`、`[voice_settings.classic.stt.providers.<name>]`、`[voice_settings.classic.tts]`、`[voice_settings.classic.tts.providers.<name>]`、`[voice_settings.classic.audio]`、`[voice_settings.classic.audio_archive]`
 
 6. **记忆设置**：
    - 屏幕记忆保留时长：`[memory_settings.screen].screen_memory_ttl`
    - 通知记忆：`[memory_settings.notification]` 及过期策略
+   - 主动动态：`[memory_settings.proactive_feed]` 开关、通知频率和手机数据源
    - 重置对话：通过 Config Web UI 处理
 
 7. **存储设置**：
@@ -82,6 +83,7 @@ Agent 守护进程接受 `-dir` 参数，即它工作所用的数据目录。`ag
 - [`[voice_settings.realtime.providers.<name>]`](#voice_settingsrealtimeprovidersname)
 - [Quick Capture](#quick-capture)
 - [`[memory_settings.notification]`](#memory_settingsnotification)
+- [`[memory_settings.proactive_feed]`](#memory_settingsproactive_feed)
 - [`[advanced_settings.hardware.hid]`](#advanced_settingshardwarehid)
 - [`[voice_settings.classic.stt]` 和 `[voice_settings.classic.tts]`](#voice_settingsclassicstt-和-voice_settingsclassictts)
 - [`[advanced_settings.runtime.live_activity]`](#advanced_settingsruntimelive_activity)
@@ -170,6 +172,7 @@ http://192.168.42.1
 - `[voice_settings.realtime]`：所选的实时语音提供商和会话选项
 - `[memory_settings.screen]`：GPIO 采集和屏幕记忆保留时长
 - `[memory_settings.notification]`：通知保留时长和过期策略
+- `[memory_settings.proactive_feed]`：主动动态开关、通知频率和手机数据源
 - `[advanced_settings.log]`：LLM HTTP 日志保留时长
 - `[advanced_settings.runtime.ota]`：可选的 GitHub 下载代理 URL
 - `[basic_settings.device]`：device_type
@@ -392,7 +395,7 @@ frame_socket = "/run/frame_service/frame_service.sock"
 | `context_prune_threshold`   | `0.5`                       | 可用模型输入预算的比例，达到时触发对过期状态快照和较早工具交换的确定性清理，包括在一个长时间运行的工具循环仍在执行时。它会清理到触发值的 6/7（因此默认从 50% 清理到约 43%）。必须为 `0` 或位于 `(0, 1)` 之内；`0`（或省略）表示使用 `0.5`。有效值的上限为 `context_compaction_threshold`，因此这一廉价的确定性清理总能在 LLM 摘要运行之前有机会释放 token。`1` 或更大的值会被拒绝，`nan` 和 `inf` 同样会被拒绝；旧版的绝对 token 数（例如 `12000`）会在加载时被检测出来、记录日志并替换为默认值。 |
 | `context_prune_state_limit` | `6`                       | 当带截图的 `<state>` 消息数量超过此值时运行过期状态清理，保留当前轮次的最新状态；不会压缩工具结果。必须为 `0` 或更大；`0` 表示使用 `6` |
 | `context_compaction_threshold` | `0.8`                    | 可用模型输入预算的比例，达到时将对话总结为一条压缩消息。必须为 `0` 或位于 `(0, 1)` 之内；`0`（或省略）表示使用 `0.8`。`1` 或更大的值、`nan` 和 `inf` 都会被拒绝。压缩本身没有 token 目标：对话记录通过保留头部和尾部消息、并用一条 LLM 摘要替换中间部分来结构化地缩减，因此压缩后的大小取决于摘要，而不是某个预算。 |
-| `input_mode` | `realtime`（随附配置默认值）/ `stt` | 显式设置 `stt` 时使用 Classic。启动时，`realtime` 要求所选提供商的 `api_key` 可用。如果密钥不可用或未设置模式，Agent 会自动选择：优先使用有可用密钥的 Realtime；其次，在同时配置了 STT 和 TTS 时使用 Classic；否则只能通过 HTTP/Web UI 访问。其他取值（包括 `text` 和 `audio`）会被拒绝。 |
+| `input_mode` | `realtime`（随附配置默认值）/ `stt` / `skydive` | `stt` 使用 Classic。`skydive` 要求所选的 `openai-codex` 主模型提供商已通过付费 ChatGPT 账号完成 OAuth 登录，不会回退。未设置模式或启动时所选 Realtime 提供商没有可用 API Key 时，Agent 会自动选择：优先使用有可用密钥的 Realtime；其次，在同时配置了 STT 和 TTS 时使用 Classic；否则只能通过 HTTP/Web UI 访问。其他取值（包括 `text` 和 `audio`）会被拒绝。 |
 
 在每次模型请求之前，Agent 会清理过期状态和较早的已完成工具调用/结果对，通常会保护最近的三次交换。然后应用基于阈值的对话总结，并重新检查任何被改写的上下文。硬性输入预算检查包含工具 schema，必要时可以清理受保护的交换。如果确定性清理不够，即使启用了提供商管理的压缩，它也会尝试进行对话总结。如果请求仍然放不下，本次运行会返回本地预算错误；失败的硬预算准备不会激活其候选会话修订版本。其摘要分块暂存在内存中，只有在修订版本被接受并激活后才会持久化，因此被拒绝的恢复尝试不会产生重复的可搜索历史。分块持久化失败会被记录日志，但不会撤销已接受的修订版本；完整历史仍保留在父对话记录中。成功的修订版本会在磁盘上保留原始对话记录，并重置提供商的响应锚点。
 
@@ -590,8 +593,12 @@ ChatGPT 订阅访问 Codex，不使用平台 API Key 或自定义 Base URL。
 请将 `api_mode` 留空或设为 `responses`。请求始终使用流式传输和本地上下文
 （`store=false`），不发送温度或最大响应 Token 数。
 
+符合条件的付费套餐可使用同一登录凭据启用 [Skydive](user-agent.md#skydive)。
+Skydive 使用独立的 WebRTC 会话，不调用 Codex Responses API。
+切换到非订阅主模型提供商前，请先选择其他语音模式。
+
 Agent 会自动刷新令牌，并将其保存在配置文件旁仅所有者可读写的
-`agent.toml.codex.json` 文件中。导出的配置不包含该文件。换设备后请重新登录。
+`agent.toml.codex.json` 文件中。导出的配置不包含该文件。换设备后，如需恢复已启用 Skydive 的备份，请先使用同名提供商记录登录。
 如需移除本地凭据，请先切换到其他提供商，再在 Config Web 中删除该订阅记录。
 
 ### Moonshot Kimi K3
@@ -866,6 +873,31 @@ provider = "speko-main"
 | `thinking_level` | Gemini | Live Extended Thinking 模型的思考深度：`LOW`（默认）、`MINIMAL`、`MEDIUM` 或 `HIGH`。只适用于支持思考的模型；其他模型会忽略它。 |
 | `upstream_provider` | Speko | 必填的 S2S 上游：`google`（或 `gemini`）或 `xai`，与 `model` 配对。自动路由已禁用，因为它可能选择不受支持的 WebRTC 路由。在 Aico 中，OpenAI 不是受支持的 Speko 路由；请改用顶层的 `openai` 提供商。 |
 | `agent_id` / `base_url` | Speko | 可选的 Speko agent ID 和 API Base URL 覆盖。 |
+
+## `[memory_settings.proactive_feed]`
+
+[主动动态](proactive-feed.md) 按计划结合记忆与最近的对话生成动态条目。每条都会排入手机通知，是否显示取决于推送条件，例如 App 在前台时不发系统通知。
+
+```toml
+[memory_settings.proactive_feed]
+enabled = true
+notification_frequency = "medium"
+
+[memory_settings.proactive_feed.sources]
+calendar = true
+location = false
+health = false
+```
+
+| 字段 | 默认值 | 说明 |
+| --- | --- | --- |
+| `enabled` | `true` | 运行评估并推送通知；`false` 时保留已有条目 |
+| `notification_frequency` | `medium` | `high`：至少间隔 30 分钟；`medium`：至少间隔 2 小时，每天最多 4 次；`low`：每天一次。[发现](proactive-feed.md#发现)每天可能额外增加一条 |
+| `sources.calendar` | `true` | 读取未来 48 小时的日程 |
+| `sources.location` | `false` | 读取当前城市和区县 |
+| `sources.health` | `false` | 在完整评估中读取每日健康摘要 |
+
+只有配套 App 也在 `connected_apps` 中报告的数据源才会被读取。Config Web 只为这些数据源显示开关。PC 本地模式下，Config Web 提供 `enabled` 开关和清空主动动态的按钮。
 
 ## `[memory_settings.notification]`
 

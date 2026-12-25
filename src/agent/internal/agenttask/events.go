@@ -15,6 +15,9 @@ import (
 const (
 	EventProgress = "task.progress"
 	EventFinished = "task.finished"
+	// EventResult carries what a finished task shows in the conversation. It
+	// settles once the cards are saved, whether or not the result was told.
+	EventResult = "task.result"
 	// EventTakeover stays pending until the user acts on it, unlike
 	// EventFinished, which settles once the result has been delivered.
 	EventTakeover = "task.takeover"
@@ -64,11 +67,6 @@ func (m *Manager) AttachDeliveryQueue(queue *eventqueue.Queue, build func(Kind, 
 	// restart device work or leave an undeliverable event in the queue.
 	if queue != nil {
 		for _, pending := range queue.ListPending() {
-			if m.cardSink != nil && pending.Kind == EventFinished {
-				if task, ok := DecodeFinished(pending.Event); ok {
-					m.cardSink(task)
-				}
-			}
 			if pending.Kind == "task.user_action_required" {
 				if err := queue.Withdraw(pending.ID); err != nil {
 					return err
@@ -83,17 +81,13 @@ func (m *Manager) AttachDeliveryQueue(queue *eventqueue.Queue, build func(Kind, 
 			}
 		}
 	}
-	if recovered.Task.ID != "" {
-		if len(m.pending) >= m.queueSize {
-			return errQueueFull
-		}
-		if err := claimContinuation(queue); err != nil {
-			return err
-		}
+	if recovered.Task.ID != "" && len(m.pending) >= m.queueSize {
+		return errQueueFull
 	}
 	m.deliveryQueue = queue
 	if recovered.Task.ID != "" {
-		m.enqueueLocked(recovered.Task)
+		m.enqueueLocked(recovered.Task, true)
+		m.claimContinuationLocked(m.tasks[recovered.Task.ID])
 	}
 	if queue == nil {
 		return nil
@@ -226,6 +220,30 @@ func finishedEvent(task Task) eventqueue.Event {
 	}
 }
 
+// ResultEvent is separate from FinishedEvent so that the foreground neither
+// receives card data nor settles the cards when it acknowledges the result.
+type ResultEvent struct {
+	TaskID      string    `json:"task_id"`
+	CompletedAt time.Time `json:"completed_at"`
+	Previews    []Preview `json:"previews"`
+}
+
+func resultEvent(task Task, previews []Preview) eventqueue.Event {
+	payload, err := json.Marshal(ResultEvent{TaskID: task.ID, CompletedAt: *task.CompletedAt, Previews: previews})
+	if err != nil {
+		panic(err) // Previews hold JSON made by this process.
+	}
+	return eventqueue.Event{ID: EventResult + "/" + task.ID, Kind: EventResult, Version: 1, OccurredAt: *task.CompletedAt, Payload: payload}
+}
+
+func DecodeResult(event eventqueue.Event) (ResultEvent, bool) {
+	var result ResultEvent
+	if event.Kind != EventResult || event.Version != 1 || json.Unmarshal(event.Payload, &result) != nil || event.ID != EventResult+"/"+result.TaskID {
+		return ResultEvent{}, false
+	}
+	return result, true
+}
+
 // PublishScheduledResult shares the normal terminal event contract without
 // submitting another Worker. Never write an old occurrence across a reset.
 func (m *Manager) PublishScheduledResult(queue *eventqueue.Queue, task Task) {
@@ -236,7 +254,7 @@ func (m *Manager) PublishScheduledResult(queue *eventqueue.Queue, task Task) {
 	}
 	task.Result = limitText(task.Result, maxResultRunes)
 	event := finishedEvent(task)
-	m.persistResultLocked(task.ID, func() error {
+	m.persistTaskLocked(task.ID, func() error {
 		if m.deliveryQueue != queue {
 			return nil
 		}
@@ -251,12 +269,26 @@ func (m *Manager) persistFinishLocked(item *entry, task Task) {
 	if task.Takeover != nil {
 		events = append(events, takeoverEvent(task))
 	}
+	if len(item.previews) > 0 && !item.silent {
+		events = append(events, resultEvent(task, item.previews))
+	}
+	item.previews = nil
 	queue := m.deliveryQueue
 	item.finishing = true
-	m.persistResultLocked(task.ID, func() error {
+	m.persistTaskLocked(task.ID, func() error {
+		if m.tasks[task.ID] != item {
+			// A reattached queue recovered the same continuation ID.
+			return nil
+		}
 		if queue != nil && m.deliveryQueue == queue {
-			if err := queue.Publish(events...); err != nil {
-				return err
+			// Cancellation must not leave a recoverable continuation behind.
+			if item.claiming {
+				return errors.New("waiting for continuation claim")
+			}
+			if !item.silent {
+				if err := queue.Publish(events...); err != nil {
+					return err
+				}
 			}
 		}
 		m.applyFinishLocked(item, task)
@@ -265,11 +297,11 @@ func (m *Manager) persistFinishLocked(item *entry, task Task) {
 }
 
 // A failed write retries only the snapshot, never the Worker or device work.
-func (m *Manager) persistResultLocked(id string, persist func() error) {
+func (m *Manager) persistTaskLocked(id string, persist func() error) {
 	if err := persist(); err == nil {
 		return
 	} else {
-		logging.Errorf("agent", "tasks", "Persist task result %s: %v", id, err)
+		logging.Errorf("agent", "tasks", "Persist task %s: %v", id, err)
 	}
 	m.wg.Add(1)
 	go func() {

@@ -5,28 +5,52 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"aico-agent/internal/agenttask"
+	"aico-agent/internal/eventqueue"
 )
 
 func TestTaskCardLifecycle(t *testing.T) {
-	s := &Server{}
-	store := s.rawConversation()
+	path := filepath.Join(t.TempDir(), "conversation.jsonl")
+	store := newTestConversationStore(t, path, nil)
+	s := &Server{conversation: store}
+	s.conversationOnce.Do(func() {})
 	updates := make(chan conversationUpdate, 10)
 	store.subscribers[updates] = struct{}{}
 	runner := &scriptedTaskRunner{runs: make(chan scriptedRun, 1)}
 	tasks := agenttask.NewManager(runner)
 	defer tasks.Close()
-	tasks.SetCardSink(s.PublishTaskCard)
+	queue, err := eventqueue.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tasks.SetLifecycleObserver(s.ObserveTaskCard)
+	if err := tasks.SetDeliveryQueue(queue); err != nil {
+		t.Fatal(err)
+	}
+	changed := queue.Subscribe()
 	task, err := tasks.Create("Find a cafe")
 	if err != nil {
 		t.Fatal(err)
 	}
 	run := runner.next(t)
+	// Simulate a restart with only the in-flight preview in the journal.
+	flushConversation(t, store)
+	restored := newTestConversationStore(t, path, nil)
+	if len(restored.messages) != 1 || restored.messages[0].Status != "interrupted" {
+		t.Fatalf("expected interrupted preview: %+v", restored.messages)
+	}
+	flushConversation(t, restored)
+	select {
+	case <-changed:
+		t.Fatal("status woke foreground delivery")
+	default:
+	}
 	agenttask.StepRecorderFromContext(run.ctx)(agenttask.ProgressStep("Checking hours"))
 	run.done <- "Open until six"
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
@@ -34,7 +58,7 @@ func TestTaskCardLifecycle(t *testing.T) {
 	if _, err := tasks.Wait(ctx, task.ID); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"queued", "running", "running", "completed"} {
+	for _, want := range []string{"queued", "running", "completed"} {
 		select {
 		case update := <-updates:
 			row := update.Message
@@ -46,11 +70,36 @@ func TestTaskCardLifecycle(t *testing.T) {
 			t.Fatalf("missing update: %+v", want)
 		}
 	}
-	if len(store.messages) != 1 {
-		t.Fatalf("got %d task rows", len(store.messages))
+	pending := queue.ListPending()
+	if len(pending) != 1 || pending[0].Kind != agenttask.EventFinished {
+		t.Fatalf("foreground pending: %+v", pending)
+	}
+	s.RepairTaskCards(queue)
+	if len(updates) != 0 {
+		t.Fatal("duplicate preview on finish replay")
+	}
+	flushConversation(t, store)
+	restarted := &Server{conversation: restored}
+	restarted.conversationOnce.Do(func() {})
+	restarted.RepairTaskCards(queue)
+	if len(restored.messages) != 1 || restored.messages[0].Status != "completed" {
+		t.Fatalf("pending finish did not repair preview: %+v", restored.messages)
+	}
+	flushConversation(t, restored)
+	if err := restored.reset(); err != nil {
+		t.Fatal(err)
+	}
+	restarted.RepairTaskCards(queue)
+	if err := queue.Ack(pending[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if len(restored.messages) != 0 {
+		t.Fatalf("got %d task rows", len(restored.messages))
 	}
 }
 
+// The foreground may acknowledge a result before its cards are written, and the
+// server may restart in between. The queue must still produce the cards.
 func TestWorkerResultPreviews(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("AICO_SHARE_DIR", dir)
@@ -58,12 +107,20 @@ func TestWorkerResultPreviews(t *testing.T) {
 	if err := os.WriteFile(path, []byte("report"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	s := &Server{}
-	store := s.rawConversation()
+	store := newTestConversationStore(t, filepath.Join(t.TempDir(), "conversation.jsonl"), nil)
+	s := &Server{conversation: store}
+	s.conversationOnce.Do(func() {})
+	queue, err := eventqueue.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
 	runner := &scriptedTaskRunner{runs: make(chan scriptedRun, 1)}
 	tasks := agenttask.NewManager(runner)
 	defer tasks.Close()
-	tasks.SetCardSink(s.PublishTaskCard)
+	if err := tasks.SetDeliveryQueue(queue); err != nil {
+		t.Fatal(err)
+	}
+	defer s.SetAgentTasks(nil)
 	for _, private := range []bool{false, true} {
 		task, err := tasks.Create("Show result")
 		if err != nil {
@@ -81,14 +138,30 @@ func TestWorkerResultPreviews(t *testing.T) {
 		if _, err = tasks.Wait(t.Context(), task.ID); err != nil {
 			t.Fatal(err)
 		}
-		row := store.messages[len(store.messages)-1]
+		if err := queue.Ack(agenttask.FinishedEventID(task.ID)); err != nil {
+			t.Fatal(err)
+		}
+		if !private {
+			if pending := queue.ListPending(); len(pending) != 1 || pending[0].Kind != agenttask.EventResult {
+				t.Fatalf("pending = %+v", pending)
+			}
+			s.SetAgentTasks(tasks)
+		}
+		for deadline := time.Now().Add(3 * time.Second); len(queue.ListPending()) > 0; time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("result cards were not settled")
+			}
+		}
+		store.mu.Lock()
+		row, rows := store.messages[len(store.messages)-1], len(store.messages)
+		store.mu.Unlock()
+		if want := map[bool]int{false: 1, true: 2}[private]; rows != want {
+			t.Fatalf("%d rows, want %d", rows, want)
+		}
 		data := string(row.Data)
 		if row.Kind != "result" || strings.Contains(data, "private") || strings.Contains(data, "report.html") == private || strings.Contains(data, "420") != private {
 			t.Fatal(data)
 		}
-	}
-	if len(store.messages) != 4 {
-		t.Fatal(len(store.messages))
 	}
 }
 
