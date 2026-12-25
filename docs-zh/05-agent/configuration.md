@@ -34,7 +34,7 @@ Agent 守护进程接受 `-dir` 参数，即它工作所用的数据目录。`ag
    - 可选的决策模型：`[model_settings.decision]`
 
 5. **语音设置**：
-   - 模式选择：`[voice_settings.mode].input_mode`（`stt` 表示 Classic，`realtime` 表示 Realtime）
+   - 模式选择：`[voice_settings.mode].input_mode`（`stt` 表示 Classic，`realtime` 表示 Realtime，`skydive` 表示 [Skydive](user-agent.md#skydive)）
    - **Realtime 模式**：`[voice_settings.realtime.providers.<name>]`、`[voice_settings.realtime]`
    - **Classic 模式**：`[voice_settings.classic.runtime]`、`[voice_settings.classic.stt]`、`[voice_settings.classic.stt.providers.<name>]`、`[voice_settings.classic.tts]`、`[voice_settings.classic.tts.providers.<name>]`、`[voice_settings.classic.audio]`、`[voice_settings.classic.audio_archive]`
 
@@ -51,6 +51,8 @@ Agent 守护进程接受 `-dir` 参数，即它工作所用的数据目录。`ag
    - 内部存储策略：`[storage_settings.storage.degraded_mode]`、`[storage_settings.storage.cleanup]`
 
 8. **高级设置**：
+   - 保持唤醒：`[advanced_settings.runtime].keep_wakeup`（默认 `false`）。开启后设备空闲时不会自动进入深度休眠。此开关无需重启 Agent 即可生效，不影响手动休眠或唤醒方式。
+   - 空闲时间（分钟）：`[advanced_settings.runtime].sleep_idle_minutes`（默认 `1`）。请输入正整数。修改后无需重启，当前空闲时段也会使用新值。开启“保持唤醒”时不会自动休眠，但会保留此设置。
    - 日志：详细的模型请求捕获、Agent 日志级别、保留时长以及支持日志导出
    - 手动编辑配置：针对标准分组 `agent.toml` 的带校验的原始编辑器
    - MCP：`[conversation_settings.agent].mcp_enabled`（高级页面上的开关）；参见 [MCP](mcp.md)
@@ -387,7 +389,7 @@ frame_socket = "/run/frame_service/frame_service.sock"
 | `locale`                    | `en-US`（默认）/ `zh-CN` | Config Web 和面向用户的 Agent 回复（包括进度消息和 `<tts>` 内容）所用的设备级语言。它独立于 `[voice_settings.classic.stt].language`，后者只控制语音识别。 |
 | `timezone`                  | `UTC`（默认）/ 受支持的 IANA 时区 | 控制器时区，用于每个用户轮次状态消息中的 `controller_time` 和 `controller_timezone` 条目，以及 shell 子进程。Config Web 提供受支持的 IANA 时区列表。 |
 | `prompt`                    | -                           | 运行时追加在内置 Agent 指令之后的提示词。内置指令不可配置。 |
-| `max_iterations`            | `-1`                        | 每次运行的最大工具调用循环次数；`-1` 表示不限制 |
+| `max_iterations`            | `-1`                        | 设为 `-1` 或 `0` 时，直接对话不限轮数，Worker 默认最多执行 120 轮。任务单独指定的正数上限优先。 |
 | `mcp_enabled`               | `true`                      | 开启时，Agent 在 8080 端口的 `POST /mcp` 上提供 Streamable HTTP MCP。Config Web 在高级设置中暴露此项。参见 [MCP](mcp.md)。 |
 | `ui_grounding_enabled`      | `true`                      | 开启时，Agent 自行截取的截图（随每条用户消息，以及在输入、文本输入和启动类工具之后）会用编号框标记检测到的界面组件，其状态消息会以 `touch_gesture` 坐标列出每个元素的中心点。`screenshot` 工具只有在其 `grounding` 参数为 true 时才会执行 grounding。实时生效。Config Web 在“对话与工具”下将其显示为“Mark tappable elements automatically”。参见 [UI Grounding](ui-grounding.md)。 |
 | `mcp_shell_enabled`         | `false`                     | 开启时，MCP 允许列表包含 `shell` 工具。在此版本中仅限 TOML（不在 Config Web 高级页面上）。 |
@@ -395,7 +397,7 @@ frame_socket = "/run/frame_service/frame_service.sock"
 | `context_prune_threshold`   | `0.5`                       | 可用模型输入预算的比例，达到时触发对过期状态快照和较早工具交换的确定性清理，包括在一个长时间运行的工具循环仍在执行时。它会清理到触发值的 6/7（因此默认从 50% 清理到约 43%）。必须为 `0` 或位于 `(0, 1)` 之内；`0`（或省略）表示使用 `0.5`。有效值的上限为 `context_compaction_threshold`，因此这一廉价的确定性清理总能在 LLM 摘要运行之前有机会释放 token。`1` 或更大的值会被拒绝，`nan` 和 `inf` 同样会被拒绝；旧版的绝对 token 数（例如 `12000`）会在加载时被检测出来、记录日志并替换为默认值。 |
 | `context_prune_state_limit` | `6`                       | 当带截图的 `<state>` 消息数量超过此值时运行过期状态清理，保留当前轮次的最新状态；不会压缩工具结果。必须为 `0` 或更大；`0` 表示使用 `6` |
 | `context_compaction_threshold` | `0.8`                    | 可用模型输入预算的比例，达到时将对话总结为一条压缩消息。必须为 `0` 或位于 `(0, 1)` 之内；`0`（或省略）表示使用 `0.8`。`1` 或更大的值、`nan` 和 `inf` 都会被拒绝。压缩本身没有 token 目标：对话记录通过保留头部和尾部消息、并用一条 LLM 摘要替换中间部分来结构化地缩减，因此压缩后的大小取决于摘要，而不是某个预算。 |
-| `input_mode` | `realtime`（随附配置默认值）/ `stt` | 显式设置 `stt` 时使用 Classic。启动时，`realtime` 要求所选提供商的 `api_key` 可用。如果密钥不可用或未设置模式，Agent 会自动选择：优先使用有可用密钥的 Realtime；其次，在同时配置了 STT 和 TTS 时使用 Classic；否则只能通过 HTTP/Web UI 访问。其他取值（包括 `text` 和 `audio`）会被拒绝。 |
+| `input_mode` | `realtime`（随附配置默认值）/ `stt` / `skydive` | `stt` 使用 Classic。`skydive` 要求所选的 `openai-codex` 主模型提供商已通过付费 ChatGPT 账号完成 OAuth 登录，不会回退。未设置模式或启动时所选 Realtime 提供商没有可用 API Key 时，Agent 会自动选择：优先使用有可用密钥的 Realtime；其次，在同时配置了 STT 和 TTS 时使用 Classic；否则只能通过 HTTP/Web UI 访问。其他取值（包括 `text` 和 `audio`）会被拒绝。 |
 
 在每次模型请求之前，Agent 会清理过期状态和较早的已完成工具调用/结果对，通常会保护最近的三次交换。然后应用基于阈值的对话总结，并重新检查任何被改写的上下文。硬性输入预算检查包含工具 schema，必要时可以清理受保护的交换。如果确定性清理不够，即使启用了提供商管理的压缩，它也会尝试进行对话总结。如果请求仍然放不下，本次运行会返回本地预算错误；失败的硬预算准备不会激活其候选会话修订版本。其摘要分块暂存在内存中，只有在修订版本被接受并激活后才会持久化，因此被拒绝的恢复尝试不会产生重复的可搜索历史。分块持久化失败会被记录日志，但不会撤销已接受的修订版本；完整历史仍保留在父对话记录中。成功的修订版本会在磁盘上保留原始对话记录，并重置提供商的响应锚点。
 
@@ -468,10 +470,10 @@ parse_failure_limit = 3
 | 字段 | 默认值 | 说明 |
 | --- | --- | --- |
 | `enabled` | `true` | 启用循环提示以及执行预算和解析失败检查 |
-| `max_seconds` | `0` | 每条指令的实际耗时预算。`0` 表示禁用。收到并处理用户引导后重新计时 |
+| `max_seconds` | `0` | 每条指令的耗时上限。设为 `0` 时，直接对话不限时，未指定任务超时的 Worker 默认限时 600 秒。 |
 | `device_no_effect_limit` | `4` | 前台 Device CLI 调用连续发出界面操作但画面无变化时，达到此次数即停止。达到一半时提醒模型。 |
-| `repeat_action_limit` | `3` | 非 UI 循环触发更强提示所需的重复调用次数 |
-| `same_result_limit` | `3` | 判定为停滞所需的相同结果次数 |
+| `repeat_action_limit` | `3` | 与 `same_result_limit` 共同触发最终警告的重复调用次数。 |
+| `same_result_limit` | `3` | 与 `repeat_action_limit` 共同触发最终警告的相同结果次数。 |
 | `soft_notice_stall_score` | `2` | 触发一次策略调整提示的停滞分数 |
 | `restrict_tools_stall_score` | `4` | 触发更强策略调整提示的停滞分数 |
 | `terminate_stall_score` | `6` | 为配置兼容性保留，达到此分数不会停止运行 |
@@ -483,7 +485,11 @@ parse_failure_limit = 3
 
 直接调用 UI 工具时，只有完全重复上一个 UI 操作且画面不变，循环防护才计数。中间调用 `screenshot` 或 `shell` 不会重置计数。第二次相同的 UI 操作会为这一串重复操作添加一条提示。改变操作或画面会开始新的计数。
 
-对其他工具，重复相同调用增加 1 分，再次获得相同结果增加 2 分。相同截图视为相同结果。新结果重置分数。防护在 `soft_notice_stall_score` 和 `restrict_tools_stall_score` 时添加提示。迭代上限、耗时预算、取消和连续解析失败仍可停止运行。
+对其他工具（包括普通 `shell` 和只返回文本的 `device-cli app`），重复同一调用增加 1 分，结果也相同再加 2 分。相同截图视为相同结果。达到 `soft_notice_stall_score` 和 `restrict_tools_stall_score` 时，防护会分别提示模型调整策略。
+
+默认情况下，连续执行同一调用且结果相同，第 2 次提示，第 3 次发出最终警告，第 6 次以 `loop_detected` 停止。停止阈值为 `max(repeat_action_limit, same_result_limit) + 3`。反复读取内容相同的工具结果文件，即使文件路径改变，也会计数。结果改变或执行界面操作会打断连续计数。Device CLI 发出界面操作后，即使缺少截图或画面仍在变化，也不会因标准输出相同而停止。
+
+Agent 在每轮开始前检查耗时，不会中断正在执行的工具。处理新的用户引导后，迭代次数和每条指令的耗时重新计算。任务单独指定的超时仍按原定时间生效。
 
 ## `[model_settings.providers.<name>]`
 
@@ -593,8 +599,12 @@ ChatGPT 订阅访问 Codex，不使用平台 API Key 或自定义 Base URL。
 请将 `api_mode` 留空或设为 `responses`。请求始终使用流式传输和本地上下文
 （`store=false`），不发送温度或最大响应 Token 数。
 
+符合条件的付费套餐可使用同一登录凭据启用 [Skydive](user-agent.md#skydive)。
+Skydive 使用独立的 WebRTC 会话，不调用 Codex Responses API。
+切换到非订阅主模型提供商前，请先选择其他语音模式。
+
 Agent 会自动刷新令牌，并将其保存在配置文件旁仅所有者可读写的
-`agent.toml.codex.json` 文件中。导出的配置不包含该文件。换设备后请重新登录。
+`agent.toml.codex.json` 文件中。导出的配置不包含该文件。换设备后，如需恢复已启用 Skydive 的备份，请先使用同名提供商记录登录。
 如需移除本地凭据，请先切换到其他提供商，再在 Config Web 中删除该订阅记录。
 
 ### Moonshot Kimi K3
@@ -935,7 +945,7 @@ Config Web 在记忆设置中暴露 `retention_days`。生命周期和租约字�
 
 | 字段 | 默认值 | 说明 |
 | ------------- | ------- | ----------- |
-| `device_type` | `iOS`   | 用于 USB HID 描述符和 Agent 全局设备状态的目标主机类型。可接受的值：`iOS`、`Android`、`macOS`、`windows`、`linux`。`iOS` 推导出 HID `pointer_mode = "touchpad"`（需要在 iPhone 上开启缩放并关闭辅助触控），`Android` 推导出 `"touchscreen"`，`macOS`、`windows` 和 `linux` 推导出 `"absolute"`。改变指针模式的更改需要重启，以便重新枚举 USB 描述符；在 `macOS`、`windows` 和 `linux` 之间切换则在线生效。 |
+| `device_type` | `iOS`   | 用于 USB HID 描述符和 Agent 全局设备状态的目标主机类型。可接受的值：`iOS`、`Android`、`macOS`、`windows`、`linux`。`iOS` 推导出 HID `pointer_mode = "touchpad"`（需要在 iPhone 上开启缩放），`Android` 推导出 `"touchscreen"`，`macOS`、`windows` 和 `linux` 推导出 `"absolute"`。改变指针模式的更改需要重启，以便重新枚举 USB 描述符；在 `macOS`、`windows` 和 `linux` 之间切换则在线生效。 |
 
 ## `[basic_settings.device.hid]`
 

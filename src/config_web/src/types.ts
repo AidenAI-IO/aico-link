@@ -3,9 +3,17 @@ import type { DeviceState } from './state/device';
 
 export type TextSpec = string | { key: string; fallback?: string };
 export type Revision = string | number;
-export type VoiceMode = 'stt' | 'realtime';
+export const voiceModes = ['realtime', 'stt', 'skydive'] as const;
+export type VoiceMode = (typeof voiceModes)[number];
 export interface Configuration {
-  agent?: { locale?: string; input_mode?: string; mcp_enabled?: boolean; [key: string]: unknown };
+  agent?: {
+    locale?: string;
+    input_mode?: string;
+    mcp_enabled?: boolean;
+    keep_wakeup?: boolean;
+    sleep_idle_minutes?: number;
+    [key: string]: unknown;
+  };
   model?: {
     provider?: string;
     has_saved_provider?: boolean;

@@ -17,6 +17,7 @@ import (
 	"aico-agent/internal/agent/model"
 	"aico-agent/internal/agent/screen"
 	"aico-agent/internal/agenttask"
+	"aico-agent/internal/routines"
 	"aico-agent/internal/useragent"
 
 	"github.com/google/uuid"
@@ -122,7 +123,10 @@ func (r *Runtime) initializeUserAgent() error {
 }
 
 func userAgentMode(cfg Config) useragent.Mode {
-	if cfg.InputModeOrDefault() == "realtime" {
+	switch cfg.InputModeOrDefault() {
+	case "skydive":
+		return useragent.Skydive
+	case "realtime":
 		return useragent.Realtime
 	}
 	return useragent.Classic
@@ -261,7 +265,9 @@ func (r *Runtime) RunWorker(ctx context.Context, taskID string, req RunRequest) 
 		req.onWorkerTurn = func(turn workerProgressTurn) { r.workerProgress.set(taskID, turn) }
 		defer r.workerProgress.retain(taskID)
 	}
-	if task := req.Worker; task != nil && task.Resume != nil && len(r.workerTranscript(task.Resume.TaskID)) == 0 {
+	resume := req.Worker != nil && req.Worker.Resume != nil
+	if task := req.Worker; resume && len(r.workerTranscript(task.Resume.TaskID)) == 0 {
+		resume = false
 		// The conversation is gone, so the answer needs its goal back.
 		req.Input = task.Prompt + "\n\n" + req.Input
 		req.Turn = NewTextTurnInput(req.Input, nil)
@@ -296,7 +302,7 @@ func (r *Runtime) RunWorker(ctx context.Context, taskID string, req RunRequest) 
 			r.workerSessionsMu.Unlock()
 			return RunResult{}, err
 		}
-		if req.Worker != nil && req.Worker.Resume != nil {
+		if resume {
 			if err := r.resumeWorkerConversation(worker, req.Worker.Resume.TaskID); err != nil {
 				r.workerSessionsMu.Unlock()
 				return RunResult{}, err
@@ -319,14 +325,23 @@ func (r *Runtime) RunWorker(ctx context.Context, taskID string, req RunRequest) 
 	return result, err
 }
 
-// Scheduled execution shares the Worker lane, but retains an explicit context
-// anchor. A cleared/replaced source is an error, never a reason to start over.
-func (r *Runtime) runScheduledWorker(ctx context.Context, id, sessionID, prompt string) (RunResult, error) {
-	unlock, err := r.devicePermission.acquire(ctx, id)
-	if err != nil {
-		return RunResult{}, err
+// Both kinds resume the recorded conversation. Only GUI work may use the
+// device, and it owns the device for the entire occurrence.
+func (r *Runtime) runScheduledWorker(ctx context.Context, routine routines.Routine, prompt string) (RunResult, error) {
+	switch routine.Kind {
+	case agenttask.KindGUI:
+		unlock, err := r.devicePermission.acquire(ctx, routine.ID)
+		if err != nil {
+			return RunResult{}, err
+		}
+		defer unlock()
+	case agenttask.KindBackground:
+		if err := ctx.Err(); err != nil {
+			return RunResult{}, err
+		}
+	default:
+		return RunResult{}, fmt.Errorf("unsupported schedule kind %q", routine.Kind)
 	}
-	defer unlock()
 	r.workerOperations.RLock()
 	defer r.workerOperations.RUnlock()
 	cfg := r.ConfigSnapshot()
@@ -341,14 +356,7 @@ func (r *Runtime) runScheduledWorker(ctx context.Context, id, sessionID, prompt 
 		if strings.HasPrefix(filepath.Base(folder), ".") {
 			continue
 		}
-		if contextmanager.CurrentSessionID(folder) == "" {
-			continue
-		}
-		manager, err := contextmanager.LoadContextManagerFromCurrentSession(folder)
-		if err != nil {
-			return RunResult{}, err
-		}
-		matches, err := manager.HasSessionAncestor(sessionID)
+		matches, err := contextmanager.CurrentSessionHasAncestor(folder, routine.SessionID)
 		if err != nil {
 			return RunResult{}, err
 		}
@@ -360,7 +368,7 @@ func (r *Runtime) runScheduledWorker(ctx context.Context, id, sessionID, prompt 
 	if source == "" {
 		return RunResult{}, errors.New("scheduled task session was cleared or replaced; reschedule it in the current conversation")
 	}
-	worker, err := r.newWorkerExecution("scheduled-" + id)
+	worker, err := r.newWorkerExecution("scheduled-" + routine.ID)
 	if err != nil {
 		return RunResult{}, err
 	}
@@ -369,7 +377,14 @@ func (r *Runtime) runScheduledWorker(ctx context.Context, id, sessionID, prompt 
 	}
 	// As with FinishWorker, do not hold device permission during reflection.
 	defer r.workerCleanup.Go(worker.drainWorker)
-	return worker.runOwned(ctx, RunRequest{Input: prompt, WaitForIdle: true, ResumeSessionID: sessionID, AsyncEpisodeMaintenance: true})
+	// Use the same prompt and tools as delegated work, but run against the
+	// durable copy rather than a fresh in-memory background conversation.
+	task := worker.TaskRequest(routine.Kind, prompt)
+	worker.executionKind = task.Kind
+	if r.logger != nil {
+		r.logger.Info("scheduled worker run: task=%s kind=%s", routine.ID, task.Kind)
+	}
+	return worker.runOwned(ctx, RunRequest{Worker: &task, Input: prompt, WaitForIdle: true, ResumeSessionID: routine.SessionID, AsyncEpisodeMaintenance: true})
 }
 
 // adoptConversation continues from a copy of the source conversation.

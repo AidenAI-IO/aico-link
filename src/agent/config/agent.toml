@@ -34,7 +34,7 @@
 # Prompt appended after the built-in Agent instruction
 # prompt = ""
 
-# Maximum tool-call iterations
+# With -1 or 0, direct runs are unlimited and Workers default to 120 iterations.
 # max_iterations = -1
 
 # MCP Streamable HTTP endpoint on the Agent (:8080/mcp). Default true.
@@ -88,6 +88,7 @@
 # Tiered loop guard and termination policy. Zero-valued numeric fields use defaults.
 [conversation_settings.termination_policy]
 # enabled = true
+# With 0, only Workers without a task timeout get a default budget (600 seconds).
 # max_seconds = 0
 # device_no_effect_limit = 4
 # repeat_action_limit = 3
@@ -226,11 +227,15 @@ model = "gpt-5.5"
 # Voice Settings
 ################################################################################
 
-# Realtime or Classic mode
+# Realtime, Classic or Skydive mode
 # The HTTP server and Web UI run in every mode.
 # Input mode controls the device-side audio loop:
 # - stt: device audio -> STT -> LLM -> TTS (Classic Mode)
 # - realtime: run the realtime voice model directly (Realtime Mode)
+# - skydive: foreground only, using the main GPT Subscription record's
+#   ChatGPT OAuth login. Voice shares the microphone and the entire connected
+#   screen and enables direct device control. Text-only chat does neither.
+#   No Skydive API key or Worker fallback.
 [voice_settings.mode]
 # Auto-select Realtime when the selected provider is configured, otherwise Classic.
 # input_mode = "realtime"
@@ -446,6 +451,10 @@ provider = "ekho-local"
 # android_keyboard_device = "/dev/hidg2"  # hid.usb2 Consumer Control keys; Android nav keys in touchscreen mode, media/volume/brightness/screenshot keys in absolute mode
 # frame_socket = "/run/frame_service/frame_service.sock"
 # input_backend = "hid"         # "hid" writes USB HID reports; "adb" uses adb shell input for Android taps/keys/text
+
+[advanced_settings.runtime]
+# keep_wakeup = false           # Prevent automatic deep sleep while idle
+# sleep_idle_minutes = 1        # Whole minutes of inactivity before automatic deep sleep
 
 [advanced_settings.runtime.ota]
 # HTTPS base for both firmware and business packages. Blank restores the default.

@@ -52,6 +52,30 @@ func TestEffectiveMaxIterationsDefaultsAndUnlimited(t *testing.T) {
 	}
 }
 
+func TestEffectiveWorkerSafetyCeilings(t *testing.T) {
+	if got := effectiveWorkerMaxIterations(0, -1); got != defaultWorkerMaxIterations {
+		t.Fatalf("default worker max iterations = %d, want %d", got, defaultWorkerMaxIterations)
+	}
+	if got := effectiveWorkerMaxIterations(0, 25); got != 25 {
+		t.Fatalf("config worker max iterations = %d, want 25", got)
+	}
+	if got := effectiveWorkerMaxIterations(8, 25); got != 8 {
+		t.Fatalf("task worker max iterations = %d, want 8", got)
+	}
+	if got := effectiveWorkerTerminationPolicy(TerminationPolicyConfig{}, 0).MaxSeconds; got != defaultWorkerMaxSeconds {
+		t.Fatalf("default worker max_seconds = %v, want %v", got, defaultWorkerMaxSeconds)
+	}
+	if got := effectiveWorkerTerminationPolicy(TerminationPolicyConfig{}, time.Hour).MaxSeconds; got != 0 {
+		t.Fatalf("explicit task timeout should prevent a second default deadline, got %v", got)
+	}
+	if got := effectiveWorkerTerminationPolicy(TerminationPolicyConfig{MaxSeconds: 45}, 0).MaxSeconds; got != 45 {
+		t.Fatalf("explicit worker max_seconds = %v, want 45", got)
+	}
+	if got := effectiveWorkerTerminationPolicy(TerminationPolicyConfig{Enabled: terminationPolicyBoolPtr(false)}, 0).MaxSeconds; got != 0 {
+		t.Fatalf("disabled worker max_seconds = %v, want 0", got)
+	}
+}
+
 func TestRuntimeDoesNotRegisterArtifactReadTool(t *testing.T) {
 	toolSet := &ToolSet{tools: map[string]langtools.Tool{}}
 	runtime := NewRuntimeWithDeps(
@@ -285,22 +309,30 @@ func TestWorkerRunsLogTheirPath(t *testing.T) {
 	}
 }
 
-// A GUI task stopped by the iteration budget before a final answer did not
-// complete, the same as an in-memory worker.
-func TestGUIWorkerStoppedByTheLoopBudgetIsIncomplete(t *testing.T) {
-	cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}, Instruction: "Answer directly."})
-	probe := agenttask.Bind(workerTool{name: "probe", description: "Probe", schema: objectArgsSchema(nil), call: func(context.Context, string) (string, error) { return "ok", nil }})
-	model := &scriptedModel{responses: []*llms.ContentResponse{
-		toolCallResponse("p1", "probe", `{}`), toolCallResponse("p2", "probe", `{}`), toolCallResponse("p3", "probe", `{}`),
-		toolCallResponse("p4", "probe", `{}`), toolCallResponse("p5", "probe", `{}`), toolCallResponse("p6", "probe", `{}`),
-	}}
-	runtime := NewRuntimeWithDeps(cfg, &testModelResolver{model: model}, NewMemoryManager(""), &ToolSet{tools: map[string]langtools.Tool{}}, NewSkillIndex())
-	t.Cleanup(func() { _ = runtime.Close() })
-	request := guiWorkerTestRequest("Keep probing.")
-	request.Worker.Tools = []agenttask.Tool{probe}
-	request.Worker.MaxIterations = 2
-	if _, err := runtime.Run(context.Background(), request); !errors.Is(err, errWorkerIncomplete) {
-		t.Fatalf("err = %v, want errWorkerIncomplete", err)
+func TestGUIWorkerStoppedByLoopGuardIsIncomplete(t *testing.T) {
+	for _, tc := range []struct {
+		limit  int
+		reason StopReason
+	}{
+		{2, StopReasonBudgetExceeded},
+		{0, StopReasonLoopDetected},
+	} {
+		t.Run(string(tc.reason), func(t *testing.T) {
+			cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}, Instruction: "Answer directly."})
+			probe := agenttask.Bind(workerTool{name: "probe", description: "Probe", schema: objectArgsSchema(nil), call: func(context.Context, string) (string, error) { return "ok", nil }})
+			model := &scriptedModel{}
+			for i := range 6 {
+				model.responses = append(model.responses, toolCallResponse(fmt.Sprintf("p%d", i), "probe", `{}`))
+			}
+			runtime := NewRuntimeWithDeps(cfg, &testModelResolver{model: model}, NewMemoryManager(""), &ToolSet{tools: map[string]langtools.Tool{}}, NewSkillIndex())
+			t.Cleanup(func() { _ = runtime.Close() })
+			request := guiWorkerTestRequest("Keep probing.")
+			request.Worker.Tools = []agenttask.Tool{probe}
+			request.Worker.MaxIterations = tc.limit
+			if _, err := runtime.Run(context.Background(), request); !errors.Is(err, errWorkerIncomplete) || !strings.Contains(err.Error(), string(tc.reason)) {
+				t.Fatalf("err = %v, want errWorkerIncomplete with reason %s", err, tc.reason)
+			}
+		})
 	}
 }
 

@@ -206,15 +206,14 @@ Agent 才会根据返回的截图确认目的地，然后调用 `drag_release`�
 ### iPhone 设置
 
 ```text
-Settings > Accessibility > Zoom                      On
-Settings > Accessibility > Touch > AssistiveTouch    Off
+Settings > Accessibility > Zoom    On
 ```
 
-中文界面中，iOS 27 及以上将「辅助功能」（Accessibility）改名为「无障碍」，层级不变，例如 AssistiveTouch 位于「无障碍 > 触控 > 辅助触控」。
+中文界面中，iOS 27 及以上将「辅助功能」（Accessibility）改名为「无障碍」，层级不变，例如缩放位于「无障碍 > 缩放」。
 
 开启缩放（Zoom）后，iOS 会将开发板的 digitizer 触控板（`05 0d 09 05`，report id 5，两个触点，
 1920x1080 逻辑范围）作为直接触控接受：触点落在发送的位置，不绘制指针，也没有悬停。
-关闭缩放或开启辅助触控（AssistiveTouch）时，iOS 会忽略所有触控，而键盘输入仍然正常。
+关闭缩放时，即使键盘输入仍然正常，iOS 也会忽略触控板输入。无需更改辅助触控（AssistiveTouch）设置。
 digitizer 触摸屏描述符和绝对坐标鼠标不会以这种方式被接受。
 
 触控板的逻辑范围覆盖的是手机屏幕本身，而不是 HDMI 画面，因此归一化的 `0..1000` 坐标可以直接映射到它上面，

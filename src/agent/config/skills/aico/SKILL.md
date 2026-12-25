@@ -130,7 +130,7 @@ A normal task follows this loop:
   target is not visible in a current frame.
 - `[basic_settings.device].device_type` is the platform authority and selects the pointer mode: `Android` uses
   touchscreen semantics; `iOS` uses a touchpad that iOS treats as direct touch (no cursor, no
-  hover) and needs Zoom on and AssistiveTouch off; `macOS`, `windows`, and `linux` use absolute
+  hover) and needs Zoom on; `macOS`, `windows`, and `linux` use absolute
   pointer semantics. On iOS the board starts without a hardware keyboard so the software keyboard
   stays usable; the keyboard attaches for GUI operations and detaches when they end. Changing `device_type` requires a full board reboot so the USB descriptor is re-enumerated; a
   process or hot gadget restart is not sufficient.
@@ -328,7 +328,7 @@ full-board USB re-enumeration procedure described below. These are the first fie
 
 ```toml
 [voice_settings.mode]
-input_mode = "realtime"     # realtime | stt
+input_mode = "realtime"     # realtime | stt | skydive (GPT Subscription OAuth only)
 
 [basic_settings.device]
 device_type = "iOS"          # iOS | Android | macOS | windows | linux
@@ -397,9 +397,8 @@ backend = "auto"              # board audio_service
 - Enable a Live Activity when background return is required. A ready Dynamic Island card is a visible
   return entry; never guess a lock-screen card location. PiP can enable background-safe data work but
   can hide the Dynamic Island entry, and it does not make `open_app` a background operation.
-- AssistiveTouch must stay off: while it is on, iOS ignores the board's touchpad. Use the Dynamic
-  Island or the Home Screen icon as the visible way back to the companion app, and confirm it in a
-  fresh screenshot before tapping.
+- Use the Dynamic Island or the Home Screen icon to return to the companion app. Confirm the
+  target in a fresh screenshot before tapping.
 - Opening another app normally backgrounds the companion app. Continue with HDMI plus HID when the target is
   visible; use BLE wake only for its allowlisted data operations. Clipboard operations and contact
   updates are not in the iOS BLE wake allowlist.

@@ -40,8 +40,14 @@ type deviceCLIToolEvidence struct {
 }
 
 func (call deviceCLIToolEvidence) dispatchedUIAction() bool {
-	return !call.NotDispatched && builtInToolSpecMetadata[call.Tool].UIOperation &&
-		call.Tool != "screenshot" && call.Tool != "wait_for_stable_screen"
+	if call.NotDispatched || !builtInToolSpecMetadata[call.Tool].UIOperation {
+		return false
+	}
+	if call.Tool == "screenshot" || call.Tool == "wait_for_stable_screen" {
+		return false
+	}
+	// Confirming a turn changes the controller mapping without sending input.
+	return call.Tool != "touch_gesture" || call.Input["type"] != touchpadOrientationSetType
 }
 
 const maxDeviceCLIActions = 64
@@ -131,6 +137,7 @@ type deviceCLICapture struct {
 	lookEvidence      []int            // indexes of look screenshot evidence, settled by the final capture
 	zoom              *image.Rectangle // look --region: attach a detail crop of the final frame
 	zoomFrame         deviceCLIZoom
+	turnCheckPoint    *touchGesturePostMarkerInfo // successful landscape check to mark on the final frame
 }
 
 func (c *deviceCLICapture) setFocus(point *focusPointArgs) {
@@ -579,6 +586,13 @@ func (c *deviceCLICapture) waitForFinalScreen(ctx context.Context, tools *ToolSe
 	if w := c.changeWait; w != nil {
 		return waitStableScreenResult{OK: true, Stable: w.Stable, ElapsedMs: w.ElapsedMs}
 	}
+	if c.turnCheckPoint != nil {
+		// Transient landscape direction reactions (such as video controls) can
+		// fade before a moving screen settles, so use the short turn-check delay.
+		c.reportScreenWait(ctx)
+		_ = sleepWithContext(ctx, touchpadTurnPendingObserveDelay)
+		return waitStableScreenResult{}
+	}
 	if !slices.ContainsFunc(c.calls, deviceCLIToolEvidence.dispatchedUIAction) {
 		return waitStableScreenResult{}
 	}
@@ -740,7 +754,7 @@ func (c *deviceCLICapture) finishShell(ctx context.Context, r *Runtime, succeede
 			return nil
 		}
 	}
-	if c.changeWait == nil && slices.ContainsFunc(c.calls, deviceCLIToolEvidence.dispatchedUIAction) {
+	if c.turnCheckPoint == nil && c.changeWait == nil && slices.ContainsFunc(c.calls, deviceCLIToolEvidence.dispatchedUIAction) {
 		defer beginStabilityCapture(ctx, tools.ScreenProvider(), true)()
 	}
 	start := time.Now()
@@ -768,7 +782,7 @@ func (c *deviceCLICapture) finishShell(ctx context.Context, r *Runtime, succeede
 	// The inline request returns the plain JPEG and optional annotation
 	// together. Bound the annotation, not the tool delivering the original:
 	// otherwise a late successful response is discarded by tool execution.
-	ground := tools.UIGroundingEnabled()
+	ground := c.turnCheckPoint == nil && tools.UIGroundingEnabled()
 	// When a deterministic gesture already settled without frames_differed
 	// (e.g. a fast swipe that finished before polling started), capture a plain
 	// frame first so progress_compare can verify movement without paying NPU
@@ -857,6 +871,16 @@ func (c *deviceCLICapture) finishShell(ctx context.Context, r *Runtime, succeede
 		}
 	}
 	grounded := time.Now()
+	if point := c.turnCheckPoint; point != nil && (point.X != 500 || point.Y != 500) {
+		markers := []touchGesturePostMarkerInfo{
+			*point,
+			{Type: touchMarkerMirror, X: 1000 - point.X, Y: 1000 - point.Y},
+		}
+		if marked, err := drawTouchGesturePostMarkers(c.frame.ImageBytes, markers); err == nil && len(marked) > 0 {
+			c.frame.ImageBytes = marked
+			c.frame.Result.Size = len(marked)
+		}
+	}
 	c.frame = compressCLIFrame(c.frame)
 	logging.Infof("agent", "device_cli", "observation_timing: wait_ms=%d screenshot_ms=%d prepare_ms=%d grounding_ms=%d compress_ms=%d total_ms=%d",
 		waited.Sub(start).Milliseconds(), captured.Sub(waited).Milliseconds(), prepared.Sub(captured).Milliseconds(),
@@ -881,6 +905,12 @@ func (c *deviceCLICapture) invoke(ctx context.Context, s *Server, call devicecli
 			report(RunEvent{Type: runEventToolProgress, ToolName: call.Tool, ProgressKey: progress.Key})
 		})
 	}
+	// A new turn check records its point in TouchGestureTool.Call. Keep the
+	// previous point only if we know no new input was sent.
+	previousPoint := c.turnCheckPoint
+	if call.Tool != "screenshot" {
+		c.turnCheckPoint = nil
+	}
 	result, err := invokeDeviceHTTP(ctx, s, call)
 	completed := result.ToolError != nil && result.ToolError.Details[postActionCompletedDetail] == true
 	skipped := actionNotDispatched(result.ToolError)
@@ -890,6 +920,18 @@ func (c *deviceCLICapture) invoke(ctx context.Context, s *Server, call devicecli
 	}
 	if err == nil {
 		evidence.DurationMs = &result.DurationMs
+	}
+	// An already confirmed turn makes a probe a successful no-op.
+	if call.Tool == "touch_gesture" && call.Input["type"] == touchpadOrientationProbeType && !evidence.IsError {
+		var probe struct {
+			Probed bool `json:"probed"`
+		}
+		if json.Unmarshal([]byte(result.Output), &probe) == nil {
+			evidence.NotDispatched = !probe.Probed
+		}
+	}
+	if err == nil && evidence.NotDispatched {
+		c.turnCheckPoint = previousPoint
 	}
 	if result.ToolError != nil {
 		evidence.ErrorCode = result.ToolError.Code

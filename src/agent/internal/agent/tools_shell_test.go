@@ -577,7 +577,7 @@ func TestShellRingBufferTruncates(t *testing.T) {
 	rb.write([]byte("abcdefgh"))
 	rb.write([]byte("ij"))
 
-	out, truncated := rb.readUnread(100)
+	out, truncated := rb.readUnread(100, false)
 	if out != "cdefghij" {
 		t.Fatalf("readUnread = %q, want %q", out, "cdefghij")
 	}
@@ -595,11 +595,68 @@ func TestShellRingBufferHasUnread(t *testing.T) {
 	if !rb.hasUnread() {
 		t.Fatalf("hasUnread() = false after write")
 	}
-	if _, _ = rb.readUnread(3); !rb.hasUnread() {
+	if _, _ = rb.readUnread(3, true); !rb.hasUnread() {
 		t.Fatalf("hasUnread() = false with bytes still pending")
 	}
-	if _, _ = rb.readUnread(100); rb.hasUnread() {
+	if _, _ = rb.readUnread(100, false); rb.hasUnread() {
 		t.Fatalf("hasUnread() = true after full drain")
+	}
+	// A partial character can still be completed until the process exits.
+	rb.write([]byte{0xc3})
+	if out, pending := rb.readUnread(1, true); out != "" || !pending || !rb.hasUnread() {
+		t.Fatalf("incomplete UTF-8 while running: output=%q pending=%t", out, pending)
+	}
+	if _, pending := rb.readUnread(1, false); pending || rb.hasUnread() {
+		t.Fatal("incomplete UTF-8 blocked the final drain")
+	}
+}
+
+func TestShellToolBackgroundBinaryOutputStaysOmitted(t *testing.T) {
+	for _, tc := range []struct {
+		name, first, later, prefix string
+		limit, capacity            int
+	}{
+		{"poll split after NUL", "ready\n\x00PAYLOAD", "", "ready\n", 7, 32},
+		{"poll split before NUL", "ready\npartial\x00PAYLOAD", "", "ready\n", 3, 32},
+		{"write after poll", "ready\n\x00", "PAYLOAD", "ready\n", 32, 32},
+		{"one byte poll", "éOK\n", "\x00PAYLOAD", "éOK\n", 1, 32},
+		{"poll inside character", "a中OK\n", "\x00PAYLOAD", "a中OK\n", 2, 32},
+		{"character split across writes", "\xf0\x9f", "\x98\x80OK\n\x00PAYLOAD", "😀OK\n", 32, 32},
+		{"overflow inside character", "éOK\n", "\x00PAYLOAD", "OK\n", 1, 4},
+		{"NUL would overflow", "ready\n\x00PAYLOAD", "", "ready\n", 32, 7},
+		{"no text", "\x00", "PAYLOAD", "", 1, 32},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			session := &shellSession{id: globalShellSessionManager.nextSessionID(), output: newShellRingBuffer(tc.capacity), done: make(chan struct{})}
+			globalShellSessionManager.put(session)
+			defer globalShellSessionManager.delete(session.id)
+			poll := func() string {
+				t.Helper()
+				out, err := shellPollBackground(t.Context(), map[string]any{"session_id": session.id, "bytes": float64(tc.limit)})
+				var result struct{ Output string }
+				if err != nil || json.Unmarshal([]byte(out), &result) != nil {
+					t.Fatalf("poll = %q, err = %v", out, err)
+				}
+				return result.Output
+			}
+			session.output.write([]byte(tc.first))
+			output := poll()
+			session.output.write([]byte(tc.later))
+			close(session.done)
+			for i := 0; i <= len(tc.prefix); i++ {
+				chunk := poll()
+				if chunk == "" {
+					break
+				}
+				output += chunk
+			}
+			if !strings.HasPrefix(output, tc.prefix+"[binary output omitted") || strings.Contains(output, "PAYLOAD") || strings.Count(output, "binary output omitted") != 1 {
+				t.Fatalf("polls = %q, want text and a single omission notice", output)
+			}
+			if extra := poll(); extra != "" {
+				t.Fatalf("drained poll repeated output: %q", extra)
+			}
+		})
 	}
 }
 
@@ -848,5 +905,58 @@ func TestShellKeySequence(t *testing.T) {
 	}
 	if _, err := shellKeySequence("nope"); err == nil {
 		t.Fatalf("expected error for unknown key")
+	}
+}
+
+func TestSanitizeShellOutputOmitsBinaryWithNUL(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		raw  []byte
+		want string
+	}{
+		{name: "plain utf8", raw: []byte("提醒已设置\n"), want: "提醒已设置\n"},
+		{name: "ansi pty", raw: []byte("\x1b[32mok\x1b[0m\r\n"), want: "\x1b[32mok\x1b[0m\r\n"},
+		{name: "pure binary", raw: []byte{0x7f, 'E', 'L', 'F', 0x00, 0x01}, want: "[binary output omitted: 6 bytes containing NUL; inspect binaries with file, hexdump, or python]"},
+		{
+			name: "valid lines around invalid UTF-8 before binary",
+			raw:  []byte("ready\n\xff\n继续\npayload\x00"),
+			want: "ready\n继续\n[binary output omitted: 10 bytes containing NUL; inspect binaries with file, hexdump, or python]",
+		},
+		{
+			name: "text lines before binary",
+			raw:  append([]byte("/usr/lib/aico/device-cli\nELF executable\n"), 0x7f, 'E', 'L', 'F', 0x00, 0x01),
+			want: "/usr/lib/aico/device-cli\nELF executable\n[binary output omitted: 6 bytes containing NUL; inspect binaries with file, hexdump, or python]",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := sanitizeShellOutput(tc.raw); got != tc.want {
+				t.Fatalf("sanitizeShellOutput() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDirectDeviceArgsSupportsLandscapeTurnCommands(t *testing.T) {
+	for _, cmd := range []string{
+		"device-cli tap 200 500 --mirror-ok",
+		"device-cli tap --mirror-ok 200 500",
+		"device-cli double-tap 200 500 --mirror-ok",
+		"device-cli long-press 200 500 --mirror-ok",
+		"device-cli orientation-set expected",
+		"device-cli orientation-set mirror",
+		"device-cli orientation-probe 200 500",
+	} {
+		if got := directDeviceArgs(cmd); len(got) == 0 {
+			t.Errorf("directDeviceArgs(%q) = nil, want parsed args", cmd)
+		}
+	}
+	for _, cmd := range []string{
+		"device-cli tap 200 500 --help",
+		"device-cli orientation-set bogus",
+		"device-cli swipe 100 100 200 200 --mirror-ok",
+	} {
+		if got := directDeviceArgs(cmd); got != nil {
+			t.Errorf("directDeviceArgs(%q) = %v, want nil", cmd, got)
+		}
 	}
 }

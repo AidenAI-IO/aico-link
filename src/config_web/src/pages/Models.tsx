@@ -436,6 +436,20 @@ export function ConnectionTest({
 }
 const codexLoginPath = '/api/models/openai-codex/login';
 
+export function useCodexStatus(model: PageProps['model'], record: string) {
+  return useQuery(
+    (signal) =>
+      record
+        ? model.send<{ connected: boolean; skydive_eligible: boolean }>(codexLoginPath, {
+            method: 'POST',
+            ...json({ action: 'status', record }),
+            signal,
+          })
+        : Promise.resolve({ connected: false, skydive_eligible: false }),
+    [model, record],
+  );
+}
+
 function CodexLogin({
   props,
   name,
@@ -448,17 +462,7 @@ function CodexLogin({
   save: (name: string) => Promise<boolean>;
 }) {
   const { model } = props;
-  const status = useQuery(
-    (signal) =>
-      existing
-        ? model.send<{ connected: boolean }>(codexLoginPath, {
-            method: 'POST',
-            ...json({ action: 'status', record: name }),
-            signal,
-          })
-        : Promise.resolve({ connected: false }),
-    [model, name, existing],
-  );
+  const status = useCodexStatus(model, existing ? name : '');
   const [code, setCode] = useState('');
   const [loginError, setLoginError] = useState('');
   const [busy, setBusy] = useState(false);

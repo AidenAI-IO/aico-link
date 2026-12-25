@@ -489,6 +489,8 @@ type Agent struct {
 	VoiceSpeakerMaxProfiles        int     `json:"voice_speaker_max_profiles"`
 	TapWakeupEnabled               bool    `json:"tap_wakeup_enabled"`
 	KeywordWakeupEnabled           bool    `json:"keyword_wakeup_enabled"`
+	KeepWakeup                     bool    `json:"keep_wakeup"`
+	SleepIdleMinutes               *int    `json:"sleep_idle_minutes"`
 	MCPEnabled                     bool    `json:"mcp_enabled"`
 	UIGroundingEnabled             bool    `json:"ui_grounding_enabled"`
 	VoiceStreamingTTSEnabled       bool    `json:"voice_streaming_tts_enabled"`
@@ -736,6 +738,8 @@ func (d Config) ToAgentConfig() agent.Config {
 		VoiceSpeakerMaxProfiles:        d.Agent.VoiceSpeakerMaxProfiles,
 		TapWakeupEnabled:               boolPtr(d.Agent.TapWakeupEnabled),
 		KeywordWakeupEnabled:           boolPtr(d.Agent.KeywordWakeupEnabled),
+		KeepWakeup:                     d.Agent.KeepWakeup,
+		SleepIdleMinutes:               d.Agent.SleepIdleMinutes,
 		MCPEnabled:                     boolPtr(d.Agent.MCPEnabled),
 		UIGroundingEnabled:             boolPtr(d.Agent.UIGroundingEnabled),
 		VoiceStreamingTTSEnabled:       boolPtr(d.Agent.VoiceStreamingTTSEnabled),
@@ -1157,6 +1161,8 @@ func FromAgentConfig(cfg agent.Config) Config {
 			VoiceSpeakerMaxProfiles:        cfg.VoiceSpeakerMaxProfilesOrDefault(),
 			TapWakeupEnabled:               cfg.TapWakeupEnabledOrDefault(),
 			KeywordWakeupEnabled:           cfg.KeywordWakeupEnabledOrDefault(),
+			KeepWakeup:                     cfg.KeepWakeup,
+			SleepIdleMinutes:               new(cfg.SleepIdleMinutesOrDefault()),
 			MCPEnabled:                     cfg.MCPEnabledOrDefault(),
 			UIGroundingEnabled:             cfg.UIGroundingEnabledOrDefault(),
 			VoiceStreamingTTSEnabled:       cfg.VoiceStreamingTTSEnabledOrDefault(),

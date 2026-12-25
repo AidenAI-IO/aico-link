@@ -92,7 +92,20 @@ func (c *ContextManager) hasSessionAncestorLocked(id string) (bool, error) {
 	if c.currentSession == nil {
 		return false, nil
 	}
-	current := c.currentSession.SessionID()
+	return hasSessionAncestor(c.sessionFolder, c.currentSession.SessionID(), id)
+}
+
+// CurrentSessionHasAncestor checks a persisted conversation without opening
+// its transcript or rewriting token snapshots while another Worker runs.
+func CurrentSessionHasAncestor(folder, id string) (bool, error) {
+	current, err := ReadCurrentSessionID(folder)
+	if err != nil {
+		return false, err
+	}
+	return hasSessionAncestor(folder, current, id)
+}
+
+func hasSessionAncestor(folder, current, id string) (bool, error) {
 	seen := map[string]bool{}
 	for current != "" {
 		if current == id {
@@ -102,7 +115,7 @@ func (c *ContextManager) hasSessionAncestorLocked(id string) (bool, error) {
 			return false, fmt.Errorf("invalid session lineage")
 		}
 		seen[current] = true
-		metadata, found, err := loadSessionMetadata(c.sessionFolder, current)
+		metadata, found, err := loadSessionMetadata(folder, current)
 		if err != nil {
 			return false, err
 		}

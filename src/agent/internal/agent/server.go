@@ -118,6 +118,7 @@ type Server struct {
 	activeRuns              map[string]context.CancelFunc
 	activeRunStartedAt      map[string]time.Time
 	activeRunsMu            sync.Mutex
+	lastRunEnd              time.Time
 	terminatedRequests      map[string]struct{}
 	terminatedRequestsMu    sync.RWMutex
 	activeOutputs           map[string]map[*activeTTSOutput]struct{}
@@ -1378,6 +1379,7 @@ func (s *Server) unregisterActiveRun(requestID string) {
 	// reuses this request ID never sees or loses the old run's steer state.
 	s.activeRunsMu.Lock()
 	delete(s.activeRuns, requestID)
+	s.lastRunEnd = time.Now()
 	delete(s.activeRunStartedAt, requestID)
 	s.steersMu.Lock()
 	delete(s.pendingSteers, requestID)
@@ -4682,7 +4684,7 @@ func (s *Server) webHistoryWindow(selectRange func(sessionID string, view []mess
 	window := s.runtime.WebContextWindow(selectRange)
 	result := make([]Message, 0, len(window.Messages))
 	role := "backend"
-	if s.runtime.userController != nil || s.runtime.ConfigSnapshot().InputModeOrDefault() == "realtime" {
+	if s.runtime.userController != nil || s.runtime.ConfigSnapshot().UsesLiveSession() {
 		role = "user"
 	}
 	for i, item := range window.Messages {
@@ -4834,7 +4836,7 @@ func (s *Server) webAudioInputMode() string {
 	switch s.runtime.ConfigSnapshot().InputModeOrDefault() {
 	case "stt":
 		return "stt"
-	case "realtime":
+	case "realtime", "skydive":
 		return "text"
 	default:
 		if s.sttClientSnapshot() != nil {

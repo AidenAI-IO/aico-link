@@ -40,7 +40,7 @@ const (
 	proactiveNotificationSendBudget = 15 * time.Second
 )
 
-var errProactiveRealtimeUnsupported = errors.New("proactive messages are not supported while input_mode=realtime")
+var errProactiveRealtimeUnsupported = errors.New("proactive messages are not supported in Realtime or Skydive mode")
 
 // ProactiveResult reports where a proactive message was stored and how it was
 // delivered.
@@ -77,7 +77,7 @@ func (r *Runtime) AppendProactiveMessage(ctx context.Context, content string) (M
 	cfg := r.ConfigSnapshot()
 	// Realtime mode displays the user context, which the live voice session
 	// owns and writes through its own manager.
-	if cfg.InputModeOrDefault() == "realtime" {
+	if cfg.UsesLiveSession() {
 		return Message{}, errProactiveRealtimeUnsupported
 	}
 

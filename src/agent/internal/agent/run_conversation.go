@@ -97,13 +97,13 @@ func (r *Runtime) openExecutionConversation(ctx context.Context, req RunRequest,
 }
 
 // runTools resolves the tools a run exposes. A Worker gets the tools its task
-// names. Classic foreground runs and Workers without named tools use the live
+// names. Classic foreground runs and GUI Workers without named tools use the live
 // runtime-filtered catalog. Realtime builds its own provider tool schemas.
 // ConAct tools are created with the device session, so a
 // Worker's ConAct names are returned separately; nil exposes all run-local
 // ConAct tools. A named ConAct tool is unavailable while ConAct is off.
 func (r *Runtime) runTools(worker *agenttask.Request) ([]langtools.Tool, []string, error) {
-	if worker == nil || len(worker.Tools) == 0 {
+	if worker == nil || (worker.Kind != agenttask.KindBackground && len(worker.Tools) == 0) {
 		tools := r.availableTools()
 		if worker == nil && r.userController != nil {
 			r.userConfigMu.RLock()

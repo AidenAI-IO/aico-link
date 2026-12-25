@@ -167,6 +167,25 @@ func TestUserAgentRealtimeToolOwnership(t *testing.T) {
 	tasks := agenttask.NewManager(staticTaskRunner{result: "report ready"})
 	defer tasks.Close()
 	r.SetWorkerTasks(tasks, classicTaskTools(r, tasks)...)
+	bridge := &realtimeChatBridge{delivery: newRealtimeTaskEvents(tasks)}
+
+	t.Run("skydive", func(t *testing.T) {
+		sky := cfg
+		sky.InputMode = "skydive"
+		sky.VoiceModel.APIKey = "unused"
+		for _, textOnly := range []bool{false, true} {
+			session, executor := realtimeSessionSetup(sky, r, tasks, textOnly)
+			if executor.runtime != nil || executor.tasks != nil || executor.clientDelegation || len(session.Tools) != 0 {
+				t.Fatal("Skydive must not have a delegation path")
+			}
+			if delivery := executor.taskDelivery(bridge); delivery.tasks != nil || delivery.initialSignal() != nil {
+				t.Fatal("Skydive inherited Worker delivery from the chat bridge")
+			}
+			if session.APIKey != "" || sky.RealtimeVoiceOnly() || session.ScreenVideo == textOnly {
+				t.Fatal("Skydive must ignore stored voice credentials and share video only for live voice")
+			}
+		}
+	})
 
 	for _, provider := range []string{"moss", "qwen", "openai", "gemini", "speko", "xai", "volcengine"} {
 		t.Run(provider, func(t *testing.T) {
@@ -175,7 +194,7 @@ func TestUserAgentRealtimeToolOwnership(t *testing.T) {
 			if session.InputSampleRate != 0 || session.OutputSampleRate != 0 || session.Voice != cfg.VoiceModel.Voice {
 				t.Fatal("provider adapters own the default audio rates and voice")
 			}
-			if executor.tasks != tasks {
+			if executor.tasks != tasks || executor.taskDelivery(bridge) != bridge.delivery {
 				t.Fatal("lost the shared Worker manager")
 			}
 			switch provider {
@@ -379,7 +398,19 @@ func TestHistoryClearKeepsTheSharedTaskManagerOpen(t *testing.T) {
 	if c.tasks != r.TaskManager() {
 		t.Fatal("the daemon does not use the runtime's shared task manager")
 	}
-	if err := c.clearHistory(context.Background(), func(context.Context) error { return nil }); err != nil {
+	// Previews of recovered tasks rely on every recovery record being gone
+	// before the conversation is cleared.
+	const continuation = "task-continuation/v1"
+	if err := c.tasks.DeliveryQueue().SaveCheckpoint(continuation, []byte(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.clearHistory(context.Background(), func(context.Context) error {
+		queue, err := eventqueue.Open(agentpath.RealtimeEventQueueFile(cfg.ConfigDir))
+		if err == nil && queue.Checkpoints()[continuation] != nil {
+			err = errors.New("conversation cleared before the recovery record")
+		}
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	c.mu.Lock()

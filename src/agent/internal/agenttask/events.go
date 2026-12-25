@@ -2,6 +2,7 @@ package agenttask
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"time"
 
@@ -14,6 +15,9 @@ import (
 const (
 	EventProgress = "task.progress"
 	EventFinished = "task.finished"
+	// EventResult carries what a finished task shows in the conversation. It
+	// settles once the cards are saved, whether or not the result was told.
+	EventResult = "task.result"
 	// EventTakeover stays pending until the user acts on it, unlike
 	// EventFinished, which settles once the result has been delivered.
 	EventTakeover = "task.takeover"
@@ -33,6 +37,30 @@ type FinishedEvent struct {
 // SetDeliveryQueue is called before the manager is made available to callers.
 // Attaching a queue also resumes a manager that Suspend paused.
 func (m *Manager) SetDeliveryQueue(queue *eventqueue.Queue) error {
+	return m.AttachDeliveryQueue(queue, nil)
+}
+
+// AttachDeliveryQueue rebuilds runtime-only tools for a recovered handoff.
+func (m *Manager) AttachDeliveryQueue(queue *eventqueue.Queue, build func(Kind, string) Request) error {
+	var recovered continuation
+	if queue != nil {
+		if data := queue.Checkpoints()[continuationKey]; data != nil {
+			if err := json.Unmarshal(data, &recovered); err != nil {
+				return err
+			}
+			t := &recovered.Task
+			if t.ID == "" || t.Resume == nil || t.Resume.TaskID == "" || t.Resume.Answer == "" || t.Prompt == "" || (t.Kind != KindGUI && t.Kind != KindBackground) {
+				return errors.New("invalid task continuation")
+			}
+			if build != nil {
+				req := build(t.Kind, t.Prompt)
+				req.Resume = t.Resume
+				t.Request = req
+			}
+			t.Cause = recovered.Cause
+			t.GoalRevision = 1
+		}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	// Retire pre-upgrade action prompts and checkpoints. They must never
@@ -53,7 +81,22 @@ func (m *Manager) SetDeliveryQueue(queue *eventqueue.Queue) error {
 			}
 		}
 	}
+	if recovered.Task.ID != "" && len(m.pending) >= m.queueSize {
+		return errQueueFull
+	}
 	m.deliveryQueue = queue
+	if id := recovered.Task.ID; id != "" {
+		old := m.tasks[id]
+		m.enqueueLocked(recovered.Task, true)
+		item := m.tasks[id]
+		if old != nil && !old.suspended && (old.finishing || old.task.Status.terminal()) {
+			// The user cancelled this before its record could be removed.
+			item.claiming, item.silent = true, old.silent
+			m.cancelLocked(item)
+		} else {
+			m.claimContinuationLocked(item)
+		}
+	}
 	if queue == nil {
 		return nil
 	}
@@ -81,6 +124,7 @@ func (m *Manager) Suspend() {
 		if item.task.Status.terminal() {
 			continue
 		}
+		item.suspended = !item.finishing
 		if stop := m.cancelLocked(item); stop != nil {
 			stop()
 		}
@@ -185,6 +229,30 @@ func finishedEvent(task Task) eventqueue.Event {
 	}
 }
 
+// ResultEvent is separate from FinishedEvent so that the foreground neither
+// receives card data nor settles the cards when it acknowledges the result.
+type ResultEvent struct {
+	TaskID      string    `json:"task_id"`
+	CompletedAt time.Time `json:"completed_at"`
+	Previews    []Preview `json:"previews"`
+}
+
+func resultEvent(task Task, previews []Preview) eventqueue.Event {
+	payload, err := json.Marshal(ResultEvent{TaskID: task.ID, CompletedAt: *task.CompletedAt, Previews: previews})
+	if err != nil {
+		panic(err) // Previews hold JSON made by this process.
+	}
+	return eventqueue.Event{ID: EventResult + "/" + task.ID, Kind: EventResult, Version: 1, OccurredAt: *task.CompletedAt, Payload: payload}
+}
+
+func DecodeResult(event eventqueue.Event) (ResultEvent, bool) {
+	var result ResultEvent
+	if event.Kind != EventResult || event.Version != 1 || json.Unmarshal(event.Payload, &result) != nil || event.ID != EventResult+"/"+result.TaskID {
+		return ResultEvent{}, false
+	}
+	return result, true
+}
+
 // PublishScheduledResult shares the normal terminal event contract without
 // submitting another Worker. Never write an old occurrence across a reset.
 func (m *Manager) PublishScheduledResult(queue *eventqueue.Queue, task Task) {
@@ -195,7 +263,7 @@ func (m *Manager) PublishScheduledResult(queue *eventqueue.Queue, task Task) {
 	}
 	task.Result = limitText(task.Result, maxResultRunes)
 	event := finishedEvent(task)
-	m.persistResultLocked(task.ID, func() error {
+	m.persistTaskLocked(task.ID, func() error {
 		if m.deliveryQueue != queue {
 			return nil
 		}
@@ -210,12 +278,33 @@ func (m *Manager) persistFinishLocked(item *entry, task Task) {
 	if task.Takeover != nil {
 		events = append(events, takeoverEvent(task))
 	}
+	if len(item.previews) > 0 && !item.silent {
+		events = append(events, resultEvent(task, item.previews))
+	}
+	item.previews = nil
 	queue := m.deliveryQueue
 	item.finishing = true
-	m.persistResultLocked(task.ID, func() error {
+	m.persistTaskLocked(task.ID, func() error {
+		if m.tasks[task.ID] != item {
+			// A reattached queue recovered the same continuation ID.
+			return nil
+		}
 		if queue != nil && m.deliveryQueue == queue {
-			if err := queue.Publish(events...); err != nil {
-				return err
+			if item.claiming {
+				if item.suspended {
+					// Keep the accepted answer for the next queue.
+					return errors.New("waiting for continuation claim")
+				}
+				// Cancellation must not leave a recoverable continuation behind.
+				if err := queue.RetireCheckpoint(continuationKey); err != nil {
+					return err
+				}
+				item.claiming = false
+			}
+			if !item.silent {
+				if err := queue.Publish(events...); err != nil {
+					return err
+				}
 			}
 		}
 		m.applyFinishLocked(item, task)
@@ -224,11 +313,11 @@ func (m *Manager) persistFinishLocked(item *entry, task Task) {
 }
 
 // A failed write retries only the snapshot, never the Worker or device work.
-func (m *Manager) persistResultLocked(id string, persist func() error) {
+func (m *Manager) persistTaskLocked(id string, persist func() error) {
 	if err := persist(); err == nil {
 		return
 	} else {
-		logging.Errorf("agent", "tasks", "Persist task result %s: %v", id, err)
+		logging.Errorf("agent", "tasks", "Persist task %s: %v", id, err)
 	}
 	m.wg.Add(1)
 	go func() {

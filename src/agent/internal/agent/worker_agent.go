@@ -128,7 +128,7 @@ func resolveWorkerTools(definitions []agenttask.Tool, registered []langtools.Too
 // Aico playback uses a separate audio service, not the phone or GUI session.
 func workerToolRequiresDevice(name string) bool {
 	switch name {
-	case toolAicoStatus, "audio_volume", "recall_memory", "save_memory", "forget_memory",
+	case toolAicoStatus, "audio_volume", "schedule", "recall_memory", "save_memory", "forget_memory",
 		"recall_session_chunks", "recall_device_memory", "inspect_episode",
 		"skill_list", "skill_read", "skill_manage", "skill_mark_used",
 		"weather", "wikipedia", "web_scraper", "web_search":
@@ -250,11 +250,14 @@ func (r *Runtime) runWorker(ctx context.Context, req RunRequest) (result RunResu
 	if episode != nil {
 		tracked.Model = &usageTrackingModel{inner: m, metrics: metrics}
 	}
-	iterations := task.MaxIterations
-	if iterations <= 0 {
-		iterations = cfg.MaxIterations
+	loop := AgentLoop{
+		Model:             tracked,
+		Profile:           RoleProfile{SystemPrompt: systemPrompt, Tools: tools, Worker: visible},
+		MaxIterations:     effectiveWorkerMaxIterations(task.MaxIterations, cfg.MaxIterations),
+		TerminationPolicy: NewTerminationPolicy(effectiveWorkerTerminationPolicy(cfg.TerminationPolicy, task.Timeout)),
+		contextManager:    cm,
+		Recorder:          episode,
 	}
-	loop := AgentLoop{Model: tracked, Profile: RoleProfile{SystemPrompt: systemPrompt, Tools: tools, Worker: visible}, MaxIterations: effectiveMaxIterations(iterations), contextManager: cm, Recorder: episode}
 	loop.onTakeover = func() {
 		// The run lives in memory; keep its transcript for the user's answer.
 		if err := r.saveWorkerTranscript(req.StreamScope.TaskID, cm.MessageListDump().Messages); err != nil && r.logger != nil {

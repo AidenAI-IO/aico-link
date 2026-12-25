@@ -113,16 +113,21 @@ func (p OpenAIProvider) Open(ctx context.Context, cfg SessionConfig) (Session, e
 		if !SupportsVideoInput(ProviderOpenAI, model) {
 			return nil, fmt.Errorf("openai live: %s does not support screen video", model)
 		}
-		peer, err := p.openWebRTC(ctx, endpoint, cfg.APIKey, session, s.translate)
+		offer := liveOffer{
+			client: http.DefaultClient, endpoint: endpoint, apiKey: cfg.APIKey, session: session,
+			translate: func(_ *livePeer, data []byte) []Event { return s.translate(data) },
+		}
+		peer, err := offer.open(ctx, p.EventBuffer)
 		if err != nil {
 			return nil, err
 		}
 		s.liveTransport = peer
-		go forwardDuplexTurns("GPT-Live", s.timeline, peer.events, peer.output, peer.done)
+		go peer.forwardTurns("GPT-Live", s.timeline)
 		return &struct {
 			*openAISession
 			VideoSender
-		}{s, peer}, nil
+			MicrophoneBuffer
+		}{s, peer, peer}, nil
 	}
 	dialer := p.Dialer
 	if dialer == nil {

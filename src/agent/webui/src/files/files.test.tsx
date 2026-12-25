@@ -16,7 +16,7 @@ import {
   openFileLinkAtom,
   type SharedFile,
 } from "./model";
-import { readPreview, withPreviewBase } from "./preview";
+import { readPreview, offlineDocument } from "./preview";
 import { noticesAtom } from "../notifications";
 
 const json = (value: unknown) =>
@@ -82,10 +82,8 @@ describe("shared files", () => {
     fireEvent.click(screen.getByRole("button", { name: /report.html/ }));
     await flush();
     const frame = screen.getByTitle("report.html");
-    expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
-    expect(frame.getAttribute("srcdoc")).toContain(
-      '/share/reports/report.html">',
-    );
+    expect(frame.getAttribute("sandbox")).toBe("");
+    expect(frame.getAttribute("srcdoc")).toContain("default-src 'none'");
     expect(
       document.getElementById("fileModalBody")?.classList.contains("framed"),
     ).toBe(true);
@@ -239,30 +237,12 @@ describe("shared files", () => {
     ]);
   });
 
-  it.each([
-    '<base href="../img/?a=1&amp;b=2">',
-    '<base data-href="/unused/" href="../img/?a=1&amp;b=2">',
-    '<base title="href=/unused/" href="../img/?a=1&amp;b=2">',
-  ])(
-    "resolves the actual base href while ignoring comments and raw-text markup: %s",
-    (base) => {
-      const html = `<!doctype html><!-- <head> --><script>"<base href=x>"</script><head>${base}</head>`;
-      expect(withPreviewBase(html, "/share/report/index.html")).toBe(
-        html.replace(
-          "<head><base",
-          `<head><base href="${window.location.origin}/share/img/?a=1&amp;b=2"><base`,
-        ),
-      );
-    },
-  );
-  it("ignores head- and base-shaped text inside quoted attributes", () => {
-    const html =
-      '<!doctype html><meta name="example" content="<head><base href=\'/wrong/\'>"><head><title>Report</title></head>';
-    expect(withPreviewBase(html, "/share/reports/index.html")).toBe(
-      html.replace(
-        "<head><title>",
-        `<head><base href="${window.location.origin}/share/reports/index.html"><title>`,
-      ),
+  it("keeps static plots but removes active navigation and scripts", () => {
+    const doc = offlineDocument(
+      '<meta http-equiv="refresh" content="0;url=/api"><script>bad()</script><a href="/api">Data</a><svg><rect id="r" width="4"/><use href="#r"/><use href="/api#r"/></svg>',
     );
+    expect(doc).toContain("<rect");
+    expect(doc).toContain('<use href="#r">');
+    expect(doc).not.toMatch(/refresh|bad\(\)|\/api/);
   });
 });

@@ -593,7 +593,12 @@ export const messages: Record<string, Record<string, string>> = {
     'config.default_value': 'Default: {{value}}',
     'config.fields.agent.input_mode.label': 'Voice mode',
     'config.fields.agent.input_mode.help':
-      'Choose the device voice mode. Classic uses separate STT and TTS; Realtime uses a direct realtime voice provider.',
+      'Classic uses STT and TTS. Realtime uses a live voice provider. Skydive requires a ChatGPT subscription.',
+    'config.fields.agent.input_mode.options.skydive': 'Skydive',
+    'voice.skydive_login': 'Select GPT Subscription as the main provider and sign in with ChatGPT.',
+    'voice.skydive_subscription': 'Skydive requires a paid ChatGPT subscription.',
+    'voice.skydive_help':
+      'Starting voice shares the microphone and the entire connected screen with ChatGPT and lets Skydive control the device directly. End voice to stop sharing and control. Text-only chat does not enable either.',
     'config.fields.agent.input_mode.options.stt': 'Classic',
     'config.fields.agent.input_mode.options.realtime': 'Realtime',
     'config.fields.audio.mic_sensitivity.label': 'Microphone sensitivity',
@@ -606,6 +611,11 @@ export const messages: Record<string, Record<string, string>> = {
     'config.fields.agent.tap_wakeup_enabled.help': 'Double-tap the button to wake Aico.',
     'config.fields.agent.keyword_wakeup_enabled.label': 'Keyword wakeup',
     'config.fields.agent.keyword_wakeup_enabled.help': 'Say the wake word to wake Aico.',
+    'config.fields.agent.keep_wakeup.label': 'Keep wakeup',
+    'config.fields.agent.keep_wakeup.help': 'Prevent automatic deep sleep while Aico is idle.',
+    'config.fields.agent.sleep_idle_minutes.label': 'Idle time (minutes)',
+    'config.fields.agent.sleep_idle_minutes.help':
+      'How long Aico waits before deep sleep when Keep wakeup is off.',
     'config.fields.agent.mcp_enabled.label': 'MCP',
     'config.fields.agent.mcp_enabled.help': 'When on, Agent tools can be used over MCP.',
     'config.fields.agent.ui_grounding_enabled.label': 'Mark tappable elements automatically',
@@ -620,7 +630,7 @@ export const messages: Record<string, Record<string, string>> = {
       'Appended after the built-in Agent instruction. Use it for device, project, or environment-specific requirements.',
     'config.fields.agent.max_iterations.label': 'Maximum tool-call iterations',
     'config.fields.agent.max_iterations.help':
-      'Maximum number of model and tool loops for one task. -1 allows unlimited iterations.',
+      'With -1 or 0, direct runs have no iteration limit and Workers default to 120 iterations. A task can set its own limit.',
     'config.fields.device.device_type.label': 'Device type',
     'config.fields.device.device_type.options.ios': 'iOS',
     'config.fields.device.device_type.options.android': 'Android',
@@ -1005,6 +1015,17 @@ export const messages: Record<string, Record<string, string>> = {
     'memory.screen_enabled_help':
       'When on, pressing the capture button on the device saves what is on screen so Aico can recall it later.',
     'advanced.terminal': 'Terminal',
+    'advanced.reboot': 'Reboot',
+    'advanced.reboot_body':
+      'The connection will drop during the reboot. This page will reload when the device is back online.',
+    'advanced.reboot_ota_blocked':
+      'Could not confirm that updates are idle. Check firmware update status and try again.',
+    'advanced.reboot_recovery': 'Reboot into recovery',
+    'advanced.reboot_recovery_hint': 'Enter USB Loader mode for firmware flashing',
+    'advanced.reboot_recovery_body':
+      'Entering USB Loader mode does not erase data. Settings will be unavailable until the device boots normally again.',
+    'advanced.reboot_recovery_started':
+      'Recovery requested. Reload this page after the device boots normally.',
     'lan.title': 'LAN access',
     'lan.on': 'On',
     'lan.off': 'Off',
@@ -1987,7 +2008,12 @@ export const messages: Record<string, Record<string, string>> = {
     'config.default_value': '默认值：{{value}}',
     'config.fields.agent.input_mode.label': '语音模式',
     'config.fields.agent.input_mode.help':
-      '选择设备语音模式。Classic 使用独立 STT 和 TTS；Realtime 使用直接实时语音服务。',
+      'Classic 使用独立 STT 和 TTS；Realtime 使用实时语音服务；Skydive 需要 ChatGPT 订阅。',
+    'config.fields.agent.input_mode.options.skydive': 'Skydive',
+    'voice.skydive_login': '请选择 GPT 订阅作为主模型提供商并登录 ChatGPT。',
+    'voice.skydive_subscription': 'Skydive 需要付费 ChatGPT 订阅。',
+    'voice.skydive_help':
+      '开启语音会向 ChatGPT 共享麦克风和所连接设备的完整屏幕，并允许 Skydive 直接操作设备。结束语音即可停止共享和控制。纯文字聊天不会开启共享或控制。',
     'config.fields.agent.input_mode.options.stt': '经典模式',
     'config.fields.agent.input_mode.options.realtime': '实时模式',
     'config.fields.audio.mic_sensitivity.label': '麦克风灵敏度',
@@ -2000,6 +2026,11 @@ export const messages: Record<string, Record<string, string>> = {
     'config.fields.agent.tap_wakeup_enabled.help': '双击设备按键即可唤醒 Aico。',
     'config.fields.agent.keyword_wakeup_enabled.label': '关键词唤醒',
     'config.fields.agent.keyword_wakeup_enabled.help': '说出唤醒词即可唤醒 Aico。',
+    'config.fields.agent.keep_wakeup.label': '保持唤醒',
+    'config.fields.agent.keep_wakeup.help': '防止 Aico 在空闲时自动进入深度休眠。',
+    'config.fields.agent.sleep_idle_minutes.label': '空闲时间（分钟）',
+    'config.fields.agent.sleep_idle_minutes.help':
+      '关闭保持唤醒后，设备连续空闲多久会自动进入深度休眠。',
     'config.fields.agent.mcp_enabled.label': 'MCP',
     'config.fields.agent.mcp_enabled.help': '开启后可通过 MCP 调用 Agent 工具。',
     'config.fields.agent.ui_grounding_enabled.label': '自动标注可点击元素',
@@ -2009,7 +2040,7 @@ export const messages: Record<string, Record<string, string>> = {
       '追加在 Agent 内置指令之后，适合填写设备、项目或环境专用要求。',
     'config.fields.agent.max_iterations.label': '最大工具调用轮数',
     'config.fields.agent.max_iterations.help':
-      '单个任务允许的模型与工具循环次数；设为 -1 表示不限制次数。',
+      '设为 -1 或 0 时，直接对话不限轮数，Worker 默认最多执行 120 轮。任务可以单独指定上限。',
     'config.fields.agent.locale.label': '语言区域',
     'config.fields.agent.timezone.label': '时区',
     'config.fields.agent.timezone.help': '用于 Agent 日期上下文和控制器 Shell 命令的时区。',
@@ -2380,6 +2411,14 @@ export const messages: Record<string, Record<string, string>> = {
     'memory.screen_enabled_help':
       '开启后，按下设备上的截屏按键会保存当前屏幕内容，供 Aico 之后回忆。',
     'advanced.terminal': '终端',
+    'advanced.reboot': '重启设备',
+    'advanced.reboot_body': '重启期间连接会断开，设备重新上线后页面会自动刷新。',
+    'advanced.reboot_ota_blocked': '无法确认设备空闲，请在固件更新结束后重试。',
+    'advanced.reboot_recovery': '重启进入恢复模式',
+    'advanced.reboot_recovery_hint': '通过 USB 刷写固件（Loader 模式）',
+    'advanced.reboot_recovery_body':
+      '设备将进入 USB 刷机模式（Loader），不会清除数据。重新正常启动前，设置页面将无法访问。',
+    'advanced.reboot_recovery_started': '已请求进入恢复模式。正常启动后请刷新页面。',
     'lan.title': '局域网访问',
     'lan.on': '已开启',
     'lan.off': '已关闭',

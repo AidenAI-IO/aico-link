@@ -3,9 +3,11 @@ import type { DeviceState } from '../state/device';
 import type { PageProps, MirroringData, OperationResult } from '../types';
 import { useEffect, useRef, useState } from 'react';
 import { useAtomValue } from 'jotai';
+import { useSettings } from '../hooks/settings';
 import { Modal, confirmSheet } from '../components/overlays';
 import { msg, resolve, t } from '../lib/i18n';
 import { toast } from '../components/overlays';
+import { APPLY_REBOOT, performRestart } from '../lib/apply';
 import { isEmbedded } from '../lib/environment';
 import { postToHost } from '../lib/host';
 import { LOCAL_ITEMS } from '../app/navItems';
@@ -14,7 +16,7 @@ import { ChoiceRow } from '../components/choices';
 import { FILESYSTEMS, BackupPanel } from './Backup';
 import { MCPTokensPanel } from './MCP';
 import { Button, Group, Icon, InlineStatus, Row, Switch, Text } from '../components/ui';
-import { QueryError } from '../components/fields';
+import { ConfigField, QueryError, ValueField } from '../components/fields';
 import { Loading } from '../components/Loading';
 import { isInitialLoading } from '../state/resource';
 import { apiError } from '../api/client';
@@ -70,13 +72,74 @@ export function USBInternet({ model }: { model: DeviceState }) {
   );
 }
 
-export function AdvancedPage({ model, navigate }: PageProps) {
+export function AdvancedPage(props: PageProps) {
+  const { model, navigate } = props;
+  const saver = useSettings(props, msg('ui.nav_advanced', '高级设置'));
+  const keepWakeup = msg('config.fields.agent.keep_wakeup.label', '保持唤醒');
   const snapshot = useAtomValue(model.current);
   const lanResource = useAtomValue(model.resources.lan.view);
   const { data: lan, stale } = lanResource;
   const config = useAtomValue(model.resources.snapshot.view);
+  const ota = useAtomValue(model.resources.ota.view);
   const [resetting, setResetting] = useState(false);
   const resetInFlight = useRef(false);
+  const [rebootState, setRebootState] = useState<'idle' | 'checking' | 'sending' | 'scheduled'>(
+    'idle',
+  );
+  const rebootDisabled = resetting || rebootState !== 'idle' || ota.data?.ota_update_running;
+  const reboot = msg('advanced.reboot', '重启设备');
+  const recovery = msg('advanced.reboot_recovery', '重启进入恢复模式');
+
+  async function rebootNormally() {
+    const confirmed = await confirmSheet({
+      title: reboot,
+      body: msg('advanced.reboot_body', '重启期间连接会断开，设备重新上线后页面会自动刷新。'),
+      confirmLabel: reboot,
+    });
+    if (!confirmed) return;
+    setRebootState('checking');
+    try {
+      // A poll started before confirmation can predate a newly queued update.
+      const status = model.resources.ota;
+      const version = status.version;
+      await status.refresh({ force: true });
+      const latest = model.store.get(status.view);
+      if (
+        status.version === version ||
+        latest.stale ||
+        latest.busy ||
+        latest.data?.ota_update_running !== false
+      ) {
+        toast(msg('advanced.reboot_ota_blocked', '无法确认设备空闲，请在固件更新结束后重试。'));
+        return;
+      }
+      await performRestart(APPLY_REBOOT);
+    } finally {
+      setRebootState('idle');
+    }
+  }
+
+  async function rebootIntoRecovery() {
+    const confirmed = await confirmSheet({
+      title: recovery,
+      body: msg(
+        'advanced.reboot_recovery_body',
+        '设备将进入 USB 刷机模式（Loader），不会清除数据。重新正常启动前，设置页面将无法访问。',
+      ),
+      confirmLabel: recovery,
+      danger: true,
+    });
+    if (!confirmed) return;
+    setRebootState('sending');
+    try {
+      await model.send('/api/device/reboot-recovery', { method: 'POST' });
+      setRebootState('scheduled');
+    } catch (error) {
+      setRebootState('idle');
+      report(error);
+    }
+  }
+
   return (
     <div className="ds-screen">
       <Group>
@@ -152,7 +215,71 @@ export function AdvancedPage({ model, navigate }: PageProps) {
           onPress={() => navigate('/advanced/mcp')}
         />
       </Group>
+      <Group>
+        {snapshot.config ? (
+          <ConfigField
+            section="agent"
+            label={keepWakeup}
+            description={msg(
+              'config.fields.agent.keep_wakeup.help',
+              '防止 Aico 在空闲时自动进入深度休眠。',
+            )}
+            field={{ key: 'keep_wakeup', widget: 'boolean' }}
+            value={saver.config.agent?.keep_wakeup === true}
+            save={(value) => saver.change('agent.keep_wakeup', { agent: { keep_wakeup: value } })}
+          />
+        ) : (
+          <Row
+            label={keepWakeup}
+            value={msg('status.state.unknown', '未知')}
+            loading={isInitialLoading(config)}
+          />
+        )}
+        {snapshot.config && (
+          <ValueField
+            inline
+            label={msg('config.fields.agent.sleep_idle_minutes.label', '空闲时间（分钟）')}
+            description={msg(
+              'config.fields.agent.sleep_idle_minutes.help',
+              '关闭保持唤醒后，设备连续空闲多久会自动进入深度休眠。',
+            )}
+            saved={saver.config.agent?.sleep_idle_minutes ?? 1}
+            inputMode="numeric"
+            parse={(text) => {
+              const minutes = Number(text);
+              return Number.isSafeInteger(minutes) && minutes > 0 ? minutes : undefined;
+            }}
+            onCommit={(value) =>
+              saver.change('agent.sleep_idle_minutes', { agent: { sleep_idle_minutes: value } })
+            }
+          />
+        )}
+      </Group>
       <USBInternet model={model} />
+      {!model.local && (
+        <Group>
+          <Row
+            label={reboot}
+            disabled={rebootDisabled}
+            loading={rebootState === 'checking'}
+            onPress={rebootNormally}
+          />
+          <Row
+            label={recovery}
+            description={
+              rebootState === 'scheduled'
+                ? msg(
+                    'advanced.reboot_recovery_started',
+                    '已请求进入恢复模式。正常启动后请刷新页面。',
+                  )
+                : msg('advanced.reboot_recovery_hint', '通过 USB 刷写固件（Loader 模式）')
+            }
+            disabled={rebootDisabled}
+            loading={rebootState === 'sending'}
+            onPress={rebootIntoRecovery}
+          />
+        </Group>
+      )}
       {!model.local && (
         <Group
           note={
@@ -175,6 +302,7 @@ export function AdvancedPage({ model, navigate }: PageProps) {
             )}
             action="reset-config"
             loading={resetting}
+            disabled={rebootState !== 'idle'}
             onPress={
               resetting
                 ? undefined

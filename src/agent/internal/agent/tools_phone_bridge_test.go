@@ -3,6 +3,7 @@ package agent
 import (
 	"aico-agent/internal/agent/screen"
 	"aico-agent/internal/ble"
+	"aico-agent/internal/devicecli"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -894,6 +895,26 @@ func TestParseRoutedOpenAppArgsUnknownAppStaysSemantic(t *testing.T) {
 	}
 	if args.App != "NoSuchApp12345" {
 		t.Fatalf("app = %q, want semantic alias", args.App)
+	}
+}
+
+// Every surface that can create a contact tells the model to look for the name
+// first, because the companion App does not.
+func TestContactCreateSurfacesRequireLookup(t *testing.T) {
+	inner := NewContactsTool(nil, nil)
+	help, _ := devicecli.CommandHelp([]string{"app", "contacts", "create", "--help"})
+	for name, text := range map[string]string{
+		"tool":              inner.Description(),
+		"capability tool":   newContactsCapabilityTool(inner, true, true, false).Description(),
+		"command reference": deviceCLICommandReference,
+		"command help":      help,
+	} {
+		if !strings.Contains(text, devicecli.ContactCreateRule) {
+			t.Errorf("%s does not say to query before creating: %s", name, text)
+		}
+	}
+	if text := newContactsCapabilityTool(inner, true, false, false).Description(); strings.Contains(text, devicecli.ContactCreateRule) {
+		t.Errorf("query-only tool describes creating: %s", text)
 	}
 }
 

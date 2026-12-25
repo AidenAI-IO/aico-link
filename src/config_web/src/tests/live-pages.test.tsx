@@ -19,6 +19,7 @@ import { useSchema } from '../hooks/query';
 import { ApplicationStatus } from '../components/ApplicationStatus';
 import { SwipeRow } from '../components/SwipeRow';
 import { OverlayHost } from '../components/overlays';
+import * as apply from '../lib/apply';
 import * as wifiAPI from '../api/wifi';
 
 vi.mock('../api/wifi', async (original) => ({
@@ -149,6 +150,122 @@ afterEach(() => {
 });
 
 describe('live React views', () => {
+  it('saves only positive whole idle minutes from Advanced settings', async () => {
+    const saved: number[] = [];
+    const value = model(async (path, options) => {
+      if (path === '/api/config/plan') return { apply: 'live' };
+      if (path === '/api/config' && options?.method === 'PATCH')
+        saved.push(JSON.parse(String(options.body)).config.agent.sleep_idle_minutes);
+      return { config: { agent: { sleep_idle_minutes: saved.at(-1) } } };
+    });
+    value.store.set(value.config, { agent: {} });
+    mount(value, <AdvancedPage {...props(value, '/advanced')} />);
+    const input = screen.getByLabelText('空闲时间（分钟）') as HTMLInputElement;
+    expect(input.value).toBe('1');
+    for (const minutes of ['0', '1.5', '5']) {
+      fireEvent.change(input, { target: { value: minutes } });
+      fireEvent.blur(input);
+      await act(flush);
+    }
+    expect(saved).toEqual([5]);
+    expect(input.value).toBe('5');
+  });
+
+  it('saves Keep wakeup live and restores the confirmed value on failure', async () => {
+    let keep = false;
+    const value = model(async (path, options) => {
+      if (path === '/api/config/plan') return { apply: 'live' };
+      if (path === '/api/config' && options?.method === 'PATCH') {
+        if (keep) throw new Error('offline');
+        keep = JSON.parse(String(options.body)).config.agent.keep_wakeup;
+      }
+      return { config: { agent: { keep_wakeup: keep } } };
+    });
+    value.store.set(value.config, { agent: {} });
+    mount(value, <AdvancedPage {...props(value, '/advanced')} />);
+    const control = screen.getByRole('switch', { name: '保持唤醒' });
+    expect(control.getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(control);
+    await act(flush);
+    expect(keep).toBe(true);
+    expect(control.getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(control);
+    await act(flush);
+    expect(control.getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('checks for updates after reboot confirmation even with an older poll in flight', async () => {
+    applyLocale('en-US', false);
+    const restart = vi.spyOn(apply, 'performRestart').mockResolvedValue(true);
+    const send = vi
+      .fn()
+      .mockImplementationOnce(() => new Promise(() => {}))
+      .mockResolvedValue({ ota_update_running: true });
+    const value = model(send);
+    value.resources.ota.publish({ ota_update_running: false });
+    mount(
+      value,
+      <>
+        <AdvancedPage {...props(value, '/advanced')} />
+        <OverlayHost />
+      </>,
+    );
+    const reboot = screen.getByRole('button', { name: 'Reboot' });
+    fireEvent.click(reboot);
+    void value.resources.ota.refresh();
+    await act(flush);
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Reboot' }));
+    await act(flush);
+    expect(reboot.getAttribute('aria-disabled')).toBe('true');
+    expect(value.store.get(value.resources.ota.view).data?.ota_update_running).toBe(true);
+    expect(restart).not.toHaveBeenCalled();
+  });
+
+  it('confirms recovery separately from a normal reboot and allows retry on failure', async () => {
+    applyLocale('en-US', false);
+    const restart = vi.spyOn(apply, 'performRestart').mockResolvedValue(true);
+    const send = vi
+      .fn()
+      .mockResolvedValueOnce({ ota_update_running: false })
+      .mockRejectedValueOnce(new Error('Update in progress'))
+      .mockResolvedValue({});
+    const value = model(send);
+    mount(
+      value,
+      <>
+        <AdvancedPage {...props(value, '/advanced')} />
+        <OverlayHost />
+      </>,
+    );
+    const reboot = screen.getByRole('button', { name: 'Reboot' });
+    const recovery = screen.getByRole('button', { name: /Reboot into recovery/ });
+    fireEvent.click(reboot);
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Reboot' }));
+    await act(flush);
+    expect(restart).toHaveBeenCalledWith('reboot');
+    send.mockClear();
+    fireEvent.click(recovery);
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }));
+    await act(flush);
+    expect(send).not.toHaveBeenCalled();
+
+    async function confirmRecovery() {
+      fireEvent.click(recovery);
+      const dialog = within(screen.getByRole('dialog'));
+      fireEvent.click(dialog.getByRole('button', { name: 'Reboot into recovery' }));
+      await act(flush);
+    }
+    await confirmRecovery();
+    expect(screen.getByText('Update in progress')).toBeTruthy();
+    await confirmRecovery();
+    expect(restart).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenLastCalledWith('/api/device/reboot-recovery', { method: 'POST' });
+    expect(reboot.getAttribute('aria-disabled')).toBe('true');
+    expect(recovery.getAttribute('aria-disabled')).toBe('true');
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
   it('only opens the terminal while a device password is confirmed', () => {
     const open = vi.spyOn(window, 'open').mockImplementation(() => null);
     const value = model();
@@ -358,6 +475,7 @@ describe('live React views', () => {
     expect(screen.getByRole('tab', { name: '实时模式' }).tabIndex).toBe(-1);
   });
   it.each([
+    { container: false, mode: 'skydive', label: 'Skydive' },
     { container: false, mode: 'realtime', label: '实时模式' },
     { container: true, mode: 'realtime', label: '实时模式' },
     { container: false, mode: 'stt', label: '经典模式' },
@@ -367,13 +485,21 @@ describe('live React views', () => {
     async ({ container, mode, label }) => {
       let config: Configuration = {
         agent: { input_mode: mode === 'stt' ? 'realtime' : 'stt' },
+        model: { provider: 'personal' },
+        model_providers: { personal: { type: 'openai-codex' } },
         voice_model: { provider: 'demo' },
         voice_model_providers: { demo: { type: 'qwen', has_api_key: true } },
         stt: { provider: 'speech' },
-        tts: { provider: 'voice' },
+        tts: { provider: 'classic-only-voice' },
+        tts_providers: { 'classic-only-voice': { type: 'ekho' } },
       };
       let finish!: (result: unknown) => void;
       const send = vi.fn(async (path: string, options?: RequestInit) => {
+        if (path === '/api/models/openai-codex/login') {
+          const body = JSON.parse(String(options?.body));
+          const connected = body.action === 'status' && body.record === 'personal';
+          return { connected, skydive_eligible: connected };
+        }
         if (path === '/api/config/schema') return { sections: [] };
         if (path === '/api/config/plan')
           return new Promise((resolve) => {
@@ -394,7 +520,9 @@ describe('live React views', () => {
       await act(flush);
       expect(screen.queryByRole('button', { name: '应用' })).toBe(null);
       fireEvent.click(screen.getByRole('tab', { name: label }));
-      expect(send.mock.calls.some(([, options]) => options?.method)).toBe(false);
+      await act(flush);
+      expect(screen.queryByText(/classic-only-voice/) !== null).toBe(mode === 'stt');
+      expect(send.mock.calls.some(([, options]) => options?.method === 'PATCH')).toBe(false);
       const apply = screen.getByRole('button', { name: '应用' }) as HTMLButtonElement;
       fireEvent.click(apply);
       expect(apply.disabled).toBe(true);
@@ -414,8 +542,14 @@ describe('live React views', () => {
     },
   );
   it('keeps incomplete voice previews disabled and rejects an invalid mode without persisting', async () => {
-    const config: Configuration = { agent: { input_mode: 'stt' } };
+    const config: Configuration = {
+      agent: { input_mode: 'stt' },
+      model: { provider: 'personal' },
+      model_providers: { personal: { type: 'openai-codex' } },
+    };
     const send = vi.fn(async (path: string) => {
+      if (path === '/api/models/openai-codex/login')
+        return { connected: true, skydive_eligible: false };
       if (path === '/api/config') return { config, config_valid: true };
       if (path === '/api/config/schema') return { sections: [] };
       if (path === '/api/config/plan')
@@ -426,6 +560,10 @@ describe('live React views', () => {
     const value = model(send);
     mount(value, <App model={value} />);
     await act(flush);
+    fireEvent.click(screen.getByRole('tab', { name: 'Skydive' }));
+    await act(flush);
+    expect(screen.getByText(/付费 ChatGPT 订阅/)).toBeTruthy();
+    expect((screen.getByRole('button', { name: '应用' }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(screen.getByRole('tab', { name: '实时模式' }));
     const apply = screen.getByRole('button', { name: '应用' }) as HTMLButtonElement;
     expect(apply.disabled).toBe(true);

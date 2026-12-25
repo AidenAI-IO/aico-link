@@ -2,6 +2,7 @@ package agent
 
 import (
 	"aico-agent/internal/logging"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	gopty "github.com/aymanbagabas/go-pty"
 )
@@ -52,6 +54,9 @@ type shellRingBuffer struct {
 	readPos   int
 	maxBytes  int
 	truncated bool
+
+	binary        bool
+	noticePending bool
 }
 
 // shellSessionOutputWriter lets os/exec own the output-copy lifecycle. Cmd.Wait
@@ -87,12 +92,28 @@ func (b *shellRingBuffer) write(chunk []byte) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	b.buf = append(b.buf, chunk...)
+	// Detect binary data before a poll or buffer eviction can separate the
+	// first NUL from its payload. Continue draining the process after that.
+	if b.binary {
+		return
+	}
+	if nul := bytes.IndexByte(chunk, 0); nul >= 0 {
+		b.binary = true
+		b.noticePending = true
+		b.buf = shellCompleteTextLines(append(b.buf[b.readPos:], chunk[:nul]...))
+		b.readPos = 0
+	} else {
+		b.buf = append(b.buf, chunk...)
+	}
 	if len(b.buf) <= b.maxBytes {
 		return
 	}
 
 	overflow := len(b.buf) - b.maxBytes
+	// Evict the rest of a split character along with its leading byte.
+	for overflow < len(b.buf) && !utf8.RuneStart(b.buf[overflow]) {
+		overflow++
+	}
 	b.buf = append([]byte{}, b.buf[overflow:]...)
 	b.truncated = true
 	if b.readPos >= overflow {
@@ -102,28 +123,41 @@ func (b *shellRingBuffer) write(chunk []byte) {
 	}
 }
 
-func (b *shellRingBuffer) readUnread(limit int) (string, bool) {
+func (b *shellRingBuffer) readUnread(limit int, running bool) (string, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	if b.readPos >= len(b.buf) {
+	if b.readPos >= len(b.buf) && !b.noticePending {
 		return "", false
 	}
-	end := len(b.buf)
-	truncated := false
-	if limit > 0 && b.readPos+limit < end {
-		end = b.readPos + limit
-		truncated = true
+	// Keep the unread suffix aligned for both JSON encoding and later NUL
+	// filtering. A character can span two writes or exceed a small poll limit.
+	end := b.readPos
+	for end < len(b.buf) {
+		rest := b.buf[end:]
+		if running && !utf8.FullRune(rest) {
+			break
+		}
+		_, size := utf8.DecodeRune(rest)
+		if limit > 0 && end > b.readPos && end-b.readPos+size > limit {
+			break
+		}
+		end += size
 	}
+	truncated := end < len(b.buf)
 	text := string(b.buf[b.readPos:end])
 	b.readPos = end
+	if b.noticePending && !truncated {
+		text += "[binary output omitted after NUL. Further output from this session is suppressed. Inspect binaries with file, hexdump, or python.]"
+		b.noticePending = false
+	}
 	return text, truncated || b.truncated
 }
 
 func (b *shellRingBuffer) hasUnread() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.readPos < len(b.buf)
+	return b.readPos < len(b.buf) || b.noticePending
 }
 
 // release drops the buffered bytes once every produced byte has been read. A

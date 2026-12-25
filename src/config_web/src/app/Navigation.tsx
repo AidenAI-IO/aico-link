@@ -20,6 +20,7 @@ function status(item: { status?: string }, snapshot: Snapshot, model: DeviceStat
   }
   if (item.status === 'voice' && snapshot.config) {
     const mode = voiceMode(snapshot);
+    if (mode === 'skydive') return { value: 'Skydive' };
     return {
       value:
         mode === 'realtime'

@@ -242,6 +242,9 @@ func (s *Service) update(path string, patchJSON []byte, commit bool) (Result, er
 	if err := candidate.ValidateVoiceProviders(); err != nil {
 		return Result{}, invalidConfigUpdate(fmt.Errorf("validate voice providers: %w", err))
 	}
+	if err := candidate.ValidateSkydiveLogin(resolvedPath, renames["model_providers"]); err != nil {
+		return Result{}, invalidConfigUpdate(err)
+	}
 	apply, applyReasons := agent.ConfigApplyLevel(current, candidate)
 	if !commit {
 		return newResult(candidate, changed, apply, applyReasons, false, agent.ConfigRevision(original)), nil
@@ -1201,6 +1204,8 @@ func tomlPathForWebPath(path []string) []string {
 	case "agent":
 		if key == "locale" || key == "timezone" {
 			prefix = []string{"basic_settings", "language_timezone"}
+		} else if key == "keep_wakeup" || key == "sleep_idle_minutes" {
+			prefix = []string{"advanced_settings", "runtime"}
 		} else if key == "input_mode" {
 			prefix = []string{"voice_settings", "mode"}
 		} else if key == "tap_wakeup_enabled" || key == "keyword_wakeup_enabled" || strings.HasPrefix(key, "vad_") || strings.HasPrefix(key, "silence_") || strings.HasPrefix(key, "min_speech_") || strings.HasPrefix(key, "voice_") {

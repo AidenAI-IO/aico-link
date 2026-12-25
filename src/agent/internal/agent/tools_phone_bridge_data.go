@@ -2,6 +2,7 @@ package agent
 
 import (
 	"aico-agent/internal/ble"
+	"aico-agent/internal/devicecli"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -275,6 +276,7 @@ func (t *CalendarTool) query(ctx context.Context, args calendarArgs) (string, er
 	if data.Events == nil {
 		data.Events = []map[string]interface{}{}
 	}
+	previewCalendar(ctx, data.Events)
 	return bridgeDataSuccess(map[string]any{"events": data.Events}, restored), nil
 }
 
@@ -311,7 +313,7 @@ func (t *ContactsTool) Name() string { return toolBridgeContacts }
 
 func (t *ContactsTool) Description() string {
 	return `Query, create, or update contacts on the connected phone via the phone bridge. ` +
-		`Confirm details with the user before creating or updating contacts.`
+		`Confirm details with the user before creating or updating contacts. ` + devicecli.ContactCreateRule
 }
 
 func (t *ContactsTool) ArgsSchema() map[string]any {
@@ -369,7 +371,11 @@ func (t *contactsCapabilityTool) Description() string {
 	if t.allowUpdate {
 		actions = append(actions, "update contacts")
 	}
-	return fmt.Sprintf("Use the connected phone bridge to %s. Confirm details with the user before creating or updating contacts. Unlisted actions are unavailable in the current runtime state.", strings.Join(actions, ", "))
+	createRule := ""
+	if t.allowCreate {
+		createRule = " " + devicecli.ContactCreateRule
+	}
+	return fmt.Sprintf("Use the connected phone bridge to %s. Confirm details with the user before creating or updating contacts.%s Unlisted actions are unavailable in the current runtime state.", strings.Join(actions, ", "), createRule)
 }
 
 func (t *contactsCapabilityTool) ArgsSchema() map[string]any {

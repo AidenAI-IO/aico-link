@@ -280,7 +280,7 @@ type Config struct {
 	Timezone            string                        `toml:"timezone,omitempty"`
 	Instruction         string                        `toml:"-"` // Built-in runtime instruction; the legacy custom_instruction key is read but ignored (see applyRuntimeInstructionDefault).
 	Prompt              string                        `toml:"prompt,omitempty"`
-	InputMode           string                        `toml:"input_mode,omitempty"`  // "stt" or "realtime"
+	InputMode           string                        `toml:"input_mode,omitempty"`  // "stt", "realtime" or "skydive"
 	VADBackend          string                        `toml:"vad_backend,omitempty"` // "rknn", "cpu"
 	VADModelPath        string                        `toml:"vad_model_path,omitempty"`
 	VADHelperPath       string                        `toml:"vad_helper_path,omitempty"`
@@ -307,6 +307,8 @@ type Config struct {
 	VoiceSpeakerMaxProfiles int     `toml:"voice_speaker_max_profiles,omitempty"`
 	TapWakeupEnabled        *bool   `toml:"tap_wakeup_enabled,omitempty"`     // hardware double-tap wakeup; default true
 	KeywordWakeupEnabled    *bool   `toml:"keyword_wakeup_enabled,omitempty"` // MCU keyword wakeup; default true
+	KeepWakeup              bool    `toml:"keep_wakeup,omitempty"`            // prevent automatic deep sleep
+	SleepIdleMinutes        *int    `toml:"sleep_idle_minutes,omitempty"`     // nil defaults to one minute
 	MCPEnabled              *bool   `toml:"mcp_enabled,omitempty"`            // Streamable HTTP /mcp; default true
 	// UIGroundingEnabled marks detected interface components on every
 	// screenshot the Agent takes for the model by itself: after input tools
@@ -441,6 +443,9 @@ type VoiceModelConfig struct {
 // active voice_model.provider reference, or the bare provider name when no
 // named record is selected.
 func (c Config) RealtimeProviderType() string {
+	if c.InputModeOrDefault() == "skydive" {
+		return realtimevoice.ProviderSkydive
+	}
 	provider := strings.TrimSpace(c.VoiceModel.Provider)
 	// At runtime Provider already holds the type. A different record named
 	// after that type must not change the adapter or its tool policy.
@@ -637,7 +642,7 @@ type HIDConfig struct {
 	AndroidKeyboardDevice string `toml:"android_keyboard_device,omitempty"`
 	FrameSocket           string `toml:"frame_socket,omitempty"`
 	// PointerMode selects the hid.usb1 report format: "touchpad" (iOS digitizer
-	// touchpad, used as direct touch with Zoom on and AssistiveTouch off, plus
+	// touchpad, used as direct touch with Zoom on, plus
 	// limited hid.usb2 media keys; the keyboard attaches during GUI operations),
 	// "touchscreen" (Android HID digitizer plus full hid.usb2 Android extension
 	// keys), or "absolute" (desktop absolute mouse plus media keys).
@@ -1525,6 +1530,8 @@ func groupedConfigToRuntime(grouped map[string]interface{}) map[string]interface
 		}
 		mergeTable(result, "log", logRuntime)
 	}
+	moveField([]string{"advanced_settings", "runtime", "keep_wakeup"}, []string{"keep_wakeup"})
+	moveField([]string{"advanced_settings", "runtime", "sleep_idle_minutes"}, []string{"sleep_idle_minutes"})
 	moveTable([]string{"advanced_settings", "runtime", "live_activity"}, "live_activity")
 	moveTable([]string{"advanced_settings", "runtime", "telemetry"}, "telemetry")
 	moveTable([]string{"advanced_settings", "runtime", "ota"}, "ota")
@@ -1905,10 +1912,16 @@ func (c Config) Validate() error {
 			if err := c.VoiceModel.validateRouting(); err != nil {
 				return err
 			}
+		case "skydive":
+			// Editors keep the named reference; the daemon resolves it to
+			// the provider type and binds the account before validation.
+			if c.Model.codex.record == "" && !c.ModelProviders[strings.TrimSpace(c.Model.Provider)].UsesCodexLogin() {
+				return errors.New("input_mode=skydive requires a GPT Subscription main model provider signed in with ChatGPT")
+			}
 		case "text", "audio":
-			return fmt.Errorf("invalid input_mode: %s (text and audio modes have been removed; use stt or realtime)", c.InputMode)
+			return fmt.Errorf("invalid input_mode: %s (text and audio modes have been removed; use stt, realtime or skydive)", c.InputMode)
 		default:
-			return fmt.Errorf("invalid input_mode: %s (expected stt or realtime)", c.InputMode)
+			return fmt.Errorf("invalid input_mode: %s (expected stt, realtime or skydive)", c.InputMode)
 		}
 
 		// Validate TTS/STT config only for the legacy STT audio path.
@@ -1916,15 +1929,15 @@ func (c Config) Validate() error {
 			return errors.New("tts.provider is required when input_mode=stt")
 		}
 
-		if mode == "stt" || mode == "realtime" {
+		if mode == "stt" || mode == "realtime" || mode == "skydive" {
 			if c.Audio.SampleRate != 0 && c.Audio.SampleRate < 8000 {
 				return fmt.Errorf("audio.sample_rate must be at least 8000 when set, got %d", c.Audio.SampleRate)
 			}
 			if c.Audio.Channels != 0 && c.Audio.Channels != 1 {
-				return fmt.Errorf("audio.channels must be 1 when input_mode=stt, got %d", c.Audio.Channels)
+				return fmt.Errorf("audio.channels must be 1 when input_mode=%s, got %d", mode, c.Audio.Channels)
 			}
 			if c.Audio.BitWidth != 0 && c.Audio.BitWidth != 16 {
-				return fmt.Errorf("audio.bit_width must be 16 when input_mode=stt, got %d", c.Audio.BitWidth)
+				return fmt.Errorf("audio.bit_width must be 16 when input_mode=%s, got %d", mode, c.Audio.BitWidth)
 			}
 		}
 	}
@@ -2001,6 +2014,10 @@ func (c Config) Validate() error {
 	if err := c.Storage.MonitorConfig().Validate(); err != nil {
 		return err
 	}
+	const maxIdleMinutes = math.MaxInt64 / int64(time.Minute)
+	if minutes := c.SleepIdleMinutesOrDefault(); minutes < 1 || int64(minutes) > maxIdleMinutes {
+		return fieldError("sleep_idle_minutes", fmt.Errorf("must be between 1 and %d minutes", maxIdleMinutes))
+	}
 	if c.ScreenStableTimeoutMs < 0 {
 		return fmt.Errorf("screen_stable_timeout_ms must be >= 0, got %d", c.ScreenStableTimeoutMs)
 	}
@@ -2012,7 +2029,7 @@ func (c Config) Validate() error {
 	}
 
 	if c.MaxIterations < -1 {
-		return fmt.Errorf("max_iterations must be >= -1 (-1 means unlimited), got %d", c.MaxIterations)
+		return fmt.Errorf("max_iterations must be >= -1, got %d", c.MaxIterations)
 	}
 	if err := c.TerminationPolicy.Validate(); err != nil {
 		return err
@@ -2257,6 +2274,13 @@ func (t TelemetryConfig) EnvironmentOrDefault() string {
 	return "default"
 }
 
+// UsesLiveSession reports whether the media loop owns the foreground
+// conversation, including typed requests between voice sessions.
+func (c Config) UsesLiveSession() bool {
+	mode := c.InputModeOrDefault()
+	return mode == "realtime" || mode == "skydive"
+}
+
 // InputModeOrDefault honors an explicit choice. Otherwise prefer Realtime
 // when the selected provider has a credential, then a configured Classic pair.
 func (c Config) InputModeOrDefault() string {
@@ -2368,6 +2392,13 @@ func (c Config) TapWakeupEnabledOrDefault() bool {
 
 func (c Config) KeywordWakeupEnabledOrDefault() bool {
 	return c.KeywordWakeupEnabled == nil || *c.KeywordWakeupEnabled
+}
+
+func (c Config) SleepIdleMinutesOrDefault() int {
+	if c.SleepIdleMinutes == nil {
+		return 1
+	}
+	return *c.SleepIdleMinutes
 }
 
 // UIGroundingEnabledOrDefault reports ui_grounding_enabled, which defaults to

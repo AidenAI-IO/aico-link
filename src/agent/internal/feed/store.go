@@ -26,6 +26,11 @@ const (
 	// RetentionWithoutExpiry is how long an item without expires_at is kept
 	// after its last update.
 	RetentionWithoutExpiry = 30 * 24 * time.Hour
+	// PendingNotificationTTL is how long an item without expires_at may still
+	// notify after its notify_at. Beyond that, the item stays in the feed until
+	// RetentionWithoutExpiry, but its pending notification is skipped so
+	// reconnecting days later never delivers stale alerts.
+	PendingNotificationTTL = 24 * time.Hour
 	MaxTitleRunes          = 80
 	MaxBodyRunes           = 2000
 	MaxSources             = 10
@@ -129,6 +134,12 @@ func (it Item) expired(now time.Time) bool {
 	return !it.ExpiresAt.After(now)
 }
 
+// NotificationStale reports whether a pending item without expires_at has
+// missed its notification window.
+func (it Item) NotificationStale(now time.Time) bool {
+	return it.Notification.Status == NotifyPending && it.ExpiresAt == nil && !now.Before(it.NotifyAt.Add(PendingNotificationTTL))
+}
+
 // Dismissal remembers an item the user deleted, so the evaluator does not
 // publish the same matter again. It lasts until the item would have expired,
 // or for the retention of an item without expiry.
@@ -183,8 +194,10 @@ func Open(dir string, now func() time.Time) (*Store, error) {
 		}
 		s.items, s.dismissed = state.Items, state.Dismissed
 	}
-	items, dismissed := s.pruned(s.items), s.prunedDismissals(s.dismissed)
-	if len(items) != len(s.items) || len(dismissed) != len(s.dismissed) {
+	at := s.now()
+	items, skipped := skipStaleNotifications(s.pruned(s.items), at)
+	dismissed := s.prunedDismissals(s.dismissed)
+	if len(items) != len(s.items) || skipped || len(dismissed) != len(s.dismissed) {
 		if err := s.commit(items, dismissed); err != nil {
 			return nil, err
 		}
@@ -440,6 +453,30 @@ func (s *Store) Delete(id string) (bool, error) {
 	return true, nil
 }
 
+// RemoveFrom removes a live item when it still matches base, without recording
+// a user dismissal. ErrChanged reports that the item was updated meanwhile.
+// Missing or already-expired items succeed with removed=false.
+func (s *Store) RemoveFrom(base Item) (bool, error) {
+	s.mu.Lock()
+	now := s.now()
+	i := slices.IndexFunc(s.items, func(it Item) bool { return it.ID == base.ID })
+	if i < 0 || s.items[i].expired(now) {
+		s.mu.Unlock()
+		return false, nil
+	}
+	if !s.items[i].sameVersion(base) {
+		s.mu.Unlock()
+		return false, ErrChanged
+	}
+	err := s.commit(slices.Delete(slices.Clone(s.items), i, i+1), s.dismissed)
+	s.mu.Unlock()
+	if err != nil {
+		return false, err
+	}
+	s.changed()
+	return true, nil
+}
+
 // DismissAll removes every item at the user's request and remembers each as
 // dismissed.
 func (s *Store) DismissAll() error {
@@ -489,7 +526,7 @@ func (s *Store) DueNotifications() []Item {
 	now := s.now()
 	var due []Item
 	for _, it := range s.items {
-		if it.Notification.Status == NotifyPending && !it.NotifyAt.After(now) && !it.expired(now) {
+		if it.Notification.Status == NotifyPending && !it.NotifyAt.After(now) && !it.expired(now) && !it.NotificationStale(now) {
 			due = append(due, it)
 		}
 	}
@@ -518,7 +555,7 @@ func (s *Store) Pending() []Item {
 	now := s.now()
 	var out []Item
 	for _, it := range s.items {
-		if it.Notification.Status == NotifyPending && !it.expired(now) {
+		if it.Notification.Status == NotifyPending && !it.expired(now) && !it.NotificationStale(now) {
 			out = append(out, it)
 		}
 	}
@@ -596,25 +633,68 @@ func (s *Store) Defer(ids []string, at time.Time) error {
 	return err
 }
 
-// Prune applies retention and reports whether any item was removed.
+// SkipStaleNotifications marks live pending items without expires_at whose
+// notification window has passed as skipped.
+func (s *Store) SkipStaleNotifications() error {
+	s.mu.Lock()
+	next, changed := skipStaleNotifications(s.items, s.now())
+	if !changed {
+		s.mu.Unlock()
+		return nil
+	}
+	err := s.commit(next, s.dismissed)
+	if err != nil {
+		s.items = next
+	}
+	s.mu.Unlock()
+	s.changed()
+	return err
+}
+
+// Prune applies retention and skips stale pending notifications, reporting
+// whether any item was removed or updated.
 func (s *Store) Prune() (bool, error) {
 	s.mu.Lock()
-	pruned, dismissed := s.pruned(s.items), s.prunedDismissals(s.dismissed)
-	if len(pruned) == len(s.items) && len(dismissed) == len(s.dismissed) {
+	now := s.now()
+	pruned, skipped := skipStaleNotifications(s.pruned(s.items), now)
+	dismissed := s.prunedDismissals(s.dismissed)
+	removed := len(pruned) != len(s.items)
+	if !removed && !skipped && len(dismissed) == len(s.dismissed) {
 		s.mu.Unlock()
 		return false, nil
 	}
-	removed := len(pruned) != len(s.items)
 	err := s.commit(pruned, dismissed)
 	s.mu.Unlock()
 	if err != nil {
 		return false, err
 	}
-	if !removed {
+	if !removed && !skipped {
 		return false, nil
 	}
 	s.changed()
 	return true, nil
+}
+
+func skipStaleNotifications(items []Item, now time.Time) ([]Item, bool) {
+	var next []Item
+	at := now.UTC()
+	for i, it := range items {
+		if it.expired(now) || !it.NotificationStale(now) {
+			continue
+		}
+		if next == nil {
+			next = slices.Clone(items)
+		}
+		next[i].Notification = Notification{
+			Status: NotifySkipped,
+			At:     &at,
+			Reason: "notification time has passed",
+		}
+	}
+	if next == nil {
+		return items, false
+	}
+	return next, true
 }
 
 // prunedDismissals drops ended dismissals and keeps the newest MaxDismissed,
