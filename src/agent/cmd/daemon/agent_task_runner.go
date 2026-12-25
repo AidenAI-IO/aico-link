@@ -119,7 +119,6 @@ func (r runtimeAgentTaskRunner) Run(ctx context.Context, task agenttask.Task, in
 	}
 	acknowledge := agenttask.SteerAcknowledgerFromContext(ctx)
 	recordStep := agenttask.StepRecorderFromContext(ctx)
-	recordCompleted := agenttask.CompletedStepRecorderFromContext(ctx)
 	request.EventHandler = func(event agent.RunEvent) {
 		r.activity.Event(taskID, event)
 		if recordStep != nil {
@@ -130,12 +129,6 @@ func (r runtimeAgentTaskRunner) Run(ctx context.Context, task agenttask.Task, in
 		switch event.Type {
 		case "tool_result":
 			if !event.IsError {
-				if recordCompleted != nil {
-					// Only the task's own rerun reads this, so it keeps private
-					// output such as the id of a created event.
-					recordCompleted(agenttask.CompletedStep{
-						Tool: event.ToolName, Input: event.ToolInput, Output: event.Content})
-				}
 				// The summary reports which steps already took effect. Private
 				// phone data is left out: it also reaches the task timeline.
 				output := event.Content

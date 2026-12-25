@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 
@@ -42,66 +41,6 @@ func TestWorkerRunsSubmittedDefinitionForEveryKind(t *testing.T) {
 		if run.Input != req.Prompt || !reflect.DeepEqual(run.Worker, &task.Request) {
 			t.Fatalf("%s run = %+v", task.Kind, run)
 		}
-	}
-}
-
-type rerunWorkerRuntime func(agent.RunRequest) agent.RunResult
-
-func (f rerunWorkerRuntime) RunWorker(_ context.Context, _ string, req agent.RunRequest) (agent.RunResult, error) {
-	return f(req), nil
-}
-
-// A goal update that lands after the last steer check discards the run. A
-// background rerun has no transcript, so it must be told what already happened.
-func TestBackgroundRerunKnowsCompletedCreates(t *testing.T) {
-	for _, kind := range []agenttask.Kind{agenttask.KindBackground, agenttask.KindGUI} {
-		t.Run(string(kind), func(t *testing.T) {
-			var manager *agenttask.Manager
-			ids := make(chan string, 1)
-			var inputs []string
-			manager = agenttask.NewManager(runtimeAgentTaskRunner{runtime: rerunWorkerRuntime(func(req agent.RunRequest) agent.RunResult {
-				inputs = append(inputs, req.Input)
-				switch len(inputs) {
-				case 1:
-					req.EventHandler(agent.RunEvent{Type: "tool_result", ToolName: "bridge_calendar",
-						ToolInput: `{"action":"create","title":"Dentist"}`, Content: `{"event_id":"event-1"}`})
-					req.EventHandler(agent.RunEvent{Type: "tool_result", ToolName: "bridge_contacts",
-						ToolInput: `{"action":"create","name":"Failed Person"}`, Content: "not connected", IsError: true})
-					if _, err := manager.Update(<-ids, "Add the dentist and tell me the weather"); err != nil {
-						t.Error(err)
-					}
-				case 2:
-					if _, err := manager.Update(<-ids, "Add the dentist only"); err != nil {
-						t.Error(err)
-					}
-				}
-				return agent.RunResult{Output: "answer"}
-			})})
-			defer manager.Close()
-			task, err := manager.Submit(agenttask.Request{Kind: kind, Prompt: "Add the dentist"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			ids <- task.ID
-			ids <- task.ID
-			waitWorkerStatus(t, manager, task.ID, agenttask.StatusCompleted)
-			if len(inputs) != 3 {
-				t.Fatalf("runs = %d, want 3", len(inputs))
-			}
-			for _, input := range inputs[1:] {
-				for _, want := range []string{"Dentist", "event-1"} {
-					if got := strings.Contains(input, want); got != (kind == agenttask.KindBackground) {
-						t.Errorf("%s rerun names %q = %t: %s", kind, want, got, input)
-					}
-				}
-				if strings.Contains(input, "Failed Person") {
-					t.Errorf("rerun lists a failed create as done: %s", input)
-				}
-			}
-			if !strings.Contains(inputs[2], "Add the dentist only") {
-				t.Errorf("last rerun lost the newest goal: %s", inputs[2])
-			}
-		})
 	}
 }
 

@@ -1078,28 +1078,3 @@ func TestFinishedTaskDropsItsSystemPrompt(t *testing.T) {
 		}
 	}
 }
-
-// A background rerun must still fit the model's input after many tool calls. An
-// early create matters most, so entries get shorter before any is left out.
-func TestRerunStepsStayBounded(t *testing.T) {
-	for _, tc := range []struct {
-		steps   int
-		omitted bool
-	}{{1, false}, {120, false}, {2000, true}} {
-		steps := make([]CompletedStep, tc.steps)
-		for i := range steps {
-			steps[i] = CompletedStep{Tool: "web_search", Input: strings.Repeat("q", 1000), Output: strings.Repeat("r", 1000)}
-		}
-		steps[0] = CompletedStep{Tool: "bridge_calendar", Input: `{"action":"create","title":"Lunch"}`, Output: `{"event_id":"42"}`}
-		got := formatRerunSteps(steps)
-		if n := len([]rune(got)); n > 2*maxRerunStepsRunes {
-			t.Errorf("%d steps: %d runes", tc.steps, n)
-		}
-		if !strings.Contains(got, "Do not create or change the same thing again") {
-			t.Errorf("%d steps: the rerun is not told to avoid duplicates", tc.steps)
-		}
-		if strings.Contains(got, "Lunch") == tc.omitted || strings.Contains(got, "earlier steps omitted") != tc.omitted {
-			t.Errorf("%d steps: omitted should be %t: %.400s", tc.steps, tc.omitted, got)
-		}
-	}
-}

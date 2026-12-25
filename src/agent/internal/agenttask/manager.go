@@ -142,16 +142,6 @@ func StepRecorderFromContext(ctx context.Context) func(Step) {
 	return recorder
 }
 
-type completedStepRecorderContextKey struct{}
-
-// CompletedStepRecorderFromContext returns the hook a runner uses to report
-// each successful tool call, or nil outside a managed task. A background rerun
-// is told about them, because its conversation starts empty.
-func CompletedStepRecorderFromContext(ctx context.Context) func(CompletedStep) {
-	recorder, _ := ctx.Value(completedStepRecorderContextKey{}).(func(CompletedStep))
-	return recorder
-}
-
 type steerControlContextKey struct{}
 
 type SteerMessage struct {
@@ -222,10 +212,6 @@ type CompletedStep struct {
 const (
 	maxCancelledSteps     = 20
 	maxCancelledStepRunes = 300
-
-	// A rerun's step list shares the model's input budget with everything else.
-	maxRerunStepsRunes = 16_000
-	minRerunStepRunes  = 60
 )
 
 // CancelledResult describes the successful steps a cancelled run completed,
@@ -241,36 +227,15 @@ func CancelledResult(steps []CompletedStep) string {
 		fmt.Fprintf(&out, "\n- (%d earlier steps omitted)", omitted)
 		steps = steps[omitted:]
 	}
-	writeCompletedSteps(&out, steps, maxCancelledStepRunes)
-	return out.String()
-}
-
-func writeCompletedSteps(out *strings.Builder, steps []CompletedStep, maxRunes int) {
 	for _, step := range steps {
-		fmt.Fprintf(out, "\n- %s", step.Tool)
-		if input := limitText(step.Input, maxRunes); input != "" {
-			fmt.Fprintf(out, " input=%s", input)
+		fmt.Fprintf(&out, "\n- %s", step.Tool)
+		if input := limitText(step.Input, maxCancelledStepRunes); input != "" {
+			fmt.Fprintf(&out, " input=%s", input)
 		}
-		if output := limitText(step.Output, maxRunes); output != "" {
-			fmt.Fprintf(out, " output=%s", output)
+		if output := limitText(step.Output, maxCancelledStepRunes); output != "" {
+			fmt.Fprintf(&out, " output=%s", output)
 		}
 	}
-}
-
-// formatRerunSteps shortens a long list before it drops anything, since an early
-// step may be the create that must not be repeated. What it drops, it says so.
-func formatRerunSteps(steps []CompletedStep) string {
-	if len(steps) == 0 {
-		return ""
-	}
-	var out strings.Builder
-	out.WriteString("\n\nAn earlier run of this task already completed the steps below, and their effects remain. Do not create or change the same thing again. If the new goal differs from what they did, correct that instead of adding a duplicate:")
-	maxRunes := min(maxCancelledStepRunes, max(minRerunStepRunes, maxRerunStepsRunes/(2*len(steps))))
-	if omitted := len(steps) - maxRerunStepsRunes/(2*maxRunes); omitted > 0 {
-		fmt.Fprintf(&out, "\n- (%d earlier steps omitted; check that something does not exist yet before creating it)", omitted)
-		steps = steps[omitted:]
-	}
-	writeCompletedSteps(&out, steps, maxRunes)
 	return out.String()
 }
 
@@ -1447,7 +1412,6 @@ func (m *Manager) runTask(taskID string) {
 		m.mu.Unlock()
 		m.signalPending()
 	}()
-	var completed []CompletedStep // Across every run of this task.
 	for {
 		m.mu.Lock()
 		item, ok := m.tasks[taskID]
@@ -1480,10 +1444,6 @@ func (m *Manager) runTask(taskID string) {
 		prompt := task.Prompt
 		if alreadyStarted {
 			prompt = formatUpdatedTaskPrompt("", task.Prompt)
-			// Other kinds keep their conversation or stage their own changes.
-			if task.Kind == KindBackground {
-				prompt += formatRerunSteps(completed)
-			}
 		} else if task.Resume != nil {
 			prompt = task.Resume.Answer
 		}
@@ -1511,11 +1471,6 @@ func (m *Manager) runTask(taskID string) {
 		})
 		runCtx = context.WithValue(runCtx, stepRecorderContextKey{}, func(step Step) {
 			m.recordStep(taskID, step)
-		})
-		runCtx = context.WithValue(runCtx, completedStepRecorderContextKey{}, func(step CompletedStep) {
-			m.mu.Lock()
-			defer m.mu.Unlock()
-			completed = append(completed, step)
 		})
 		runCtx = context.WithValue(runCtx, previewKey{}, previews)
 		var takeover *Takeover
