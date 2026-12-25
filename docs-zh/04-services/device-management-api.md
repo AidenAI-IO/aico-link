@@ -39,6 +39,7 @@ Agent 则读取 Config Web 的存储状态镜像，用于查找归档。Config W
 | 设备 | `GET /api/device/status` | 读取设备、固件/组件版本、Agent 进程、USB/HID 和能力摘要 |
 | 设备 | `GET /api/device/firmware` | 读取固件/组件和业务软件包版本，不探测 Agent 是否就绪 |
 | 设备 | `POST /api/device/reboot` | 重启设备 |
+| 设备 | `POST /api/device/reboot-recovery` | 重启进入 USB Loader 模式以恢复固件；`202` 表示 systemd 已接受请求 |
 | Agent | `POST /api/agent/restart` | 重启 Agent 进程；Config Web 和 USB 链路保持在线 |
 | 安全 | `GET /api/security/lan-access` | 读取 LAN 访问开关以及是否已设置设备密码 |
 | 安全 | `PUT /api/security/lan-access` | 开启或关闭 LAN 访问，并设置设备密码 |
@@ -67,7 +68,7 @@ Agent 则读取 Config Web 的存储状态镜像，用于查找归档。Config W
 Agent 也不会在 8080 端口上重复提供模型、STT 测试或存储管理处理程序。
 
 通过普通 POST 即可重启或重置某些内容的端点（`POST
-/api/agent/restart`、`/api/device/reboot`、`/api/memory/reset`、
+/api/agent/restart`、`/api/device/reboot`、`/api/device/reboot-recovery`、`/api/memory/reset`、
 `/api/conversation/reset`、`/api/proactive-feed/clear`、`/api/config/reset`）以及 `POST /api/config/plan`
 会以 `403` 拒绝跨站请求：即 `Sec-Fetch-Site` 为 `cross-site` 的浏览器请求，
 或 `Origin` 指向其他主机的请求。不带 `Origin` 的请求（curl、配套 App 的原生代码）

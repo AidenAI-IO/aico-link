@@ -13,9 +13,23 @@ import (
 	"time"
 )
 
-func (s *Server) handleReboot(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleReboot(w http.ResponseWriter, r *http.Request, endpoint apiEndpoint) {
 	if !isSameOriginBrowserRequest(r) {
 		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
+	if endpoint == apiDeviceRebootRecovery {
+		if s.otaUpdateRunning() {
+			writeJSONError(w, http.StatusConflict, "ota update already running")
+			return
+		}
+		// The A/B board uses Rockchip's USB loader, not a recovery partition.
+		result := runCommand(10*time.Second, nil, nil, s.options.SystemctlBinary, "reboot", "--no-block", "--reboot-argument=loader")
+		if result.ExitCode != 0 {
+			writeJSONError(w, http.StatusServiceUnavailable, "failed to schedule recovery reboot: "+strings.TrimSpace(string(result.Output)))
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "reboot_scheduled": true})
 		return
 	}
 	if _, err := exec.LookPath("reboot"); err != nil {

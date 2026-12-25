@@ -1015,6 +1015,15 @@ export const messages: Record<string, Record<string, string>> = {
     'memory.screen_enabled_help':
       'When on, pressing the capture button on the device saves what is on screen so Aico can recall it later.',
     'advanced.terminal': 'Terminal',
+    'advanced.reboot': 'Reboot',
+    'advanced.reboot_body':
+      'The connection will drop during the reboot. This page will reload when the device is back online.',
+    'advanced.reboot_recovery': 'Reboot into recovery',
+    'advanced.reboot_recovery_hint': 'Enter USB Loader mode for firmware flashing',
+    'advanced.reboot_recovery_body':
+      'Entering USB Loader mode does not erase data. Settings will be unavailable until the device boots normally again.',
+    'advanced.reboot_recovery_started':
+      'Recovery requested. Reload this page after the device boots normally.',
     'lan.title': 'LAN access',
     'lan.on': 'On',
     'lan.off': 'Off',
@@ -2400,6 +2409,13 @@ export const messages: Record<string, Record<string, string>> = {
     'memory.screen_enabled_help':
       '开启后，按下设备上的截屏按键会保存当前屏幕内容，供 Aico 之后回忆。',
     'advanced.terminal': '终端',
+    'advanced.reboot': '重启设备',
+    'advanced.reboot_body': '重启期间连接会断开，设备重新上线后页面会自动刷新。',
+    'advanced.reboot_recovery': '重启进入恢复模式',
+    'advanced.reboot_recovery_hint': '通过 USB 刷写固件（Loader 模式）',
+    'advanced.reboot_recovery_body':
+      '设备将进入 USB 刷机模式（Loader），不会清除数据。重新正常启动前，设置页面将无法访问。',
+    'advanced.reboot_recovery_started': '已请求进入恢复模式。正常启动后请刷新页面。',
     'lan.title': '局域网访问',
     'lan.on': '已开启',
     'lan.off': '已关闭',

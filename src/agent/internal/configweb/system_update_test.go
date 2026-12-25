@@ -9,6 +9,41 @@ import (
 	"testing"
 )
 
+func TestRecoveryRebootUsesUSBLoaderAndRespectsUpdateLock(t *testing.T) {
+	options := testOptions(t)
+	root := t.TempDir()
+	options.SystemctlBinary = filepath.Join(root, "systemctl")
+	argsPath := filepath.Join(root, "args")
+	t.Setenv("TEST_SYSTEMCTL_ARGS", argsPath)
+	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$TEST_SYSTEMCTL_ARGS\"\n"
+	if err := os.WriteFile(options.SystemctlBinary, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	server, err := NewServer(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reboot := func(want int) {
+		t.Helper()
+		response := httptest.NewRecorder()
+		server.APIHandler().ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/device/reboot-recovery", nil))
+		if response.Code != want {
+			t.Fatalf("status=%d want=%d body=%s", response.Code, want, response.Body.String())
+		}
+	}
+	lock, err := server.acquireOTALock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reboot(http.StatusConflict)
+	lock.Close()
+	reboot(http.StatusAccepted)
+	args, err := os.ReadFile(argsPath)
+	if err != nil || string(args) != "reboot\n--no-block\n--reboot-argument=loader\n" {
+		t.Fatalf("systemctl args=%q err=%v", args, err)
+	}
+}
+
 func TestHybridUpdateQueuesSystemdAndRejectsDuplicateAcrossRestart(t *testing.T) {
 	options := testOptions(t)
 	root := t.TempDir()

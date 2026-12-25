@@ -7,6 +7,7 @@ import { useSettings } from '../hooks/settings';
 import { Modal, confirmSheet } from '../components/overlays';
 import { msg, resolve, t } from '../lib/i18n';
 import { toast } from '../components/overlays';
+import { APPLY_REBOOT, performRestart } from '../lib/apply';
 import { isEmbedded } from '../lib/environment';
 import { postToHost } from '../lib/host';
 import { LOCAL_ITEMS } from '../app/navItems';
@@ -79,8 +80,35 @@ export function AdvancedPage(props: PageProps) {
   const lanResource = useAtomValue(model.resources.lan.view);
   const { data: lan, stale } = lanResource;
   const config = useAtomValue(model.resources.snapshot.view);
+  const ota = useAtomValue(model.resources.ota.view);
   const [resetting, setResetting] = useState(false);
   const resetInFlight = useRef(false);
+  const [recoveryState, setRecoveryState] = useState<'idle' | 'sending' | 'scheduled'>('idle');
+  const rebootDisabled = resetting || recoveryState !== 'idle' || ota.data?.ota_update_running;
+  const reboot = msg('advanced.reboot', '重启设备');
+  const recovery = msg('advanced.reboot_recovery', '重启进入恢复模式');
+
+  async function rebootIntoRecovery() {
+    const confirmed = await confirmSheet({
+      title: recovery,
+      body: msg(
+        'advanced.reboot_recovery_body',
+        '设备将进入 USB 刷机模式（Loader），不会清除数据。重新正常启动前，设置页面将无法访问。',
+      ),
+      confirmLabel: recovery,
+      danger: true,
+    });
+    if (!confirmed) return;
+    setRecoveryState('sending');
+    try {
+      await model.send('/api/device/reboot-recovery', { method: 'POST' });
+      setRecoveryState('scheduled');
+    } catch (error) {
+      setRecoveryState('idle');
+      report(error);
+    }
+  }
+
   return (
     <div className="ds-screen">
       <Group>
@@ -198,6 +226,39 @@ export function AdvancedPage(props: PageProps) {
       </Group>
       <USBInternet model={model} />
       {!model.local && (
+        <Group>
+          <Row
+            label={reboot}
+            disabled={rebootDisabled}
+            onPress={async () => {
+              const confirmed = await confirmSheet({
+                title: reboot,
+                body: msg(
+                  'advanced.reboot_body',
+                  '重启期间连接会断开，设备重新上线后页面会自动刷新。',
+                ),
+                confirmLabel: reboot,
+              });
+              if (confirmed) await performRestart(APPLY_REBOOT);
+            }}
+          />
+          <Row
+            label={recovery}
+            description={
+              recoveryState === 'scheduled'
+                ? msg(
+                    'advanced.reboot_recovery_started',
+                    '已请求进入恢复模式。正常启动后请刷新页面。',
+                  )
+                : msg('advanced.reboot_recovery_hint', '通过 USB 刷写固件（Loader 模式）')
+            }
+            disabled={rebootDisabled}
+            loading={recoveryState === 'sending'}
+            onPress={rebootIntoRecovery}
+          />
+        </Group>
+      )}
+      {!model.local && (
         <Group
           note={
             snapshot.factory_reset_warnings?.length
@@ -219,6 +280,7 @@ export function AdvancedPage(props: PageProps) {
             )}
             action="reset-config"
             loading={resetting}
+            disabled={recoveryState !== 'idle'}
             onPress={
               resetting
                 ? undefined

@@ -19,6 +19,7 @@ import { useSchema } from '../hooks/query';
 import { ApplicationStatus } from '../components/ApplicationStatus';
 import { SwipeRow } from '../components/SwipeRow';
 import { OverlayHost } from '../components/overlays';
+import * as apply from '../lib/apply';
 import * as wifiAPI from '../api/wifi';
 
 vi.mock('../api/wifi', async (original) => ({
@@ -191,6 +192,49 @@ describe('live React views', () => {
     fireEvent.click(control);
     await act(flush);
     expect(control.getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('confirms recovery separately from a normal reboot and allows retry on failure', async () => {
+    applyLocale('en-US', false);
+    const restart = vi.spyOn(apply, 'performRestart').mockResolvedValue(true);
+    const send = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Update in progress'))
+      .mockResolvedValue({});
+    const value = model(send);
+    mount(
+      value,
+      <>
+        <AdvancedPage {...props(value, '/advanced')} />
+        <OverlayHost />
+      </>,
+    );
+    const reboot = screen.getByRole('button', { name: 'Reboot' });
+    const recovery = screen.getByRole('button', { name: /Reboot into recovery/ });
+    fireEvent.click(reboot);
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Reboot' }));
+    await act(flush);
+    expect(restart).toHaveBeenCalledWith('reboot');
+    fireEvent.click(recovery);
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }));
+    await act(flush);
+    expect(send).not.toHaveBeenCalled();
+
+    async function confirmRecovery() {
+      fireEvent.click(recovery);
+      const dialog = within(screen.getByRole('dialog'));
+      fireEvent.click(dialog.getByRole('button', { name: 'Reboot into recovery' }));
+      await act(flush);
+    }
+    await confirmRecovery();
+    expect(screen.getByText('Update in progress')).toBeTruthy();
+    await confirmRecovery();
+    expect(restart).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenLastCalledWith('/api/device/reboot-recovery', { method: 'POST' });
+    expect(reboot.getAttribute('aria-disabled')).toBe('true');
+    expect(recovery.getAttribute('aria-disabled')).toBe('true');
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
   it('only opens the terminal while a device password is confirmed', () => {

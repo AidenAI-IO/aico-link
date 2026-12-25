@@ -22,6 +22,12 @@ password is set. When no password is set, the disabled row prompts the user
 to set one first. In the companion app, going back from the terminal returns
 to the settings WebView that opened it.
 
+On the board, **Advanced → Reboot** asks for confirmation and reloads the page
+when the device reconnects. **Reboot into recovery** instead starts the board
+in [USB Loader mode](../01-getting-started/firmware.md#1-enter-maskrom--loader-mode)
+for firmware flashing. Entering this mode does not erase data. Config Web is
+unavailable until the board boots normally again.
+
 ## Tailscale Remote Access
 
 On board profiles, **Advanced → Remote access** manages a separately running
