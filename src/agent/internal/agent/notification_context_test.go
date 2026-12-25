@@ -131,6 +131,58 @@ func TestNotificationContextInstancesShareRootLock(t *testing.T) {
 	}
 }
 
+func TestNotificationContextClearAllRestartsLocalCursors(t *testing.T) {
+	ctx := context.Background()
+	runtime, err := NewRuntime(Config{
+		ConfigDir: ensureTestConfigDir(t, t.TempDir()), Model: ModelConfig{Provider: "fake"}, SkillsDirs: []string{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runtime.Close()
+	plane := runtime.memoryPlane.(*FilesystemMemoryPlane)
+	store := plane.notificationContext
+	page := ble.EventPage{Generation: "phone", Events: []ble.NotificationEvent{
+		{ID: "50", SourceEventID: "processed"},
+		{ID: "51", SourceEventID: "pending"},
+	}}
+	store.reader = func(_ context.Context, since, generation string, _ int) (ble.EventPage, error) {
+		if page.Events[0].ID == "52" && (since != "51" || generation != "phone") {
+			t.Fatalf("clear would replay the BLE ring: since=%q generation=%q", since, generation)
+		}
+		return page, nil
+	}
+	records, err := store.Consume(ctx, 10)
+	if err != nil || len(records) != 2 {
+		t.Fatalf("initial consume: records=%v err=%v", records, err)
+	}
+	if err := store.CommitProcessed(ctx, records[:1]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.RecordMemoryFailure(ctx, records[1].ContextID); err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.ClearAllMemory(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if state := store.State(); state.MemoryCursor != "" || state.StoredCursor != "" || state.MemoryFailures != 0 || state.MemoryFailedThrough != "" {
+		t.Fatalf("stale notification state after clear: %+v", state)
+	}
+
+	// Reuse a source identity so a stale fingerprint would suppress the new event.
+	page.Events = []ble.NotificationEvent{{ID: "52", SourceEventID: "pending"}}
+	if result, err := plane.memoryWorker.ProcessProcessorNow(ctx, plane.notificationProcessor); err != nil || result.HasPending {
+		t.Fatalf("notification batch after clear: result=%+v err=%v", result, err)
+	}
+	reloaded, err := NewNotificationContext(plane.memoryDir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state := reloaded.State(); state.MemoryCursor != "1" || state.StoredCursor != "1" || state.SourceCursor != "52" {
+		t.Fatalf("unexpected state after restart: %+v", state)
+	}
+}
+
 func TestNotificationContextDoesNotConsumeWhenStorageDisablesWrites(t *testing.T) {
 	called := false
 	c, err := NewNotificationContext(t.TempDir(), func(context.Context, string, string, int) (ble.EventPage, error) {
@@ -288,6 +340,49 @@ func TestNotificationContextCommitRejectsNonContiguousBatch(t *testing.T) {
 	err = c.CommitProcessed(context.Background(), []NotificationRecord{{ContextID: "2"}})
 	if err == nil {
 		t.Fatal("CommitProcessed accepted a non-contiguous cursor")
+	}
+}
+
+func TestNotificationContextRecoversOnlyMissingPrefixAfterLegacyClear(t *testing.T) {
+	root := t.TempDir()
+	ctx := context.Background()
+	// An old worker retained cursors 51/71 across a clear, then stored 72
+	// and 73. The earliest ID is not in the earliest date shard.
+	store, err := NewNotificationContext(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.state.MemoryCursor = "51"
+	store.state.StoredCursor = "71"
+	store.state.MemoryFailures = 3
+	store.state.MemoryFailedThrough = "61"
+	if _, err := store.seedForBenchmark(ctx, []ble.NotificationEvent{
+		{SourceEventID: "first", Date: "20261223T120000"},
+		{SourceEventID: "second", Date: "20261222T120000"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	recovered, err := NewNotificationContext(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := recovered.State()
+	if state.MemoryCursor != "71" || state.StoredCursor != "73" || state.MemoryFailures != 0 ||
+		len(state.Gaps) != 1 || state.Gaps[0].FromID != "52" || state.Gaps[0].ToID != "71" {
+		t.Fatalf("unexpected recovery state: %+v", state)
+	}
+	pending, err := recovered.ReadPending(ctx, 10)
+	if err != nil || len(pending) != 2 || pending[0].ContextID != "72" {
+		t.Fatalf("recovery lost pending records: %v err=%v", pending, err)
+	}
+	if err := recovered.CommitProcessed(ctx, pending[1:]); err == nil {
+		t.Fatal("recovery allowed skipping a surviving notification")
+	}
+	if err := recovered.CommitProcessed(ctx, pending); err != nil {
+		t.Fatal(err)
+	}
+	if state := recovered.State(); state.MemoryCursor != "73" || state.GapCount != 1 {
+		t.Fatalf("unexpected committed state: %+v", state)
 	}
 }
 
