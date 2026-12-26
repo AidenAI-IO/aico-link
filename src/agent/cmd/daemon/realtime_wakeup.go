@@ -34,6 +34,9 @@ const (
 	realtimePlaybackKeepAlive  = 10 * time.Second
 	realtimeToolCallTimeout    = 30 * time.Second
 	realtimeTaskResultDebounce = 500 * time.Millisecond
+	// Leave room before the observed 120s client-inactivity and 180s
+	// no-response limits. Mic traffic alone does not renew both windows.
+	realtimeGUIRefreshAfter = 90 * time.Second
 	// realtimeInterruptedWordsWait bounds how long an interrupted result
 	// waits for the user's words to be transcribed before it is finished.
 	realtimeInterruptedWordsWait = 15 * time.Second
@@ -416,10 +419,14 @@ func (s realtimeSessionAdmissionState) admission() realtimeChatAdmission {
 	return realtimeChatStart
 }
 
-func (s realtimeSessionAdmissionState) canInjectBackgroundResponse() bool {
-	return s.canSendUpdates && !s.turnBlocked && !s.localSpeechActive &&
+func (s realtimeSessionAdmissionState) foregroundIdle() bool {
+	return !s.turnBlocked && !s.localSpeechActive &&
 		!s.notificationActive && !s.notificationDraining && !s.taskDraining && !s.activeChat &&
 		!s.standbyPending && !s.bridgePending
+}
+
+func (s realtimeSessionAdmissionState) canInjectBackgroundResponse() bool {
+	return s.canSendUpdates && s.foregroundIdle()
 }
 
 func (s realtimeSessionAdmissionState) canInjectTaskUpdates() bool {
@@ -873,11 +880,8 @@ func runRealtimeWakeupModeWithServer(cfg agent.Config, sigChan chan os.Signal, s
 			if errors.Is(sessionErr, errRealtimeShutdown) {
 				return
 			} else if rotated {
-				// The provider capped session lifetime rather than failing, so the
-				// conversation continues in a fresh session instead of dropping back
-				// to idle. Queued chat requests are kept: they remain answerable
-				// after the handover.
-				logging.Warnf("agent", "realtime", "session rotated by provider, reconnecting: %v", sessionErr)
+				// Keep the conversation and queued chats across provider renewal.
+				logging.Infof("agent", "realtime", "session rotated, reconnecting: %v", sessionErr)
 			} else if sessionErr != nil {
 				logging.Errorf("agent", "realtime", "session ended: %v", sessionErr)
 				bridge.failQueued(sessionErr.Error())
@@ -1732,6 +1736,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 		return fmt.Errorf("realtime provider %s does not support text injection", providerName)
 	}
 	logging.Infof("agent", "realtime", "Session ready: id=%s input_rate=%d output_rate=%d provider_input_rate=%d provider_output_rate=%d text_input=%t", info.ID, info.InputSampleRate, info.OutputSampleRate, info.ProviderInputAudioFormat.SampleRate, info.ProviderOutputAudioFormat.SampleRate, supportsText)
+	lastResponse := time.Now()
 	if chatBridge != nil {
 		chatBridge.activate()
 		defer func() {
@@ -2655,11 +2660,36 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 			logging.Infof("agent", "realtime", "Standby canceled by provider user transcript")
 		}
 	}
+	// Both server error events and transport closes can signal an idle cutoff.
+	// Decide before emitting a failure or failing queued chats on teardown.
+	providerFailure := func(event realtimevoice.Event) error {
+		if errors.Is(event.Error, realtimevoice.ErrSessionIdleTimeout) && !sleep.pending() && runningGUIWorker(tasks) {
+			return fmt.Errorf("%w: GUI Worker still running: %v", realtimevoice.ErrSessionRotated, event.Error)
+		}
+		semanticEmitter.emit(event)
+		return markRealtimeProviderFailure(event.Error)
+	}
 	for {
-		watchdog.setBusy(cancelPending || activeChat != nil || turnState.responseActive || turnState.responseRequestPending || turnState.responseTerminalPending || len(foregroundTools) > 0 ||
-			(turnState.inputTurnPending && !turnState.inputSpeechActive))
+		responseBusy := cancelPending || activeChat != nil || turnState.responseActive ||
+			turnState.responseRequestPending || turnState.responseTerminalPending || len(foregroundTools) > 0
+		watchdog.setBusy(responseBusy || (turnState.inputTurnPending && !turnState.inputSpeechActive))
 		select {
 		case <-watchdog.deadline:
+			// The local energy gate can mistake noise for a turn. If the
+			// provider never confirmed it, release just that admission hold;
+			// never extend the deadline for a real request or response.
+			if !responseBusy && admissionTurnEndpoint != nil && !turnState.inputTurnTranscriptSeen && runningGUIWorker(tasks) {
+				logging.Infof("agent", "realtime", "Released unconfirmed local speech turn during GUI work")
+				turnState.inputTurnPending = false
+				watchdog.stop()
+				if err := tryStartQueuedChat(); err != nil {
+					return err
+				}
+				if err := tryInjectTaskUpdates(); err != nil {
+					return err
+				}
+				continue
+			}
 			logging.Errorf("agent", "realtime", "Response timeout: active_request_id=%s response_id=%s occupied_ms=%d idle_ms=%d active_chat=%t response_active=%t input_pending=%t tools=%d",
 				realtimeChatRequestID(activeChat), turnState.responseID, watchdog.age().Milliseconds(), time.Since(watchdog.lastProgress).Milliseconds(),
 				activeChat != nil, turnState.responseActive, turnState.inputTurnPending, len(foregroundTools))
@@ -2702,10 +2732,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 				continue
 			}
 			if err != nil {
-				if semanticEmitter != nil {
-					semanticEmitter.emitError(err)
-				}
-				return markRealtimeProviderFailure(err)
+				return providerFailure(realtimevoice.Event{Kind: realtimevoice.EventError, Error: err})
 			}
 		case err := <-readErrs:
 			if err != nil {
@@ -2850,6 +2877,13 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 				logging.Infof("agent", "realtime", "Audio streaming started: first_chunk_bytes=%d", len(pcm))
 			}
 		case <-playbackKeepAlive.C:
+			// Rotate only between turns. A synthetic prompt could trigger
+			// speech or tools, and a transport ping cannot generate a reply.
+			if time.Since(lastResponse) >= realtimeGUIRefreshAfter && !responseBusy && queuedChat == nil &&
+				len(delegations.pending) == 0 && !rejectedResponseRetry && currentAdmission().foregroundIdle() &&
+				len(sessionEvents) == 0 && runningGUIWorker(tasks) {
+				return fmt.Errorf("%w: refreshing idle session during GUI work", realtimevoice.ErrSessionRotated)
+			}
 			// audio_service reaps sessions after 30 seconds without a write.
 			// A zero-length non-final write keeps the speaker hardware open
 			// without adding audible silence to the playback queue.
@@ -2964,11 +2998,8 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 			activeChat = nil
 		case event, ok := <-sessionEvents:
 			if !ok {
-				if err := realtimeSessionEventClosureError(sessionErrors); err != nil {
-					if semanticEmitter != nil {
-						semanticEmitter.emitError(err)
-					}
-					return err
+				if err := realtimeSessionTerminationError(sessionErrors); err != nil {
+					return providerFailure(realtimevoice.Event{Kind: realtimevoice.EventError, Error: err})
 				}
 				return nil
 			}
@@ -3431,6 +3462,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 					logging.Warnf("agent", "realtime", "Ignoring stale terminal response event: response_id=%s active_response_id=%s", event.ResponseID, turnState.responseID)
 					continue
 				}
+				lastResponse = time.Now()
 				wasCanceled := cancelPending || event.Kind == realtimevoice.EventResponseCancelled
 				// emitTerminal sends the reply's final transcript, unless the
 				// response was cut off, and then the terminal event. It runs once
@@ -3724,10 +3756,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 				}
 			case realtimevoice.EventError:
 				if event.Error != nil {
-					if semanticEmitter != nil {
-						semanticEmitter.emit(event)
-					}
-					return markRealtimeProviderFailure(event.Error)
+					return providerFailure(event)
 				}
 			}
 		}
@@ -3750,12 +3779,13 @@ func failActiveRealtimeChat(command *realtimeChatCommand, err error) {
 	close(command.events)
 }
 
-func realtimeSessionEventClosureError(errs <-chan error) error {
-	err := realtimeSessionTerminationError(errs)
-	if err == nil {
-		return nil
+func runningGUIWorker(tasks *agenttask.Manager) bool {
+	for _, task := range tasks.Active() {
+		if task.Kind == agenttask.KindGUI && task.Status == agenttask.StatusRunning {
+			return true
+		}
 	}
-	return markRealtimeProviderFailure(err)
+	return false
 }
 
 func realtimeSessionTerminationError(errs <-chan error) error {

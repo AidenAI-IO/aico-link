@@ -19,31 +19,25 @@ import (
 // SessionInfo.Capabilities to avoid unsupported operations.
 var ErrUnsupportedCapability = errors.New("realtime voice capability is unsupported")
 
-// ErrSessionRotated reports that the provider ended a healthy session on its
-// own schedule rather than failing. Gemini Live caps session lifetime and
-// announces the cutoff ahead of time, so a caller that wants continuous
-// conversation should open a new session instead of treating this as a fault.
-// Wrap it with errors.Is to distinguish rotation from a real error.
-var ErrSessionRotated = errors.New("realtime voice session was rotated by the provider")
+// ErrSessionRotated requests a new provider session for the same conversation,
+// for example before a provider lifetime cap or an idle cutoff.
+var ErrSessionRotated = errors.New("realtime voice session needs renewal")
 
-// ErrSessionIdleTimeout reports that the provider closed the session because no
-// response was generated for its idle window. This is normal session
-// management, not a fault, so callers should announce it as an idle timeout
-// rather than a service outage. Wrap it with errors.Is to distinguish an idle
-// close from a real error.
+// ErrSessionIdleTimeout reports a provider cutoff for client inactivity or
+// lack of generated responses. The caller can renew a still-needed session
+// or announce an idle timeout rather than a service outage.
 var ErrSessionIdleTimeout = errors.New("realtime voice session was closed after an idle timeout")
 
 // isSessionIdleCloseMessage reports whether a server-sent reason describes an
-// idle close. Gemini Live and Qwen Omni Realtime both word it the same way and
-// neither offers a machine-readable signal, so the wording is the only seam
-// available. Keep this provider-neutral: the text comes from the server, and a
-// provider reaching it through either seam below gets the same classification.
+// idle close. Match observed reasons, not WebSocket codes: for example,
+// Gemini also uses 1008 for unrelated policy failures.
 func isSessionIdleCloseMessage(reason string) bool {
 	normalized := strings.ToLower(reason)
 	if !strings.Contains(normalized, "session") || !strings.Contains(normalized, "closed") {
 		return false
 	}
-	return strings.Contains(normalized, "no response was generated")
+	return strings.Contains(normalized, "no response was generated") ||
+		strings.Contains(normalized, "session closed due to client inactivity")
 }
 
 type providerFrameError struct {

@@ -415,6 +415,17 @@ instead; the conversation history carries over. When the provider caps a
 session's lifetime, the daemon reconnects and the conversation continues on the
 same route with its mute state.
 
+While a GUI Worker is running, the daemon also renews the provider connection
+between turns after 90 seconds without a reply, or reconnects if the provider
+reports an idle timeout first. This keeps the current conversation open without
+sending a synthetic user message. Queued tasks and background Workers alone do
+not trigger renewal. Stopping the conversation still takes effect immediately.
+
+If only the local microphone detected speech and the provider never confirms
+that turn, the 60-second watchdog releases the pending input instead of ending
+the conversation during GUI work. Actual requests and responses still time out
+if they stall.
+
 Classic (`input_mode = "stt"`) sessions use the same Web UI voice mode and
 endpoints, with the `device` and `web` routes only; see
 [Web UI voice mode](audio-features.md#web-ui-voice-mode) for how a Classic
