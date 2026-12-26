@@ -96,7 +96,7 @@ func (s *Server) localAgentEndpoint(endpoint apiEndpoint) bool {
 	case apiMCPServers, apiMCPServersChange, apiIPhoneMirroring, apiIPhoneMirroringReconnect, apiDeviceSnapshot, apiDeviceStatus, apiConfigGet, apiConfigSchema, apiConfigUpdate,
 		apiConfigPlan, apiConfigLocale, apiConfigApplication, apiConfigTest, apiModels, apiCodexLogin,
 		apiConversationReset, apiAgentLogs, apiLLMLogs, apiLLMLogExport, apiLLMLogImport,
-		apiMemoryReset, apiProactiveFeedClear, apiSupportArchive:
+		apiMemoryReset, apiProactiveFeedClear, apiSupportArchive, apiKeepAlive:
 		return true
 	}
 	return false

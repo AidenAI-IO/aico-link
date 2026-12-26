@@ -58,6 +58,7 @@ const (
 	apiDeviceReboot
 	apiDeviceRebootRecovery
 	apiAgentRestart
+	apiKeepAlive
 	apiUSBReenumerate
 	apiSupportArchive
 	apiLLMLogs
@@ -156,6 +157,7 @@ var apiRoutes = []apiRoute{
 	{apiDeviceReboot, routeVariant{http.MethodPost, apiPrefix + "/device/reboot"}},
 	{apiDeviceRebootRecovery, routeVariant{http.MethodPost, apiPrefix + "/device/reboot-recovery"}},
 	{apiAgentRestart, routeVariant{http.MethodPost, apiPrefix + "/agent/restart"}},
+	{apiKeepAlive, routeVariant{http.MethodPost, apiPrefix + "/keepalive"}},
 	{apiUSBReenumerate, routeVariant{http.MethodPost, apiPrefix + "/device/usb/reenumerate"}},
 	{apiSupportArchive, routeVariant{http.MethodGet, apiPrefix + "/logs/support"}},
 	{apiLLMLogs, routeVariant{http.MethodGet, apiPrefix + "/logs/llm"}},
@@ -378,6 +380,10 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		s.handleOTAUpdate(w, r)
 	case apiDeviceReboot, apiDeviceRebootRecovery:
 		s.handleReboot(w, r, match.endpoint)
+	case apiKeepAlive:
+		if s.proxyAgentPost(w, r, "/api/keepalive", "keepalive") {
+			writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+		}
 	case apiAgentRestart:
 		s.handleAgentRestart(w, r)
 	case apiUSBReenumerate:

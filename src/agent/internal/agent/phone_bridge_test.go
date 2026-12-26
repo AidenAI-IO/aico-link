@@ -214,7 +214,7 @@ func TestPhoneBridgeHandlesEnvironmentEvent(t *testing.T) {
 	bridge.pendingCmds["phone_environment"] = make(chan BridgeCommandResponse, 1)
 	bridge.mu.Unlock()
 
-	handled := bridge.handleAppEvent(BridgeCommandResponse{
+	handled := bridge.handleAppEvent(nil, BridgeCommandResponse{
 		ID:     "phone_environment",
 		Method: "phone_environment",
 		Data: json.RawMessage(`{
@@ -275,7 +275,7 @@ func TestPhoneBridgeHandlesAppStateEvent(t *testing.T) {
 	bridge := newPhoneBridgeForTest()
 	defer bridge.queue.Stop()
 
-	handled := bridge.handleAppEvent(BridgeCommandResponse{
+	handled := bridge.handleAppEvent(nil, BridgeCommandResponse{
 		ID:     "phone_app_state",
 		Method: "phone_app_state",
 		Data:   json.RawMessage(`{"app_state":"background","reported_at":"2026-06-01T02:03:06Z","return_entry":"dynamic_island","return_entry_available":true}`),
@@ -351,7 +351,7 @@ func TestPhoneBridgeHandlesOrientationEvent(t *testing.T) {
 			bridge := newPhoneBridgeForTest()
 			defer bridge.queue.Stop()
 			bridge.connected = tc.connected
-			if !bridge.handleAppEvent(BridgeCommandResponse{ID: "phone_orientation", Method: "phone_orientation", Data: json.RawMessage(tc.data)}) {
+			if !bridge.handleAppEvent(nil, BridgeCommandResponse{ID: "phone_orientation", Method: "phone_orientation", Data: json.RawMessage(tc.data)}) {
 				t.Fatal("orientation event was not handled")
 			}
 			if got, _ := bridge.DeviceOrientation(); got != tc.want {

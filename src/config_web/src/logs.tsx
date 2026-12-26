@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { request } from './api/client';
+import { KeepAlive } from './app/KeepAlive';
 import { useQuery } from './hooks/query';
 import { triggerBrowserDownload } from './lib/transfers';
 import { formatBytes } from './lib/backup';
@@ -251,4 +252,9 @@ function LogsApp() {
     </>
   );
 }
-createRoot(document.getElementById('app')!).render(<LogsApp />);
+createRoot(document.getElementById('app')!).render(
+  <>
+    <KeepAlive />
+    <LogsApp />
+  </>,
+);

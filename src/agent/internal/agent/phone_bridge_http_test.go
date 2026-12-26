@@ -795,7 +795,7 @@ func TestHTTPPollCarriesDeviceOrientation(t *testing.T) {
 
 func TestBackgroundRouteChangeNotifiesAvailability(t *testing.T) {
 	appState := func(b *PhoneBridge, data string) {
-		b.handleAppStateEvent(BridgeCommandResponse{ID: "app_state", Method: "app_state", Data: json.RawMessage(data)})
+		b.handleAppStateEvent(nil, BridgeCommandResponse{ID: "app_state", Method: "app_state", Data: json.RawMessage(data)})
 	}
 	for _, tc := range []struct {
 		name          string

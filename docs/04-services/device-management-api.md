@@ -43,6 +43,7 @@ All public endpoints use the `/api` root without an additional version prefix:
 | Device | `GET /api/device/firmware` | Read firmware/component and business package versions without probing Agent readiness |
 | Device | `POST /api/device/reboot` | Reboot the device |
 | Device | `POST /api/device/reboot-recovery` | Reboot into USB Loader mode for firmware recovery; `202` means systemd accepted the request |
+| Agent | `POST /api/keepalive` | Forward a foreground keepalive to the Agent. No body; returns `200` with `{"ok":true}` on success. See [automatic sleep](../01-getting-started/firmware.md#system-suspend). |
 | Agent | `POST /api/agent/restart` | Restart the Agent process; Config Web and the USB link stay up |
 | Security | `GET /api/security/lan-access` | Read the LAN access switch and whether a device password is set |
 | Security | `PUT /api/security/lan-access` | Turn LAN access on or off and set the device password |
@@ -78,7 +79,8 @@ test, or storage-management handlers on port 8080.
 
 The endpoints that restart or reset something from a plain POST (`POST
 /api/agent/restart`, `/api/device/reboot`, `/api/device/reboot-recovery`, `/api/memory/reset`,
-`/api/conversation/reset`, `/api/proactive-feed/clear`, `/api/config/reset`) and `POST /api/config/plan`
+`/api/conversation/reset`, `/api/proactive-feed/clear`, `/api/config/reset`),
+`POST /api/config/plan`, and `POST /api/keepalive`
 refuse cross-site requests with `403`: a browser request whose
 `Sec-Fetch-Site` is `cross-site`, or whose `Origin` names another host.
 Requests without an `Origin` (curl, the companion app's native code) are
