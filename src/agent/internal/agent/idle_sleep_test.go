@@ -167,8 +167,13 @@ func TestUserAgentForegroundHeartbeats(t *testing.T) {
 	beat(true)
 	send(`{"id":"phone_app_state","data":{"app_state":"active","reported_at":"2099-01-01T00:00:00Z"}}`)
 	beat(false)
+	// Simulate reports already read on the replaced socket but dispatched late.
+	old := new(websocket.Conn)
+	pb.handleAppEvent(old, BridgeCommandResponse{ID: "phone_app_state", Data: []byte(`{"app_state":"background"}`)})
 	beat(false)
 	send(`{"id":"phone_app_state","data":{"app_state":"inactive"}}`)
+	beat(true)
+	pb.handleAppEvent(old, BridgeCommandResponse{ID: "phone_app_state", Data: []byte(`{"app_state":"active"}`)})
 	beat(true)
 	send(`{"id":"phone_app_state","data":{"app_state":"background","pip_bridge_enabled":true}}`)
 	beat(true)

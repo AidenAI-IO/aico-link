@@ -486,7 +486,7 @@ func (pb *PhoneBridge) readLoop(conn *websocket.Conn, done chan struct{}) {
 		}
 		resp.fromApp = true
 
-		if pb.handleAppEvent(resp) {
+		if pb.handleAppEvent(conn, resp) {
 			continue
 		}
 
@@ -518,12 +518,12 @@ func (pb *PhoneBridge) readLoop(conn *websocket.Conn, done chan struct{}) {
 	}
 }
 
-func (pb *PhoneBridge) handleAppEvent(resp BridgeCommandResponse) bool {
+func (pb *PhoneBridge) handleAppEvent(conn *websocket.Conn, resp BridgeCommandResponse) bool {
 	switch {
 	case resp.ID == "phone_environment" || resp.Method == "phone_environment":
 		return pb.handleEnvironmentEvent(resp)
 	case resp.ID == "phone_app_state" || resp.Method == "phone_app_state":
-		return pb.handleAppStateEvent(resp)
+		return pb.handleAppStateEvent(conn, resp)
 	case resp.ID == "phone_orientation" || resp.Method == "phone_orientation":
 		return pb.handleOrientationEvent(resp)
 	default:
@@ -594,7 +594,7 @@ func (pb *PhoneBridge) noteAppStateLocked(appState string, appStateAt time.Time)
 	}
 }
 
-func (pb *PhoneBridge) handleAppStateEvent(resp BridgeCommandResponse) bool {
+func (pb *PhoneBridge) handleAppStateEvent(conn *websocket.Conn, resp BridgeCommandResponse) bool {
 	if resp.Error != nil {
 		if pb.logger != nil {
 			pb.logger.Warn("phone-bridge: app state report failed: code=%s msg=%s",
@@ -631,6 +631,11 @@ func (pb *PhoneBridge) handleAppStateEvent(resp BridgeCommandResponse) bool {
 		}
 	}
 	pb.mu.Lock()
+	// A replacement connection may have taken over while this report was being decoded.
+	if pb.conn != conn {
+		pb.mu.Unlock()
+		return true
+	}
 	pb.noteAppStateLocked(appState, appStateAt)
 	if payload.ReturnEntryAvailable != nil {
 		pb.returnEntryOK = *payload.ReturnEntryAvailable
