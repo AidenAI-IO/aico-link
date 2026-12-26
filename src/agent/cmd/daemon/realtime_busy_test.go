@@ -30,6 +30,8 @@ import (
 // Exercise the real daemon select loop, including its audio traffic and chat
 // admission. The base provider deliberately has no ResponseInterrupter.
 type busyTestSession struct {
+	keepAlives   atomic.Int32
+	audioErr     error
 	events       chan realtimevoice.Event
 	errs         chan error
 	created      chan struct{}
@@ -49,7 +51,11 @@ func (s *busyTestSession) Info() realtimevoice.SessionInfo {
 func (s *busyTestSession) Events() <-chan realtimevoice.Event      { return s.events }
 func (s *busyTestSession) Errors() <-chan error                    { return s.errs }
 func (s *busyTestSession) Done() <-chan struct{}                   { return s.closed }
-func (s *busyTestSession) SendAudio(context.Context, []byte) error { return nil }
+func (s *busyTestSession) SendAudio(context.Context, []byte) error { return s.audioErr }
+func (s *busyTestSession) KeepAlive(context.Context) error {
+	s.keepAlives.Add(1)
+	return nil
+}
 func (s *busyTestSession) SendText(_ context.Context, text string) error {
 	s.textMu.Lock()
 	s.texts = append(s.texts, text)
@@ -239,9 +245,15 @@ func (a *watchdogAudio) StartRecording(agent.AudioFormat) (*agent.RecordStartRes
 	return &agent.RecordStartResult{SessionID: 1}, nil
 }
 func (a *watchdogAudio) ReadRecordChunk(uint64, uint32) (*agent.AudioChunkResult, error) {
+	if a.pcm != nil {
+		select {
+		case pcm := <-a.pcm:
+			return &agent.AudioChunkResult{PCM: pcm}, nil
+		case <-a.stopped:
+			return &agent.AudioChunkResult{EndOfStream: true}, nil
+		}
+	}
 	select {
-	case pcm := <-a.pcm:
-		return &agent.AudioChunkResult{PCM: pcm}, nil
 	case <-a.stopped:
 		return &agent.AudioChunkResult{EndOfStream: true}, nil
 	case <-time.After(5 * time.Millisecond):

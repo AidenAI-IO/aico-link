@@ -118,7 +118,7 @@ func TestMossProviderOpenAndFakePlaybackAck(t *testing.T) {
 				return
 			}
 			switch event["action"] {
-			case "playback.chunk.completed", "playback.completed":
+			case "playback.chunk.completed", "playback.completed", "ping":
 				acks <- event
 			}
 		}
@@ -176,15 +176,21 @@ func TestMossProviderOpenAndFakePlaybackAck(t *testing.T) {
 		}
 	}
 
+	if err := session.(KeepAliveSender).KeepAlive(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	ping := false
 	chunkAck := false
 	completedAck := false
 	ackDeadline := time.After(3 * time.Second)
-	for !(chunkAck && completedAck) {
+	for !(chunkAck && completedAck && ping) {
 		select {
 		case <-ackDeadline:
 			t.Fatalf("timeout acks chunk=%v completed=%v", chunkAck, completedAck)
 		case event := <-acks:
 			switch event["action"] {
+			case "ping":
+				ping = true
 			case "playback.chunk.completed":
 				if event["chunk_id"] != "c1" || event["run_id"] != "r1" || event["turn_id"] != "t1" {
 					t.Fatalf("chunk ack = %#v", event)

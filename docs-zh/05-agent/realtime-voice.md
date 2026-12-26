@@ -58,6 +58,7 @@ PCM 上传、归一化事件、会话信息以及关闭/错误流。
 
 | 能力 | 用途 |
 | --- | --- |
+| `KeepAliveSender` | 保持空闲连接，不请求回复 |
 | `TurnCommitter` | 在提供商要求时发送客户端侧的轮次结束标记 |
 | `ResponseInterrupter` | 在插话打断时取消/截断回复 |
 | `VideoSender` | 在协商好的发送轨道上传输 H.264 屏幕视频，与工具图片输入无关 |
@@ -323,9 +324,23 @@ Moss Live 每条消息最多 2,000 个 Unicode 字符。进展只包含
 点击 Web UI 语音按钮会结束该会话，并改为打开所请求的语音路由；对话历史会延续下来。
 当提供商限制了会话时长时，守护进程会重连，对话在同一路由上以相同的静音状态继续。
 
-GUI Worker 运行期间，如果连续 90 秒没有回复，守护进程会在对话轮次之间主动更新与提供商的连接；
-如果提供商提前报告空闲超时，守护进程也会重连。这样无需模拟用户发消息就能保持当前对话。
-只有排队中的任务或后台 Worker 时不会触发续连。用户主动结束对话仍会立即生效。
+GUI Worker 运行期间，守护进程会保留当前连接。连续 30 秒没有麦克风音频或回复结束事件后，
+守护进程会在对话轮次之间检查适配器是否需要发送保活消息。文字聊天不会因此打开麦克风，
+也不会添加用户消息。仅有排队中的任务或后台 Worker 时，不会触发保活。
+
+- [Gemini Live](https://ai.google.dev/gemini-api/docs/live-api/session-management#inactivity-timeout)
+  的 120 秒客户端空闲计时器不会因 WebSocket Ping/Pong 而重置，因此适配器会发送 100 毫秒的静音 PCM，
+  这可能产生音频输入费用。xAI、StepFun 和非双工 Qwen 也使用各自采样率的静音音频，不提交轮次。
+  Speko 沿用上游适配器的方式。
+- [Moss Live](https://platform.moss.cn/docs/reference/moss-live) 使用 `ping` 事件。
+  [GPT-Live](https://developers.openai.com/api/docs/guides/live-conversations)
+  和[双工 Qwen](https://help.aliyun.com/zh/model-studio/qwen-audio-live-go-sdk) 已自行维持音频时钟。
+  [Seed](https://docs.volcengine.com/docs/zh/doubao-voice/seedrealtime.md) 在采集停止和恢复时发送静音和取消静音事件。
+
+如果提供商在 GUI 任务运行期间仍因空闲关闭会话，且用户未主动结束对话，守护进程会尝试重连。
+重连期间音频可能中断。未发送的聊天请求会转交新连接；已发送的请求会报告中断，不会自动重发。
+Live 委托 ID 只在原连接有效。尚未绑定的进度会保留到重新绑定、被替换或撤回为止；
+最终结果仍可通过会话级通知送达。
 
 GUI 任务运行期间，如果只有本地麦克风检测到声音，而提供商始终没有确认该轮输入，
 60 秒看门狗超时后只会解除输入等待，不会结束对话。实际请求或回复停滞时仍会超时。

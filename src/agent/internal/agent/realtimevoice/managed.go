@@ -99,6 +99,7 @@ type DeviceMediaConfig struct {
 // real protocol support.
 type Conversation struct {
 	Session
+	KeepAliveSender                KeepAliveSender
 	TurnCommitter                  TurnCommitter
 	ResponseInterrupter            ResponseInterrupter
 	InterruptionAckTimeoutProvider InterruptionAckTimeoutProvider
@@ -167,6 +168,7 @@ func (r *ProviderRegistry) Open(
 
 func newConversation(managed *managedSession, raw Session) *Conversation {
 	conversation := &Conversation{Session: managed}
+	conversation.KeepAliveSender, _ = raw.(KeepAliveSender)
 	conversation.TurnCommitter, _ = raw.(TurnCommitter)
 	conversation.ResponseInterrupter, _ = raw.(ResponseInterrupter)
 	conversation.InterruptionAckTimeoutProvider, _ = raw.(InterruptionAckTimeoutProvider)
@@ -183,6 +185,13 @@ func newConversation(managed *managedSession, raw Session) *Conversation {
 	}
 	conversation.ContextReplayer, _ = raw.(ContextReplayer)
 	return conversation
+}
+
+// Write a short, uncommitted frame directly at the native mono PCM16 rate.
+// Do not feed synthetic audio through the device resampler or local VAD.
+func sendIdleSilence(ctx context.Context, s Session) error {
+	rate := s.Info().InputFormatOrDefault(16000).SampleRate
+	return s.SendAudio(ctx, make([]byte, rate/10*2)) // 100 ms
 }
 
 // Text providers add a private item before asking for a response. Providers

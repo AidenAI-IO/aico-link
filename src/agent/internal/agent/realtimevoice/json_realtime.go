@@ -85,6 +85,11 @@ func (s *jsonAudioSession) cancelResponse(ctx context.Context) error {
 	return s.writeJSON(ctx, map[string]any{"type": "response.cancel"})
 }
 
+// xAI and StepFun accept audio buffer appends without a commit or response.
+func (s *jsonRealtimeSession) KeepAlive(ctx context.Context) error {
+	return sendIdleSilence(ctx, s)
+}
+
 func (s *jsonRealtimeSession) SendToolResult(ctx context.Context, id, output string) error {
 	return s.writeJSON(ctx, map[string]any{
 		"type": "conversation.item.create",
