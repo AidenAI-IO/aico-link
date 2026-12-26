@@ -119,6 +119,7 @@ type Server struct {
 	activeRunStartedAt      map[string]time.Time
 	activeRunsMu            sync.Mutex
 	lastRunEnd              time.Time
+	lastKeepAlive           time.Time
 	terminatedRequests      map[string]struct{}
 	terminatedRequestsMu    sync.RWMutex
 	activeOutputs           map[string]map[*activeTTSOutput]struct{}
@@ -708,6 +709,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/providers/mnk", s.handleProviderMNK)
 	mux.HandleFunc("/api/concurrent", s.handleConcurrent)
 	mux.HandleFunc("/health", s.handleHealth)
+	mux.HandleFunc("/api/keepalive", s.handleKeepAlive)
 	mux.HandleFunc("/api/tool-skills", s.handleToolSkills)
 	mux.HandleFunc("/api/internal/config/reload", s.handleInternalConfigReload)
 	mux.HandleFunc("/api/internal/mcp-servers", s.handleInternalMCPServers)
