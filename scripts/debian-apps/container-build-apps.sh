@@ -46,6 +46,7 @@ rm -rf "${BUILD_DIR}" "${DIST_DIR}"
 mkdir -p "${BUILD_DIR}" "${DIST_DIR}/bin" "${DIST_DIR}/lib" \
     "${DIST_DIR}/maps" "${DIST_DIR}/metadata"
 
+bash "${REPO_ROOT}/scripts/debian-apps/container-build-ltvox.sh"
 bash "${REPO_ROOT}/scripts/debian-apps/container-build-ekho.sh"
 bash "${REPO_ROOT}/scripts/debian-apps/container-install-tailscale.sh" "${DIST_DIR}"
 

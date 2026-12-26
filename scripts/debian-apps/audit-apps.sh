@@ -144,6 +144,13 @@ for static_executable in "${STATIC_EXECUTABLES[@]}"; do
         || fail "missing static executable: bin/${static_executable}"
 done
 
+[ -x "${APPS_DIR}/bin/ltvox" ] || fail "missing LtVox executable"
+if [ ! -s "${APPS_DIR}/metadata/ltvox-files.sha256" ]; then
+    fail "missing LtVox payload checksums"
+elif ! (cd "${APPS_DIR}" && sha256sum -c metadata/ltvox-files.sha256 >/dev/null); then
+    fail "LtVox binary or attribution changed after staging"
+fi
+
 [ -x "${APPS_DIR}/bin/ekho" ] || fail "missing Ekho executable"
 if [ ! -s "${APPS_DIR}/metadata/ekho-files.sha256" ]; then
     fail "missing Ekho payload checksums"

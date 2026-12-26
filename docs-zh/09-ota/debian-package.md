@@ -18,6 +18,7 @@ Debian 构建流水线使用 `aico-business` 作为基线业务软件包。应�
 /usr/share/aico/config-web/    # Config Web static assets
 /usr/share/aico/skills/        # bundled skills
 /usr/share/aico/audio/         # Business audio assets
+/usr/share/doc/aico-business/ltvox/ # LtVox provenance and licenses
 /usr/share/aico/ekho-data/     # Mandarin voice and mixed-language alphabet assets
 /usr/share/doc/aico-business/ekho/ # Ekho/voice licenses, provenance, upstream source, and patch
 /etc/aico/ and others         # In-scope runtime configuration, registered as conffiles
@@ -62,6 +63,7 @@ macOS 开发机不直接运行 Debian/armhf 构建。请将仓库同步到 Linux
 | 内容 | 路径 | 所有者 |
 | --- | --- | --- |
 | 业务程序和自检 CLI | `/usr/lib/aico/` | aico-business |
+| 内置语音的 LtVox 及许可记录 | `/usr/lib/aico/ltvox`, `/usr/share/doc/aico-business/ltvox/` | aico-business |
 | Ekho 可执行文件、普通话数据以及源码/许可证记录 | `/usr/lib/aico/ekho`、`/usr/share/aico/ekho-data/`、`/usr/share/doc/aico-business/ekho/` | aico-business |
 | 业务模型和通知音频 | `/usr/lib/aico/models/`、`/usr/share/aico/audio/voice-notifications/` | aico-business |
 | 运行时配置和 Aico Link 服务辅助脚本 | `config-package.json` 定义的命名空间（不含平台项） | aico-business |
@@ -155,7 +157,7 @@ sudo -u aico /usr/lib/aico/ekho -v Mandarin -s 20 --english-speed -10 -a 0 \
 ```
 
 这会生成一个 WAV 文件但不播放。Agent 设置和播放行为参见
-[本地 Ekho 语音](../05-agent/audio-features.md#本地-ekho默认)。检查完成后请删除该测试 WAV。
+[本地 Ekho 语音](../05-agent/audio-features.md#本地-ekho)。检查完成后请删除该测试 WAV。
 
 从修订号 2 开始，`preinst/prerm/postinst/postrm` 维护脚本会通过 apt/dpkg 自动停止和启动业务服务。
 升级和重新安装时会记录正在运行的服务，先停止代理重启监听器及其任务，然后停止 Agent、Config Web、

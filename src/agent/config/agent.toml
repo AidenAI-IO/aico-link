@@ -335,12 +335,15 @@ provider = "openai-main"
 
 # Text-to-Speech (TTS) configuration
 # Required when input_mode = "stt"
+[voice_settings.classic.tts.providers.ltvox-local]
+type = "ltvox"               # Offline 16 kHz Mandarin and English, included on the board
+
 [voice_settings.classic.tts.providers.ekho-local]
 type = "ekho"                # Local Ekho CLI and Mandarin voice data required
 
 [voice_settings.classic.tts]
-provider = "ekho-local"
-# speed = 1.0                 # 0.5 - 2.0; Ekho baseline: -s 20 --english-speed -10 -a 0
+provider = "ltvox-local"     # Select "ekho-local" to use Ekho instead
+# speed = 1.0                 # 0.5 - 2.0, clipped to the LtVox range of 0.6 - 1.5
 
 # Audio service configuration shared by Classic and Realtime modes
 [voice_settings.classic.audio]
