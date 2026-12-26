@@ -10,7 +10,8 @@ ARG NODE_SHA256=d60acfe00a2932254bb0ad20e01b0d74397a0875595de719654b214f4b03f307
 
 COPY docker/test/debian.sources /etc/apt/sources.list.d/debian.sources
 
-RUN apt-get update \
+RUN dpkg --add-architecture armhf \
+    && apt-get update \
     && apt-get install -y --no-install-recommends \
         binutils-arm-linux-gnueabihf \
         binutils \
@@ -32,6 +33,8 @@ RUN apt-get update \
         jq \
         libopencv-core-dev \
         libopencv-imgproc-dev \
+        libssl-dev \
+        libssl-dev:armhf \
         ninja-build \
         openssl \
         patch \
@@ -45,6 +48,8 @@ RUN apt-get update \
         systemd \
         tar \
         xz-utils \
+        zlib1g-dev \
+        zlib1g-dev:armhf \
         zstd \
     && rm -rf /var/lib/apt/lists/*
 

@@ -64,6 +64,12 @@ Production images use A/B layout:
 
 Normal updates therefore decompress a compressed image once, during the write, instead of separately for pre-write image verification and archive pre-scans. The full eMMC readback remains as the independent write-integrity check. Dry-run mode still decompresses and hashes the image without writing it.
 
+The Debian armhf `ota` binary statically links zlib for gzip decoding and OpenSSL
+for archive and image SHA256, including readback and the personalized rootfs
+digest. The `ota_native` build tag selects this path. Builds without the tag use
+the Go standard library. Both paths use the same tar validation, signed manifest
+and image length limits; the release format is unchanged.
+
 ## Health Confirmation and Rollback
 
 After the new slot boots, `aico-ota-health-marker.service` runs `/usr/lib/aico/aico-ota-health-aggregate`, which probes the required services and then runs `ota mark-health`. The Agent daemon does not write the marker. `/userdata/ota/health.ok` is only written when all the following conditions are met:

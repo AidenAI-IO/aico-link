@@ -353,10 +353,9 @@ func hashFilePrefix(path string, length int64) (string, error) {
 		return "", err
 	}
 	defer f.Close()
-	h := sha256.New()
-	written, err := io.CopyN(h, f, length)
+	written, sum, err := hashImagePrefix(f, length)
 	if err != nil {
 		return "", fmt.Errorf("hash %s: read %d of %d bytes: %w", path, written, length, err)
 	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	return sum, nil
 }

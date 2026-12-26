@@ -22,10 +22,12 @@ RUN dpkg --add-architecture armhf \
         libmpg123-dev:armhf \
         libsndfile1-dev:armhf \
         libsonic-dev:armhf \
+        libssl-dev:armhf \
         libtool \
         libutfcpp-dev \
         make \
         ninja-build \
         patch \
         pkg-config \
+        zlib1g-dev:armhf \
     && rm -rf /var/lib/apt/lists/*

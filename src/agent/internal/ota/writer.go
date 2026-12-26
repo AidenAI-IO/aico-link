@@ -2,12 +2,8 @@ package ota
 
 import (
 	"archive/tar"
-	"compress/gzip"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"hash"
 	"io"
 	"os"
 	"path/filepath"
@@ -99,27 +95,22 @@ func (w PartitionWriter) writePart(part string, targetSlot Slot, imagePath strin
 	}
 	copyErr := error(nil)
 	reporter := newWriteProgressReporter(progress, part, blockName, imagePath, imageSize, defaultProgressInterval)
-	var imageHash hash.Hash
-	readSource := io.Reader(src)
-	if expectedSHA256 != "" {
-		imageHash = sha256.New()
-		readSource = io.TeeReader(src, imageHash)
-	}
 	reader := &cumulativeProgressReader{
-		reader: readSource,
+		reader: src,
 		onRead: reporter.maybeReport,
 	}
 	var written int64
-	if written, copyErr = io.Copy(dst, reader); copyErr == nil {
+	var gotSHA256 string
+	if expectedSHA256 != "" {
+		written, gotSHA256, copyErr = hashImage(io.TeeReader(reader, dst))
+	} else {
+		written, copyErr = io.Copy(dst, reader)
+	}
+	if copyErr == nil {
 		if written != imageSize {
 			copyErr = fmt.Errorf("written bytes %d do not match expected image size %d for %s", written, imageSize, imagePath)
-		} else if expectedSHA256 != "" {
-			gotSHA256 := hex.EncodeToString(imageHash.Sum(nil))
-			if gotSHA256 != expectedSHA256 {
-				copyErr = fmt.Errorf("%w: got %s, want %s", errPartitionImageSHA256Mismatch, gotSHA256, expectedSHA256)
-			} else {
-				copyErr = dst.Sync()
-			}
+		} else if gotSHA256 != expectedSHA256 {
+			copyErr = fmt.Errorf("%w: got %s, want %s", errPartitionImageSHA256Mismatch, gotSHA256, expectedSHA256)
 		} else {
 			copyErr = dst.Sync()
 		}
@@ -171,8 +162,7 @@ func (w PartitionWriter) verifyPartWithSize(part string, targetSlot Slot, imageS
 	if err != nil {
 		return fmt.Errorf("open target partition %s for readback: %w", dstPath, err)
 	}
-	h := sha256.New()
-	read, copyErr := io.CopyN(h, dst, imageSize)
+	read, got, copyErr := hashImagePrefix(dst, imageSize)
 	closeErr := dst.Close()
 	if copyErr != nil {
 		return fmt.Errorf("read back target partition %s: read %d of %d bytes: %w", dstPath, read, imageSize, copyErr)
@@ -180,7 +170,6 @@ func (w PartitionWriter) verifyPartWithSize(part string, targetSlot Slot, imageS
 	if closeErr != nil {
 		return closeErr
 	}
-	got := hex.EncodeToString(h.Sum(nil))
 	if got != expectedSHA256 {
 		return fmt.Errorf("target partition %s readback sha256 %s, want %s", blockName, got, expectedSHA256)
 	}
@@ -236,7 +225,7 @@ func openTarGzPartitionImage(path string) (io.ReadCloser, int64, error) {
 		_ = file.Close()
 		return nil, 0, fmt.Errorf("seek tar.gz image %s: %w", path, err)
 	}
-	gz, err := gzip.NewReader(file)
+	gz, err := newImageGzipReader(file)
 	if err != nil {
 		_ = file.Close()
 		return nil, 0, fmt.Errorf("open gzip image %s: %w", path, err)
@@ -283,7 +272,7 @@ func openTarGzPartitionImageStreaming(path string) (io.ReadCloser, int64, error)
 		_ = file.Close()
 		return nil, 0, fmt.Errorf("tar.gz image %s does not name an .img file", path)
 	}
-	gz, err := gzip.NewReader(file)
+	gz, err := newImageGzipReader(file)
 	if err != nil {
 		_ = file.Close()
 		return nil, 0, fmt.Errorf("open gzip image %s: %w", path, err)
@@ -319,7 +308,7 @@ func openTarGzPartitionImageStreaming(path string) (io.ReadCloser, int64, error)
 }
 
 func validateTarGzPartitionImage(file *os.File, path string, expectedImageName string) (int64, error) {
-	gz, err := gzip.NewReader(file)
+	gz, err := newImageGzipReader(file)
 	if err != nil {
 		return 0, fmt.Errorf("open gzip image %s: %w", path, err)
 	}
@@ -377,17 +366,14 @@ func verifyPartitionImage(path string, expectedSHA256 string) error {
 	if err != nil {
 		return err
 	}
-	h := sha256.New()
-	copyErr := error(nil)
-	if _, copyErr = io.Copy(h, src); copyErr == nil {
-		copyErr = src.Close()
-	} else {
-		_ = src.Close()
-	}
+	_, got, copyErr := hashImage(src)
+	closeErr := src.Close()
 	if copyErr != nil {
 		return copyErr
 	}
-	got := hex.EncodeToString(h.Sum(nil))
+	if closeErr != nil {
+		return closeErr
+	}
 	if got != expectedSHA256 {
 		return fmt.Errorf("image sha256 %s, want %s", got, expectedSHA256)
 	}
@@ -397,7 +383,7 @@ func verifyPartitionImage(path string, expectedSHA256 string) error {
 type tarGzImageReader struct {
 	path       string
 	file       *os.File
-	gz         *gzip.Reader
+	gz         io.ReadCloser
 	tar        *tar.Reader
 	done       bool
 	pendingErr error
