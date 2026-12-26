@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -37,6 +38,38 @@ func dialError(label string, resp *http.Response, err error) error {
 	return fmt.Errorf("%s websocket connect: %s: %s: %w", label, resp.Status, detail, err)
 }
 
+// A close frame makes gorilla's default handler send a close reply before
+// ReadMessage returns. Record the reason first so a concurrent audio write
+// sees the same cause as the reader, without consuming the error channel.
+type socketFailure struct {
+	first atomic.Pointer[error]
+}
+
+func (f *socketFailure) watchClose(conn *websocket.Conn) {
+	reply := conn.CloseHandler()
+	conn.SetCloseHandler(func(code int, text string) error {
+		err := &websocket.CloseError{Code: code, Text: text}
+		if !normalClose(err) {
+			f.record(classifyTransportError(err))
+		}
+		return reply(code, text)
+	})
+}
+
+func (f *socketFailure) record(err error) error {
+	if err != nil {
+		f.first.CompareAndSwap(nil, &err)
+	}
+	return f.or(err)
+}
+
+func (f *socketFailure) or(fallback error) error {
+	if cause := f.first.Load(); cause != nil {
+		return *cause
+	}
+	return fallback
+}
+
 type jsonWebSocketTransport struct {
 	conn      *websocket.Conn
 	label     string
@@ -44,6 +77,7 @@ type jsonWebSocketTransport struct {
 	errs      chan error
 	done      chan struct{}
 	writeGate chan struct{}
+	failure   socketFailure
 	closeOnce sync.Once
 	closeErr  error
 }
@@ -81,7 +115,7 @@ func (t *jsonWebSocketTransport) writeJSON(ctx context.Context, value any) error
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-t.done:
-		return fmt.Errorf("%s: session is closed", t.label)
+		return t.failure.or(fmt.Errorf("%s: session is closed", t.label))
 	case <-t.writeGate:
 	}
 	defer func() { t.writeGate <- struct{}{} }()
@@ -89,7 +123,7 @@ func (t *jsonWebSocketTransport) writeJSON(ctx context.Context, value any) error
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-t.done:
-		return fmt.Errorf("%s: session is closed", t.label)
+		return t.failure.or(fmt.Errorf("%s: session is closed", t.label))
 	default:
 	}
 	// A websocket write is a blocking syscall. Closing the connection from a
@@ -108,7 +142,7 @@ func (t *jsonWebSocketTransport) writeJSON(ctx context.Context, value any) error
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr
 		}
-		return fmt.Errorf("%s websocket write: %w", t.label, err)
+		return t.failure.or(fmt.Errorf("%s websocket write: %w", t.label, err))
 	}
 	return nil
 }
@@ -122,6 +156,7 @@ func (t *jsonWebSocketTransport) Close() error {
 }
 
 func (t *jsonWebSocketTransport) readLoop(translate func([]byte) []Event) {
+	t.failure.watchClose(t.conn)
 	defer close(t.events)
 	defer close(t.errs)
 	defer t.closeOnce.Do(func() { close(t.done); _ = t.conn.Close() })
@@ -130,13 +165,16 @@ func (t *jsonWebSocketTransport) readLoop(translate func([]byte) []Event) {
 		if err != nil {
 			if !normalClose(err) && !errors.Is(err, context.Canceled) {
 				select {
-				case t.errs <- classifyTransportError(err):
+				case t.errs <- t.failure.record(classifyTransportError(err)):
 				default:
 				}
 			}
 			return
 		}
 		for _, event := range translate(body) {
+			if event.Kind == EventError {
+				t.failure.record(event.Error)
+			}
 			if event.Kind == EventClosed {
 				// A provider may acknowledge session.close without closing
 				// the underlying WebSocket. End the stream normally.

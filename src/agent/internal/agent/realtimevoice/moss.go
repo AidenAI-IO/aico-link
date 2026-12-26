@@ -173,6 +173,7 @@ type mossSession struct {
 	info   SessionInfo
 
 	writeGate chan struct{}
+	failure   socketFailure
 	closeOnce sync.Once
 	closeErr  error
 
@@ -210,6 +211,10 @@ func (s *mossSession) Info() SessionInfo {
 func (s *mossSession) Events() <-chan Event  { return s.events }
 func (s *mossSession) Errors() <-chan error  { return s.errs }
 func (s *mossSession) Done() <-chan struct{} { return s.done }
+
+func (s *mossSession) KeepAlive(ctx context.Context) error {
+	return s.writeJSON(ctx, map[string]string{"action": "ping"})
+}
 
 func (s *mossSession) SendAudio(ctx context.Context, pcm []byte) error {
 	if len(pcm) == 0 {
@@ -343,7 +348,7 @@ func (s *mossSession) writeMessage(ctx context.Context, messageType int, payload
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-s.done:
-		return fmt.Errorf("%s: session is closed", s.label)
+		return s.failure.or(fmt.Errorf("%s: session is closed", s.label))
 	case <-s.writeGate:
 	}
 	defer func() { s.writeGate <- struct{}{} }()
@@ -351,7 +356,7 @@ func (s *mossSession) writeMessage(ctx context.Context, messageType int, payload
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-s.done:
-		return fmt.Errorf("%s: session is closed", s.label)
+		return s.failure.or(fmt.Errorf("%s: session is closed", s.label))
 	default:
 	}
 	stopCancel := context.AfterFunc(ctx, func() { _ = s.conn.Close() })
@@ -366,12 +371,13 @@ func (s *mossSession) writeMessage(ctx context.Context, messageType int, payload
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr
 		}
-		return fmt.Errorf("%s websocket write: %w", s.label, err)
+		return s.failure.or(fmt.Errorf("%s websocket write: %w", s.label, err))
 	}
 	return nil
 }
 
 func (s *mossSession) readLoop() {
+	s.failure.watchClose(s.conn)
 	defer close(s.events)
 	defer close(s.errs)
 	defer s.closeOnce.Do(func() { close(s.done); _ = s.conn.Close() })
@@ -380,7 +386,7 @@ func (s *mossSession) readLoop() {
 		if err != nil {
 			if !normalClose(err) && !errors.Is(err, context.Canceled) {
 				select {
-				case s.errs <- classifyTransportError(err):
+				case s.errs <- s.failure.record(classifyTransportError(err)):
 				default:
 				}
 			}
@@ -396,6 +402,9 @@ func (s *mossSession) readLoop() {
 			continue
 		}
 		for _, event := range events {
+			if event.Kind == EventError {
+				s.failure.record(event.Error)
+			}
 			if event.Kind == EventError && !s.setupComplete.Load() {
 				select {
 				case s.errs <- event.Error:

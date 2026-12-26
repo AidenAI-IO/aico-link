@@ -94,8 +94,9 @@ func (p QwenProvider) Open(ctx context.Context, cfg SessionConfig) (Session, err
 	s := &qwenSession{
 		duplexSession: newDuplexSession(transport, "Qwen Live"),
 		seenEvents:    make(map[string]bool),
+		duplex:        qwenDuplex(cfg),
 	}
-	if err := s.start(ctx, cfg, 16000, qwenDuplex(cfg), buildQwenLiveUpdate(cfg), s.translate); err != nil {
+	if err := s.start(ctx, cfg, 16000, s.duplex, buildQwenLiveUpdate(cfg), s.translate); err != nil {
 		return nil, err
 	}
 	return s, nil
@@ -104,6 +105,14 @@ func (p QwenProvider) Open(ctx context.Context, cfg SessionConfig) (Session, err
 type qwenSession struct {
 	*duplexSession
 	seenEvents map[string]bool
+	duplex     bool
+}
+
+func (s *qwenSession) KeepAlive(ctx context.Context) error {
+	if s.duplex {
+		return nil // keepInputClock already fills every audio gap.
+	}
+	return sendIdleSilence(ctx, s)
 }
 
 func qwenDuplex(cfg SessionConfig) bool {

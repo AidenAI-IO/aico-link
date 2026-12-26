@@ -30,7 +30,10 @@ import (
 // Exercise the real daemon select loop, including its audio traffic and chat
 // admission. The base provider deliberately has no ResponseInterrupter.
 type busyTestSession struct {
+	keepAlives   atomic.Int32
+	audioErr     error
 	events       chan realtimevoice.Event
+	errs         chan error
 	created      chan struct{}
 	closed       chan struct{}
 	toolResults  chan struct{}
@@ -46,9 +49,13 @@ func (s *busyTestSession) Info() realtimevoice.SessionInfo {
 		Capabilities: s.capabilities}
 }
 func (s *busyTestSession) Events() <-chan realtimevoice.Event      { return s.events }
-func (s *busyTestSession) Errors() <-chan error                    { return nil }
+func (s *busyTestSession) Errors() <-chan error                    { return s.errs }
 func (s *busyTestSession) Done() <-chan struct{}                   { return s.closed }
-func (s *busyTestSession) SendAudio(context.Context, []byte) error { return nil }
+func (s *busyTestSession) SendAudio(context.Context, []byte) error { return s.audioErr }
+func (s *busyTestSession) KeepAlive(context.Context) error {
+	s.keepAlives.Add(1)
+	return nil
+}
 func (s *busyTestSession) SendText(_ context.Context, text string) error {
 	s.textMu.Lock()
 	s.texts = append(s.texts, text)
@@ -224,6 +231,7 @@ type busySessionSetup struct {
 // Socket reads prevent synctest's clock from advancing. Keep microphone traffic
 // and provider audio in the real session loop, but use in-memory endpoints.
 type watchdogAudio struct {
+	pcm     chan []byte
 	started chan struct{}
 	stopped chan struct{}
 }
@@ -237,6 +245,14 @@ func (a *watchdogAudio) StartRecording(agent.AudioFormat) (*agent.RecordStartRes
 	return &agent.RecordStartResult{SessionID: 1}, nil
 }
 func (a *watchdogAudio) ReadRecordChunk(uint64, uint32) (*agent.AudioChunkResult, error) {
+	if a.pcm != nil {
+		select {
+		case pcm := <-a.pcm:
+			return &agent.AudioChunkResult{PCM: pcm}, nil
+		case <-a.stopped:
+			return &agent.AudioChunkResult{EndOfStream: true}, nil
+		}
+	}
 	select {
 	case <-a.stopped:
 		return &agent.AudioChunkResult{EndOfStream: true}, nil
@@ -258,7 +274,7 @@ func watchdogSession() busySessionSetup {
 
 func (setup busySessionSetup) start(t *testing.T, timeout time.Duration, bridges ...*realtimeChatBridge) (*busyTestSession, *realtimeChatBridge, <-chan error) {
 	t.Helper()
-	s := &busyTestSession{events: make(chan realtimevoice.Event, 32), created: make(chan struct{}, 32), closed: make(chan struct{}), toolResults: make(chan struct{}, 32)}
+	s := &busyTestSession{events: make(chan realtimevoice.Event, 32), errs: make(chan error, 1), created: make(chan struct{}, 32), closed: make(chan struct{}), toolResults: make(chan struct{}, 32)}
 	s.blockCreate = setup.blockCreate
 	s.capabilities = setup.capabilities
 	s.interrupted = make(chan struct{}, 8)
