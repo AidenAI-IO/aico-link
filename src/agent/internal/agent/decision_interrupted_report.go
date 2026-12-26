@@ -92,7 +92,7 @@ func (r *Runtime) interruptedReportLLM(ctx context.Context, words, report string
 		"Do the user's words show whether they still want to hear the rest of the report? Answer \"no\" when they ask it to stop or skip it, say they have heard enough or already know, or dismiss it; " +
 		"\"yes\" when they ask something else, ask a follow-up, or ask it to go on or repeat; \"unclear\" when the words could mean either.\n" +
 		`Return JSON only: {"wants_rest":"yes|no|unclear"}`
-	resp, err := workflowModel(r.models).GenerateContent(ctx, []llms.MessageContent{
+	resp, err := fastHelperModel(r.models).GenerateContent(ctx, []llms.MessageContent{
 		llms.TextParts(llms.ChatMessageTypeSystem, "You classify a user's spoken reply. Output JSON only."),
 		llms.TextParts(llms.ChatMessageTypeHuman, prompt),
 	}, llms.WithJSONMode(), llms.WithMaxTokens(textInputModelMaxTokens))

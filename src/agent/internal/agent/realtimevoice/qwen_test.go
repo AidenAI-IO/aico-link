@@ -229,11 +229,14 @@ func TestQwenLiveClientSession(t *testing.T) {
 
 func TestQwenLiveDuplexTranscriptOrder(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		s := &qwenSession{duplexSession: &duplexSession{
-			jsonWebSocketTransport: &jsonWebSocketTransport{events: make(chan Event)},
-			output:                 make(chan Event, 64),
-			stop:                   make(chan struct{}),
-		}}
+		s := &qwenSession{
+			seenEvents: make(map[string]bool),
+			duplexSession: &duplexSession{
+				jsonWebSocketTransport: &jsonWebSocketTransport{events: make(chan Event)},
+				output:                 make(chan Event, 64),
+				stop:                   make(chan struct{}),
+			},
+		}
 		go s.forwardTurns()
 		defer close(s.stop)
 		send := func(frame string) {
@@ -257,6 +260,26 @@ func TestQwenLiveDuplexTranscriptOrder(t *testing.T) {
 			}
 		}
 		const silence = `{"type":"session.output_audio.delta","delta":"AAAAAA=="}`
+		const launch = `{"type":"session.delegation.created","delegation_id":"launch","summary":"打开微信"}`
+		send(`{"type":"session.input_transcript.delta","delta":"开"}`)
+		next(EventTranscriptDelta)
+		send(`{"type":"session.input_transcript.delta","delta":"微信"}`)
+		next(EventTranscriptDelta)
+		send(launch)
+		early := next(EventDelegationCreated)
+		if d := early.Delegation; d.CallerText != "开微信" || d.Objective != "打开微信" {
+			t.Fatalf("delegation before caption completion: %+v", d)
+		}
+		send(`{"type":"session.input_transcript.delta","delta":"。"}`)
+		next(EventTranscriptDelta)
+		time.Sleep(time.Second)
+		if final := next(EventTranscriptFinal); !final.HistoryOnly || !final.SyntheticFinal || final.AudioTurn == 0 || final.AudioTurn != early.AudioTurn {
+			t.Fatalf("delegated speech could dispatch again: %+v", final)
+		}
+		send(launch)
+		if d := next(EventDelegationCreated).Delegation; d.CallerText != "" {
+			t.Fatalf("reused a consumed caption: %+v", d)
+		}
 		send(silence)
 		send(`{"type":"session.input_transcript.delta","delta":"question","start_ms":1000,"end_ms":1400}`)
 		next(EventTranscriptDelta)
@@ -266,10 +289,16 @@ func TestQwenLiveDuplexTranscriptOrder(t *testing.T) {
 		first := next(EventResponseStarted).ResponseID
 		next(EventAudio)
 		send(`{"type":"session.output_transcript.delta","delta":"answer","start_ms":1500,"end_ms":1900}`)
-		if e := next(EventTranscriptFinal); e.Role != "user" || e.Text != "question" {
+		final := next(EventTranscriptFinal)
+		if e := final; e.Role != "user" || e.Text != "question" || e.HistoryOnly || !e.SyntheticFinal || e.AudioTurn == early.AudioTurn {
 			t.Fatalf("input = %+v", e)
 		}
 		next(EventTranscriptDelta)
+		send(launch)
+		late := next(EventDelegationCreated)
+		if d := late.Delegation; d.CallerText != "question" || late.AudioTurn != final.AudioTurn {
+			t.Fatalf("lost a recent caption after the reply started: %+v", d)
+		}
 		// The duplex downlink keeps sending PCM throughout the pause.
 		for range 2 {
 			time.Sleep(500 * time.Millisecond)
@@ -305,5 +334,74 @@ func TestQwenLiveDuplexTranscriptOrder(t *testing.T) {
 		}
 		next(EventResponseStarted)
 		next(EventTranscriptDelta)
+		time.Sleep(3 * time.Second)
+		next(EventTranscriptFinal)
+		next(EventResponseDone)
+		send(launch)
+		if d := next(EventDelegationCreated).Delegation; d.CallerText != "" {
+			t.Fatalf("reused a stale caption: %+v", d)
+		}
+		send(`{"type":"session.input_transcript.delta","delta":"打开微信"}`)
+		next(EventTranscriptDelta)
+		// Supplements and cancellations must not consume fresh speech.
+		send(`{"type":"session.delegation.created","event_id":"sup","delegation_id":"launch","supplements":[{"summary":"extra"}]}`)
+		if d := next(EventDelegationCreated).Delegation; !d.Supplement || d.CallerText != "" {
+			t.Fatalf("supplement unexpectedly bound fresh speech: %+v", d)
+		}
+		s.events <- Event{Kind: EventDelegationCancel, Delegation: &Delegation{ID: "launch"}}
+		synctest.Wait()
+		next(EventDelegationCancel)
+		send(`{"type":"session.delegation.created","event_id":"fresh","delegation_id":"fresh","summary":"打开微信"}`)
+		if d := next(EventDelegationCreated).Delegation; d.CallerText != "打开微信" || !d.CallerPartial {
+			t.Fatalf("supplement or cancel consumed fresh speech: %+v", d)
+		}
+		time.Sleep(time.Second)
+		next(EventTranscriptFinal)
+		// Oversized captions must retain CallerTooLong even when text is discarded.
+		send(`{"type":"session.input_transcript.delta","delta":"` + strings.Repeat("a", 500) + `"}`)
+		next(EventTranscriptDelta)
+		send(`{"type":"session.delegation.created","event_id":"long","delegation_id":"long","summary":"打开微信"}`)
+		if d := next(EventDelegationCreated).Delegation; !d.CallerTooLong || d.CallerText != "" {
+			t.Fatalf("oversized caption lost CallerTooLong flag: %+v", d)
+		}
+		time.Sleep(time.Second)
+		next(EventTranscriptFinal)
+		// A 900 ms quiet timer flush without a delegation must still mark
+		// SyntheticFinal so an unfinished prefix cannot start phone input.
+		send(`{"type":"session.input_transcript.delta","delta":"打开短信"}`)
+		next(EventTranscriptDelta)
+		time.Sleep(time.Second)
+		if e := next(EventTranscriptFinal); e.HistoryOnly || !e.SyntheticFinal || e.Text != "打开短信" {
+			t.Fatalf("quiet timer flush must be SyntheticFinal and usable for history: %+v", e)
+		}
+		send(`{"type":"session.input_transcript.delta","delta":"打开微信"}`)
+		next(EventTranscriptDelta)
+		close(s.events)
+		synctest.Wait()
+		if e := next(EventTranscriptFinal); !e.HistoryOnly {
+			t.Fatal("a disconnect made unfinished speech actionable")
+		}
+	})
+}
+
+func TestLiveTranscriptMetadataDelegationMarksUnfinishedCaptionPartial(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		events := make(chan Event)
+		output := make(chan Event, 32)
+		stop := make(chan struct{})
+		defer close(stop)
+		tl := &liveTranscript{}
+		go forwardDuplexTurns("test", tl, events, output, stop)
+		events <- Event{Kind: EventTranscriptDelta, Role: "user", Text: "打开微信", TextSource: "audio", AudioStartMS: 100, AudioEndMS: 300}
+		synctest.Wait()
+		<-output // delta
+		events <- Event{Kind: EventDelegationCreated, AudioStartMS: 350, Delegation: &Delegation{ID: "d1", FromTranscript: true}}
+		synctest.Wait()
+		time.Sleep(350 * time.Millisecond)
+		synctest.Wait()
+		ev := <-output
+		if ev.Kind != EventDelegationCreated || ev.Delegation == nil || ev.Delegation.Objective != "打开微信" || !ev.Delegation.CallerPartial {
+			t.Fatalf("unfinished metadata-only delegation must be marked CallerPartial: %+v", ev)
+		}
 	})
 }

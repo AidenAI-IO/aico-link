@@ -55,6 +55,8 @@ class MockEnvironmentServer:
         self._reset_collaboration_fixture()
 
     def _reset_collaboration_fixture(self) -> None:
+        self._first_capture = True
+        self._screen = self.spec.screen
         if self.collaboration_fixture is not None:
             self.collaboration_fixture.close()
         self.collaboration_fixture = (PhoneDataFixture(self.spec.collaboration_fixture)
@@ -123,13 +125,11 @@ class MockEnvironmentServer:
                 if screen_matches and dict_contains(
                     tool_input, response.input_contains
                 ):
-                    if response.screen_text:
-                        self.screen_text = response.screen_text
+                    self._apply_screen(response)
                     return response
             if self.spec.default_tool_response is not None:
                 response = self.spec.default_tool_response
-                if response.screen_text:
-                    self.screen_text = response.screen_text
+                self._apply_screen(response)
                 return response
         return MockToolResponseSpec(
             output={"ok": False, "error": f"no mock response configured for {tool_name}"},
@@ -137,8 +137,15 @@ class MockEnvironmentServer:
             error=f"no mock response configured for {tool_name}",
         )
 
-    def screenshot_payload(self, quality: int = 88) -> dict[str, Any]:
-        image = self._screen_image()
+    def _apply_screen(self, response: MockToolResponseSpec) -> None:
+        if response.screen_text:
+            self.screen_text = response.screen_text
+            self._screen = self.spec.screen
+        if response.screen:
+            self._screen = response.screen
+
+    def screenshot_payload(self, quality: int = 88, *, consume_first_capture: bool = True) -> dict[str, Any]:
+        image = self._screen_image(consume_first_capture=consume_first_capture)
         width, height = image.size
         output = io.BytesIO()
         image.save(output, format="JPEG", quality=quality, subsampling=2)
@@ -167,15 +174,22 @@ class MockEnvironmentServer:
             "calls": calls,
         }
 
-    def _screen_image(self) -> Image.Image:
-        if self.spec.screen:
-            screen_path = self.suite_dir / self.spec.screen
+    def _screen_image(self, *, consume_first_capture: bool = True) -> Image.Image:
+        with self._lock:
+            screen = self._screen
+            if consume_first_capture and self._first_capture:
+                self._first_capture = False
+                if self.spec.screen_after_first_capture:
+                    self._screen = self.spec.screen_after_first_capture
+        if screen:
+            screen_path = self.suite_dir / screen
             try:
                 with Image.open(screen_path) as image:
                     image.load()
                     return image.convert("RGB")
             except OSError:
-                pass
+                if self.spec.collaboration_fixture:
+                    raise
         image = Image.new("RGB", (1170, 2532), "#f5f5f7")
         draw = ImageDraw.Draw(image)
         draw.rounded_rectangle(
@@ -324,7 +338,8 @@ def _handler_for(server: MockEnvironmentServer):
                 except ValueError as exc:
                     self._json(400, {"ok": False, "error": str(exc)})
                     return
-                shot = server.screenshot_payload(quality)
+                consume_first = self.headers.get("X-Aico-Benchmark-Observer") != "1"
+                shot = server.screenshot_payload(quality, consume_first_capture=consume_first)
                 self._json(
                     200,
                     {
@@ -387,6 +402,16 @@ def _handler_for(server: MockEnvironmentServer):
                                                     error=str(result.get("error", "")))
                 else:
                     response = server.invoke(tool_name, tool_input)
+                    if fixture is not None:
+                        ok = not response.is_error and not _output_indicates_failure(response.output)
+                        fixture.device_input(
+                            tool_name,
+                            tool_input,
+                            self.headers.get("X-Aico-Backend-Task-ID", ""),
+                            self.headers.get("X-Aico-Benchmark-Call-ID", ""),
+                            ok,
+                            dispatch_id=self.headers.get("X-Aico-Benchmark-Dispatch-ID", ""),
+                        )
                 output = (
                     response.output
                     if isinstance(response.output, str)
@@ -471,6 +496,18 @@ def _handler_for(server: MockEnvironmentServer):
             return
 
     return Handler
+
+
+def _output_indicates_failure(output: Any) -> bool:
+    if isinstance(output, dict):
+        return output.get("ok") is False
+    if isinstance(output, str):
+        try:
+            parsed = json.loads(output)
+        except (ValueError, TypeError):
+            return False
+        return isinstance(parsed, dict) and parsed.get("ok") is False
+    return False
 
 
 def _decode_tool_input(raw: Any) -> dict[str, Any]:

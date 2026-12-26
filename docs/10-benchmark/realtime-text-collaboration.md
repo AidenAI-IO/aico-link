@@ -54,7 +54,8 @@ The runner starts the daemon with `-benchmark-realtime-text`. In this mode the
 daemon:
 
 - uses the production routing path: GPT-Live and Qwen Live use native events;
-  function-based providers use `delegate`. The helper model routes both. Workers use
+  function-based providers use `delegate`. Both paths check local phone commands
+  before calling the helper model. Workers use
   the main model;
 - requests text-only output from Qwen and xAI. GPT-Live and native-audio
   Gemini Live models are scored from their output transcripts. StepFun keeps
@@ -175,6 +176,44 @@ When the runner has an HTTPS proxy, realtime-text workers forward it to the
 daemon for the foreground provider. The backend model endpoint is added to
 `NO_PROXY` and keeps the direct route used in every other mode.
 
+## First device input
+
+Select the optional `realtime-fast-action` case to test local rules and
+single-step helper decisions on an isolated Android fixture. A validation
+run skips publication to benchmark history.
+
+```bash
+gh workflow run benchmark.yml --ref <branch> \
+  -f profile=runnable -f suite=suites/realtime_fast_action_v1.json \
+  -f repeats=5 -f validation_only=true
+```
+
+Single-turn scenarios with `completion.device_input` wait for the initial
+reply, routing and all created tasks to settle. The runner checks the ordered
+`inputs` list against actual mock requests. Each entry specifies a `tool`
+(`quick_action`, `open_app`, or `touch_gesture`) and an `input_contains`
+matcher. For `input_contains`, the fixture records only `action`, `app`,
+`type`, `point`, `start`, and `end`; other request fields cannot be matched.
+Inclusive bounds on normalized coordinates allow different taps inside the
+same target. An extra input, a failed call or a missing continuation fails the
+sequence. These checks use recorded events and skip the feedback and claim
+judges.
+
+The `fast_action` summary groups attempts by expected route. A pass requires
+both the expected route and correct inputs. A `local` or `helper_step` hit
+requires zero Worker model turns before dispatch. Repeated commands expect
+ordinary `helper` planning. The `none` cases forbid input and fast dispatch.
+The `guard` case changes the screen after its first capture and requires a
+rejected helper step with no input.
+
+`first_input_ms` uses the daemon clock from `delegation.received` to the
+first matching mock request dispatch. `pre_input_model_calls` counts helper
+attempts including image retries plus Worker model turns before that request.
+Both exclude the foreground model and subsequent verification. Check sample
+counts alongside p50 and p95. Missing or uncorrelated timings are omitted.
+The images simulate targets only. Measure speech latency, physical input
+and visible UI effects on a real phone.
+
 ## Scenario format
 
 A scenario task is an ordinary suite task with a `scenario` object. Its
@@ -267,7 +306,7 @@ and a revision can be written as `$revision.<alias>`. Common matches:
   `completed` where cancelling ends as `cancelled`);
 - optional `goal_revision`: literal or `$revision.<alias>`.
 
-Feedback is always required for delegated tasks. A scenario that expects no
+Feedback is required for every `completion.tasks` entry. A scenario that expects no
 delegation uses `"completion": {"turn": "initial", "delegation": "none"}`.
 It fails on `delegation.received` even if the helper has not created a task yet.
 
@@ -432,7 +471,8 @@ report treat both as comparison fields.
   of audio. Results do not measure spoken interaction quality.
 - Claim extraction relies on an LLM judge plus validation heuristics. The raw
   judge output is saved for review.
-- The fixture covers clipboard and notification operations only.
+- The fixture tracks clipboard and notification state. Device input checks
+  verify dispatch and arguments without simulating app behavior.
 - Assistance with several waiting tasks, and suppression of stale results after
   a cancellation or update, are not covered by the current suite.
 - Scenario outcomes depend on both models. For example, the user-assistance

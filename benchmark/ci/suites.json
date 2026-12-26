@@ -2,6 +2,7 @@
   "version": 1,
   "cases": [
     {"id": "realtime-collaboration", "suite": "suites/realtime_collaboration_v1.json", "environment": "isolated", "execution_mode": "realtime-text", "runnable": false},
+    {"id": "realtime-fast-action", "suite": "suites/realtime_fast_action_v1.json", "environment": "isolated", "execution_mode": "realtime-text", "max_concurrency": 4, "runnable": false},
     {"id": "memory", "suite": "suites/memory_v1.json", "environment": "isolated", "max_concurrency": 2},
     {"id": "memory-admission", "suite": "suites/memory_admission_v1.json", "environment": "isolated", "max_concurrency": 2},
     {"id": "pa-memory", "suite": "suites/pa_memory_v1.json", "environment": "isolated", "max_concurrency": 2, "runnable": true},

@@ -143,7 +143,7 @@ func TestManagerDelegatedGUIUsesLatestGoalWithoutAnotherQueueSlot(t *testing.T) 
 	m := newManager(&fakeRunner{}, 2, time.Now)
 	defer m.Close()
 	m.Suspend()
-	gui, err := m.ApplyDelegation(nil, "", &Request{Prompt: "update address"})
+	gui, err := m.ApplyDelegation(nil, "", &Request{Prompt: "update address", FirstStep: &DeviceStep{Command: "device-cli home"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,6 +163,9 @@ func TestManagerDelegatedGUIUsesLatestGoalWithoutAnotherQueueSlot(t *testing.T) 
 	}
 	wg.Wait()
 	current, _ := m.Query(gui.ID)
+	if current.FirstStep != nil {
+		t.Fatal("a combined goal retained an input planned for the original goal")
+	}
 	if current.GoalRevision != 3 || !strings.HasPrefix(current.Prompt, gui.Prompt) ||
 		strings.Count(current.Prompt, "end navigation") != 1 || strings.Count(current.Prompt, "open messages") != 1 {
 		t.Fatalf("lost or duplicated a goal: %+v", current)

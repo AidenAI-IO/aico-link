@@ -39,7 +39,10 @@ def read_environment_frame(
         endpoint = EnvironmentEndpoint(environment_url).screen
     except ValueError as exc:
         raise CaptureError(str(exc)) from exc
-    headers = {"Content-Type": "application/json"}
+    headers = {
+        "Content-Type": "application/json",
+        "X-Aico-Benchmark-Observer": "1",
+    }
     task_id = str(benchmark_task_id or "").strip()
     if task_id:
         headers["benchmark-task-id"] = task_id

@@ -582,3 +582,59 @@ def test_scenario_uses_bridge_setup_budget_and_records_version(tmp_path, monkeyp
                           fixture_token="fixture", setup_timeout_sec=1320)
     assert budgets == [1320]
     assert result.metrics["mobilegym_commit"] == "deployed"
+
+
+@pytest.mark.parametrize("case", ["hit", "wrong_point", "duplicate", "failed", "replanned", "other_clock", "other_task", "same_call_id_earlier_dispatch", "helper_without_count"])
+def test_device_input_scores_mock_execution_separately_from_routing(case):
+    from runner.fast_action import measure_device_input
+    from runner.metrics import aggregate_rows
+
+    spec = {"route": "helper" if case == "helper_without_count" else "helper_step", "inputs": [{"tool": "touch_gesture", "input_contains": {
+        "type": "tap", "point": {"x": {"$gte": 600, "$lte": 900}, "y": {"$gte": 200, "$lte": 400}}}}]}
+    route_payload = {"delegation_id": "d", "route": "helper"} if case == "helper_without_count" else {"delegation_id": "d", "route": "helper_step", "helper_calls": 1}
+    events = [event(1, "delegation.received", task="", payload={"delegation_id": "d"}),
+              event(2, "task.updated", call_id="d", payload={"phase": "created"}),
+              event(3, "delegation.routed", task="", payload=route_payload),
+              event(4, "worker.model_started" if case in {"replanned", "helper_without_count"} else "run.started"),
+              event(5, "device.input", payload={"tool": "touch_gesture", "call_id": "c", "dispatch_id": "disp-1"}),
+              event(6, "worker.model_started")]
+    if case == "same_call_id_earlier_dispatch":
+        # An earlier excluded dispatch sharing call_id must not hijack the join.
+        events[3] = event(4, "device.input", payload={"tool": "touch_gesture", "call_id": "c", "dispatch_id": "disp-0"})
+    if case == "other_clock":
+        events[4]["collaboration"]["clock_id"] = "other"
+    call = {"kind": "fixture.device_input", "payload": {"tool": "touch_gesture", "task_id": "B" if case == "other_task" else "A",
+            "call_id": "c", "dispatch_id": "disp-1", "ok": case != "failed",
+            "input": {"type": "tap", "point": {"x": 599 if case == "wrong_point" else 600, "y": 300}}}}
+    fixture = {"events": [call] * (2 if case == "duplicate" else 1)}
+    metrics = measure_device_input(spec, events, fixture, "user-1")
+    assert metrics["inputs_correct"] == (case not in {"wrong_point", "failed", "duplicate"})
+    assert metrics["extra_inputs"] == int(case == "duplicate")
+    if case in {"other_clock", "other_task"}:
+        assert metrics["first_input_ms"] is None and metrics["pre_input_model_calls"] is None
+    elif case == "helper_without_count":
+        assert metrics["first_input_ms"] == pytest.approx(.0004)
+        assert metrics["pre_input_model_calls"] is None
+        assert metrics["pre_input_worker_calls"] == 1
+        assert metrics["route_hit"] is True
+    else:
+        assert metrics["first_input_ms"] == pytest.approx(.0004)
+        assert metrics["pre_input_model_calls"] == (2 if case == "replanned" else 1)
+        assert metrics["route_hit"] == (case != "replanned")
+    summary = aggregate_rows([{"task_id": "x", "status": "passed", "metrics": metrics}])
+    bucket = "helper" if case == "helper_without_count" else "helper_step"
+    assert summary["fast_action"][bucket]["first_input_ms"]["count"] == int(case not in {"other_clock", "other_task"})
+
+
+def test_device_input_waits_for_route_and_terminal_even_after_foreground_settles():
+    from runner.fast_action import inputs_settled
+
+    events = [event(1, "turn.settled", task="")]
+    assert inputs_settled(events, "user-1")
+    events.append(event(2, "delegation.received", task="", payload={"delegation_id": "d"}))
+    assert not inputs_settled(events, "user-1")
+    events.extend([event(3, "task.updated", call_id="d", payload={"phase": "created"}),
+                   event(4, "delegation.routed", task="", payload={"delegation_id": "d"})])
+    assert not inputs_settled(events, "user-1")
+    events.append(event(5, "task.updated", turn_id="", payload={"phase": "terminal"}))
+    assert inputs_settled(events, "user-1")

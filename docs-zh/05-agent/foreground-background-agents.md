@@ -31,7 +31,9 @@ Gemini 通过 `turnComplete=false` 的 clientContent 进行中断，让服务器
 
 [所有实时提供商](realtime-voice.md) 都使用客户端委派。GPT-Live、Qwen Live 和 Moss Live
 使用原生事件，不接收工具。Gemini、xAI、Volcengine、Speko 和 StepFun 仅接收 `delegate(objective, context?)`。
-守护进程按顺序将两种形式的请求都交给辅助模型，由它决定 Worker 类型、新建或修改任务及明确要求取消的目标。
+守护进程按顺序处理两种形式的请求。本地规则可以直接创建独立的 GUI 任务。
+辅助模型处理其他请求（决定 Worker 类型、新建或修改任务及明确要求取消的目标），
+也可以为新建的 GUI 任务提供单步操作，包括点按画面上的目标。
 语音模型不直接调用任务管理工具。Realtime 把新增 GUI 目标追加到当前可修改的 GUI 任务。
 最新的委派接收进展和合并后的结果，路由日志记录 `actions=update` 和 `reason=gui_append`。
 Classic 仍可将多个 GUI 任务分别入队。
@@ -90,7 +92,7 @@ created -> queued -> running -> completed
                  -> cancelled
 ```
 
-需求方通过 `agenttask.Request` 提交任务，指定类型、系统提示词、任务描述和工具，还可附上本轮私有物料和模型预算。工具可以携带已绑定工作副本的实现，也可以按名字引用 Runtime 注册的工具。前台创建的 GUI 任务不携带工具列表和系统提示词，Worker 每次运行时按当前配置和工具目录生成 GUI 定义。HTTP 任务响应会向 Web UI 展示工具名称。Classic 任务工具只返回任务 ID、目标、状态、结果、时间戳和进度摘要；任务类型、工具、系统提示词和原始物料都留在执行端。Realtime 则由辅助模型选择任务类型。每次 Worker 运行都会记录任务 ID、类型、会话和工具数量。
+需求方通过 `agenttask.Request` 提交任务，指定类型、系统提示词、任务描述和工具，还可附上本轮私有物料和模型预算。工具可以携带已绑定工作副本的实现，也可以按名字引用 Runtime 注册的工具。前台创建的 GUI 任务不携带工具列表和系统提示词，Worker 每次运行时按当前配置和工具目录生成 GUI 定义。HTTP 任务响应会向 Web UI 展示工具名称。Classic 任务工具只返回任务 ID、目标、状态、结果、时间戳和进度摘要；任务类型、工具、系统提示词和原始物料都留在执行端。Realtime 将本地命中的手机操作交给 GUI Worker，其他请求由辅助模型选择任务类型。每次 Worker 运行都会记录任务 ID、类型、会话和工具数量。
 
 Manager 按 `kind` 调度。GUI 使用隔离的设备会话并保留状态钩子（首轮截屏、设备状态与自动记忆召回）；Background 和 Recap 使用新的内存会话；三者都运行同一个多轮 `AgentLoop`。指定了工具的任务只开放这些工具。Classic 前台通过 `create_agent_task` 的可选参数 `kind` 选择类型：需要操作手机或其他连接设备的工作用 `gui`（默认值）；不需要设备的查询、计算、单独查询或调节 Aico 扬声器音量的请求，以及只涉及 Aico App 中已连接的日历、联系人、位置或健康数据的请求用 `background`。前台不能创建 `recap`。
 

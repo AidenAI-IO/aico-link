@@ -25,7 +25,7 @@ func delegationTool() realtimevoice.Tool {
 		map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"objective": map[string]string{"type": "string", "description": "The current request, preserving the user's constraints."},
+				"objective": map[string]string{"type": "string", "description": "The current request with all constraints. Copy short phone commands verbatim in the user's language, preserving direction, distance, count and target."},
 				"context":   map[string]string{"type": "string", "description": "Relevant earlier conversation needed to resolve references, not new work."},
 			},
 			"required": []string{"objective"},
@@ -33,7 +33,7 @@ func delegationTool() realtimevoice.Tool {
 }
 
 // The provider owns the call ID. Never take a task ID, action or kind from
-// function arguments: the helper selects those against the current snapshot.
+// function arguments. The client routes against the current snapshot.
 func functionDelegation(call realtimevoice.Event, turnID string) *realtimevoice.Delegation {
 	var args struct {
 		Objective string `json:"objective"`
@@ -52,22 +52,222 @@ func functionDelegation(call realtimevoice.Event, turnID string) *realtimevoice.
 
 type pendingDelegation struct {
 	realtimevoice.Event
-	ctx context.Context // A provider may withdraw a function call before dispatch.
+	ctx     context.Context // A provider may withdraw a function call before dispatch.
+	preview *agent.VoicePreview
 }
 
-// The session loop owns routing order and all mutations. Only the model call
-// runs off-loop, so audio continues and the next decision sees the last change.
+// The session loop owns routing order and all mutations. Read-only routing
+// runs off-loop so audio continues and the next decision sees the last change.
 type realtimeDelegations struct {
-	session  realtimevoice.CommentarySender
-	executor realtimeVoiceToolExecutor
-	pending  []pendingDelegation
-	results  chan delegationResult
-	seen     map[string]bool
-	closed   map[string]bool
-	byTask   map[string]string
+	session        realtimevoice.CommentarySender
+	executor       realtimeVoiceToolExecutor
+	pending        []pendingDelegation
+	results        chan delegationResult
+	seen           map[string]bool
+	closed         map[string]bool
+	byTask         map[string]string
+	voiceStep      transcriptStep
+	submittedSteps []transcriptStep
+	input          voiceInput
+	lastInputItem  string
 	// Only the latest request can end the session. Re-engagement while
 	// the router is running invalidates a close, not ordinary task work.
 	latestRequest string
+}
+
+// This state belongs to the session loop. Partial speech may start a
+// read-only capture or veto a shortcut, never authorize a phone input.
+type voiceInput struct {
+	text      string
+	turn      uint64
+	item      string
+	at        time.Time
+	final     bool
+	tooLong   bool
+	attempted bool
+	preview   *agent.VoicePreview
+}
+
+func (d *realtimeDelegations) resetInput() {
+	d.input.preview.Cancel()
+	d.input = voiceInput{}
+}
+
+func (d *realtimeDelegations) observeInput(ctx context.Context, wg *sync.WaitGroup, e realtimevoice.Event) {
+	if e.Role != "user" || e.TextSource != "audio" || e.HistoryOnly || ctx.Err() != nil {
+		d.resetInput()
+		return
+	}
+	in := &d.input
+	if in.final || in.turn != e.AudioTurn || in.item != e.ItemID || time.Since(in.at) > realtimevoice.TranscriptPairWindow {
+		d.resetInput()
+	}
+	in.turn, in.item, in.at = e.AudioTurn, e.ItemID, time.Now()
+	in.final = e.Kind == realtimevoice.EventTranscriptFinal
+	if in.final {
+		in.text = e.Text
+	} else if !in.tooLong {
+		in.text += e.Text
+	}
+	if in.final || !in.tooLong {
+		in.tooLong = len(in.text) > 480
+		if in.tooLong {
+			in.text = ""
+		}
+	}
+	rt := d.executor.runtime
+	if in.tooLong || rt == nil || len(d.pending) != 0 || !rt.CanPrewarmVoice(in.text) {
+		in.preview.Cancel()
+		in.preview = nil
+		return
+	}
+	if in.final || in.attempted {
+		return
+	}
+	in.attempted = true
+	for _, task := range d.executor.tasks.Updatable() {
+		if task.Kind != agenttask.KindBackground {
+			return
+		}
+	}
+	in.preview = rt.PrewarmVoice(ctx, wg)
+}
+
+func (d *realtimeDelegations) takeInput(e *realtimevoice.Event) *agent.VoicePreview {
+	if e.Kind != realtimevoice.EventDelegationCreated || e.Delegation == nil || e.Delegation.Supplement {
+		return nil
+	}
+	in := d.input
+	if e.AudioTurn != 0 && in.turn != 0 && e.AudioTurn != in.turn {
+		return nil
+	}
+	if time.Since(in.at) > 2*time.Second {
+		d.resetInput()
+		return nil
+	}
+	d.input = voiceInput{}
+	if !e.Delegation.FromTranscript && (in.text != "" || in.tooLong) {
+		request := *e.Delegation
+		request.CallerTooLong = request.CallerTooLong || in.tooLong
+		request.CallerText, request.CallerPartial = in.text, !in.final
+		e.Delegation = &request
+	}
+	return in.preview
+}
+
+// A single utterance can yield both a final transcript and a delegation, in
+// either order. Keep only the current pairing, never a cache of recent words.
+// Without an audio turn ID, pair the next matching event for a short interval.
+type transcriptStep struct {
+	command  string
+	turn     uint64
+	at       time.Time
+	taskID   string // Empty when the delegation arrived first.
+	reported bool
+	final    bool // A completed caption, even if no local rule matched.
+}
+
+func (s transcriptStep) matches(turn uint64, command string) bool {
+	if command == "" || s.command != command {
+		return false
+	}
+	if s.turn != 0 && turn != 0 {
+		return s.turn == turn
+	}
+	return time.Since(s.at) < realtimevoice.TranscriptPairWindow
+}
+
+func (d *realtimeDelegations) pruneSubmittedSteps() {
+	kept := d.submittedSteps[:0]
+	for _, s := range d.submittedSteps {
+		if time.Since(s.at) < realtimevoice.TranscriptPairWindow {
+			kept = append(kept, s)
+		}
+	}
+	d.submittedSteps = kept
+}
+
+func (d *realtimeDelegations) startTranscriptStep(ctx context.Context, event realtimevoice.Event) {
+	if event.Kind != realtimevoice.EventTranscriptFinal || !event.Final || event.Role != "user" || event.TextSource != "audio" {
+		return
+	}
+	if event.ItemID != "" && event.ItemID == d.lastInputItem {
+		return
+	}
+	d.lastInputItem = event.ItemID
+	previous := d.voiceStep
+	d.voiceStep = transcriptStep{final: true, at: time.Now()}
+	if event.HistoryOnly || event.SyntheticFinal || ctx.Err() != nil || len(d.pending) != 0 || d.executor.tasks == nil || d.executor.runtime == nil || len(d.executor.tasks.Takeovers()) != 0 {
+		return
+	}
+	action, ok := d.executor.runtime.MatchVoiceTranscript(event.Text)
+	if !ok || previous.taskID == "" && previous.matches(event.AudioTurn, action.Step.Command) {
+		return
+	}
+	// The idle check and enqueue must be atomic. An occupied phone needs
+	// ordinary routing, never an implicit append to a different GUI goal.
+	task, err := d.executor.tasks.SubmitIfIdle(agenttask.Request{
+		Kind: agenttask.KindGUI, Prompt: action.Task, FirstStep: action.Step,
+		Cause: agenttask.Cause{ItemID: event.ItemID, ResponseID: event.ResponseID},
+	})
+	if err != nil {
+		return
+	}
+	submitted := transcriptStep{command: action.Step.Command, turn: event.AudioTurn, at: time.Now(), taskID: task.ID, final: true}
+	d.voiceStep = submitted
+	d.pruneSubmittedSteps()
+	d.submittedSteps = append(d.submittedSteps, submitted)
+	d.latestRequest = ""
+	_ = logging.LogEvent(logging.Info, "agent", "realtime", "delegation_route",
+		logging.Field{Key: "route", Value: "local"}, logging.Field{Key: "reason", Value: "transcript"},
+		logging.Field{Key: "outcome", Value: "applied"}, logging.Field{Key: "task_id", Value: task.ID})
+}
+
+// A native delegation can take over the Worker's result channel. A function
+// call still needs its normal receipt and continuation, even for an echo.
+func (d *realtimeDelegations) matchTranscriptStep(event realtimevoice.Event) bool {
+	request := event.Delegation
+	if request == nil || request.ID == "" || request.Supplement || d.seen[request.ID] || d.closed[request.ID] || d.cancelling(request.ID) {
+		return false
+	}
+	command := d.executor.runtime.VoiceCommandKey(request.Objective)
+	d.pruneSubmittedSteps()
+	matchedIdx := -1
+	for i, s := range d.submittedSteps {
+		if s.matches(event.AudioTurn, command) {
+			matchedIdx = i
+			break
+		}
+	}
+	if matchedIdx < 0 {
+		step := d.voiceStep
+		// A normal delegation after an unmatched final belongs to the
+		// previous utterance. Do not spend the next user's repeat on it.
+		if step.final && time.Since(step.at) < realtimevoice.TranscriptPairWindow {
+			d.voiceStep = transcriptStep{}
+		} else {
+			d.voiceStep = transcriptStep{command: command, turn: event.AudioTurn, at: time.Now()}
+		}
+		return false
+	}
+	step := d.submittedSteps[matchedIdx]
+	d.submittedSteps = slices.Delete(d.submittedSteps, matchedIdx, matchedIdx+1)
+	if d.voiceStep.taskID == step.taskID {
+		d.voiceStep = transcriptStep{}
+	}
+	if event.AudioTurn == 0 || d.input.turn == 0 || d.input.turn == event.AudioTurn {
+		d.resetInput()
+	}
+	d.seen[request.ID] = true
+	if event.CallID == "" {
+		if step.reported || d.byTask[step.taskID] != "" {
+			d.closed[request.ID] = true
+		} else {
+			d.byTask[step.taskID] = request.ID
+		}
+	}
+	logging.Infof("agent", "realtime", "delegation_guard reason=transcript_echo task_id=%s delegation_id=%s", step.taskID, request.ID)
+	return true
 }
 
 type delegationResult struct {
@@ -92,12 +292,23 @@ func (r delegationResult) actionNames() []string {
 	return names
 }
 
+func (r delegationResult) route() string {
+	if len(r.actions) == 1 && r.actions[0].Step != nil {
+		if r.actions[0].Local {
+			return "local"
+		}
+		return "helper_step"
+	}
+	return "helper"
+}
+
 func (r delegationResult) log(event realtimevoice.Event, outcome, reason string) {
 	level := logging.Info
 	if outcome == "failed" {
 		level = logging.Warn
 	}
 	_ = logging.LogEvent(level, "agent", "realtime", "delegation_route",
+		logging.Field{Key: "route", Value: r.route()},
 		logging.Field{Key: "delegation_id", Value: event.Delegation.ID},
 		logging.Field{Key: "kind", Value: event.Kind},
 		logging.Field{Key: "function_call", Value: event.CallID != ""},
@@ -165,7 +376,8 @@ func (d *realtimeDelegations) enqueue(ctx context.Context, wg *sync.WaitGroup, e
 			return
 		}
 	}
-	d.pending = append(d.pending, pendingDelegation{event, ctx})
+	preview := d.takeInput(&event)
+	d.pending = append(d.pending, pendingDelegation{Event: event, ctx: ctx, preview: preview})
 	if len(d.pending) == 1 {
 		d.start(wg)
 	}
@@ -173,6 +385,7 @@ func (d *realtimeDelegations) enqueue(ctx context.Context, wg *sync.WaitGroup, e
 
 func (d *realtimeDelegations) start(wg *sync.WaitGroup) {
 	for len(d.pending) > 0 && d.pending[0].ctx.Err() != nil {
+		d.pending[0].preview.Cancel()
 		d.pending[0] = pendingDelegation{}
 		d.pending = d.pending[1:]
 	}
@@ -216,7 +429,7 @@ func (d *realtimeDelegations) start(wg *sync.WaitGroup) {
 	}
 	wg.Go(func() {
 		start := time.Now()
-		actions, err := d.executor.runtime.DecideRealtimeDelegation(event.ctx, event.Event, candidates)
+		actions, err := d.executor.runtime.DecideRealtimeDelegationWithPreview(event.ctx, event.Event, candidates, event.preview)
 		d.results <- delegationResult{actions: actions, candidates: candidates, err: err, helperTime: time.Since(start)}
 	})
 }
@@ -304,7 +517,9 @@ func (r delegationResult) receipt(event realtimevoice.Event, task agenttask.Task
 	}
 	if names[len(names)-1] == "create" {
 		// Keep the task link for reconnects without exposing IDs or
-		// the helper's rewritten instructions in the wire receipt.
+		// the helper's rewritten instructions in the wire receipt. Only
+		// the queued task needs to retain the screenshot guard.
+		task.FirstStep = nil
 		receipt.created = &task
 	}
 	return receipt
@@ -444,6 +659,9 @@ func (d *realtimeDelegations) dispatch(ctx context.Context, event realtimevoice.
 			if err != nil {
 				return agenttask.Task{}, errInvalidDelegationPlan
 			}
+			if len(result.actions) == 1 && !request.Supplement && req.Kind == agenttask.KindGUI && agent.CanStartVoiceStep(result.candidates) {
+				req.FirstStep = op.Step
+			}
 			next = &req
 		case op.Action == "update" && known[op.TaskID]:
 			updateID = op.TaskID
@@ -499,6 +717,14 @@ func (d *realtimeDelegations) report(ctx context.Context, task agenttask.Task, l
 	}
 	if id != "" {
 		d.closed[id] = true
+	}
+	if d.voiceStep.taskID == task.ID {
+		d.voiceStep.reported = true
+	}
+	for i := range d.submittedSteps {
+		if d.submittedSteps[i].taskID == task.ID {
+			d.submittedSteps[i].reported = true
+		}
 	}
 	if task.Takeover == nil {
 		delete(d.byTask, task.ID)

@@ -9,14 +9,19 @@ import (
 
 	"aico-agent/internal/agent/realtimevoice"
 	"aico-agent/internal/agenttask"
+	"aico-agent/internal/logging"
 	"github.com/tmc/langchaingo/llms"
 )
 
 type DelegationAction struct {
-	Action string `json:"action"`
-	TaskID string `json:"task_id"`
-	Task   string `json:"task"`
-	Kind   string `json:"kind"`
+	Operation   *json.RawMessage      `json:"operation,omitempty"`
+	Local       bool                  `json:"-"`
+	HelperCalls int                   `json:"-"`
+	Step        *agenttask.DeviceStep `json:"-"`
+	Action      string                `json:"action"`
+	TaskID      string                `json:"task_id"`
+	Task        string                `json:"task"`
+	Kind        string                `json:"kind"`
 	// Continues names the waiting task a create carries on.
 	Continues string `json:"continues"`
 }
@@ -57,16 +62,76 @@ func DelegationFailureReason(err error) string {
 	}
 }
 
-// DecideRealtimeDelegation uses the helper model, without tools or the Worker's
-// private context. Only the session loop may apply the returned decision.
+// DecideRealtimeDelegation first matches independent phone commands. The
+// helper can inspect one current frame, never the Worker's private history.
+// Only the session loop may apply the returned decision.
 func (r *Runtime) DecideRealtimeDelegation(ctx context.Context, event realtimevoice.Event, candidates []DelegationCandidate) ([]DelegationAction, error) {
+	return r.DecideRealtimeDelegationWithPreview(ctx, event, candidates, nil)
+}
+
+// DecideRealtimeDelegationWithPreview takes ownership of one turn's preview.
+func (r *Runtime) DecideRealtimeDelegationWithPreview(ctx context.Context, event realtimevoice.Event, candidates []DelegationCandidate, preview *VoicePreview) ([]DelegationAction, error) {
+	defer preview.Cancel()
 	if r == nil || r.models == nil {
 		return nil, delegationFailure("no_model")
 	}
-	if event.Delegation.FromTranscript && event.Delegation.Objective == "" {
+	if event.Delegation == nil || event.Delegation.FromTranscript && event.Delegation.Objective == "" {
 		return nil, delegationFailure("missing_transcript")
 	}
-	input, err := json.Marshal(map[string]any{"request": event.Delegation, "candidates": candidates})
+	request := *event.Delegation
+	canPlan := r.canPlanVoiceStep(event, candidates) && !request.CallerTooLong && !(request.FromTranscript && request.CallerPartial)
+	localEligible := canPlan && !hasWaitingCandidate(candidates)
+	helperEligible := canPlan
+	phrase := voicePhrase(request.Objective)
+	var caller string
+	var caption string
+	if canPlan && request.CallerText != "" && !request.FromTranscript {
+		caller = voicePhrase(request.CallerText)
+		// A leading conversational "然后" is common in both partial and final
+		// captions. Compare the remaining clause, but never run it zero-LLM.
+		callerCheck := stripLeadingVoiceConnector(caller)
+		if callerCheck != caller {
+			localEligible = false
+		}
+		shortcutCandidate := r.voiceHasShortcutCue(phrase) || r.isLocalVoiceCommand(phrase) || voiceSummaryCommand(phrase) != "" ||
+			(!request.CallerPartial && r.voiceHasShortcutCue(callerCheck))
+		if shortcutCandidate {
+			if !r.canUseVoiceRules(request.CallerText) || r.voiceCaptionConflict(caller, phrase, request.CallerPartial) {
+				localEligible = false
+				helperEligible = false
+				logging.Infof("agent", "realtime", "delegation_guard reason=caption_mismatch")
+				caption = request.CallerText
+			} else if !request.CallerPartial && !r.voiceGoalsAgree(caller, phrase) {
+				// Harmless paraphrase (e.g. "点开蓝牙页面" -> "打开蓝牙页面") or
+				// leading connector ("然后你再回到微信" -> "切换回微信"): skip the
+				// zero-LLM local shortcut, but pass both caller_caption and
+				// objective to the Helper LLM for helper_step planning.
+				localEligible = false
+				caption = request.CallerText
+			}
+		}
+	}
+	if localEligible {
+		if action, ok := r.localVoiceAction(request.Objective, phrase); ok {
+			if action.Step.Continue && request.CallerText != "" && !request.CallerPartial {
+				action.Task = voiceStepTask(request.CallerText, true)
+			}
+			return []DelegationAction{action}, nil
+		}
+		if !request.FromTranscript && voiceHasProviderWrapper(phrase) {
+			if cmd := voiceSummaryCommand(phrase); cmd != "" {
+				if step := r.voiceStep(cmd, false); step != nil {
+					return []DelegationAction{{Action: "create", Kind: "gui", Task: voiceStepTask(request.Objective, false), Step: step, Local: true}}, nil
+				}
+			}
+		}
+	}
+	payload := map[string]any{"request": &request, "candidates": candidates}
+	if caption != "" {
+		payload["caller_caption"] = caption
+		payload["caption_partial"] = request.CallerPartial
+	}
+	input, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err
 	}
@@ -89,23 +154,73 @@ For every create or update, include a concrete stopping condition in "task": wha
 - For device changes, require verification of the requested effect. If blocked, stop and report what remains unverified.`
 	if event.Kind == realtimevoice.EventDelegationCancel {
 		prompt = rules + `Only return cancellation actions: {"actions":[{"action":"cancel","task_id":"..."}]}. If the delegation_id matches a candidate, stop only that task. Otherwise use the reason, objective and context to identify the explicitly requested targets. Never guess based on recency.`
-	} else if event.Delegation.FromTranscript {
+	} else if request.FromTranscript {
 		prompt += `
 The objective is the latest caller transcript, not a provider-written task. It can contain speech recognition mistakes. Use the conversation only as context, never as a new request.`
 	}
+	if caption != "" {
+		prompt += `
+The caller_caption is recent speech that may be partial or mistranscribed. Preserve explicit conditions, negations and additional steps omitted from the objective. Do not act on a question or suggestion alone. If intent is uncertain, return {"actions":[]}.`
+	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	resp, err := workflowModel(r.models).GenerateContent(ctx, []llms.MessageContent{
-		llms.TextParts(llms.ChatMessageTypeSystem, prompt),
-		llms.TextParts(llms.ChatMessageTypeHuman, string(input)),
-	}, llms.WithJSONMode())
-	if err != nil {
-		return nil, err
+	msg := llms.TextParts(llms.ChatMessageTypeHuman, string(input))
+	callerFinal := ""
+	if !request.CallerPartial {
+		callerFinal = stripLeadingVoiceConnector(caller)
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
+	helperEligible = helperEligible && voiceSingleClause(phrase)
+	visual := helperEligible && r.isVoiceScreenTapIntent(callerFinal, phrase)
+	var frame *voiceFrame
+	if visual {
+		frame = r.visualDelegationFrame(ctx, preview)
+		if frame == nil && !voiceHasNavigationCue(phrase) && (callerFinal == "" || !voiceHasNavigationCue(callerFinal)) {
+			helperEligible = false
+		}
+	} else {
+		preview.Cancel()
 	}
-	return decodeDelegationActions(resp)
+	basePrompt := prompt
+	if frame != nil {
+		frame.attach(&msg)
+		prompt += voiceStepPrompt + voiceTargetPrompt
+	} else if helperEligible {
+		prompt += voiceStepPrompt
+	}
+	helper := fastHelperModel(r.models)
+	helperCalls := 0
+	route := func(system string, user llms.MessageContent) ([]DelegationAction, error) {
+		helperCalls++
+		resp, err := helper.GenerateContent(ctx, []llms.MessageContent{
+			llms.TextParts(llms.ChatMessageTypeSystem, system), user,
+		}, llms.WithJSONMode())
+		if err != nil {
+			return nil, err
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return decodeDelegationActions(resp)
+	}
+	actions, err := route(prompt, msg)
+	if err != nil && frame != nil && ctx.Err() == nil {
+		// A text-only Helper must still be able to submit the normal task.
+		helperEligible = false
+		actions, err = route(basePrompt, llms.TextParts(llms.ChatMessageTypeHuman, string(input)))
+	}
+	if helperEligible && len(actions) == 1 {
+		a := &actions[0]
+		if a.Action == "create" && a.Kind == "gui" && a.TaskID == "" && a.Continues == "" && a.Task != "" {
+			a.Step = r.helperVoiceStep(a.Operation, frame, phrase, callerFinal)
+		}
+	}
+	for i := range actions {
+		actions[i].Operation = nil
+		if actions[i].Action == "create" {
+			actions[i].HelperCalls = helperCalls
+		}
+	}
+	return actions, err
 }
 
 // delegationKindRule sends work on phone data to the background while the App

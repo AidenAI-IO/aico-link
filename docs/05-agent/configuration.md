@@ -1213,9 +1213,10 @@ and the network must allow WebRTC media traffic.
 
 Configure the main model for Worker execution. [GPT-Live, Qwen Live and
 Moss Live](realtime-voice.md) use client delegation without any foreground
-tools. Other realtime providers expose only `delegate` and use the same helper
-model for routing. Missing backend credentials
-do not transfer device tools to the voice model.
+tools. Other realtime providers expose only `delegate`. Both paths check local
+phone commands first. For requests that need a visible target, the router can
+send a screenshot to the helper model even when live video is off. Missing
+backend credentials do not transfer device tools to the voice model.
 
 To use [Doubao Seed Realtime 1.0](https://docs.volcengine.com/docs/zh/doubao-voice/seedrealtime.md),
 select `provider = "seed"` above or choose **Volcengine · Doubao Seed Realtime**

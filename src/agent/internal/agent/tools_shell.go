@@ -107,16 +107,24 @@ func (t *ShellTool) ArgsSchema() map[string]any {
 	})
 }
 
-// Intentionally not a shell parser. Only literal words with no expansion,
-// quoting, pipes, newlines or redirection may bypass the process. The wait
-// parser explicitly validates its only supported flag.
+// Intentionally not a shell parser. Accept literal words and exact launch
+// commands from the built-in app catalog. The wait parser validates its flag.
 var literalDeviceCommand = regexp.MustCompile(`^[ \t]*device-cli[ \t]+[a-z-]+([ \t]+[[:alnum:]_.+-]+)*[ \t]*$`)
 
 func directDeviceArgs(command string) []string {
-	if len(command) > 4096 || !literalDeviceCommand.MatchString(command) {
+	if len(command) > 4096 {
 		return nil
 	}
-	args := strings.Fields(command)[1:]
+	var args []string
+	if literalDeviceCommand.MatchString(command) {
+		args = strings.Fields(command)[1:]
+	} else if app := voiceAppCommands[command]; app != "" {
+		// A catalog name can contain Chinese characters or spaces. Preserve
+		// it as one argument without interpreting arbitrary quoted text.
+		args = []string{"open", app}
+	} else {
+		return nil
+	}
 	switch args[0] {
 	case "wait":
 		if _, err := devicecli.ParseWaitOptions(args[1:]); err != nil {
@@ -166,6 +174,46 @@ func directDeviceResult(response ToolInvokeResponse) (string, error) {
 	return out.String(), nil
 }
 
+var (
+	shellDeviceCLIKeyboardCmd = regexp.MustCompile(`\bdevice-cli\s+(type|key)\b`)
+	shellDeviceCLIQuickCmd    = regexp.MustCompile(`\bdevice-cli\s+quick\s+([a-zA-Z0-9_-]+)`)
+)
+
+func quickActionBindingUsesKeyboard(binding quickActionBinding) bool {
+	if binding.Tool == "keyboard_tap" {
+		return true
+	}
+	for _, step := range binding.Steps {
+		if step.Tool == "keyboard_tap" {
+			return true
+		}
+	}
+	return false
+}
+
+// shellCommandNeedsIOSKeyboard reports whether a device-cli shell command will
+// invoke iOS keyboard input (such as type, key, or keyboard-bound quick
+// actions like select_all/paste). Attaching the USB keyboard before executing
+// a compound command (e.g. tap && quick select_all && type) avoids popping up
+// the software keyboard and re-enumerating USB between focus and typing.
+func shellCommandNeedsIOSKeyboard(command string) bool {
+	if !strings.Contains(command, "device-cli") {
+		return false
+	}
+	if shellDeviceCLIKeyboardCmd.MatchString(command) {
+		return true
+	}
+	for _, m := range shellDeviceCLIQuickCmd.FindAllStringSubmatch(command, -1) {
+		if len(m) < 2 {
+			continue
+		}
+		if _, binding, ok := globalQuickActions.lookup(m[1], "ios"); ok && quickActionBindingUsesKeyboard(binding) {
+			return true
+		}
+	}
+	return false
+}
+
 func (t *ShellTool) Call(ctx context.Context, input string) (string, error) {
 	arguments := map[string]interface{}{}
 	trimmed := strings.TrimSpace(input)
@@ -212,12 +260,21 @@ func (t *ShellTool) Call(ctx context.Context, input string) (string, error) {
 	execution := t.execution
 	start := time.Now()
 	var direct func() (string, error)
-	var finishDeviceCLI func(bool) error
+	var finishDeviceCLI func(bool, string) error
 	var cliKeyError, cliPermissionError *ToolError
 	if rt, ok := ctx.Value(deviceCLIRuntimeKey{}).(*Runtime); ok && t.execution.deviceCLIDisabled == "" {
 		if capture, ok := ctx.Value(deviceCLICaptureKey{}).(*deviceCLICapture); ok {
+			if t.deviceCLI && shellCommandNeedsIOSKeyboard(command) {
+				if tools := rt.toolSnapshot(); tools != nil && tools.iosKeyboardIsolation != nil {
+					if batch := tools.iosKeyboardIsolation.batchFromContext(execCtx); batch != nil {
+						if err := batch.beginGUI(execCtx); err != nil {
+							return toolErrorResultf(ctx, CodeToolExecutionFailed, "ios keyboard attach: %v", err), nil
+						}
+					}
+				}
+			}
 			var closeScope func()
-			if args := directDeviceArgs(command); t.deviceCLI && args != nil && workdir == "" && !usePTY && os.Getenv("AICO_DEVICE_CLI_DISABLED") == "" {
+			if args := rt.voiceDeviceArgs(command); t.deviceCLI && args != nil && workdir == "" && !usePTY && os.Getenv("AICO_DEVICE_CLI_DISABLED") == "" {
 				capture.beginShell(rt)
 				direct = func() (string, error) {
 					return directDeviceResult(capture.command(execCtx, &Server{runtime: rt, logger: rt.logger}, args))
@@ -230,12 +287,13 @@ func (t *ShellTool) Call(ctx context.Context, input string) (string, error) {
 				closeScope = closeFn
 				execution.deviceCLIURL, execution.deviceCLIToken = u, token
 			}
-			finishDeviceCLI = func(succeeded bool) error {
+			finishDeviceCLI = func(succeeded bool, output string) error {
 				if closeScope != nil {
 					closeScope()
 				}
 				cliKeyError = capture.keyError
 				cliPermissionError = capture.permissionError
+				capture.directOutput = output
 				return capture.finishShell(ctx, rt, succeeded && cliKeyError == nil)
 			}
 		}
@@ -255,7 +313,7 @@ func (t *ShellTool) Call(ctx context.Context, input string) (string, error) {
 			logging.Infof("agent", "device_cli", "shell_timing: direct=%t setup_ms=%d run_ms=%d finish_ms=%d", direct != nil,
 				ready.Sub(start).Milliseconds(), done.Sub(ready).Milliseconds(), time.Since(done).Milliseconds())
 		}()
-		if err := finishDeviceCLI(runErr == nil && commandContextErr == nil); err != nil && commandContextErr == nil {
+		if err := finishDeviceCLI(runErr == nil && commandContextErr == nil, result); err != nil && commandContextErr == nil {
 			if runErr == nil && cliKeyError == nil {
 				return toolErrorResultf(ctx, CodeToolExecutionFailed, "%s\n%s", result, err), nil
 			}

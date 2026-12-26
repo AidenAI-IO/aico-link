@@ -452,9 +452,18 @@ func (m *Manager) CreateKind(kind Kind, prompt string) (Task, error) {
 	return m.CreateKindWithCause(kind, prompt, Cause{})
 }
 
+// DeviceStep is a prevalidated first input for a fresh GUI task. Check runs
+// under device ownership, immediately before using the proposed command.
+type DeviceStep struct {
+	Command  string
+	Check    func(context.Context) bool
+	Continue bool
+}
+
 // Request is one task handed to the generic worker.
 // SystemPrompt and Tools are the agent definition. Prompt is the task description.
 type Request struct {
+	FirstStep     *DeviceStep   `json:"-"`
 	Kind          Kind          `json:"kind,omitempty"`
 	Material      string        `json:"-"`
 	MaxIterations int           `json:"-"`
@@ -1457,6 +1466,8 @@ func (m *Manager) runTask(taskID string) {
 		}
 		item.task.UpdatedAt = startedAt
 		task := item.task
+		// Consume the proposed input on this run only, even on restart.
+		item.task.FirstStep = nil
 		prompt := task.Prompt
 		if alreadyStarted {
 			prompt = formatUpdatedTaskPrompt("", task.Prompt)
@@ -1544,6 +1555,7 @@ func (m *Manager) runTask(taskID string) {
 func (m *Manager) finishLocked(item *entry, status Status, result, taskError string) {
 	// A finished task never runs again. Drop what only execution needs: the
 	// material, the system prompt and the bound tool implementations.
+	item.task.FirstStep = nil
 	item.task.Material = ""
 	item.task.SystemPrompt = ""
 	names := slices.Clone(item.task.Tools)
@@ -1658,6 +1670,7 @@ func (m *Manager) acknowledgeSteer(taskID string, message SteerMessage) {
 
 func (m *Manager) updateGoalLocked(item *entry, prompt, addition string) {
 	item.task.Prompt = prompt
+	item.task.FirstStep = nil
 	if resume := item.task.Resume; resume != nil && item.task.StartedAt == nil {
 		// The first run reads the answer instead of the goal. Only an
 		// explicit replacement supersedes the user's reply.

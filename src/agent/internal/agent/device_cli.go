@@ -28,6 +28,7 @@ import (
 type deviceCLIRuntimeKey struct{}
 type deviceCLICaptureKey struct{}
 type deviceCLIActivityKey struct{}
+type deterministicStepKey struct{}
 
 type deviceCLIToolEvidence struct {
 	Tool          string         `json:"tool"`
@@ -118,7 +119,9 @@ type deviceCLICapture struct {
 	progress          deviceCLIProgress
 	changeWait        *changeWaitResult // only when the last command was wait --change
 	calls             []deviceCLIToolEvidence
-	deferObservation  bool // foreground shell, not standalone HTTP
+	directOutput      string // result of a direct single device-cli command
+	launchUnconfirmed bool   // iOS URL-scheme open_app did not background the companion app
+	deferObservation  bool   // foreground shell, not standalone HTTP
 	needsScreenshot   bool
 	keyError          *ToolError // first failed key request, even if shell masks its exit status
 	permissionError   *ToolError // permission denial must survive a masked shell exit
@@ -509,6 +512,16 @@ func (c *deviceCLICapture) executeInShell(ctx context.Context, s *Server, calls 
 		if call.Tool == "enter_text" {
 			tappedNow := false
 			if at := typeAtFocus(call); at != nil {
+				// Attach the iOS USB keyboard before tapping the field so iOS
+				// does not open the software keyboard and re-enumerate USB
+				// between focusing the field and typing into it.
+				if tools := s.runtime.toolSnapshot(); tools != nil && tools.iosKeyboardIsolation != nil {
+					if batch := tools.iosKeyboardIsolation.batchFromContext(ctx); batch != nil {
+						if err := batch.beginGUI(ctx); err != nil {
+							return ToolInvokeResponse{IsError: true, Error: err.Error()}, nil
+						}
+					}
+				}
 				// type --at: tap through the recorded CLI path, then type without
 				// a second tap or the fixed focus delay of enter_text's focus input.
 				tap := devicecli.Call{Tool: "touch_gesture", Input: map[string]any{"type": "tap", "point": at}}
@@ -599,6 +612,106 @@ func (c *deviceCLICapture) waitForFinalScreen(ctx context.Context, tools *ToolSe
 	return result
 }
 
+const (
+	iosURLSchemeBackgroundConfirmTimeout = 1500 * time.Millisecond
+	iosURLSchemeBackgroundConfirmPoll    = 50 * time.Millisecond
+)
+
+func directBridgeOpenAppInfo(output string) (target, mechanism string) {
+	var out struct {
+		Method    string `json:"method"`
+		Target    string `json:"target"`
+		Mechanism string `json:"mechanism"`
+	}
+	if json.Unmarshal([]byte(strings.TrimSpace(output)), &out) != nil || out.Method != "open_app" {
+		return "", ""
+	}
+	return strings.TrimSpace(out.Target), strings.TrimSpace(out.Mechanism)
+}
+
+func directBridgeOpenAppTarget(output string) string {
+	target, _ := directBridgeOpenAppInfo(output)
+	return target
+}
+
+// iOS UIApplication.open returns success immediately even when the OS shows a
+// first-time `"Aico App" wants to open "<App>"` confirmation alert. When the
+// switch succeeds, the companion app moves to background (or disconnects);
+// when blocked by the alert it stays inactive/active.
+func waitIOSURLSchemeBackgrounded(ctx context.Context, pb *PhoneBridge, timeout time.Duration) bool {
+	if pb == nil {
+		return true
+	}
+	backgrounded := func() bool {
+		status := pb.getStatus()
+		if !status.Connected {
+			return true
+		}
+		return strings.EqualFold(strings.TrimSpace(status.AppState), "background")
+	}
+	if backgrounded() {
+		return true
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	ticker := time.NewTicker(iosURLSchemeBackgroundConfirmPoll)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-waitCtx.Done():
+			return backgrounded()
+		case <-ticker.C:
+			if backgrounded() {
+				return true
+			}
+		}
+	}
+}
+
+// confirmedOpenAppTarget identifies an open_app call whose launch is already
+// confirmed without another screenshot/VLM pass: either a direct Phone Bridge
+// launch or a system-search launch whose internal VLM confirmed the app opened
+// with no blocking popup over it. Note that devicecli.WriteResult strips
+// "ok": true from successful CLI JSON output, so omitted ok is valid when
+// no error is present.
+func confirmedOpenAppTarget(output string) string {
+	if target := directBridgeOpenAppTarget(output); target != "" {
+		return target
+	}
+	var out struct {
+		OK     *bool    `json:"ok"`
+		Error  string   `json:"error"`
+		Target string   `json:"target"`
+		Steps  []string `json:"steps"`
+		Popup  any      `json:"popup"`
+	}
+	if json.Unmarshal([]byte(strings.TrimSpace(output)), &out) != nil {
+		return ""
+	}
+	if (out.OK != nil && !*out.OK) || strings.TrimSpace(out.Error) != "" || out.Popup != nil {
+		return ""
+	}
+	if !slices.Contains(out.Steps, "app open confirmed") {
+		return ""
+	}
+	return strings.TrimSpace(out.Target)
+}
+
+func isDeterministicNavOrSwipeCall(call deviceCLIToolEvidence) bool {
+	switch call.Tool {
+	case "quick_action":
+		action, _ := call.Input["action"].(string)
+		switch action {
+		case "back", "home", "app_switch", "notification_center", "control_center":
+			return true
+		}
+	case "touch_gesture":
+		kind, _ := call.Input["type"].(string)
+		return kind == "swipe"
+	}
+	return false
+}
+
 // Finalize only after the shell and all in-flight CLI requests have stopped.
 // Use the parent tool context so a shell deadline can still show partial effects.
 func (c *deviceCLICapture) finishShell(ctx context.Context, r *Runtime, succeeded bool) error {
@@ -616,7 +729,31 @@ func (c *deviceCLICapture) finishShell(ctx context.Context, r *Runtime, succeede
 		c.drag.cleanup(ctx)
 		c.drag.release = nil
 	}
+	deterministic := succeeded && ctx.Value(deterministicStepKey{}) == true &&
+		len(c.calls) == 1 && !c.calls[0].IsError && !c.calls[0].NotDispatched
 	tools := r.toolSnapshot()
+	// Confirmed single-step app launches (direct Phone Bridge URL-scheme opens
+	// whose companion app actually moved to background, or search_launch_app
+	// with internal VLM confirmation and no popup) do not need a post-action
+	// screenshot or a cold HDMI stability warm-up.
+	if deterministic && c.calls[0].Tool == "open_app" && confirmedOpenAppTarget(c.directOutput) != "" {
+		_, mechanism := directBridgeOpenAppInfo(c.directOutput)
+		confirmed := true
+		if mechanism == "ios_url_scheme" && tools != nil && tools.phoneBridge != nil {
+			waitStart := time.Now()
+			confirmed = waitIOSURLSchemeBackgrounded(ctx, tools.phoneBridge, iosURLSchemeBackgroundConfirmTimeout)
+			if !confirmed {
+				c.launchUnconfirmed = true
+				logging.Infof("agent", "device_cli", "open_app ios_url_scheme did not background within %dms; taking verification screenshot", time.Since(waitStart).Milliseconds())
+			}
+		}
+		if confirmed {
+			r.waitReference.Store(nil)
+			logging.Infof("agent", "device_cli", "observation_timing: wait_ms=0 screenshot_ms=0 prepare_ms=0 grounding_ms=0 compress_ms=0 total_ms=0 skipped=deterministic")
+			c.drag.release = nil
+			return nil
+		}
+	}
 	if c.turnCheckPoint == nil && c.changeWait == nil && slices.ContainsFunc(c.calls, deviceCLIToolEvidence.dispatchedUIAction) {
 		defer beginStabilityCapture(ctx, tools.ScreenProvider(), true)()
 	}
@@ -626,16 +763,38 @@ func (c *deviceCLICapture) finishShell(ctx context.Context, r *Runtime, succeede
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if deterministic {
+		gestureMoved := isDeterministicNavOrSwipeCall(c.calls[0]) && settled.OK && settled.Stable &&
+			settled.IgnoredMotionBlocks == 0 && settled.FramesDiffered != nil && *settled.FramesDiffered
+		if gestureMoved {
+			c.frame.Result.ScreenStable = &settled.Stable
+			c.frame.Result.StableWaitMs = &settled.ElapsedMs
+			if settled.FramesDiffered != nil && settled.IgnoredMotionBlocks == 0 {
+				c.frame.Result.FramesDiffered = settled.FramesDiffered
+			}
+			r.waitReference.Store(nil)
+			logging.Infof("agent", "device_cli", "observation_timing: wait_ms=%d screenshot_ms=0 prepare_ms=0 grounding_ms=0 compress_ms=0 total_ms=%d skipped=deterministic",
+				waited.Sub(start).Milliseconds(), time.Since(start).Milliseconds())
+			c.drag.release = nil
+			return nil
+		}
+	}
 	// The inline request returns the plain JPEG and optional annotation
 	// together. Bound the annotation, not the tool delivering the original:
 	// otherwise a late successful response is discarded by tool execution.
 	ground := c.turnCheckPoint == nil && tools.UIGroundingEnabled()
+	// When a deterministic gesture already settled without frames_differed
+	// (e.g. a fast swipe that finished before polling started), capture a plain
+	// frame first so progress_compare can verify movement without paying NPU
+	// grounding latency; fall back to grounding only if the screen did not move.
+	deferInlineGround := deterministic && isDeterministicNavOrSwipeCall(c.calls[0]) &&
+		settled.OK && settled.Stable && settled.IgnoredMotionBlocks == 0 && c.progress.started
 	groundDeadline := waited.Add(5 * time.Second)
-	if ground {
+	if ground && !deferInlineGround {
 		ctx = context.WithValue(ctx, deferredGroundingKey{}, &deferredGrounding{})
 	}
 	shotCtx := withProgressSample(context.WithValue(ctx, deviceCLICaptureKey{}, c), &c.progress.final, c.progress.tap)
-	if !ground {
+	if !ground || deferInlineGround {
 		var cancel context.CancelFunc
 		shotCtx, cancel = context.WithDeadline(shotCtx, groundDeadline)
 		defer cancel()
@@ -663,6 +822,9 @@ func (c *deviceCLICapture) finishShell(ctx context.Context, r *Runtime, succeede
 	if settled.OK {
 		c.frame.Result.ScreenStable = &settled.Stable
 		c.frame.Result.StableWaitMs = &settled.ElapsedMs
+		if settled.FramesDiffered != nil && settled.IgnoredMotionBlocks == 0 {
+			c.frame.Result.FramesDiffered = settled.FramesDiffered
+		}
 	}
 	for _, i := range c.lookEvidence {
 		c.calls[i].IsError = false
@@ -680,6 +842,11 @@ func (c *deviceCLICapture) finishShell(ctx context.Context, r *Runtime, succeede
 	} else if touch, _ := tools.Get("touch_gesture"); touch != nil {
 		if action, ok := touch.(*postActionScreenshotTool); ok && action.dragHeld != nil {
 			c.progress.dragHeld = action.dragHeld.Load()
+		}
+	}
+	if deferInlineGround {
+		if ratio, feedback, ok := c.progress.compare(nil); ok && (ratio > 0 || feedback > tapFeedbackLumaThreshold) {
+			ground = false
 		}
 	}
 	// Ground only the final model-facing frame.

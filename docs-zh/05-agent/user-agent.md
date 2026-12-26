@@ -32,7 +32,7 @@ Skydive 直接通过已配置的 HID 或 ADB 输入后端执行点击、移动�
 统一控制器分别管理各引擎的工具访问权限。
 Classic 保留重构前 backend agent 的工具面：每次运行都会解析完整的、按运行时过滤的工具目录，包括当前设备平台可用的设备控制、shell、搜索、MCP、记忆、调度和配置工具。该目录由 `Runtime.runTools()` 解析，因此硬件和 Bridge 变化会在下一次运行时生效。
 
-所有 Realtime 提供商都通过辅助模型进行委派。GPT-Live、Qwen Live 和 Moss Live 使用原生事件，不接收前台工具。Gemini、xAI、Volcengine、Speko 和 StepFun 仅接收 `delegate` 函数。
+所有 Realtime 提供商共用[客户端委派路由器](realtime-voice.md)，先匹配本地手机操作规则，未命中时调用辅助模型。GPT-Live、Qwen Live 和 Moss Live 使用原生事件，不接收前台工具。Gemini、xAI、Volcengine、Speko 和 StepFun 仅接收 `delegate` 函数。
 
 Classic 在每轮用户输入时注入当前状态和相关记忆。在首次设备命令前采集截图时，Classic 会短暂获取设备权限，在等待模型响应前释放。如果用户在 Classic 已获取本轮设备权限后补充指令，Classic 会复用该权限采集新截图，并继续持有权限直到本轮结束。如果 Worker 正在使用设备，Classic 会跳过截图并保留文字状态。用户已附上图片时也会跳过截图。Realtime 使用自己的会话上下文，不逐轮注入这些状态。
 

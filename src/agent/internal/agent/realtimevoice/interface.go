@@ -369,11 +369,19 @@ const (
 	EventClosed             EventKind = "closed"
 )
 
+// TranscriptPairWindow bounds inference when a provider does not explicitly
+// link a delegation to a caller's audio interval.
+const TranscriptPairWindow = 5 * time.Second
+
 // Delegation IDs are scoped to a live session, not Worker task or tool call IDs.
 type Delegation struct {
 	ID string `json:"delegation_id"`
 	// Local chat attribution, not a provider event ID or input to the router.
 	TurnID string `json:"-"`
+	// Compare the delegated objective with recent same-turn speech before direct input.
+	CallerText    string `json:"-"`
+	CallerPartial bool   `json:"-"`
+	CallerTooLong bool   `json:"-"`
 	// Metadata-only delegations have no separate cancellation event. The
 	// router must infer the requested action from fresh caller input.
 	FromTranscript bool `json:"from_transcript,omitempty"`
@@ -390,7 +398,12 @@ type DelegationMessage struct {
 }
 
 type Event struct {
-	LateTranscript bool `json:",omitempty"` // Output for the just-completed response.
+	// Duplex adapters correlate a local final and its native delegation.
+	// Other providers may have only a transcript item ID or speech events.
+	AudioTurn      uint64 `json:"-"`
+	HistoryOnly    bool   `json:"-"`          // Consumed or flushed input must not start work.
+	SyntheticFinal bool   `json:"-"`          // Adapter-synthesized flush without a confirmed speech boundary.
+	LateTranscript bool   `json:",omitempty"` // Output for the just-completed response.
 	Kind           EventKind
 	Delegation     *Delegation
 	SessionID      string

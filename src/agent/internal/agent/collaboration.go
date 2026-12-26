@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"aico-agent/internal/agenttask"
 	"aico-agent/internal/stream"
 )
 
@@ -106,6 +107,14 @@ func (r *CollaborationRecorder) Record(kind stream.EventKind, actor, taskID, tur
 	event.Visibility = stream.VisibilityDiagnostic
 	event.Collaboration = metadata
 	r.Observe(event, actor)
+}
+
+func recordWorkerObservation(ctx context.Context, kind stream.EventKind) {
+	if observation, ok := agenttask.TaskObservationFromContext(ctx); ok {
+		if recorder, ok := observation.StreamSink.(*CollaborationRecorder); ok {
+			recorder.Record(kind, "backend", observation.Task.ID, "", nil, nil)
+		}
+	}
 }
 
 func (r *CollaborationRecorder) Cursor() stream.ReplayCursor {

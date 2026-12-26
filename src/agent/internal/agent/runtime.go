@@ -245,6 +245,9 @@ type RunRequest struct {
 	// system message, so a background task does not carry earlier tasks.
 	FreshConversation bool
 	onWorkerTurn      func(workerProgressTurn)
+	// deferredRecall yields the turn's memory recall after a planned launch.
+	// It runs while the app opens instead of delaying the first input.
+	deferredRecall func() string
 }
 
 type RunResult struct {
@@ -478,6 +481,34 @@ func newTrackedModel(inner model.Model, cfg ModelConfig, metrics *RunMetrics, ca
 	}
 	if manager, ok := inner.(*ModelManager); ok {
 		key := modelsDevPriceKeyForConfig(cfg)
+		if key.provider != "" && key.model != "" {
+			manager.startModelsDevCatalog(manager.modelsDevEndpoint())
+			tracked.catalogEstimate = func(info map[string]any) (catalogPriceEstimate, bool) {
+				return key.estimateUsage(manager.cachedModelsDevCatalog(), info)
+			}
+		}
+	}
+	return tracked
+}
+
+// newTrackedFastHelperModel wraps the adaptive low-thinking helper model with
+// the current run's token/latency/price tracking for read-only single-step
+// verification turns. Because *adaptiveFastHelper does not implement
+// GenerateContentFromMessageList, usageTrackingModel exposes only the standard
+// transcript and never replays main-model continuation IDs or reasoning items.
+func newTrackedFastHelperModel(main model.Model, metrics *RunMetrics, capture *telemetryPromptCapture) llms.Model {
+	fast := configuredAdaptiveFastHelper(main)
+	if fast == nil {
+		return nil
+	}
+	tracked := &usageTrackingModel{
+		inner:           fast,
+		metrics:         metrics,
+		promptCapture:   capture,
+		contextWindowFn: fast.Spec,
+	}
+	if manager := fast.currentManager(); manager != nil {
+		key := modelsDevPriceKeyForConfig(fast.base)
 		if key.provider != "" && key.model != "" {
 			manager.startModelsDevCatalog(manager.modelsDevEndpoint())
 			tracked.catalogEstimate = func(info map[string]any) (catalogPriceEstimate, bool) {
@@ -1209,8 +1240,7 @@ func (r *Runtime) runOwned(ctx context.Context, req RunRequest) (result RunResul
 	if err := runCtx.Err(); err != nil {
 		return RunResult{Preempted: true}, err
 	}
-	guiSession := req.Worker != nil && req.Worker.Kind == agenttask.KindGUI
-	return r.withIOSKeyboardIsolationRun(runCtx, guiSession, func(isolationCtx context.Context) (RunResult, error) {
+	return r.withIOSKeyboardIsolationRun(runCtx, req.Worker, func(isolationCtx context.Context) (RunResult, error) {
 		if req.OnRunActive != nil {
 			req.OnRunActive(isolationCtx)
 		}
@@ -1224,7 +1254,7 @@ func (r *Runtime) runOwned(ctx context.Context, req RunRequest) (result RunResul
 
 func (r *Runtime) withIOSKeyboardIsolationRun(
 	ctx context.Context,
-	guiSession bool,
+	worker *agenttask.Request,
 	action func(context.Context) (RunResult, error),
 ) (result RunResult, runErr error) {
 	tools := r.toolSnapshot()
@@ -1233,8 +1263,13 @@ func (r *Runtime) withIOSKeyboardIsolationRun(
 	}
 	controller := tools.iosKeyboardIsolation
 	runErr = controller.withBatch(ctx, func(batchCtx context.Context) error {
-		if guiSession {
-			if err := controller.batchFromContext(batchCtx).beginGUI(batchCtx); err != nil {
+		if worker != nil && worker.Kind == agenttask.KindGUI {
+			batch := controller.batchFromContext(batchCtx)
+			// Reserve exclusive HID access without re-enumerating USB up front.
+			// Touch and pointer gestures already work on the detached iOS
+			// touchpad profile; keyboard, text entry and Spotlight search tools
+			// attach the USB keyboard on demand and detach once when the run ends.
+			if err := batch.reserve(batchCtx); err != nil {
 				return err
 			}
 		}
@@ -1501,6 +1536,14 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 	}
 	// append user message to context manager
 	userMessage := userMessageFromInput(cm, turnInput.InputText, turnInput.Attachments)
+	userMessage.Preplanned = req.Worker != nil && req.Worker.Kind == agenttask.KindGUI && req.Worker.FirstStep != nil
+	if userMessage.Preplanned && req.Worker.FirstStep.Continue {
+		// A launch followed by in-app work still needs the same memory recall
+		// as an ordinary turn. Start it now and add it before the first model
+		// turn, so the launch is not delayed by the decision model.
+		turn := r.startTurnDecision(cm, turnInput.InputText)
+		req.deferredRecall = func() string { return recalledMemoriesText(turn().Recalled) }
+	}
 	var turn []messages.Message
 	var settleNotice func()
 	if req.Worker == nil && r.userController != nil {
@@ -1560,6 +1603,9 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 	conactEnabled := cfg.supportsConact() && r.executionKind != agenttask.KindBackground
 
 	agentLoop := AgentLoop{Model: m, Profile: profile, MaxIterations: maxIterations, CallbacksHandler: executorHandler, Recorder: episodeRecorder, contextManager: cm}
+	if req.Worker != nil && req.Worker.Kind == agenttask.KindGUI && req.Worker.FirstStep != nil && !req.Worker.FirstStep.Continue {
+		agentLoop.VerifyModel = newTrackedFastHelperModel(r.models, metrics, promptCapture)
+	}
 	agentLoop.notices = notices
 	agentLoop.ScreenState = r.screenState
 	agentLoop.SteerRecorder = steerRecorder
@@ -1779,18 +1825,21 @@ func (r *Runtime) stateHook(manager *contextmanager.ContextManager, memoryDocsUp
 		// captured, so it only adds latency when it is the slower of the two.
 		// A turn with the user's own image takes no screenshot but still gets
 		// the memory recall from the same request.
-		turn := r.startTurnDecision(manager, message.Content)
-		// A user turn carries a fresh screenshot, grounded when UI Grounding
-		// is on, unless the user attached an image of their own or the
-		// decision model is sure the screen is not needed.
 		var attachment *messages.Attachment
 		var grounding *screenshotGrounding
-		if !messageHasImageAttachment(message) {
-			attachment, grounding = r.captureStateScreenshot(manager, func() bool {
-				return !turn().SkipScreenshot
-			})
+		var recalled string
+		// A preplanned input has its own freshness check and post-action
+		// observation. Do not run a second grounding pass before dispatch.
+		if !message.Preplanned {
+			turn := r.startTurnDecision(manager, message.Content)
+			if !messageHasImageAttachment(message) {
+				attachment, grounding = r.captureStateScreenshot(manager, func() bool {
+					return !turn().SkipScreenshot
+				})
+			}
+			recalled = recalledMemoriesText(turn().Recalled)
 		}
-		recalled := recalledMemoriesText(turn().Recalled)
+		message.Preplanned = false
 		entries := r.stateManager.GetAllStates()
 		// format state entries into a list
 		// example:
@@ -1915,6 +1964,10 @@ func (r *Runtime) readStateScreenshot(ctx context.Context, tool langtools.Tool, 
 		}
 		defer release()
 	}
+	return readDeviceScreenshot(ctx, tool, ground)
+}
+
+func readDeviceScreenshot(ctx context.Context, tool langtools.Tool, ground bool) (string, error) {
 	if fastTool, ok := tool.(interface {
 		CallWithoutStartupWait(context.Context, bool) (string, error)
 	}); ok {
@@ -2854,6 +2907,7 @@ func (h *runtimeCallbackHandler) HandleLLMGenerateContentStart(ctx context.Conte
 
 // HandleModelTurnStart reports that the agent loop is waiting on the model.
 func (h *runtimeCallbackHandler) HandleModelTurnStart(ctx context.Context, observingScreen bool) {
+	recordWorkerObservation(ctx, "worker.model_started")
 	h.emitRunEvent(RunEvent{Type: runEventModelTurnStart, EpisodeID: h.episodeID, ObservingScreen: observingScreen, Timestamp: time.Now()})
 }
 

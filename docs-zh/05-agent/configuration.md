@@ -860,8 +860,9 @@ provider = "speko-main"
 [Live WebRTC](realtime-voice.md) 的 HTTPS 会话创建请求，网络须允许 WebRTC 媒体传输。
 
 请配置主模型来执行 Worker 任务。[GPT-Live、Qwen Live 和 Moss Live](realtime-voice.md)
-使用客户端委派，不提供任何前台工具。其他实时提供商仅提供 `delegate` 函数，由同一辅助模型路由。缺少后端凭据时，
-系统也不会将设备操作工具转交给语音模型。
+使用客户端委派，不提供任何前台工具。其他实时提供商仅提供 `delegate` 函数。两种路径都会先匹配本地手机操作规则。
+需要定位画面上的目标时，即使关闭了实时视频，路由器也可能向辅助模型发送截图。
+缺少后端凭据时，系统也不会将设备操作工具转交给语音模型。
 
 要使用[豆包 Seed Realtime 1.0](https://docs.volcengine.com/docs/zh/doubao-voice/seedrealtime.md)，
 请将上面的选择改为 `provider = "seed"`，或在 Config Web 中选择**火山引擎 · 豆包 Seed Realtime**。
