@@ -59,6 +59,8 @@ OTA 由三层完成：`debian_build.sh` 编排 Debian 应用/系统镜像和签�
 
 因此，常规更新在写入过程中只解压一次压缩镜像，而不是为写入前的镜像校验和归档预扫描分别解压。完整的 eMMC 回读仍作为独立的写入完整性检查。dry-run 模式仍会解压镜像并计算哈希，但不写入。
 
+Debian armhf 的 `ota` 程序静态链接 zlib 进行 gzip 解压，并使用静态链接的 OpenSSL 计算归档和镜像的 SHA256，包括分区回读和个性化后的 rootfs 摘要。构建标签 `ota_native` 启用此实现；未指定该标签时使用 Go 标准库。两种实现采用相同的 tar 校验逻辑、签名清单和镜像长度限制，发布格式不变。
+
 ## 健康确认与回滚
 
 新槽位启动后，`aico-ota-health-marker.service` 会运行 `/usr/lib/aico/aico-ota-health-aggregate`，探测必需的服务后执行 `ota mark-health`。Agent 守护进程不会写入该标记。只有满足以下所有条件时才会写入 `/userdata/ota/health.ok`：
