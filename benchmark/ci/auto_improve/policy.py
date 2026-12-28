@@ -41,9 +41,7 @@ def require_main_branch(branch: str) -> None:
 
 
 def execution_policy(event: str, ref: str, publish_requested: bool = False) -> dict:
-    """Permit the temporary OpenCode branch preview without publication."""
-    if ref == "refs/heads/fix/opencode-auto-improve" and event == "workflow_dispatch" and not publish_requested:
-        return {"publish": False}
+    """Runs only on main: scheduled runs file issues; manual runs file them only on request."""
     if ref != f"refs/heads/{BASE_BRANCH}":
         raise ValueError("Auto-improve runs only on main")
     if event not in {"schedule", "workflow_dispatch"}:
