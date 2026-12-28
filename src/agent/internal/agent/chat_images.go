@@ -1,0 +1,260 @@
+package agent
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+)
+
+// Images sent in a chat are kept here, apart from the files the user shared on
+// purpose, so that old ones can be deleted without touching anything else.
+const chatImagesDir = "chat-images"
+
+const (
+	chatImageRetention = 30 * 24 * time.Hour
+	chatImagesMaxBytes = 200 * 1024 * 1024
+)
+
+// The board can start with its clock years behind until it syncs. A file time
+// before this says nothing about the image's age.
+var chatImageClockFloor = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
+// saveChatImage stores an image the user sent in a chat in the chat image
+// folder of /share. Sending the same image again returns the stored copy and
+// restarts its retention.
+func saveChatImage(name, mimeType string, data []byte) (sharedFile, error) {
+	name = sharedImageName(name, mimeType)
+	if !validSharedName(name) {
+		return sharedFile{}, fmt.Errorf("invalid shared file name")
+	}
+	if int64(len(data)) > maxSharedFileBytes {
+		return sharedFile{}, fmt.Errorf("file exceeds the shared file limit")
+	}
+	if err := os.MkdirAll(sharedFilesDir(), 0755); err != nil {
+		return sharedFile{}, err
+	}
+	root, err := os.OpenRoot(sharedFilesDir())
+	if err != nil {
+		return sharedFile{}, err
+	}
+	defer root.Close()
+	if err := root.Mkdir(chatImagesDir, 0755); err != nil && !errors.Is(err, os.ErrExist) {
+		return sharedFile{}, err
+	}
+	// Shared paths never follow links, so a link here could not be read back.
+	if info, err := root.Lstat(chatImagesDir); err != nil {
+		return sharedFile{}, err
+	} else if !info.IsDir() {
+		return sharedFile{}, fmt.Errorf("%s is not a folder", chatImagesDir)
+	}
+
+	sum := sha256.Sum256(data)
+	suffix := "-" + hex.EncodeToString(sum[:6]) + filepath.Ext(name)
+	if rel := reuseChatImage(root, suffix, data); rel != "" {
+		return userSharedFile(root, rel)
+	}
+	stem := strings.TrimSuffix(name, filepath.Ext(name))
+	if limit := 240 - len(suffix); len(stem) > limit {
+		stem = stem[:limit]
+		for !utf8.ValidString(stem) {
+			stem = stem[:len(stem)-1]
+		}
+	}
+
+	temp := ".upload-" + uuid.NewString()
+	file, err := root.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return sharedFile{}, err
+	}
+	defer root.Remove(temp)
+	_, err = file.Write(data)
+	if err == nil {
+		err = file.Sync()
+	}
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return sharedFile{}, err
+	}
+	published, err := publishSharedUpload(root, temp, path.Join(chatImagesDir, stem+suffix))
+	if err != nil {
+		return sharedFile{}, err
+	}
+	return userSharedFile(root, published)
+}
+
+func userSharedFile(root *os.Root, rel string) (sharedFile, error) {
+	info, err := root.Stat(rel)
+	if err != nil {
+		return sharedFile{}, err
+	}
+	item := sharedFileInfo(rel, info)
+	item.SharedBy = sharedByUser
+	return item, nil
+}
+
+// reuseChatImage returns the stored image with this content, or "". It holds
+// the upload lock, so cleanup cannot delete the image it has just renewed.
+func reuseChatImage(root *os.Root, suffix string, data []byte) string {
+	sharedUploadsMu.Lock()
+	defer sharedUploadsMu.Unlock()
+	images, err := listChatImagesLocked(root)
+	if err != nil {
+		return ""
+	}
+	for _, image := range images {
+		if !strings.HasSuffix(image.rel, suffix) || image.size != int64(len(data)) {
+			continue
+		}
+		file, err := openSharedFile(root, image.rel)
+		if err != nil {
+			continue
+		}
+		stored, err := io.ReadAll(io.LimitReader(file, image.size+1))
+		file.Close()
+		if err != nil || !bytes.Equal(stored, data) {
+			continue
+		}
+		now := time.Now()
+		if root.Chtimes(image.rel, now, now) == nil {
+			return image.rel
+		}
+	}
+	return ""
+}
+
+type chatImage struct {
+	rel      string
+	size     int64
+	modified time.Time
+}
+
+// listChatImagesLocked lists the images saved by saveChatImage. Anything else
+// in the folder, such as a file the Agent wrote there, has no upload record
+// and is left out. The caller holds sharedUploadsMu.
+func listChatImagesLocked(root *os.Root) ([]chatImage, error) {
+	info, err := root.Lstat(chatImagesDir)
+	if errors.Is(err, os.ErrNotExist) || (err == nil && !info.IsDir()) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	dir, err := root.Open(chatImagesDir)
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	entries, err := dir.ReadDir(-1)
+	if err != nil {
+		return nil, err
+	}
+	uploads := readSharedUploads(root)
+	var images []chatImage
+	for _, entry := range entries {
+		rel := path.Join(chatImagesDir, entry.Name())
+		if !uploads[rel] || !entry.Type().IsRegular() {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		images = append(images, chatImage{rel: rel, size: info.Size(), modified: info.ModTime()})
+	}
+	return images, nil
+}
+
+// ChatImageCleaner deletes chat images past their retention, then the oldest
+// ones beyond the size limit. The conversation keeps its own copy of an image,
+// so it still shows there; only its shared file is gone.
+type ChatImageCleaner struct {
+	priority int
+	now      func() time.Time
+	maxBytes int64
+}
+
+func NewChatImageCleaner(priority int) *ChatImageCleaner {
+	return &ChatImageCleaner{priority: priority, now: time.Now, maxBytes: chatImagesMaxBytes}
+}
+
+func (c *ChatImageCleaner) Name() string  { return "chat_images" }
+func (c *ChatImageCleaner) Priority() int { return c.priority }
+
+func (c *ChatImageCleaner) EstimateReclaimable(ctx context.Context) (uint64, error) {
+	return c.run(ctx, func(*os.Root, chatImage) error { return nil })
+}
+
+func (c *ChatImageCleaner) Clean(ctx context.Context) (uint64, error) {
+	return c.run(ctx, func(root *os.Root, image chatImage) error {
+		if err := removeSharedEntry(root, image.rel); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		forgetSharedUploadLocked(root, image.rel)
+		return nil
+	})
+}
+
+// run passes every image due for deletion to remove and returns their size.
+func (c *ChatImageCleaner) run(ctx context.Context, remove func(*os.Root, chatImage) error) (uint64, error) {
+	root, err := os.OpenRoot(sharedFilesDir())
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	defer root.Close()
+	sharedUploadsMu.Lock()
+	defer sharedUploadsMu.Unlock()
+	images, err := listChatImagesLocked(root)
+	if err != nil {
+		return 0, err
+	}
+	slices.SortFunc(images, func(a, b chatImage) int {
+		return cmp.Or(b.modified.Compare(a.modified), cmp.Compare(a.rel, b.rel))
+	})
+	now := c.now()
+	cutoff := now.Add(-chatImageRetention)
+	var kept int64
+	var freed uint64
+	var failures []error
+	for _, image := range images {
+		if err := ctx.Err(); err != nil {
+			return freed, err
+		}
+		if image.modified.Before(chatImageClockFloor) && now.After(chatImageClockFloor) {
+			// Saved before the clock was set: count its retention from now.
+			if err := root.Chtimes(image.rel, now, now); err != nil {
+				failures = append(failures, err)
+				continue
+			}
+			image.modified = now
+		}
+		if image.modified.After(cutoff) && kept+image.size <= c.maxBytes {
+			kept += image.size
+			continue
+		}
+		if err := remove(root, image); err != nil {
+			failures = append(failures, err)
+			continue
+		}
+		freed += uint64(image.size)
+	}
+	return freed, errors.Join(failures...)
+}

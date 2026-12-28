@@ -142,6 +142,9 @@ func runtimeStorageMonitorParts(cfg Config, executionFolder ...func() string) (S
 		}
 	}
 
+	cleaners = append(cleaners, withMinimumStorageLevel(NewChatImageCleaner(priority), StorageLevelNormal))
+	priority++
+
 	for range aggressiveLLMDays {
 		cleaner := NewLLMHTTPLogCleanerWithCheckedSessionProvider(logDir, 0, priority, currentSessionID)
 		priority++

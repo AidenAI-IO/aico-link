@@ -353,6 +353,7 @@ type StorageCleaner interface {
 | `tool_result_artifacts` | `sessions/backend/` 下过期的工具结果 artifact 和未被引用的单会话 artifact 目录 | 保留仍被已持久化会话引用的 artifact |
 | `temporary_memory_expired` | 超过 `expires_at` 的临时记忆记录 | 重建索引；保留未过期的记录 |
 | `episode_retention` | `memory/episodes/` 下结束超过 30 天的任务 episode，以及超出 1000 条的最旧 episode | 保留运行中的 episode 和被有效记忆引用的 episode |
+| `chat_images` | `/share/chat-images/` 下最后一次发送超过 30 天的聊天图片，以及超出 200 MiB 的最旧图片 | 只删除作为聊天图片保存的文件；不涉及 `/share` 中的其他任何内容 |
 
 通知上下文的各阶段见[通知记忆阶段](#通知记忆阶段)。
 

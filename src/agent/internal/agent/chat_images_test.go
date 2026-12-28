@@ -1,0 +1,137 @@
+package agent
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func saveTestChatImage(t *testing.T, dir, name, data string, modified time.Time) string {
+	t.Helper()
+	item, err := saveChatImage(name, "image/png", []byte(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Dir(item.Path) != filepath.Join(dir, chatImagesDir) || item.SharedBy != sharedByUser {
+		t.Fatalf("saved %+v", item)
+	}
+	if err := os.Chtimes(item.Path, modified, modified); err != nil {
+		t.Fatal(err)
+	}
+	return item.Path
+}
+
+func chatImageExists(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil
+}
+
+func TestChatImageIsStoredOnce(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("AICO_SHARE_DIR", dir)
+	old := time.Now().Add(-20 * 24 * time.Hour)
+	first := saveTestChatImage(t, dir, "photo.png", "same", old)
+	again, err := saveChatImage("other.png", "image/png", []byte("same"))
+	if err != nil || again.Path != first {
+		t.Fatalf("again = %+v (%v), want %s", again, err, first)
+	}
+	if info, _ := os.Stat(first); time.Since(info.ModTime()) > time.Hour {
+		t.Fatal("sending an image again did not restart its retention")
+	}
+	different := saveTestChatImage(t, dir, "photo.png", "different", old)
+	if different == first {
+		t.Fatal("different images share one file")
+	}
+	// A file changed in place no longer holds the image.
+	if err := os.WriteFile(first, []byte("edit"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := saveChatImage("photo.png", "image/png", []byte("same"))
+	if err != nil || fresh.Path == first {
+		t.Fatalf("reused a changed file: %+v (%v)", fresh, err)
+	}
+}
+
+func TestChatImageFolderIsNotFollowedAsLink(t *testing.T) {
+	dir, outside := t.TempDir(), t.TempDir()
+	t.Setenv("AICO_SHARE_DIR", dir)
+	if err := os.Symlink(outside, filepath.Join(dir, chatImagesDir)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := saveChatImage("photo.png", "image/png", []byte("x")); err == nil {
+		t.Fatal("saved through a link")
+	}
+	if freed, err := NewChatImageCleaner(1).Clean(context.Background()); err != nil || freed != 0 {
+		t.Fatalf("clean = %d, %v", freed, err)
+	}
+}
+
+func TestChatImageCleanerDeletesOnlyOldChatImages(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("AICO_SHARE_DIR", dir)
+	now := time.Now()
+	old := now.Add(-31 * 24 * time.Hour)
+	expired := saveTestChatImage(t, dir, "a.png", "expired", old)
+	recent := saveTestChatImage(t, dir, "b.png", "recent", now.Add(-29*24*time.Hour))
+	unsynced := saveTestChatImage(t, dir, "c.png", "unsynced", time.Unix(1000, 0))
+	// Files the Agent or the user put anywhere in /share stay.
+	kept := []string{filepath.Join(dir, "photo.png"), filepath.Join(dir, chatImagesDir, "agent.png"), recent, unsynced}
+	for _, path := range kept[:2] {
+		if err := os.WriteFile(path, []byte("mine"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	sharedUploadsMu.Lock()
+	recordSharedUploadLocked(root, "photo.png")
+	sharedUploadsMu.Unlock()
+
+	cleaner := NewChatImageCleaner(1)
+	if size, err := cleaner.EstimateReclaimable(context.Background()); err != nil || size != uint64(len("expired")) || !chatImageExists(expired) {
+		t.Fatalf("estimate = %d, %v", size, err)
+	}
+	if freed, err := cleaner.Clean(context.Background()); err != nil || freed != uint64(len("expired")) {
+		t.Fatalf("clean = %d, %v", freed, err)
+	}
+	if chatImageExists(expired) {
+		t.Fatal("expired image kept")
+	}
+	rel, _ := filepath.Rel(dir, expired)
+	if readSharedUploads(root)[rel] {
+		t.Fatal("upload record of a deleted image kept")
+	}
+	for _, path := range kept {
+		if !chatImageExists(path) {
+			t.Fatalf("%s deleted", path)
+		}
+	}
+	if info, _ := os.Stat(unsynced); info.ModTime().Before(chatImageClockFloor) {
+		t.Fatal("an image saved before the clock was set never starts its retention")
+	}
+}
+
+func TestChatImageCleanerDeletesOldestBeyondLimit(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("AICO_SHARE_DIR", dir)
+	now := time.Now()
+	oldest := saveTestChatImage(t, dir, "a.png", "1111", now.Add(-3*time.Hour))
+	middle := saveTestChatImage(t, dir, "b.png", "2222", now.Add(-2*time.Hour))
+	newest := saveTestChatImage(t, dir, "c.png", "3333", now.Add(-time.Hour))
+	cleaner := NewChatImageCleaner(1)
+	cleaner.maxBytes = 8
+	if freed, err := cleaner.Clean(context.Background()); err != nil || freed != 4 {
+		t.Fatalf("clean = %d, %v", freed, err)
+	}
+	if chatImageExists(oldest) || !chatImageExists(middle) || !chatImageExists(newest) {
+		t.Fatal("wrong image deleted")
+	}
+}

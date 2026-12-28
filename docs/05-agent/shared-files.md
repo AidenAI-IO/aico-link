@@ -92,13 +92,22 @@ A login-required response stops the batch and preserves the existing draft.
 ### Chat images
 
 Images sent inline with a chat turn (base64 `data`, from the picker, paste, or
-the API) still reach the model as visual input, and are also saved to the shared
-root as if uploaded through `POST /api/files`: they are listed with
-`shared_by: user`, a taken name gets a random suffix, and a name without an
-image extension gets one from the MIME type. The Agent receives the saved path
+the API) still reach the model as visual input, and are also saved to a separate
+`chat-images/` folder in the shared directory: they are listed with
+`shared_by: user`, the name gets a content hash suffix, and a name without an
+image extension gets one from the MIME type. Sending the same image again reuses
+the saved copy. The Agent receives the saved path
 next to the image, and the history entry carries its `download_url`. A failed
 save is logged and does not stop the turn. Turns sent while a realtime voice
 session handles chat refuse attachments and save nothing.
+
+Chat images are cleaned up automatically: an image last sent more than 30 days
+ago is deleted, and the oldest go first when the folder exceeds 200 MiB (see
+[Storage Manager](storage-manager.md)). The conversation history carries its own
+copy, so the image still shows there, but its `download_url` answers `404` and
+the Agent can no longer open the file. Files uploaded through `POST /api/files`,
+files the Agent created, and chat images that older builds saved in the shared
+root are never deleted automatically.
 
 `GET /api/files` advertises `max_upload_bytes`, `available_upload_bytes` (free
 space after a 128 MiB reserve), and `reserved_storage_bytes`. The App checks

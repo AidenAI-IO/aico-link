@@ -449,6 +449,7 @@ The runtime also registers these cleaners at minimum level Normal:
 | `tool_result_artifacts` | Expired tool-result artifacts and unreferenced per-session artifact directories under `sessions/backend/` | Keeps artifacts still referenced by persisted sessions |
 | `temporary_memory_expired` | Temporary Memory records past `expires_at` | Rebuilds the index; keeps unexpired records |
 | `episode_retention` | Task episodes under `memory/episodes/` that ended more than 30 days ago, and the oldest beyond 1000 | Keeps running episodes and episodes cited by an active memory |
+| `chat_images` | Chat images under `/share/chat-images/` last sent more than 30 days ago, and the oldest beyond 200 MiB | Deletes only files saved as chat images; touches nothing else in `/share` |
 
 Notification Context stages are listed in [Notification Memory Stages](#notification-memory-stages).
 
