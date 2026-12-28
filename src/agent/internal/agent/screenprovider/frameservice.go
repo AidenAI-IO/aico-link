@@ -98,6 +98,7 @@ func (m *FrameMetadata) UnmarshalJSON(data []byte) error {
 		ActiveY      json.RawMessage `json:"active_y"`
 		ActiveWidth  json.RawMessage `json:"active_width"`
 		ActiveHeight json.RawMessage `json:"active_height"`
+		ActiveCached bool            `json:"active_cached"`
 		CaptureTSNS  json.RawMessage `json:"capture_ts_ns"`
 		Seq          json.RawMessage `json:"seq"`
 		Width        json.RawMessage `json:"width"`
@@ -171,6 +172,7 @@ func (m *FrameMetadata) UnmarshalJSON(data []byte) error {
 		return fmt.Errorf("capture_ts_ns: %w", err)
 	}
 	m.CaptureTSNS = captureTS
+	m.ActiveCached = raw.ActiveCached
 	for _, field := range []struct {
 		raw json.RawMessage
 		out *uint32

@@ -435,15 +435,16 @@ subscription, Frame Service samples NV12 luma on the first encoded frame and
 then on the first frame at least 200 ms after each sample (up to 5 Hz).
 It samples immediately after capture resumes or the source dimensions change.
 Intervening frames reuse the last result, so pointer mapping can lag a phone
-rotation until the next sample. The video frame rate is unchanged.
+rotation until the next sample. Reused bounds do not change the shared iOS
+touchpad orientation. The video frame rate is unchanged.
 
 Each frame's RTP timestamp links it to `X-Frame-Active-{X,Y,Width,Height}`
 headers in source pixels, plus `X-Frame-Touchpad-Turn` for an iOS touchpad.
 No periodic JPEG stream is needed. The browser maps CSS-scaled video pixels
 through the crop into this active region, excludes black bars, and converts
-to the MNK 0–1000 scale. If a sample
-cannot establish bounds, for example on a fully black image, frames omit the
-active rectangle and pointer control pauses until a sample succeeds.
+to the MNK 0–1000 scale. If a sample cannot establish bounds, for example
+on a fully black image, frames omit the active rectangle and pointer control
+pauses until a sample succeeds.
 Near-black edges can still confuse the luma detector.
 
 The page opens a same-origin WebSocket at

@@ -139,8 +139,11 @@ and the frame wait budget continues to apply. Optional `active_x`,
 latest luma bounds, not necessarily those of the current frame. Detection runs
 on the first encoded frame and at intervals of at least 200 ms (5 Hz), with
 immediate resampling after capture resumes or source dimensions change.
-Failed detection omits all four fields until a later sample succeeds. JPEG screenshots remain
-available from the same raw source during either encoding mode. The browser preview
+`active_cached: true` marks reused bounds. They can map pixels but must not
+be treated as a new orientation observation. The flag is absent for fresh
+samples. Failed detection omits the bounds and flag until a later sample succeeds.
+JPEG screenshots remain available from the same raw source during either
+encoding mode. The browser preview
 prefers H.265 Main over WebRTC and falls back to H.264 Baseline when HEVC
 cannot be negotiated or decoded; MJPEG fallback remains disabled.
 

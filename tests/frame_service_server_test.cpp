@@ -960,20 +960,25 @@ TEST_CASE("encoded video samples active bounds at 5 Hz, including failed detecti
 
     sample(0);
     CHECK(image.samples == 1);
+    CHECK_FALSE(frame.active_cached);
     frame = metadata(320, 200, "nv12", 0);
     sample(199);
     CHECK(image.samples == 1);
+    CHECK(frame.active_cached);
     CHECK(frame.active_x == 10);
     CHECK(frame.active_width == 100);
     sample(200);
     CHECK(image.samples == 2);
+    CHECK_FALSE(frame.active_cached);
     CHECK(frame.active_width == 0);
     CHECK(frame.active_height == 0);
     sample(399);
     CHECK(image.samples == 2);
+    CHECK_FALSE(frame.active_cached);
     CHECK(frame.active_width == 0);
     sample(400);
     CHECK(image.samples == 3);
+    CHECK_FALSE(frame.active_cached);
     CHECK(frame.active_width == 100);
 
     frame.height = 240;

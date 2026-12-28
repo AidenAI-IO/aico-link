@@ -220,7 +220,7 @@ func TestSkydiveVideoOrientationRespectsWorker(t *testing.T) {
 	r := &Runtime{tools: &ToolSet{mnkProvider: p, touchpadTurn: &touchpadTurnCorrector{provider: p}}}
 	s := r.NewSkydiveInput(t.Context())
 	defer s.Close()
-	frame := screenprovider.FrameMetadata{Width: 1200, Height: 800, ActiveWidth: 1200, ActiveHeight: 800}
+	frame := screenprovider.FrameMetadata{Width: 1200, Height: 800, ActiveWidth: 1200, ActiveHeight: 800, CaptureTSNS: 20}
 	release, _, _ := r.devicePermission.tryAcquire("worker")
 	s.ObserveFrame(&frame)
 	if p.TouchpadTurn() != mnk.TouchpadUpright || s.freshFrame() != nil {
@@ -231,7 +231,23 @@ func TestSkydiveVideoOrientationRespectsWorker(t *testing.T) {
 	if p.TouchpadTurn() != touchpadDefaultLandscapeTurn {
 		t.Fatal("landscape video did not turn the touchpad")
 	}
+	frame.CaptureTSNS = 40
+	s.ObserveFrame(&frame)
+	// A preview can deliver a pre-rotation sample late, or reuse it on a
+	// newer frame. Neither is evidence that the phone returned to portrait.
 	frame.ActiveWidth = 400
+	frame.CaptureTSNS = 30
+	r.tools.touchpadTurn.observeVideo(&frame, false)
+	cached := []byte(`{"width":1200,"height":800,"active_width":400,"active_height":800,"capture_ts_ns":"50","active_cached":true}`)
+	if err := json.Unmarshal(cached, &frame); err != nil {
+		t.Fatal(err)
+	}
+	r.tools.touchpadTurn.observeVideo(&frame, false)
+	s.ObserveFrame(&frame)
+	if p.TouchpadTurn() != touchpadDefaultLandscapeTurn || s.freshFrame() != nil {
+		t.Fatal("old or cached portrait bounds overrode a newer landscape turn")
+	}
+	frame.ActiveCached = false
 	s.ObserveFrame(&frame)
 	if p.TouchpadTurn() != mnk.TouchpadUpright {
 		t.Fatal("portrait video with black bars kept the landscape turn")

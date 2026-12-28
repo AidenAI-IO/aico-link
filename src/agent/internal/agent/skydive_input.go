@@ -71,6 +71,10 @@ func (s *SkydiveInput) ObserveFrame(meta *screenprovider.FrameMetadata) {
 		turn := p.TouchpadTurn()
 		landscape := m.Active.Width > m.Active.Height
 		if landscape != (turn != mnk.TouchpadUpright) {
+			if meta.ActiveCached {
+				s.frame.Store(nil)
+				return
+			}
 			// Never turn the shared input provider under a Worker or a
 			// held contact. A subsequent frame retries after the release.
 			release, _, _ := r.devicePermission.tryAcquire("")
@@ -79,10 +83,19 @@ func (s *SkydiveInput) ObserveFrame(meta *screenprovider.FrameMetadata) {
 				return
 			}
 			if tools := r.toolSnapshot(); tools != nil && tools.touchpadTurn != nil {
-				tools.touchpadTurn.prepareOrientation(landscape, true)
+				tools.touchpadTurn.observeVideo(meta, true)
 				turn = p.TouchpadTurn()
 			}
 			release()
+			if landscape != (turn != mnk.TouchpadUpright) {
+				s.frame.Store(nil)
+				return
+			}
+		} else if !meta.ActiveCached && !r.devicePermission.workerActive() {
+			// Even an unchanged orientation supersedes older preview samples.
+			if tools := r.toolSnapshot(); tools != nil && tools.touchpadTurn != nil {
+				tools.touchpadTurn.observeVideo(meta, false)
+			}
 		}
 		m.TouchpadTurn = &turn
 	}

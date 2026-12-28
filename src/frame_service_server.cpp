@@ -154,6 +154,7 @@ static std::string frame_metadata_json(const FrameMetadata& metadata) {
                 ",\"active_y\":" + std::to_string(metadata.active_y) +
                 ",\"active_width\":" + std::to_string(metadata.active_width) +
                 ",\"active_height\":" + std::to_string(metadata.active_height);
+        if (metadata.active_cached) json += ",\"active_cached\":true";
     }
     if (!metadata.planes.empty()) {
         json += ",\"planes\":[";
@@ -888,8 +889,7 @@ void FrameServiceServer::serve_video_stream(cJSON* request, int fd) {
         // the timer after sending adds that work to every requested interval.
         // Anchor to this frame's start so a delayed client never catches up
         // with a burst of frames.
-        const auto frame_start = Clock::now();
-        next_frame = frame_start + interval;
+        next_frame = Clock::now() + interval;
         if (encoded_video) {
             if (!frame->image) {
                 // A temporarily exhausted DMA pool must not end a subscription.
@@ -897,11 +897,14 @@ void FrameServiceServer::serve_video_stream(cJSON* request, int fd) {
                 since_seq = frame->metadata.seq;
                 continue;
             }
+            // Sample before encoding so variable VENC latency cannot shorten
+            // the interval between luma reads.
+            FrameMetadata metadata = frame->metadata;
+            active_area.apply(*frame->image, metadata, Clock::now());
             std::vector<uint8_t> encoded;
             if (!encoder.encode(frame->image, frame->metadata, format, fps, bitrate, &encoded)) {
                 status = FrameServiceStatus::INTERNAL_ERROR;
             } else {
-                FrameMetadata metadata = frame->metadata;
                 metadata.pixel_format = format;
                 metadata.stride = 0;
                 metadata.planes.clear();
@@ -909,7 +912,6 @@ void FrameServiceServer::serve_video_stream(cJSON* request, int fd) {
                 metadata.source_height = metadata.crop_height = metadata.height;
                 metadata.crop_x = metadata.crop_y = 0;
                 metadata.bytes = encoded.size();
-                active_area.apply(*frame->image, metadata, frame_start);
                 const std::string header = "{\"type\":\"response\",\"method\":\"video_stream\",\"status\":\"OK\",\"frame\":" +
                     frame_metadata_json(metadata) + "}";
                 status = write_uds_message(fd, header, encoded);

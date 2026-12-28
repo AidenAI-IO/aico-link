@@ -104,7 +104,8 @@ JPEG `latest_frame` 也接受 `progress_v1: {}` 或带有 `tap_x`、`tap_y`（0�
 H.264/H.265 视频流的可选字段 `active_x`、`active_y`、`active_width` 和 `active_height`
 表示该订阅最近一次亮度采样得到的有效区域，不一定来自当前帧。首个编码帧立即检测，
 之后检测间隔至少为 200 ms（最高 5 Hz）。采集恢复或源分辨率变化时立即重新检测。
-检测失败后省略这四个字段，直到再次检测成功。
+`active_cached: true` 表示沿用了之前的有效区域，可用于像素映射，但不能作为新的方向观测。
+重新采样时省略该标记。检测失败后省略这四个字段和标记，直到再次检测成功。
 
 CLI 会原样写出 `latest-frame` 的数据；`screenshot` 会先将帧编码为 BMP 再写出。
 

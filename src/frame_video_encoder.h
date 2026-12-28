@@ -15,7 +15,8 @@ public:
     using Clock = std::chrono::steady_clock;
 
     void apply(const FrameImage& image, FrameMetadata& metadata, Clock::time_point now) {
-        if (now >= next_sample_ || metadata.width != width_ || metadata.height != height_) {
+        const bool refresh = now >= next_sample_ || metadata.width != width_ || metadata.height != height_;
+        if (refresh) {
             width_ = metadata.width;
             height_ = metadata.height;
             next_sample_ = now + std::chrono::milliseconds(200);
@@ -25,6 +26,7 @@ public:
         metadata.active_y = area_.y;
         metadata.active_width = area_.width;
         metadata.active_height = area_.height;
+        metadata.active_cached = !refresh && area_.width > 0 && area_.height > 0;
     }
 
 private:

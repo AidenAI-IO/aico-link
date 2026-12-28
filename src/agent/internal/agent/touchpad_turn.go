@@ -9,6 +9,7 @@ import (
 
 	"aico-agent/internal/agent/mnk"
 	"aico-agent/internal/agent/screen"
+	"aico-agent/internal/agent/screenprovider"
 	"aico-agent/internal/logging"
 )
 
@@ -55,6 +56,8 @@ type touchpadTurnCorrector struct {
 	landscapeTurn mnk.TouchpadTurn
 	// confirmed reports that a touch was seen landing with landscapeTurn.
 	confirmed bool
+	// Capture timestamps order observations across independent video subscriptions.
+	lastVideoTS uint64
 }
 
 func newTouchpadTurnCorrector(provider mnk.Provider, capture frameCapturer, screenState *screen.ScreenState) *touchpadTurnCorrector {
@@ -71,14 +74,13 @@ func newTouchpadTurnCorrector(provider mnk.Provider, capture frameCapturer, scre
 // only one a touch reads: the phone may come back turned the other way.
 func (c *touchpadTurnCorrector) observeScreenshot(width, height int) {
 	if height >= width {
-		c.reset()
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.resetLocked()
 	}
 }
 
-// reset drops the landscape turn after a portrait screenshot.
-func (c *touchpadTurnCorrector) reset() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+func (c *touchpadTurnCorrector) resetLocked() {
 	// The provider is written under the lock, as in prepare, so a landscape
 	// prepare cannot slip between the state change and this write.
 	if c.landscapeTurn != mnk.TouchpadUpright {
@@ -116,14 +118,33 @@ func (c *touchpadTurnCorrector) prepare() (pending bool) {
 	if c == nil {
 		return false
 	}
-	return c.prepareOrientation(c.landscape())
-}
-
-// Video control gets orientation from its own frame, not the most recent
-// screenshot (which can predate both a rotation and the current session).
-func (c *touchpadTurnCorrector) prepareOrientation(landscape, ok bool) bool {
+	landscape, ok := c.landscape()
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.prepareOrientationLocked(landscape, ok)
+}
+
+// Cached bounds still map the current picture, but cannot undo a newer turn
+// from another stream. Only a caller holding the input lease may start a turn.
+func (c *touchpadTurnCorrector) observeVideo(meta *screenprovider.FrameMetadata, prepare bool) {
+	if meta.ActiveCached {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if meta.CaptureTSNS < c.lastVideoTS {
+		return
+	}
+	c.lastVideoTS = meta.CaptureTSNS
+	landscape := meta.ActiveWidth > meta.ActiveHeight
+	if prepare {
+		c.prepareOrientationLocked(landscape, true)
+	} else if !landscape {
+		c.resetLocked()
+	}
+}
+
+func (c *touchpadTurnCorrector) prepareOrientationLocked(landscape, ok bool) bool {
 	switch {
 	case !ok:
 		// No screenshot since the last capture invalidation: the orientation
