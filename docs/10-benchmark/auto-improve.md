@@ -187,7 +187,9 @@ gateway must support streaming Chat Completions, native tool calls and image
 input for screenshots. OpenCode uses the configured model ID unchanged and
 the review key as a Bearer token. Each diagnosis and independent audit runs
 in a fresh session with only `read`, `grep` and `glob` allowed inside the staged
-workspace. The driver validates the final JSON before accepting a result.
+workspace. OpenCode reserves one turn within the session budget to reformat
+a non-JSON answer in the same session with tools disabled. The driver validates
+the final JSON before accepting a result.
 
 For gateways without native tool calls, select `chat-completions` to use the
 built-in JSON reviewer. It uses the same API root and requires JSON object mode.

@@ -229,11 +229,17 @@ assert "GH_TOKEN" not in os.environ and "BENCHMARK_JUDGE_API_KEY" not in os.envi
 assert "review-only-key" not in str(sys.argv) + os.environ["OPENCODE_CONFIG_CONTENT"]
 cfg = json.loads(os.environ["OPENCODE_CONFIG_CONTENT"])
 assert cfg["permission"]["*"] == cfg["permission"]["external_directory"] == "deny"
-assert {name for name, action in cfg["permission"].items() if action == "allow"} == {"read", "grep", "glob"}
-assert cfg["agent"]["reviewer"]["steps"] == 8
+formatting = "--continue" in sys.argv
+allowed = {name for name, action in cfg["permission"].items() if action == "allow"}
+assert allowed == (set() if formatting else {"read", "grep", "glob"})
+if not formatting:
+    assert cfg["agent"]["reviewer"]["steps"] == 7
+    (Path.home() / "session").touch()
+else:
+    assert (Path.home() / "session").exists()
 assert Path.cwd() not in Path.home().parents and Path.cwd() != Path.home()
 assert "verdict" in sys.stdin.read()
-for event in json.loads(Path("events.json").read_text()):
+for event in json.loads(Path("format.json" if formatting else "events.json").read_text()):
     if event == "wait":
         time.sleep(30)
     print(json.dumps(event), flush=True)
@@ -254,6 +260,22 @@ def test_opencode_uses_only_the_completed_final_step(opencode):
     assert review.ask(opencode, "audit", review.ISSUE_AUDIT) == AUDIT_OUTPUT
     usage = json.loads((opencode / "session-usage.json").read_text())
     assert (usage["num_turns"], usage["input_tokens"], usage["output_tokens"]) == (2, 36, 8)
+
+
+@pytest.mark.parametrize("answer", [json.dumps(AUDIT_OUTPUT), "Still prose"])
+def test_opencode_reserves_one_tool_free_turn_for_non_json_summary(opencode, answer):
+    done = {"type": "step_finish", "part": {"reason": "stop"}}
+    events = [{"type": "step_finish", "part": {"reason": "tool-calls"}}] * 6
+    events += [{"type": "text", "part": {"text": "Reached step limit. Summary follows."}}, done]
+    (opencode / "events.json").write_text(json.dumps(events))
+    (opencode / "format.json").write_text(json.dumps([{"type": "text", "part": {"text": answer}}, done]))
+    if answer == "Still prose":
+        with pytest.raises(ValueError, match="JSON"):
+            review.ask(opencode, "audit", review.ISSUE_AUDIT)
+        assert not (opencode / "response.json").exists()
+    else:
+        assert review.ask(opencode, "audit", review.ISSUE_AUDIT) == AUDIT_OUTPUT
+    assert json.loads((opencode / "session-usage.json").read_text())["num_turns"] == 8
 
 
 @pytest.mark.parametrize("events,error", [

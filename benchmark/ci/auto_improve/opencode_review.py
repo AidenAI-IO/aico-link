@@ -35,7 +35,7 @@ def _config(model: str, base_url: str, system: str, max_turns: int) -> dict:
     }
 
 
-def _collect(proc: subprocess.Popen, prompt: str, max_turns: int, usage: dict) -> dict:
+def _collect(proc: subprocess.Popen, prompt: str, max_turns: int, usage: dict) -> str:
     with proc.stdin:
         proc.stdin.write(prompt)
     final, reason = [], None
@@ -76,7 +76,7 @@ def _collect(proc: subprocess.Popen, prompt: str, max_turns: int, usage: dict) -
         raise RuntimeError("OpenCode review did not finish with a complete answer")
     text = "".join(final).strip()
     fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", text, re.DOTALL | re.IGNORECASE)
-    return json.loads(fenced[1] if fenced else text)
+    return fenced[1] if fenced else text
 
 
 def ask(workspace: Path, system: str, prompt: str, schema: dict, *, model: str, key: str,
@@ -86,7 +86,7 @@ def ask(workspace: Path, system: str, prompt: str, schema: dict, *, model: str, 
         raise ValueError("Install the pinned OpenCode CLI and configure AUTO_IMPROVE_REVIEW_BASE_URL")
     if any(path.is_symlink() for path in workspace.rglob("*")):
         raise ValueError("OpenCode review workspace must not contain symbolic links")
-    prompt += ("\nUse grep and glob early to locate the relevant implementation. Read the source "
+    prompt += ("\nReserve the last turn for formatting. Use grep and glob early to locate the relevant implementation. Read the source "
                "before attributing a defect. Cite paths relative to the workspace without line numbers "
                "in source_paths. Respond with a single JSON object matching this schema:\n" + json.dumps(schema))
     started = time.monotonic()
@@ -96,23 +96,51 @@ def ask(workspace: Path, system: str, prompt: str, schema: dict, *, model: str, 
         env = {name: os.environ[name] for name in ("PATH", "LANG", "SSL_CERT_FILE", "https_proxy", "no_proxy")
                if name in os.environ}
         env.update(HOME=home, REVIEW_KEY=key,
-                   OPENCODE_CONFIG_CONTENT=json.dumps(_config(model, base_url, system, max_turns)),
                    OPENCODE_DISABLE_PROJECT_CONFIG="1", OPENCODE_DISABLE_CLAUDE_CODE="1",
                    OPENCODE_DISABLE_EXTERNAL_SKILLS="1", OPENCODE_DISABLE_DEFAULT_PLUGINS="1",
                    OPENCODE_DISABLE_MODELS_FETCH="1", OPENCODE_DISABLE_AUTOUPDATE="1")
         command = [executable, "run", "--pure", "--format", "json", "--agent", "reviewer",
                    "--model", f"review/{model}", "--title", "Benchmark review"]
-        with ThreadPoolExecutor(max_workers=1) as worker, subprocess.Popen(
-            command, cwd=workspace, env=env, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL, start_new_session=True,
-        ) as proc:
+        config = _config(model, base_url, system, max_turns - 1)
+
+        def run(message: str, limit: int) -> str:
+            remaining = timeout - (time.monotonic() - started)
+            if remaining <= 0:
+                raise TimeoutError("OpenCode review timed out")
+            env["OPENCODE_CONFIG_CONTENT"] = json.dumps(config)
+            with ThreadPoolExecutor(max_workers=1) as worker, subprocess.Popen(
+                command, cwd=workspace, env=env, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, start_new_session=True,
+            ) as proc:
+                try:
+                    return worker.submit(_collect, proc, message, limit, usage).result(remaining)
+                except BaseException as exc:
+                    terminate_process_tree(proc)
+                    if isinstance(exc, ReviewTimeout):
+                        raise TimeoutError("OpenCode review timed out") from None
+                    raise
+
+        try:
+            text = run(prompt, max_turns - 1)
             try:
-                return worker.submit(_collect, proc, prompt, max_turns, usage).result(timeout)
-            except BaseException as exc:
-                terminate_process_tree(proc)
-                if isinstance(exc, ReviewTimeout):
-                    raise TimeoutError("OpenCode review timed out") from None
-                raise
-            finally:
-                usage["duration_ms"] = round((time.monotonic() - started) * 1000)
-                (workspace / "session-usage.json").write_text(json.dumps(usage) + "\n")
+                return json.loads(text)
+            except json.JSONDecodeError:
+                pass
+            # OpenCode can request a prose summary at its step limit. Reuse this
+            # review's private session once, with no tools and the original deadline.
+            usage["format_retry"] = True
+            config["permission"] = {"*": "deny", "external_directory": "deny"}
+            config["agent"]["reviewer"].pop("steps")
+            config["provider"]["review"]["models"][model].setdefault("options", {})["response_format"] = {
+                "type": "json_object"}
+            command.append("--continue")
+            text = run("Return only the final JSON object for the original review, without Markdown. "
+                       "Use only evidence already inspected. Do not invent citations or missing facts. "
+                       "This is the required JSON schema:\n" + json.dumps(schema), usage["num_turns"] + 1)
+            try:
+                return json.loads(text)
+            except json.JSONDecodeError:
+                raise ValueError("OpenCode did not return valid JSON after formatting") from None
+        finally:
+            usage["duration_ms"] = round((time.monotonic() - started) * 1000)
+            (workspace / "session-usage.json").write_text(json.dumps(usage) + "\n")

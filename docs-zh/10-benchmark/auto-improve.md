@@ -144,7 +144,8 @@ issue 元数据是正文中的一段隐藏注释。只有由工作流机器人�
 工作流默认安装固定版本的 OpenCode CLI。基础地址填写兼容 OpenAI 的 API 根地址
 （例如 `https://gateway.example/v1`）。网关需要支持流式 Chat Completions、原生工具调用和截图输入。
 OpenCode 原样使用配置的模型 ID，并将审阅密钥作为 Bearer token。诊断和独立审计各自使用全新的会话，
-仅允许在暂存工作区内使用 `read`、`grep` 和 `glob`。驱动程序校验最终 JSON 后才会接受结果。
+仅允许在暂存工作区内使用 `read`、`grep` 和 `glob`。OpenCode 在会话预算内预留一轮，
+当回答不符合 JSON 格式时，在同一会话中关闭工具并重新整理格式。驱动程序校验最终 JSON 后才会接受结果。
 
 如果网关不支持原生工具调用，可以选择 `chat-completions`，使用内置的 JSON 审阅器。
 它使用相同的 API 根地址，需要网关支持 JSON 对象模式。
