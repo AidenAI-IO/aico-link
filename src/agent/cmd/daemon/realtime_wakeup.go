@@ -2153,9 +2153,10 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 	// it off, or be refused. A receipt then needs no reply at all, because the
 	// task announces its own outcome. A failure has no later announcement, so
 	// its reply is due once the conversation is free. The next reply to start
-	// has the failure in its context and settles that, unless it had been
-	// requested before the result was sent.
-	var toolReply struct{ failed, due, requestedEarlier bool }
+	// has the failure in its context, unless it had been requested before the
+	// result was sent. That reply is reporting the failure, and settles it by
+	// finishing; one that is cut off or discarded does not.
+	var toolReply struct{ failed, due, requestedEarlier, reporting bool }
 	requestToolReply := func() error {
 		if responseContinuer == nil {
 			return fmt.Errorf("realtime provider %s cannot continue tool responses", providerName)
@@ -3189,7 +3190,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 				ownerTurn := turnState.responseOwnerTurn()
 				duplicateCreated := event.ResponseID != "" && event.ResponseID == turnState.responseID && !turnState.responseRequestPending
 				if !duplicateCreated {
-					toolReply.due = toolReply.due && toolReply.requestedEarlier
+					toolReply.reporting = toolReply.due && !toolReply.requestedEarlier
 					toolReply.requestedEarlier = false
 				}
 				if !turnState.responseStarted(event.ResponseID) {
@@ -3568,6 +3569,10 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 						}
 					}
 				}
+				if toolReply.reporting && !wasCanceled && !responseDiscarded {
+					toolReply.due = false
+				}
+				toolReply.reporting = false
 				assistantPersistedBeforeDelivery := assistantPersisted
 				realtimeResponseUsage = messages.Usage{}
 				hasRealtimeResponseUsage = false

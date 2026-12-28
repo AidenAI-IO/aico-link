@@ -901,11 +901,12 @@ Global 区域工作空间的 OpenRouter API Key。适配器连接到
   （`session.delegation.created` / `session.commentary.append`，无前台工具），通过 `session.start` 指令注入启动历史，
   并协商 `openrouter-events` 接收会话元数据/费用事件。不支持 WebRTC 屏幕视频；如需使用 `gpt-live-1.2` 共享屏幕，请改用原生的 `openai` 提供商。
 
-OpenRouter 上每个模型的音色各不相同。通过 Config Web 或配置 API 保存不同的 `model` 时会清空 `voice`，
+OpenRouter 上每个模型的音色各不相同。通过 Config Web 或配置 API 保存不同的 `model` 或 `type` 时会清空 `voice`，
 除非同一次修改也设置了音色；`voice` 留空时使用模型默认音色。手动编辑 TOML 时请同时修改两者。
 OpenRouter 文档没有为 GPT-Live 提供音色选项，因此不会发送 `voice`，并会记录一条警告日志。
 
-单个客户端事件被拒绝（例如 `unsupported_option`）时只记录日志，通话继续。OpenRouter 因 30 分钟时长上限、
+单个客户端事件被拒绝（例如 `unsupported_option`）时只记录日志，通话继续。回复请求被拒绝时，会等当前回复结束后重试；如果是限流，则稍等片刻后重试一次。
+如果仍被拒绝，会话会报错结束，因为不会再有回复。OpenRouter 因 30 分钟时长上限、
 服务重启或预扣额度过期而结束会话时，守护进程会带着近期历史自动重连。
 
 Realtime 不支持内容审核，因此 OpenRouter 会跳过对该账号要求审核的上游。没有其他上游可用时，连接会返回 HTTP 403；

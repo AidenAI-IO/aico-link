@@ -783,7 +783,7 @@ func preserveProviderCredentials(patch map[string]json.RawMessage, current agent
 }
 
 // resetVoicesOfChangedModels clears a realtime voice that belongs to the model
-// being replaced, unless the patch also chooses a voice. An empty voice lets
+// or provider being replaced, unless the patch also chooses a voice. An empty voice lets
 // the new model use its own default.
 func resetVoicesOfChangedModels(patch map[string]json.RawMessage, current agent.Config) error {
 	const section = "voice_model_providers"
@@ -805,12 +805,18 @@ func resetVoicesOfChangedModels(patch map[string]json.RawMessage, current agent.
 		if json.Unmarshal(rawRecord, &record) != nil || record == nil {
 			continue // a deletion, or a value the schema check rejects
 		}
-		rawModel, modelSubmitted := record["model"]
-		if _, voiceSubmitted := record["voice"]; !modelSubmitted || voiceSubmitted {
+		if _, voiceSubmitted := record["voice"]; voiceSubmitted {
 			continue
 		}
-		var model string
-		if json.Unmarshal(rawModel, &model) != nil || realtimevoice.VoiceSurvivesModelChange(previous.Type, previous.Model, model) {
+		providerType, model := previous.Type, previous.Model
+		if raw, submitted := record["type"]; submitted && json.Unmarshal(raw, &providerType) != nil {
+			continue
+		}
+		if raw, submitted := record["model"]; submitted && json.Unmarshal(raw, &model) != nil {
+			continue
+		}
+		sameType := strings.EqualFold(strings.TrimSpace(providerType), strings.TrimSpace(previous.Type))
+		if sameType && realtimevoice.VoiceSurvivesModelChange(previous.Type, previous.Model, model) {
 			continue
 		}
 		record["voice"] = json.RawMessage("null")

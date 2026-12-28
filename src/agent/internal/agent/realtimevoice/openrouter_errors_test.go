@@ -357,3 +357,72 @@ func TestOpenRouterIDsAreUniqueAcrossSessions(t *testing.T) {
 		}
 	}
 }
+
+// GPT-Realtime setup recovers from a refused transcription option on every
+// connection. That refusal must not stand in for how the session later ends.
+func TestOpenRouterRecoveredSetupErrorDoesNotHideSessionEnd(t *testing.T) {
+	url := openRouterPeer(t, false, func(conn *websocket.Conn) {
+		_ = conn.WriteJSON(openRouterErrorFrame("unpriced_option", "invalid_request_error", "transcription is not supported"))
+		var retry map[string]any
+		if err := conn.ReadJSON(&retry); err != nil {
+			t.Error(err)
+			return
+		}
+		_ = conn.WriteJSON(map[string]any{"type": "session.updated", "session": map[string]any{"id": "sess"}})
+		_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, "max_session_duration"), time.Now().Add(time.Second))
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	session, err := (OpenRouterProvider{Endpoint: url}).Open(ctx, SessionConfig{APIKey: "or-key", Model: DefaultOpenRouterRealtimeModel})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	select {
+	case err := <-session.Errors():
+		if !errors.Is(err, ErrSessionRotated) {
+			t.Fatalf("session end = %v, want %v", err, ErrSessionRotated)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if err := session.SendAudio(ctx, []byte{1, 2}); !errors.Is(err, ErrSessionRotated) {
+		t.Fatalf("write error = %v, want %v", err, ErrSessionRotated)
+	}
+}
+
+// ElevenLabs limits the rate of client events and asks for a short backoff.
+// The reply is still wanted, so ask once more before giving up.
+func TestOpenRouterRateLimitedResponseCreateIsRetriedOnce(t *testing.T) {
+	old := openRouterCreateRetryDelay
+	openRouterCreateRetryDelay = 10 * time.Millisecond
+	t.Cleanup(func() { openRouterCreateRetryDelay = old })
+	for _, recovers := range []bool{true, false} {
+		ctx, session := openRouterTestSession(t, "elevenlabs/realtime-v1-max", func(conn *websocket.Conn) {
+			for attempt := range 2 {
+				var create map[string]any
+				if err := conn.ReadJSON(&create); err != nil || create["type"] != "response.create" {
+					t.Errorf("attempt %d = %#v, %v", attempt, create, err)
+					return
+				}
+				if attempt == 1 && recovers {
+					_ = conn.WriteJSON(map[string]any{"type": "response.created", "response": map[string]any{"id": "resp"}})
+					return
+				}
+				refusal := openRouterErrorFrame("rate_limit_exceeded", "invalid_request_error", "retry after a short backoff")
+				refusal["error"].(map[string]any)["event_id"] = create["event_id"]
+				_ = conn.WriteJSON(refusal)
+			}
+		})
+		if err := session.ResponseContinuer.CreateResponse(ctx); err != nil {
+			t.Fatal(err)
+		}
+		want := EventError
+		if recovers {
+			want = EventResponseStarted
+		}
+		if event := nextOpenRouterEvent(ctx, t, session); event.Kind != want {
+			t.Fatalf("recovers=%t: event = %+v, want %s", recovers, event, want)
+		}
+	}
+}

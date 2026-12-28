@@ -155,8 +155,8 @@ type Range struct {
 // Field is a dotted path like "model.provider" or "agent.input_mode".
 type Condition struct {
 	Field  string   `json:"field"`
-	Op     string   `json:"op"`               // eq | ne | in | notIn | truthy | providerType
-	Value  string   `json:"value,omitempty"`  // for eq / ne
+	Op     string   `json:"op"`               // eq | ne | in | notIn | notPrefix | truthy | providerType
+	Value  string   `json:"value,omitempty"`  // for eq / ne / notPrefix
 	Values []string `json:"values,omitempty"` // for in / notIn
 }
 
@@ -226,7 +226,10 @@ func enumOptions(values ...string) []EnumOption {
 // eq/ne/in/notIn/truthy are small helpers for building conditions.
 func eq(field, value string) Condition { return Condition{Field: field, Op: "eq", Value: value} }
 func ne(field, value string) Condition { return Condition{Field: field, Op: "ne", Value: value} }
-func truthy(field string) Condition    { return Condition{Field: field, Op: "truthy"} }
+func notPrefix(field, value string) Condition {
+	return Condition{Field: field, Op: "notPrefix", Value: value}
+}
+func truthy(field string) Condition { return Condition{Field: field, Op: "truthy"} }
 func providerTypeIs(field, value string) Condition {
 	return Condition{Field: field, Op: "providerType", Value: value}
 }
@@ -620,9 +623,10 @@ func ConfigMeta() ConfigMetadata {
 					{Key: "voice", Label: "Voice", Widget: WidgetText, Default: defaults.VoiceModel.Voice,
 						Help:            "Realtime system voice name or voice-clone ID (provider-specific). Moss Live ignores this field and uses its default persona. On OpenRouter each model has its own voices: changing the model clears this field, and GPT-Live does not offer a choice.",
 						PlaceholderWhen: realtimeVoicePlaceholders(),
-						// The openai/ prefix only occurs on OpenRouter; the native provider uses bare IDs.
+						// The openai/ prefix only occurs on OpenRouter; the native provider uses bare
+						// IDs and does take a voice. A prefix also covers variants such as ":nitro".
 						VisibleWhen: all(ne("voice_model_providers.type", "moss"),
-							ne("voice_model_providers.model", "openai/gpt-live-1"), ne("voice_model_providers.model", "openai/gpt-live-1.2"))},
+							notPrefix("voice_model_providers.model", "openai/gpt-live-"))},
 				},
 			},
 			{

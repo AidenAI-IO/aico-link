@@ -57,7 +57,7 @@ func TestConfigMeta_Valid(t *testing.T) {
 		WidgetText: true, WidgetTextarea: true, WidgetNumber: true,
 		WidgetBoolean: true, WidgetSelect: true, WidgetList: true,
 	}
-	validOps := map[string]bool{"eq": true, "ne": true, "in": true, "notIn": true, "truthy": true, "providerType": true}
+	validOps := map[string]bool{"eq": true, "ne": true, "in": true, "notIn": true, "notPrefix": true, "truthy": true, "providerType": true}
 
 	idx := fieldIndex(t)
 	seenSections := map[string]bool{}
@@ -1075,6 +1075,7 @@ func TestConfigMeta_OpenRouterVoiceFollowsModel(t *testing.T) {
 		for _, cond := range rule.All {
 			value := values[cond.Field]
 			if cond.Op == "eq" && value != cond.Value || cond.Op == "ne" && value == cond.Value ||
+				cond.Op == "notPrefix" && strings.HasPrefix(value, cond.Value) ||
 				cond.Op == "in" && !slices.Contains(cond.Values, value) {
 				return false
 			}
@@ -1097,7 +1098,7 @@ func TestConfigMeta_OpenRouterVoiceFollowsModel(t *testing.T) {
 			t.Errorf("voice hidden for %q", model)
 		}
 	}
-	for _, model := range []string{"openai/gpt-live-1", "openai/gpt-live-1.2"} {
+	for _, model := range []string{"openai/gpt-live-1", "openai/gpt-live-1.2", "openai/gpt-live-1.2:nitro"} {
 		if matches(*field.VisibleWhen, model) {
 			t.Errorf("voice offered for %q, which ignores it", model)
 		}

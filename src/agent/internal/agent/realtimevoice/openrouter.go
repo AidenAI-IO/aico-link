@@ -509,6 +509,10 @@ func (p OpenRouterProvider) openGAAttempt(
 	return s, nil
 }
 
+// openRouterCreateRetryDelay is the pause before repeating a rate-limited
+// response.create.
+var openRouterCreateRetryDelay = time.Second
+
 var errOpenRouterStreamClosedBeforeReady = errors.New("openrouter realtime: event stream closed before session.updated")
 
 type openRouterGASession struct {
@@ -519,7 +523,8 @@ type openRouterGASession struct {
 	transcripts  map[string]string
 	responseMu   sync.Mutex
 	responseID   string
-	creates      int // response.create events not yet started or refused
+	creates      int  // response.create events not yet started or refused
+	retried      bool // the pending response.create already is a retry
 }
 
 type openRouterCancelableGASession struct {
@@ -535,8 +540,32 @@ func (s *openRouterCancelableGASession) Interrupt(ctx context.Context, _ Respons
 func (s *openRouterGASession) CreateResponse(ctx context.Context) error {
 	s.responseMu.Lock()
 	s.creates++
+	s.retried = false
 	s.responseMu.Unlock()
+	return s.sendCreate(ctx)
+}
+
+func (s *openRouterGASession) sendCreate(ctx context.Context) error {
 	return s.writeJSON(ctx, map[string]any{"type": "response.create", "event_id": openRouterCreatePrefix + uuid.NewString()})
+}
+
+// retryCreate repeats a rate-limited response.create once, after a pause. The
+// caller keeps waiting for the same reply and need not know.
+func (s *openRouterGASession) retryCreate() bool {
+	s.responseMu.Lock()
+	defer s.responseMu.Unlock()
+	if s.retried {
+		return false
+	}
+	s.retried = true
+	s.creates++
+	time.AfterFunc(openRouterCreateRetryDelay, func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		// A failed write also ends the read loop, which reports the cause.
+		_ = s.sendCreate(ctx)
+	})
+	return true
 }
 
 // refuseCreate settles a refused response.create and reports whether another
@@ -595,6 +624,7 @@ func (s *openRouterGASession) waitConfigured(
 				var orErr *openRouterServerError
 				if canRetryInBand && errors.As(event.Error, &orErr) && isOpenRouterInBandTranscriptionFallback(orErr) {
 					canRetryInBand = false
+					s.failure.forget(event.Error)
 					logging.Warnf("agent", "openrouter", "retrying session.update without transcription: model=%s code=%s param=%s err=%v", model, orErr.code, orErr.param, orErr)
 					if writeErr := s.writeJSON(ctx, buildOpenRouterGASessionUpdate(cfg, profile, nil)); writeErr != nil {
 						return fmt.Errorf("%w: %v", errOpenRouterStreamClosedBeforeReady, writeErr)
@@ -1072,7 +1102,9 @@ func (s *openRouterGASession) translateRaw(body []byte) (Event, bool) {
 }
 
 // translateServerError separates a refused client event, which leaves the
-// session open, from an error that ends it.
+// session open, from an error that ends it. A response.create refused for good
+// is an error too: the reply it asked for will never come, and later requests
+// would be refused the same way, so the caller must hear about it.
 func (s *openRouterGASession) translateServerError(err *openRouterServerError) (Event, bool) {
 	refusedCreate := strings.HasPrefix(err.eventID, openRouterCreatePrefix)
 	busy := refusedCreate && s.refuseCreate()
@@ -1081,6 +1113,10 @@ func (s *openRouterGASession) translateServerError(err *openRouterServerError) (
 	recoverable := err.nonFatal() || strings.EqualFold(err.errType, "invalid_request_error") && !strings.EqualFold(err.code, "client_frame_rejected")
 	if err.activeResponseConflict() || recoverable && busy {
 		return Event{Kind: EventResponseRejected, Error: err}, true
+	}
+	if refusedCreate && strings.EqualFold(err.code, "rate_limit_exceeded") && s.retryCreate() {
+		logging.Warnf("agent", "openrouter", "retrying a rate-limited response request: %v", err)
+		return Event{}, false
 	}
 	if recoverable && !refusedCreate {
 		logging.Warnf("agent", "openrouter", "realtime client event refused: %v", err)

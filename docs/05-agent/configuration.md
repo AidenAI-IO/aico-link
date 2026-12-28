@@ -1271,13 +1271,15 @@ an `endpoint` override) and dispatches protocols by `model`:
   `gpt-live-1.2` screen sharing.
 
 Each OpenRouter model has its own voices. Saving a different `model` through
-Config Web or the configuration API clears `voice`, unless the same change also
+Config Web or the configuration API clears `voice`, as does changing the provider `type`, unless the same change also
 sets one; an empty `voice` uses the model's default. When editing the TOML file
 by hand, change both. GPT-Live over OpenRouter documents no voice option, so
 `voice` is not sent and a warning is logged.
 
 A refused client event, such as `unsupported_option`, is logged and the call
-continues. The daemon reconnects with recent history when OpenRouter ends a
+continues. A refused reply request is retried after the running reply, or once
+after a short pause when rate-limited. If it is refused for good, the session
+ends with an error, because no reply would follow. The daemon reconnects with recent history when OpenRouter ends a
 session at its 30-minute limit, for a restart, or after an expired spend hold.
 
 OpenRouter skips providers that require content moderation for the account,

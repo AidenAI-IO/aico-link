@@ -69,6 +69,14 @@ func (f *socketFailure) record(err error) error {
 	return f.or(err)
 }
 
+// forget drops a recorded error that the session has recovered from, so that
+// it does not hide how the session really ends. Other errors are kept.
+func (f *socketFailure) forget(err error) {
+	if cause := f.first.Load(); cause != nil && *cause == err {
+		f.first.CompareAndSwap(cause, nil)
+	}
+}
+
 func (f *socketFailure) or(fallback error) error {
 	if cause := f.first.Load(); cause != nil {
 		return *cause

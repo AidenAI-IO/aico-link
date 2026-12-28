@@ -15,13 +15,18 @@ import (
 // response that called it ended. finish delivers the result.
 func lateToolSession(t *testing.T) (s *busyTestSession, bridge *realtimeChatBridge, done <-chan error, finish func(failed bool)) {
 	t.Helper()
+	return lateToolSessionWithInterrupt(t, nil)
+}
+
+func lateToolSessionWithInterrupt(t *testing.T, interruptErr *error) (s *busyTestSession, bridge *realtimeChatBridge, done <-chan error, finish func(failed bool)) {
+	t.Helper()
 	oldStarter := realtimeToolCallStarter
 	t.Cleanup(func() { realtimeToolCallStarter = oldStarter })
 	calls := make(chan func(bool), 1)
 	realtimeToolCallStarter = func(_ context.Context, _ *realtimeDelegations, call realtimevoice.Event, results chan<- realtimeToolResult, _ *sync.WaitGroup) {
 		calls <- func(failed bool) { results <- realtimeToolResult{call: call, output: "receipt", isError: failed} }
 	}
-	s, bridge, done = startBusyTestSessionWithCapabilities(t, 5*time.Second, false, nil, 0, realtimevoice.Capabilities{
+	s, bridge, done = startBusyTestSessionWithCapabilities(t, 5*time.Second, false, interruptErr, time.Second, realtimevoice.Capabilities{
 		EmitsSpeechEvents: true, SpeechStopExpectsResponse: true, ExplicitToolContinuation: true,
 	})
 	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted, ResponseID: "lookup"}
@@ -169,6 +174,35 @@ func TestRealtimeLateTranscriptDoesNotBlockToolContinuation(t *testing.T) {
 	finish(false)
 	requireToolResult(t, s)
 	requireCreate(t, s, done)
+}
+
+// A reply that is discarded for an empty turn, or cut off, has not told the user
+// about the failure, so the failure still needs its own reply.
+func TestRealtimeLateFailureSurvivesUndeliveredReply(t *testing.T) {
+	empty := realtimevoice.Event{Kind: realtimevoice.EventTranscriptFinal, Role: "user", TextSource: "audio", Final: true}
+	for _, name := range []string{"empty transcript first", "empty transcript during reply", "cut off"} {
+		t.Run(name, func(t *testing.T) {
+			var interruptErr error
+			s, _, done, finish := lateToolSessionWithInterrupt(t, &interruptErr)
+			s.events <- realtimevoice.Event{Kind: realtimevoice.EventSpeechStarted}
+			time.Sleep(50 * time.Millisecond)
+			finish(true)
+			requireToolResult(t, s)
+			s.events <- realtimevoice.Event{Kind: realtimevoice.EventSpeechStopped}
+			if name == "empty transcript first" {
+				s.events <- empty
+			}
+			s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted, ResponseID: "undelivered"}
+			if name == "empty transcript during reply" {
+				s.events <- empty
+			}
+			s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseCancelled, ResponseID: "undelivered", Status: "cancelled"}
+			requireCreate(t, s, done)
+			s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted, ResponseID: "failure"}
+			s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseDone, ResponseID: "failure", Status: "completed"}
+			requireNoCreate(t, s, done, "after the failure was reported")
+		})
+	}
 }
 
 func waitForSemantic(t *testing.T, sink *lockedSemanticSink, kind streamcontract.EventKind, responseID string) {

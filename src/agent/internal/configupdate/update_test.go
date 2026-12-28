@@ -2239,6 +2239,10 @@ provider = "demo"
 		{"voice chosen with model", "openrouter", `{"model":"microsoft/azure-realtime","voice":"ava"}`, "ava"},
 		{"unrelated edit", "openrouter", `{"endpoint":"wss://example.com/realtime"}`, "marin"},
 		{"single catalog provider", "xai", `{"model":"grok-voice-latest"}`, "marin"},
+		{"type and model changed", "xai", `{"type":"openrouter","model":"google/gemini-4-live"}`, ""},
+		{"only type changed", "openrouter", `{"type":"xai"}`, ""},
+		{"same type resubmitted", "openrouter", `{"type":"openrouter"}`, "marin"},
+		{"voice chosen with type", "xai", `{"type":"gemini","model":"","voice":"Puck"}`, "Puck"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "agent.toml")
