@@ -68,34 +68,14 @@ func (s *SkydiveInput) ObserveFrame(meta *screenprovider.FrameMetadata) {
 	}
 	r := s.control.runtime
 	if p, ok := videoControlTouchpad(mnkProviderFromRuntime(r)); ok {
+		r.observeVideoTurn(meta, true)
 		turn := p.TouchpadTurn()
 		landscape := m.Active.Width > m.Active.Height
+		// A busy lease or cached bounds can prevent a turn. Keep matching
+		// frames usable, but never pin a mapping with a conflicting turn.
 		if landscape != (turn != mnk.TouchpadUpright) {
-			if meta.ActiveCached {
-				s.frame.Store(nil)
-				return
-			}
-			// Never turn the shared input provider under a Worker or a
-			// held contact. A subsequent frame retries after the release.
-			release, _, _ := r.devicePermission.tryAcquire("")
-			if release == nil {
-				s.frame.Store(nil)
-				return
-			}
-			if tools := r.toolSnapshot(); tools != nil && tools.touchpadTurn != nil {
-				tools.touchpadTurn.observeVideo(meta, true)
-				turn = p.TouchpadTurn()
-			}
-			release()
-			if landscape != (turn != mnk.TouchpadUpright) {
-				s.frame.Store(nil)
-				return
-			}
-		} else if !meta.ActiveCached && !r.devicePermission.workerActive() {
-			// Even an unchanged orientation supersedes older preview samples.
-			if tools := r.toolSnapshot(); tools != nil && tools.touchpadTurn != nil {
-				tools.touchpadTurn.observeVideo(meta, false)
-			}
+			s.frame.Store(nil)
+			return
 		}
 		m.TouchpadTurn = &turn
 	}

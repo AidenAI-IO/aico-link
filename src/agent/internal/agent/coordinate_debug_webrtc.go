@@ -261,8 +261,8 @@ func (s *Server) handleCoordinateDebugVideo(w http.ResponseWriter, r *http.Reque
 				headers.Set("X-Frame-Active-Y", strconv.FormatUint(uint64(meta.ActiveY), 10))
 				headers.Set("X-Frame-Active-Width", strconv.FormatUint(uint64(meta.ActiveWidth), 10))
 				headers.Set("X-Frame-Active-Height", strconv.FormatUint(uint64(meta.ActiveHeight), 10))
-				if tools := s.runtime.toolSnapshot(); !viewOnly && tools != nil && tools.touchpadTurn != nil {
-					tools.touchpadTurn.observeVideo(meta, false)
+				if !viewOnly {
+					s.runtime.observeVideoTurn(meta, false)
 				}
 			}
 			if provider, ok := videoControlTouchpad(mnkProviderFromRuntime(s.runtime)); ok {

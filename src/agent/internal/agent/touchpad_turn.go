@@ -124,12 +124,22 @@ func (c *touchpadTurnCorrector) prepare() (pending bool) {
 	return c.prepareOrientationLocked(landscape, ok)
 }
 
-// Cached bounds still map the current picture, but cannot undo a newer turn
-// from another stream. Only a caller holding the input lease may start a turn.
-func (c *touchpadTurnCorrector) observeVideo(meta *screenprovider.FrameMetadata, prepare bool) {
+// Both preview and Skydive can reset a turn. Even an apparently matching
+// orientation needs the lease: a Classic contact can change it concurrently.
+func (r *Runtime) observeVideoTurn(meta *screenprovider.FrameMetadata, prepare bool) {
 	if meta.ActiveCached {
 		return
 	}
+	tools := r.toolSnapshot()
+	if tools == nil || tools.touchpadTurn == nil {
+		return
+	}
+	release, _, _ := r.devicePermission.tryAcquire("")
+	if release == nil {
+		return
+	}
+	defer release()
+	c := tools.touchpadTurn
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if meta.CaptureTSNS < c.lastVideoTS {
@@ -137,7 +147,7 @@ func (c *touchpadTurnCorrector) observeVideo(meta *screenprovider.FrameMetadata,
 	}
 	c.lastVideoTS = meta.CaptureTSNS
 	landscape := meta.ActiveWidth > meta.ActiveHeight
-	if prepare {
+	if prepare && landscape != (c.provider.TouchpadTurn() != mnk.TouchpadUpright) {
 		c.prepareOrientationLocked(landscape, true)
 	} else if !landscape {
 		c.resetLocked()

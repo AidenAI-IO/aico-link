@@ -237,17 +237,32 @@ func TestSkydiveVideoOrientationRespectsWorker(t *testing.T) {
 	// newer frame. Neither is evidence that the phone returned to portrait.
 	frame.ActiveWidth = 400
 	frame.CaptureTSNS = 30
-	r.tools.touchpadTurn.observeVideo(&frame, false)
+	r.observeVideoTurn(&frame, false)
 	cached := []byte(`{"width":1200,"height":800,"active_width":400,"active_height":800,"capture_ts_ns":"50","active_cached":true}`)
 	if err := json.Unmarshal(cached, &frame); err != nil {
 		t.Fatal(err)
 	}
-	r.tools.touchpadTurn.observeVideo(&frame, false)
+	r.observeVideoTurn(&frame, false)
 	s.ObserveFrame(&frame)
 	if p.TouchpadTurn() != touchpadDefaultLandscapeTurn || s.freshFrame() != nil {
 		t.Fatal("old or cached portrait bounds overrode a newer landscape turn")
 	}
 	frame.ActiveCached = false
+	release, _, _ = r.devicePermission.tryAcquire("")
+	if release == nil {
+		t.Fatal("could not start Classic contact")
+	}
+	r.observeVideoTurn(&frame, false)
+	if p.TouchpadTurn() != touchpadDefaultLandscapeTurn {
+		t.Fatal("preview reset the turn during a Classic contact")
+	}
+	frame.ActiveWidth = 1200
+	s.ObserveFrame(&frame)
+	if s.freshFrame() == nil || r.tools.touchpadTurn.lastVideoTS != 40 {
+		t.Fatal("matching frame should remain usable without taking over the Classic lease")
+	}
+	release()
+	frame.ActiveWidth = 400
 	s.ObserveFrame(&frame)
 	if p.TouchpadTurn() != mnk.TouchpadUpright {
 		t.Fatal("portrait video with black bars kept the landscape turn")
