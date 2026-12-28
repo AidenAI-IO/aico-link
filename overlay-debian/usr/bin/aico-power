@@ -18,6 +18,8 @@ import time
 
 POWER_DIR = Path("/sys/power")
 LOCK_PATH = Path("/run/lock/aico-power.lock")
+USERDATA = Path("/userdata")
+MAINTENANCE_LOCK = Path("/run/aico/backup.lock")
 # A suspend waits this long for another holder, such as the recovery timer.
 LOCK_WAIT_S = 5
 MODES = {"sleep": "s2idle", "deep-sleep": "deep"}
@@ -144,6 +146,38 @@ def power_lock(wait_s=0):
         yield
 
 
+def reserve_deep_sleep(locks):
+    # Config Web and the hybrid worker hold the maintenance lock. Direct
+    # ota commands only hold the updater lock, even during long downloads.
+    config_path = USERDATA / "debian/ota/config.json"
+    config = json.loads(config_path.read_text()) if config_path.exists() else {}
+    if not isinstance(config, dict) or any(
+            not isinstance(config.get(key, ""), str) for key in ("state_dir", "update_lock_path")):
+        raise ValueError("invalid OTA configuration")
+    ota_root = USERDATA / "ota"
+    state_dir = Path(config.get("state_dir") or ota_root)
+    update_lock = Path(config.get("update_lock_path") or state_dir / "update.lock")
+    for path in (state_dir, update_lock):
+        if not path.is_relative_to(ota_root) or ".." in path.parts or path.resolve() != path:
+            raise RuntimeError("OTA paths must stay inside the OTA data root")
+
+    # A queued update or pending boot can temporarily have no lock holder.
+    # Give the next worker priority, then recheck after taking both locks.
+    pending = (ota_root / "hybrid-update.pending", state_dir / "pending_boot.json",
+               USERDATA / "system/factory-reset.pending")
+    if any(path.exists() for path in pending):
+        return False
+    for path in (MAINTENANCE_LOCK, update_lock):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(path, os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        lock = locks.enter_context(os.fdopen(fd, "rb"))
+        try:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+    return not any(path.exists() for path in pending)
+
+
 def write_power(path, value):
     # Buffered close can retry a failed flush, issuing a second suspend after
     # the kernel has already rejected the wakeup_count-protected attempt.
@@ -207,9 +241,15 @@ def suspend(mode, agent_idle=False):
     # Hold the lock until resume so concurrent commands cannot change the mode
     # between selecting it and requesting suspend. A short wait lets a
     # recovery run finish instead of failing the suspend.
-    with power_lock(LOCK_WAIT_S):
+    with power_lock(LOCK_WAIT_S), contextlib.ExitStack() as locks:
         if mode not in ("s2idle", "deep"):
             raise RuntimeError("unknown suspend mode: " + mode)
+        # Keep maintenance excluded from before Wi-Fi disconnect through
+        # resume. A busy board is an ordinary veto for the idle watcher.
+        if mode == "deep" and not reserve_deep_sleep(locks):
+            if agent_idle:
+                return
+            raise RuntimeError("deep sleep blocked by OTA or device maintenance")
 
         states = (POWER_DIR / "state").read_text().split()
         modes = [token.strip("[]")
