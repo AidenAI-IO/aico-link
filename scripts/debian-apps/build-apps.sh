@@ -28,7 +28,7 @@ readonly BUILD_EPOCH=${SOURCE_DATE_EPOCH:-1767360516}
 
 usage() {
     cat <<'EOF'
-Usage: scripts/debian-apps/build-apps.sh [all|builder|opencv|ekho|apps|cli-tools|audit]
+Usage: scripts/debian-apps/build-apps.sh [all|builder|opencv|ltvox|ekho|apps|cli-tools|audit]
 
 Environment:
   DEBIAN_APPS_OUTPUT_DIR    Output directory (defaults to output/debian-apps).
@@ -88,12 +88,15 @@ run_builder() {
 # separators, while leaving the container default in place when it is unset.
 run_container_script() {
     local script=$1
-    local image_id source_git_common_dir
+    local image_id source_git_common_dir needs_go=yes
+    case "${script}" in
+        scripts/debian-apps/container-build-ekho.sh | scripts/debian-apps/container-build-ltvox.sh) needs_go=no ;;
+    esac
     shift
     image_id=$(docker image inspect "${BUILD_IMAGE}" --format '{{.Id}}')
     source_git_common_dir=$(git -C "${REPO_ROOT}" rev-parse \
         --path-format=absolute --git-common-dir 2>/dev/null || true)
-    if [ "${script}" != scripts/debian-apps/container-build-ekho.sh ] && {
+    if [ "${needs_go}" = yes ] && {
         [ ! -x "${GO_ROOT}/bin/go" ] || [ ! -f "${GO_ROOT}/VERSION" ] ||
         ! grep -qx 'go1.26.0' "${GO_ROOT}/VERSION"; }; then
         echo "Pinned Go 1.26.0 toolchain is missing: ${GO_ROOT}" >&2
@@ -138,7 +141,7 @@ run_container_script() {
         -v "${GO_MODULE_CACHE}:/go-mod-cache"
         -w /work
     )
-    if [ "${script}" != scripts/debian-apps/container-build-ekho.sh ]; then
+    if [ "${needs_go}" = yes ]; then
         docker_args+=(-v "${GO_ROOT}:/usr/local/go:ro")
     fi
     if [ -n "${source_git_common_dir}" ]; then
@@ -174,7 +177,7 @@ main() {
         usage
         return
         ;;
-    all | builder | opencv | ekho | apps | cli-tools | audit)
+    all | builder | opencv | ltvox | ekho | apps | cli-tools | audit)
         ;;
     *)
         usage >&2
@@ -206,8 +209,8 @@ main() {
     apps)
         run_apps
         ;;
-    ekho)
-        run_container_script scripts/debian-apps/container-build-ekho.sh
+    ekho | ltvox)
+        run_container_script "scripts/debian-apps/container-build-${action}.sh"
         ;;
     cli-tools)
         run_cli_tools

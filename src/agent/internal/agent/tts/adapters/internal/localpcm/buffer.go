@@ -1,4 +1,4 @@
-package ekho
+package localpcm
 
 import (
 	"strings"
@@ -6,12 +6,12 @@ import (
 	"unicode/utf8"
 )
 
-const maxChunkRunes = 160
+const MaxChunkRunes = 160
 
-// nextBoundary returns a byte boundary, preserving incomplete UTF-8 and the
+// NextBoundary returns a byte boundary, preserving incomplete UTF-8 and the
 // trailing fragment until more text arrives or the caller flushes. English
 // periods wait for lookahead to avoid splitting streamed decimal numbers.
-func nextBoundary(text string, flush bool) int {
+func NextBoundary(text string, flush bool) int {
 	count, soft := 0, 0
 	numberStart := -1
 	for i := 0; i < len(text); {
@@ -51,7 +51,7 @@ func nextBoundary(text string, flush bool) int {
 		case ',', '，', '、', ':', '：', ' ', '\t':
 			soft = end
 		}
-		if count >= maxChunkRunes {
+		if count >= MaxChunkRunes {
 			if soft > 0 {
 				return soft
 			}

@@ -1052,7 +1052,8 @@ STT：
 
 TTS：
 
-- `provider = "ekho"`：本地 Ekho CLI（内置默认值），普通话，支持中英混合；不需要 API key。安装要求、句子缓冲和语速行为参见 [本地 Ekho](audio-features.md#本地-ekho默认)；
+- `provider = "ltvox"` 选择[默认的离线 LtVox 语音](audio-features.md#本地-ltvox默认)，支持中英文。模板中这条记录名为 `ltvox-local`。
+- `provider = "ekho"` 选择可选的本地 Ekho CLI，普通话，支持中英混合；不需要 API key。安装要求、句子缓冲和语速行为参见 [本地 Ekho](audio-features.md#本地-ekho)；
 - `provider = "minimax"`：Minimax WebSocket，国际端点 `api.minimax.io`；
 - `provider = "minimax-cn"`：Minimax WebSocket，中国大陆端点 `api.minimaxi.com`；
 - `provider = "fish-audio"`：Fish Audio WebSocket；
@@ -1066,7 +1067,7 @@ TTS 配置字段：
 | 字段 | 位置 | 说明 |
 | --- | --- | --- |
 | `provider`     | `[voice_settings.classic.tts]`                          | 必填，引用一条具名提供商记录；为了向后兼容，仍支持裸提供商类型 |
-| `api_key`      | `[voice_settings.classic.tts.providers.<name>]`         | 云端提供商必填；本地 Ekho 不使用 |
+| `api_key`      | `[voice_settings.classic.tts.providers.<name>]`         | 云端提供商必填；LtVox 和 Ekho 不使用 |
 | `model`        | `[voice_settings.classic.tts.providers.<name>]`         | 可选的 Minimax 模型、Fish Audio 模型请求头、阿里云 Realtime 模型、火山引擎 `X-Api-Resource-Id` 或 OpenRouter 模型 |
 | `voice_id`     | `[voice_settings.classic.tts.providers.<name>]`         | 可选的 Minimax、阿里云、OpenRouter 或 Google Cloud 音色；火山引擎发音人。Fish Audio 不使用（参见 `reference_id`） |
 | `reference_id` | `[voice_settings.classic.tts.providers.<name>]`         | 可选的 Fish Audio reference id；默认为 Config Web 中显示的内置演示音色。其他提供商会忽略 |
