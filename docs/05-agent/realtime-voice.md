@@ -201,6 +201,9 @@ received within the last two seconds can veto a local or helper step if a
 provider summary changes the target or drops part of the request. Questions,
 alternatives and compound actions require normal planning, except for a safe
 initial app launch. A delegation can proceed before the final transcript.
+For a single tap or long press, the router can treat a leading Chinese
+description of the current screen as context. It checks the full request
+for safety constraints before using the gesture.
 
 For other requests the [helper model](configuration.md#model_settingsmodel)
 chooses the actions, targets and Worker kind. It defaults to the main model and
@@ -266,8 +269,13 @@ the helper can return `{"actions":[]}`. Live sends
 no failure commentary and function calls receive `{"status":"noop"}`.
 Missing or null `actions` is still an invalid response.
 
-The function response acknowledges routing, not completion. It does not wait
-for the Worker. Once the foreground is idle, Gemini, xAI, Speko and StepFun receive
+During device voice sessions, the board can play a short local cue if a
+`delegate` function call is still pending after 350 ms and the provider has
+yet to speak. The cue indicates receipt only. Look for `delegation_cue queued=true`
+in `agent.log`. The function response reports the actual routing decision
+without waiting for the Worker to finish.
+
+Once the foreground is idle, Gemini, xAI, Speko and StepFun receive
 the latest pending milestone for each running task through `SendText()` alone.
 This updates the current session without requesting a reply, sending another
 function response or adding progress to replayable history. While the user

@@ -33,6 +33,7 @@ const (
 	realtimeSleepDrain         = 30 * time.Second
 	realtimePlaybackKeepAlive  = 10 * time.Second
 	realtimeToolCallTimeout    = 30 * time.Second
+	realtimeDelegationCueDelay = 350 * time.Millisecond
 	realtimeTaskResultDebounce = 500 * time.Millisecond
 	// Well below the Gemini Live 120s client inactivity limit, even if a
 	// Worker starts just after the previous playback tick.
@@ -1885,6 +1886,9 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 		cancel context.CancelFunc
 	}
 	foregroundTools := make(map[string]foregroundTool)
+	// One timer per spoken response, even when it delegates several calls.
+	// A drained time.After channel stays silent until the next response.
+	var delegationCue <-chan time.Time
 	cancelToolCall := func(tool foregroundTool) {
 		tool.cancel()
 		delete(foregroundTools, tool.call.CallID)
@@ -2712,6 +2716,24 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 			turnState.responseRequestPending || turnState.responseTerminalPending || len(foregroundTools) > 0
 		watchdog.setBusy(responseBusy || (turnState.inputTurnPending && !turnState.inputSpeechActive))
 		select {
+		case <-delegationCue:
+			// Acknowledge receipt locally while routing runs. Only finishTool
+			// may report acceptance, after dispatch. Keep local audio out of
+			// the provider's interruption offsets and task delivery accounting.
+			if !turnState.responseActive || turnState.inputSpeechActive || turnState.inputTurnPending ||
+				cancelPending || playback.suppressDeltas || playback.session == nil || playback.finalized ||
+				playback.submittedBytes != 0 || voice.SpeakerMuted() || voice.Stopped() || ctx.Err() != nil {
+				continue
+			}
+			if slices.ContainsFunc(delegations.pending, func(p pendingDelegation) bool {
+				return p.CallID != "" && p.ResponseID == turnState.responseID && p.ctx.Err() == nil
+			}) {
+				if err := agent.WriteAgentSendCue(playbackAudio.backend, playback.session.SessionID, outputFormat); err != nil {
+					logging.Warnf("agent", "realtime", "Delegation cue unavailable: %v", err)
+				} else {
+					logging.Infof("agent", "realtime", "delegation_cue queued=true")
+				}
+			}
 		case <-watchdog.deadline:
 			// The local energy gate can mistake noise for a turn. If the
 			// provider never confirmed it, release just that admission hold;
@@ -3287,6 +3309,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 					admissionTurnEndpoint.Reset()
 				}
 				logging.Infof("agent", "realtime", "Response created: provider=%s session_id=%s request_id=%s response_id=%s", providerName, info.ID, realtimeChatRequestID(activeChat), event.ResponseID)
+				delegationCue = nil
 				responseSuppressed = bindSuppressedRealtimeNotificationResponse(event.ResponseID, &suppressedNotificationResponsePending, suppressedNotificationResponseIDs)
 				if activeNotificationToken != "" && activeNotificationResponseID == "" && !responseSuppressed {
 					activeNotificationResponseID = event.ResponseID
@@ -3503,6 +3526,10 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 					}
 				} else {
 					realtimeToolCallStarter(toolCtx, &delegations, event, toolResults, &foregroundToolCalls)
+					if event.Delegation != nil && delegationCue == nil && activeChat == nil && !textOnly &&
+						voice.Route() == agent.RealtimeAudioRouteDevice && !playback.finalizeResponses {
+						delegationCue = time.After(realtimeDelegationCueDelay)
+					}
 				}
 			case realtimevoice.EventToolCallCancelled:
 				if !info.Capabilities.ToolsSurviveInterruption && semanticEmitter != nil && turnState.acceptsResponseEvent(event.ResponseID) {

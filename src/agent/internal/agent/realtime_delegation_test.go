@@ -37,6 +37,8 @@ func TestRealtimeVisualDelegation(t *testing.T) {
 		{"", "點右上角的 Search", `{"type":"tap","element_id":17}`, "device-cli tap 800 350"},
 		{"", "Long press the first photo", `{"type":"long_press","point":{"x":800,"y":350}}`, "device-cli long-press 800 350"},
 		{"", "在当前手机设置中打开蓝牙页面", `{"type":"tap","element_id":17}`, "device-cli tap 800 350"},
+		{"", "在微信发现页点击进入朋友圈", `{"type":"tap","element_id":17}`, "device-cli tap 800 350"},
+		{"然後再點一下通訊錄", "在微信發現頁點選通訊錄", `{"type":"tap","element_id":17}`, "device-cli tap 800 350"},
 		{"点开蓝牙页面。", "在当前手机设置中打开蓝牙页面", `{"type":"tap","element_id":17}`, "device-cli tap 800 350"},
 		{"关闭一下蓝牙。", "在当前手机的蓝牙设置页面关闭蓝牙", `{"type":"tap","element_id":17}`, "device-cli tap 800 350"},
 		{"把蓝牙关掉。", "在当前手机的设置页面中，关闭“蓝牙”开关", `{"type":"tap","element_id":17}`, "device-cli tap 800 350"},
@@ -417,6 +419,11 @@ func TestRealtimeVoiceAppDispatch(t *testing.T) {
 
 func TestRealtimeCaptionGuardsSingleStep(t *testing.T) {
 	for _, tc := range []struct{ caption, summary, operation string }{
+		{"现在是微信首页，你不要点发现", "在微信首页点击发现", `{"type":"tap","element_id":17}`},
+		{"现在是微信首页，点发现再点朋友圈", "在微信首页点击发现", `{"type":"tap","element_id":17}`},
+		{"现在是微信首页，你帮我点发现吗？", "在微信首页点击发现", `{"type":"tap","element_id":17}`},
+		{"现在是微信首页，你帮我长按发现", "在微信首页点击发现", `{"type":"tap","element_id":17}`},
+		{"现在是微信首页，你帮我点发现", "回到桌面", `{"type":"home"}`},
 		{"点搜索然后返回", "点搜索", `{"type":"tap","element_id":17}`},
 		{"点搜索吗", "Tap Search", `{"type":"tap","element_id":17}`},
 		{"不要返回", "go back", `{"type":"back"}`},
@@ -453,6 +460,23 @@ func TestRealtimeCaptionGuardsSingleStep(t *testing.T) {
 	a, err := rt.DecideRealtimeDelegation(t.Context(), ev, nil)
 	if err != nil || len(a) != 1 || a[0].Local || a[0].Step != nil || m.callCount != 1 {
 		t.Fatalf("partial transcript delegation should skip shortcuts: %+v calls=%d err=%v", a, m.callCount, err)
+	}
+}
+
+func TestRealtimeScreenDescriptionCaption(t *testing.T) {
+	for _, partial := range []bool{true, false} {
+		shot := &stubTool{name: "screenshot", output: voiceTestFrame(t, image.Rectangle{})}
+		m := &scriptedModel{responses: []*llms.ContentResponse{contentResponse(`{"actions":[{"action":"create","kind":"gui","task":"check result","operation":{"type":"tap","element_id":17}}]}`)}}
+		rt := &Runtime{models: m, tools: &ToolSet{tools: map[string]langtools.Tool{
+			"shell": &ShellTool{}, "touch_gesture": &stubTool{}, "screenshot": shot,
+		}}}
+		ev := realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated, Delegation: &realtimevoice.Delegation{
+			Objective: "在微信首页点击底部的“发现”选项卡", CallerText: "现在是微信首页，你帮我点一下底部的一个发现。", CallerPartial: partial,
+		}}
+		a, err := rt.DecideRealtimeDelegation(t.Context(), ev, nil)
+		if err != nil || len(a) != 1 || a[0].Local || a[0].Step == nil || a[0].Step.Command != "device-cli tap 800 350" || len(shot.inputs) != 1 {
+			t.Fatalf("partial=%t: expected a grounded helper tap, got %+v, err=%v", partial, a, err)
+		}
 	}
 }
 

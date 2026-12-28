@@ -855,6 +855,11 @@ func (r *Runtime) voiceCaptionConflict(caller, summary string, partial bool) boo
 	if planned == "" && !more {
 		planned = voiceSummaryCommand(summary)
 	}
+	// An explicit on-screen gesture cannot authorize a system shortcut
+	// just because a location preamble was removed from the caption.
+	if isVoiceVisualCue(callerBody) && planned != "" && !isVoiceVisualCue(summary) {
+		return true
+	}
 	if partial {
 		if voiceLongPress.MatchString(callerBody) && !voiceLongPress.MatchString(summary) {
 			return true

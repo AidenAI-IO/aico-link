@@ -148,7 +148,18 @@ func stripVoiceContext(s string) string {
 	return stripVoiceSwipeViewTail(s)
 }
 
+// A screen description can precede a tap even in a partial caption. Keep
+// this separate from voiceLocationPrefix: the extra forms must never turn
+// a second clause into an unconditional navigation or app launch.
+var voiceTapLocation = regexp.MustCompile(`^(?:在|(?:现在|現在|目前)(?:是|在))([\p{Han}a-z0-9]{1,28}?(?:页面|頁面|页|頁|界面|列表|屏幕|螢幕))(?:里|裡|中|上)?[，, ]*(.+)$`)
+
 func normalizeVoiceVisualPhrase(s string) string {
+	if m := voiceTapLocation.FindStringSubmatch(s); m != nil && !voiceCompound.MatchString(m[1]) &&
+		!voiceHasNavigationCue(m[1]) && !voiceVisualCue.MatchString(m[1]) && !voiceHasUnsafeContext(s) {
+		if body := voicePhrase(m[2]); voiceVisualCue.MatchString(body) {
+			return voiceQuotedTarget.ReplaceAllString(body, "$1$2")
+		}
+	}
 	s = stripVoiceContext(s)
 	return voiceQuotedTarget.ReplaceAllString(s, "$1$2")
 }

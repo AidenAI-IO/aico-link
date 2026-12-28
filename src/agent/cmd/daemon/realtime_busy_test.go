@@ -232,15 +232,21 @@ type busySessionSetup struct {
 // Socket reads prevent synctest's clock from advancing. Keep microphone traffic
 // and provider audio in the real session loop, but use in-memory endpoints.
 type watchdogAudio struct {
-	pcm     chan []byte
-	started chan struct{}
-	stopped chan struct{}
+	pcm      chan []byte
+	started  chan struct{}
+	stopped  chan struct{}
+	playback tts.AudioServiceBackend
 }
 
 func (*watchdogAudio) Route() agent.RealtimeAudioRoute          { return agent.RealtimeAudioRouteDevice }
 func (a *watchdogAudio) Recording() agent.AudioRecordingBackend { return a }
-func (*watchdogAudio) Playback() tts.AudioServiceBackend        { return &silentRealtimePlayback{} }
-func (*watchdogAudio) Close(string)                             {}
+func (a *watchdogAudio) Playback() tts.AudioServiceBackend {
+	if a.playback != nil {
+		return a.playback
+	}
+	return &silentRealtimePlayback{}
+}
+func (*watchdogAudio) Close(string) {}
 func (a *watchdogAudio) StartRecording(agent.AudioFormat) (*agent.RecordStartResult, error) {
 	close(a.started)
 	return &agent.RecordStartResult{SessionID: 1}, nil
@@ -518,6 +524,63 @@ func TestRealtimeBusyAudioAndToolProgressRenewDeadline(t *testing.T) {
 		s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseDone, ResponseID: "r", Status: "completed"}
 		requireBusyEvent(t, events, agent.RealtimeChatEventDone)
 	})
+}
+
+type delegationPlayback struct {
+	silentRealtimePlayback
+	bytes atomic.Int64
+}
+
+func (p *delegationPlayback) WritePlayChunk(_ uint64, pcm []byte, _ bool) error {
+	p.bytes.Add(int64(len(pcm)))
+	return nil
+}
+
+func TestRealtimeDelegationCue(t *testing.T) {
+	for _, mode := range []string{"slow", "fast", "speaking", "cancelled"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				setup := watchdogSession()
+				out := &delegationPlayback{}
+				setup.audio.playback = out
+				release := make(chan struct{})
+				unblock := sync.OnceFunc(func() { close(release) })
+				defer unblock()
+				setup.router = &delegationTestModel{answer: func(string) string {
+					<-release
+					return `{"actions":[]}`
+				}}
+				busyTestTasks = agenttask.NewManager(staticTaskRunner{})
+				t.Cleanup(func() { busyTestTasks.Close(); busyTestTasks = nil })
+				s, _, _ := setup.start(t, 5*time.Second)
+				s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted, ResponseID: "r"}
+				s.events <- realtimevoice.Event{Kind: realtimevoice.EventToolCall, ResponseID: "r", CallID: "c", Name: "delegate", Arguments: `{"objective":"tap Search"}`}
+				switch mode {
+				case "fast":
+					unblock()
+				case "speaking":
+					s.events <- realtimevoice.Event{Kind: realtimevoice.EventAudio, ResponseID: "r", PCM: make([]byte, 320)}
+				case "cancelled":
+					s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseCancelled, ResponseID: "r"}
+				}
+				synctest.Wait()
+				before := out.bytes.Load()
+				time.Sleep(time.Second)
+				synctest.Wait()
+				if extra := out.bytes.Load() - before; (extra > 0) != (mode == "slow") {
+					t.Fatalf("unexpected audio while waiting for the helper: %d new bytes", extra)
+				}
+				if mode != "fast" && len(s.toolResults) != 0 {
+					t.Fatal("sent a tool result before routing finished")
+				}
+				unblock()
+				synctest.Wait()
+				if (len(s.toolResults) == 1) != (mode != "cancelled") {
+					t.Fatalf("unexpected number of receipts: %d", len(s.toolResults))
+				}
+			})
+		})
+	}
 }
 
 func TestRealtimeBusySpeechStoppedReleasesAdmission(t *testing.T) {
