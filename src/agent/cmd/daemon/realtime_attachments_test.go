@@ -108,3 +108,32 @@ func TestRealtimeImageGoesToAWorkerWhenTheVoiceModelCannotSee(t *testing.T) {
 		t.Fatalf("tasks = %v", prompts)
 	}
 }
+
+// A request keeps its own files while it waits behind an earlier decision, even
+// when a newer message brings others.
+func TestRealtimeDelegationKeepsItsAttachmentsWhileQueued(t *testing.T) {
+	file := func(path string) []realtimevoice.DelegationAttachment {
+		return []realtimevoice.DelegationAttachment{{Path: path}}
+	}
+	d := newRealtimeDelegations(nil, realtimeVoiceToolExecutor{})
+	waiting := realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated, Delegation: &realtimevoice.Delegation{ID: "earlier"}}
+	d.pending = []pendingDelegation{{waiting, t.Context()}} // Its decision is still running.
+	d.attachments, d.attachmentTurn = file("/share/report.csv"), "first"
+	queued := &realtimevoice.Delegation{ID: "queued", TurnID: "first", Objective: "summarize"}
+	d.enqueue(t.Context(), nil, realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated, Delegation: queued})
+	d.attachments, d.attachmentTurn = file("/share/new.jpg"), "second"
+	followUp := &realtimevoice.Delegation{ID: "follow-up", TurnID: "third", Objective: "describe it"}
+	d.enqueue(t.Context(), nil, realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated, Delegation: followUp})
+
+	if !queued.AttachmentsInTurn || len(queued.Attachments) != 1 || queued.Attachments[0].Path != "/share/report.csv" {
+		t.Fatalf("queued request = %+v", queued)
+	}
+	if followUp.AttachmentsInTurn || len(followUp.Attachments) != 1 || followUp.Attachments[0].Path != "/share/new.jpg" {
+		t.Fatalf("follow-up = %+v", followUp)
+	}
+	// A longer name in the goal must not hide the attached file.
+	goal := withAttachmentPaths("compare with /share/report.csv.old", queued.Attachments)
+	if !strings.HasSuffix(goal, "\n- /share/report.csv") {
+		t.Fatalf("goal = %q", goal)
+	}
+}

@@ -4768,6 +4768,14 @@ func (s *Server) resolveRequestInput(req ChatRequest) (TurnInput, []MessageAttac
 	if err != nil {
 		return TurnInput{}, nil, err
 	}
+	if s.realtimeChatHandlerSnapshot() != nil {
+		// A Worker opens these by path, and inline data has none.
+		for _, attachment := range decodedAttachments {
+			if attachment.Kind != AttachmentKindImage && attachment.Kind != AttachmentKindAudio && attachment.Path == "" {
+				return TurnInput{}, nil, fmt.Errorf("attachment %q must be uploaded through /api/files first", attachment.Name)
+			}
+		}
+	}
 	s.shareChatImages(decodedAttachments, historyAttachments)
 
 	audioAttachment, nonAudioAttachments, err := splitAudioAttachment(decodedAttachments)

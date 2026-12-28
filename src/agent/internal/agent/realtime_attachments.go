@@ -37,7 +37,7 @@ func RealtimeChatInput(input string, attachments []InputAttachment, acceptsImage
 		notes = append(notes, "You cannot see the content of the attached files listed with a path. If the request depends on it, delegate now and include the request and the paths. Do not guess the content.")
 	}
 	if unsaved {
-		notes = append(notes, "An attachment without a path could not be saved, so nobody can open it. Ask the user to send it again.")
+		notes = append(notes, "An image without a path could not be saved, so nobody can open it. Ask the user to send it again.")
 	}
 	if len(notes) > 0 {
 		text += "\n\n[" + strings.Join(notes, " ") + "]"

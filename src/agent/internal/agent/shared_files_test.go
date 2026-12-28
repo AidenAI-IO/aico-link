@@ -268,6 +268,23 @@ func TestRealtimeChatForwardsAttachments(t *testing.T) {
 	}
 }
 
+func TestRealtimeChatRejectsInlineFiles(t *testing.T) {
+	t.Setenv("AICO_SHARE_DIR", t.TempDir())
+	server := newHistoryPageTestServer(t, 0)
+	server.SetRealtimeChatHandler(func(context.Context, RealtimeChatRequest) (<-chan RealtimeChatEvent, error) {
+		t.Error("an inline file reached the realtime session")
+		return nil, io.EOF
+	})
+	body, _ := json.Marshal(ChatRequest{Message: "summarize", Attachments: []MessageAttachment{
+		{Kind: "file", Name: "report.csv", MIMEType: "text/csv", Data: base64.StdEncoding.EncodeToString([]byte("a,b"))},
+	}})
+	rec := httptest.NewRecorder()
+	server.handleChat(rec, httptest.NewRequest(http.MethodPost, "/api/chat", bytes.NewReader(body)))
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "/api/files") {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body)
+	}
+}
+
 func TestSharedImageName(t *testing.T) {
 	for _, tc := range []struct{ name, mimeType, want string }{
 		{"diagram", "image/svg+xml", "diagram.svg"},

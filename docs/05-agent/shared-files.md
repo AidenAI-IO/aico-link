@@ -103,7 +103,8 @@ Turns sent while a realtime voice session handles chat accept the same
 attachments. A voice model that accepts images (currently Gemini 3.8 Live) sees
 them directly. Any other voice model receives only the saved paths and delegates
 the request, and a background Worker opens the image with `read_image`, so that
-Worker's model must accept images. Other files always go to a Worker by path.
+Worker's model must accept images. Other files always go to a Worker by path,
+so upload them through `POST /api/files` first; inline data is rejected.
 
 `GET /api/files` advertises `max_upload_bytes`, `available_upload_bytes` (free
 space after a 128 MiB reserve), and `reserved_storage_bytes`. The App checks

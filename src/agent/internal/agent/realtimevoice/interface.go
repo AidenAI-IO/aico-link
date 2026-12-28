@@ -391,6 +391,9 @@ type Delegation struct {
 	// Attachments are the files of the user's latest message that had any. The
 	// client adds them for the router; providers never send them.
 	Attachments []DelegationAttachment `json:"attachments,omitempty"`
+	// AttachmentsInTurn marks attachments sent with this request's own message,
+	// not with an earlier one it may refer to.
+	AttachmentsInTurn bool `json:"-"`
 }
 
 type DelegationAttachment struct {
