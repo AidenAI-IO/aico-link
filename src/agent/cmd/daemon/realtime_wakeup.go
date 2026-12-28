@@ -2167,6 +2167,8 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 			if failed {
 				toolReply.due = true
 				toolReply.requestedEarlier = turnState.responseRequestPending
+				// The reply underway started without this failure.
+				toolReply.reporting = false
 			}
 			logging.Infof("agent", "realtime", "Tool result sent during another reply: response_id=%s failed=%t reply_due=%t", turnState.responseID, failed, toolReply.due)
 			return nil

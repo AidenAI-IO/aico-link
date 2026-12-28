@@ -21,7 +21,8 @@ func lateToolSession(t *testing.T) (s *busyTestSession, bridge *realtimeChatBrid
 func lateToolSessionWithInterrupt(t *testing.T, interruptErr *error) (s *busyTestSession, bridge *realtimeChatBridge, done <-chan error, finish func(failed bool)) {
 	t.Helper()
 	oldStarter := realtimeToolCallStarter
-	t.Cleanup(func() { realtimeToolCallStarter = oldStarter })
+	busyTestSemanticSink = &lockedSemanticSink{}
+	t.Cleanup(func() { realtimeToolCallStarter, busyTestSemanticSink = oldStarter, nil })
 	calls := make(chan func(bool), 1)
 	realtimeToolCallStarter = func(_ context.Context, _ *realtimeDelegations, call realtimevoice.Event, results chan<- realtimeToolResult, _ *sync.WaitGroup) {
 		calls <- func(failed bool) { results <- realtimeToolResult{call: call, output: "receipt", isError: failed} }
@@ -79,19 +80,15 @@ func speak(s *busyTestSession) {
 // The user moved on while a tool ran. Its failure must not cut off the reply
 // now playing; the model reports it once that reply is over.
 func TestRealtimeLateToolResultWaitsForRunningReply(t *testing.T) {
-	sink := &lockedSemanticSink{}
-	busyTestSemanticSink = sink
-	t.Cleanup(func() { busyTestSemanticSink = nil })
 	s, _, done, finish := lateToolSession(t)
 	speak(s)
 	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted, ResponseID: "joke"}
-	// An event the loop answers proves it has seen the reply start.
-	waitForSemantic(t, sink, streamcontract.EventResponseStarted, "joke")
+	waitForSemantic(t, streamcontract.EventResponseStarted, "joke")
 	finish(true)
 	requireToolResult(t, s)
 	requireNoCreate(t, s, done, "over a running reply")
 	s.events <- realtimevoice.Event{Kind: realtimevoice.EventTranscriptDelta, Role: "assistant", TextSource: "audio", Text: "punchline", ResponseID: "joke"}
-	waitForSemantic(t, sink, streamcontract.EventTextDelta, "joke")
+	waitForSemantic(t, streamcontract.EventTextDelta, "joke")
 	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseDone, ResponseID: "joke", Status: "completed"}
 	requireCreate(t, s, done)
 	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted, ResponseID: "report"}
@@ -115,7 +112,7 @@ func TestRealtimeLateReceiptNeedsNoReply(t *testing.T) {
 		} else {
 			speak(s)
 			s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted, ResponseID: "other"}
-			time.Sleep(50 * time.Millisecond)
+			waitForSemantic(t, streamcontract.EventResponseStarted, "other")
 			finish(false)
 			requireToolResult(t, s)
 			s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseDone, ResponseID: "other", Status: "completed"}
@@ -129,7 +126,7 @@ func TestRealtimeLateReceiptNeedsNoReply(t *testing.T) {
 func TestRealtimeLateToolResultJoinsNextReply(t *testing.T) {
 	s, _, done, finish := lateToolSession(t)
 	s.events <- realtimevoice.Event{Kind: realtimevoice.EventSpeechStarted}
-	time.Sleep(50 * time.Millisecond)
+	waitForSemantic(t, streamcontract.EventSpeechStarted, "")
 	finish(true)
 	requireToolResult(t, s)
 	requireNoCreate(t, s, done, "over the user's speech")
@@ -143,7 +140,7 @@ func TestRealtimeLateToolResultJoinsNextReply(t *testing.T) {
 func TestRealtimeLateToolResultSurvivesInvalidTurn(t *testing.T) {
 	s, _, done, finish := lateToolSession(t)
 	s.events <- realtimevoice.Event{Kind: realtimevoice.EventSpeechStarted}
-	time.Sleep(50 * time.Millisecond)
+	waitForSemantic(t, streamcontract.EventSpeechStarted, "")
 	finish(true)
 	requireToolResult(t, s)
 	requireNoCreate(t, s, done, "over possible speech")
@@ -170,7 +167,7 @@ func TestRealtimeLateToolResultWaitsForRequestedChatReply(t *testing.T) {
 func TestRealtimeLateTranscriptDoesNotBlockToolContinuation(t *testing.T) {
 	s, _, done, finish := lateToolSession(t)
 	s.events <- realtimevoice.Event{Kind: realtimevoice.EventTranscriptFinal, Role: "user", TextSource: "audio", Text: "check the weather", Final: true}
-	time.Sleep(50 * time.Millisecond)
+	waitForSemantic(t, streamcontract.EventTranscriptFinal, "")
 	finish(false)
 	requireToolResult(t, s)
 	requireCreate(t, s, done)
@@ -185,7 +182,7 @@ func TestRealtimeLateFailureSurvivesUndeliveredReply(t *testing.T) {
 			var interruptErr error
 			s, _, done, finish := lateToolSessionWithInterrupt(t, &interruptErr)
 			s.events <- realtimevoice.Event{Kind: realtimevoice.EventSpeechStarted}
-			time.Sleep(50 * time.Millisecond)
+			waitForSemantic(t, streamcontract.EventSpeechStarted, "")
 			finish(true)
 			requireToolResult(t, s)
 			s.events <- realtimevoice.Event{Kind: realtimevoice.EventSpeechStopped}
@@ -220,7 +217,7 @@ func TestRealtimeCutOffFailureReplyIsRequestedAgain(t *testing.T) {
 		if late {
 			speak(s)
 			s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted, ResponseID: "other"}
-			time.Sleep(50 * time.Millisecond)
+			waitForSemantic(t, streamcontract.EventResponseStarted, "other")
 		}
 		finish(true)
 		requireToolResult(t, s)
@@ -240,8 +237,41 @@ func TestRealtimeCutOffFailureReplyIsRequestedAgain(t *testing.T) {
 	}
 }
 
-func waitForSemantic(t *testing.T, sink *lockedSemanticSink, kind streamcontract.EventKind, responseID string) {
+// A reply can only report failures it knew about when it started. One that
+// arrives while it runs still needs a reply of its own.
+func TestRealtimeFailureDuringFailureReplyIsReported(t *testing.T) {
+	s, _, done, finish := lateToolSession(t)
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventSpeechStarted}
+	waitForSemantic(t, streamcontract.EventSpeechStarted, "")
+	finish(true)
+	requireToolResult(t, s)
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventSpeechStopped}
+	// This reply calls another tool. Its continuation reports the first failure.
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted, ResponseID: "second"}
+	second := make(chan func(bool), 1)
+	realtimeToolCallStarter = func(_ context.Context, _ *realtimeDelegations, call realtimevoice.Event, results chan<- realtimeToolResult, _ *sync.WaitGroup) {
+		second <- func(failed bool) { results <- realtimeToolResult{call: call, output: "receipt", isError: failed} }
+	}
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventToolCall, ResponseID: "second", CallID: "tool-2", Name: "shell", Arguments: "{}"}
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseDone, ResponseID: "second", Status: "completed"}
+	finishSecond := <-second
+	speak(s)
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted, ResponseID: "reports-first"}
+	waitForSemantic(t, streamcontract.EventResponseStarted, "reports-first")
+	finishSecond(true)
+	requireToolResult(t, s)
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseDone, ResponseID: "reports-first", Status: "completed"}
+	requireCreate(t, s, done)
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted, ResponseID: "reports-second"}
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseDone, ResponseID: "reports-second", Status: "completed"}
+	requireNoCreate(t, s, done, "after both failures were reported")
+}
+
+// waitForSemantic returns once the session loop has handled an event. Sending
+// one only queues it, and the loop may take a tool result first.
+func waitForSemantic(t *testing.T, kind streamcontract.EventKind, responseID string) {
 	t.Helper()
+	sink := busyTestSemanticSink.(*lockedSemanticSink)
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		for _, event := range sink.snapshot() {
