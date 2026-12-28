@@ -481,22 +481,35 @@ OUTPUT_SCHEMA = object_schema({
 def chat_review(payload, model, key, base_url):
     if not base_url:
         raise ValueError("Configure AUTO_IMPROVE_REVIEW_BASE_URL for Chat Completions")
-    request = Request(
-        f"{base_url}/chat/completions",
-        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-        data=json_text({
-            "model": model, "max_tokens": 16384, "response_format": {"type": "json_object"},
-            "messages": [
-                {"role": "system", "content": SYSTEM + "\nReturn one JSON object without Markdown. "
-                 "Include all five fields even when their arrays are empty. Schema:\n" + json_text(OUTPUT_SCHEMA)},
-                {"role": "user", "content": json_text(payload)},
-            ],
-        }).encode(),
-    )
+    data = {
+        "model": model, "max_tokens": 16384, "response_format": {"type": "json_object"},
+        "messages": [
+            {"role": "system", "content": SYSTEM + "\nReturn one compact JSON object without Markdown. "
+             "Include all five fields even when their arrays are empty. Schema:\n" + json_text(OUTPUT_SCHEMA)},
+            {"role": "user", "content": json_text(payload)},
+        ],
+    }
+    if model.lower().split("/")[-1].startswith("deepseek-"):
+        data["thinking"] = {"type": "disabled"}
+    usage = {}
     try:
-        with urlopen(request, timeout=900) as response:
-            body = json.load(response)
-        choice = body["choices"][0]
+        for attempt in range(2):
+            request = Request(f"{base_url}/chat/completions", data=json_text(data).encode(),
+                              headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+            with urlopen(request, timeout=450) as response:
+                body = json.load(response)
+            choice = body["choices"][0]
+            if isinstance(body.get("usage"), dict):
+                for field in ("prompt_tokens", "completion_tokens", "total_tokens"):
+                    value = body["usage"].get(field)
+                    if type(value) is int:
+                        usage[field] = usage.get(field, 0) + value
+            if choice.get("finish_reason") != "length" or attempt:
+                break
+            print(f"Report truncated ({usage}). Retrying once with a shorter report.", file=sys.stderr)
+            data["messages"][0]["content"] += (
+                "\nThe first attempt exceeded the output limit. Select at most three rows per section, "
+                "with at most 60 characters per description. Return the complete JSON object.")
         content = choice["message"]["content"]
     except HTTPError as error:
         raise ValueError(f"Chat Completions review returned HTTP {error.code}") from None
@@ -505,7 +518,7 @@ def chat_review(payload, model, key, base_url):
     reason = choice.get("finish_reason")
     if reason != "stop":
         category = reason if reason in ("length", "content_filter", "tool_calls") else "unknown"
-        raise ValueError(f"Chat Completions review incomplete ({category})")
+        raise ValueError(f"Chat Completions review incomplete ({category}, {usage})")
     if not isinstance(content, str) or not content.strip():
         raise ValueError("Chat Completions returned no report text")
     fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", content.strip(), re.DOTALL | re.IGNORECASE)
@@ -519,8 +532,7 @@ def chat_review(payload, model, key, base_url):
     if set(result) != expected:
         missing = ", ".join(sorted(expected - set(result))) or "none"
         raise ValueError(f"Report schema mismatch (missing {missing}, extra fields {len(set(result) - expected)})")
-    usage = body.get("usage") if isinstance(body.get("usage"), dict) else {}
-    return result, {k: v for k, v in usage.items() if k.endswith("_tokens") and type(v) is int}
+    return result, usage
 
 
 def model_review(payload):
