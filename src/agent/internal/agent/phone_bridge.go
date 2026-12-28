@@ -144,6 +144,7 @@ type PhoneBridge struct {
 	configuredPlatform  string
 	phoneID             string
 	lastHeartbeatAt     time.Time
+	lastForegroundAt    time.Time
 	appState            string
 	appStateAt          time.Time
 	deviceOrientation   string
@@ -317,6 +318,12 @@ func (pb *PhoneBridge) bleCapabilities(ctx context.Context) phoneBridgeBLECapabi
 		if pb.logger != nil {
 			pb.logger.Warn("phone-bridge: BLE capability status unavailable: %v", err)
 		}
+		// Running out of the caller's time says nothing about BLE, so leave the
+		// next caller free to ask again. The socket can time out just before the
+		// context reports it.
+		if deadline, ok := ctx.Deadline(); ctx.Err() != nil || (ok && !time.Now().Before(deadline)) {
+			return phoneBridgeBLECapabilities{}
+		}
 		pb.bleCapabilityCache = phoneBridgeBLECapabilities{}
 		pb.bleCapabilityAt = time.Now()
 		return pb.bleCapabilityCache
@@ -433,7 +440,14 @@ func (pb *PhoneBridge) monitorHeartbeat(conn *websocket.Conn, done chan struct{}
 	}
 }
 
+func (pb *PhoneBridge) foregroundIdleSince(since time.Time) bool {
+	pb.mu.Lock()
+	defer pb.mu.Unlock()
+	return pb.lastForegroundAt.Before(since)
+}
+
 func (pb *PhoneBridge) readLoop(conn *websocket.Conn, done chan struct{}) {
+	connectedAt := time.Now()
 	defer func() {
 		cleared := false
 		pb.mu.Lock()
@@ -478,22 +492,19 @@ func (pb *PhoneBridge) readLoop(conn *websocket.Conn, done chan struct{}) {
 		}
 		resp.fromApp = true
 
-		if pb.handleAppEvent(resp) {
+		if pb.handleAppEvent(conn, resp) {
 			continue
 		}
 
-		// Echo heartbeat/ping back to the app so it can reset its missedPongs counter.
-		// Without this, the app forces a reconnect every HEARTBEAT_INTERVAL * MAX_MISSED_PONGS.
 		isHeartbeat := resp.ID == "heartbeat" || resp.ID == "ping"
-		if isHeartbeat {
-			if echoData, err := json.Marshal(resp); err == nil {
-				_ = conn.Write(context.Background(), websocket.MessageText, echoData)
-			}
-		}
-
 		pb.mu.Lock()
-		if isHeartbeat {
+		if isHeartbeat && pb.conn == conn {
 			pb.lastHeartbeatAt = time.Now()
+			// App state survives reconnects. Only renew an active report
+			// received during this connection, never a stale foreground state.
+			if pb.appState == "active" && !pb.lastForegroundAt.Before(connectedAt) {
+				pb.lastForegroundAt = pb.lastHeartbeatAt
+			}
 		}
 
 		if ch, ok := pb.pendingCmds[resp.ID]; ok {
@@ -504,15 +515,21 @@ func (pb *PhoneBridge) readLoop(conn *websocket.Conn, done chan struct{}) {
 			delete(pb.pendingCmds, resp.ID)
 		}
 		pb.mu.Unlock()
+		// Echo heartbeat/ping back to the app so it can reset its missedPongs counter.
+		if isHeartbeat {
+			if echoData, err := json.Marshal(resp); err == nil {
+				_ = conn.Write(context.Background(), websocket.MessageText, echoData)
+			}
+		}
 	}
 }
 
-func (pb *PhoneBridge) handleAppEvent(resp BridgeCommandResponse) bool {
+func (pb *PhoneBridge) handleAppEvent(conn *websocket.Conn, resp BridgeCommandResponse) bool {
 	switch {
 	case resp.ID == "phone_environment" || resp.Method == "phone_environment":
 		return pb.handleEnvironmentEvent(resp)
 	case resp.ID == "phone_app_state" || resp.Method == "phone_app_state":
-		return pb.handleAppStateEvent(resp)
+		return pb.handleAppStateEvent(conn, resp)
 	case resp.ID == "phone_orientation" || resp.Method == "phone_orientation":
 		return pb.handleOrientationEvent(resp)
 	default:
@@ -572,7 +589,18 @@ func (pb *PhoneBridge) handleEnvironmentEvent(resp BridgeCommandResponse) bool {
 	return true
 }
 
-func (pb *PhoneBridge) handleAppStateEvent(resp BridgeCommandResponse) bool {
+func (pb *PhoneBridge) noteAppStateLocked(appState string, appStateAt time.Time) {
+	if pb.appState != appState {
+		pb.notifyAvailabilityChangeLocked()
+	}
+	pb.appState = appState
+	pb.appStateAt = appStateAt
+	if appState == "active" {
+		pb.lastForegroundAt = time.Now() // Never base sleep on the phone's clock.
+	}
+}
+
+func (pb *PhoneBridge) handleAppStateEvent(conn *websocket.Conn, resp BridgeCommandResponse) bool {
 	if resp.Error != nil {
 		if pb.logger != nil {
 			pb.logger.Warn("phone-bridge: app state report failed: code=%s msg=%s",
@@ -609,11 +637,12 @@ func (pb *PhoneBridge) handleAppStateEvent(resp BridgeCommandResponse) bool {
 		}
 	}
 	pb.mu.Lock()
-	if pb.appState != appState {
-		pb.notifyAvailabilityChangeLocked()
+	// A replacement connection may have taken over while this report was being decoded.
+	if pb.conn != conn {
+		pb.mu.Unlock()
+		return true
 	}
-	pb.appState = appState
-	pb.appStateAt = appStateAt
+	pb.noteAppStateLocked(appState, appStateAt)
 	if payload.ReturnEntryAvailable != nil {
 		pb.returnEntryOK = *payload.ReturnEntryAvailable
 		pb.returnEntrySeen = true

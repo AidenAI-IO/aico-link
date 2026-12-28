@@ -463,13 +463,15 @@ func (d *realtimeDelegations) dispatch(ctx context.Context, event realtimevoice.
 
 // Only the active delegation can receive a milestone. Unlike a result,
 // progress never falls back to a session-wide announcement.
-func (d *realtimeDelegations) reportProgress(ctx context.Context, task agenttask.Task) error {
+func (d *realtimeDelegations) reportProgress(ctx context.Context, task agenttask.Task) (bool, error) {
 	id := d.byTask[task.ID]
 	if id == "" || d.closed[id] || d.cancelling(id) {
-		return nil
+		// Delegation IDs belong to a single provider session. Leave the
+		// milestone pending until rebound, superseded or withdrawn.
+		return false, nil
 	}
 	_, err := d.session.SendCommentary(ctx, task.Progress, "in_progress", id)
-	return err
+	return err == nil, err
 }
 
 func (d *realtimeDelegations) report(ctx context.Context, task agenttask.Task, locale string) ([]string, error) {

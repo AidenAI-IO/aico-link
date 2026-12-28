@@ -183,6 +183,19 @@ three minutes (including the boundary) keep it awake. The Agent verifies the
 MCU countdown for later schedules and stays awake if scheduling is unavailable.
 It starts a new idle window after wake or a failed attempt.
 
+The Agent Web UI and Config Web send `POST /api/keepalive` while the page is
+visible. Companion apps can send the same empty request to the Agent (port
+8080) on entering the foreground and every 15 seconds while active. Stop
+sending it when inactive or in the background. A `200` response with
+`{"ok":true}` resets the automatic sleep timer. No release request is needed:
+once all clients stop, the configured idle interval runs from the last signal.
+This does not change **Keep wakeup**, block manual sleep, or wake a sleeping board.
+
+For existing companion apps, the Agent also counts explicit `active` Phone
+Bridge reports and subsequent WebSocket heartbeats on that connection while
+the app remains active. Background polls and a connected socket alone do not
+reset the timer.
+
 If Wi-Fi was available before automatic sleep, a double tap or wake word
 keeps the realtime session in `connecting` while `wlan0` recovers its carrier,
 IPv4 address and default route. The Agent waits up to five seconds before

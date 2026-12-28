@@ -9,11 +9,16 @@ Other clients can use that service directly.
 
 ## Connect to a phone service
 
-Use the API root provided by the operator, without `/v1`. Set
-`MOBILEGYM_PHONE_API_URL` and inject `MOBILEGYM_API_KEY` into the process
-starting Launcher, SkillOpt WebUI, benchmark WebUI or the CLI. The CLI and
-benchmark WebUI also accept `--phone-api-url`. The Agent uses only the local
-bridge URL. Keep the service key out of command lines, reports and Agent settings.
+Use the API root provided by the operator, without `/v1`. In Aico Launcher,
+enter the required **MobileGym phone API URL** and the **MobileGym API key**
+for the instance. Launcher keeps the key in memory until it exits. You can
+also set `MOBILEGYM_PHONE_API_URL` to prefill the URL and `MOBILEGYM_API_KEY`
+to supply the key when the instance has none.
+
+For SkillOpt WebUI, benchmark WebUI or the CLI, set both environment variables.
+The CLI and benchmark WebUI also accept `--phone-api-url`. The Agent uses only
+the local bridge URL. Keep the service key out of command lines, reports and
+Agent settings.
 
 Aico Link never builds, starts or stops the phone service. For deployment or
 local service development, follow the MobileGym

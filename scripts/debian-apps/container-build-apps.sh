@@ -110,9 +110,7 @@ CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 \
 CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 \
     go build -mod=readonly -trimpath -buildvcs=false -ldflags '-s -w -buildid=' \
     -o "${DIST_DIR}/bin/mcu_service" ./cmd/mcu_service
-CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 \
-    go build -mod=readonly -trimpath -buildvcs=false -ldflags "${AGENT_LDFLAGS}" \
-    -o "${DIST_DIR}/bin/ota" ./cmd/ota
+bash "${REPO_ROOT}/scripts/debian-apps/container-build-ota.sh" "${DIST_DIR}/bin/ota"
 CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 \
     go build -mod=readonly -trimpath -buildvcs=false -ldflags "${AGENT_LDFLAGS}" \
     -o "${DIST_DIR}/bin/abctl" ./cmd/abctl

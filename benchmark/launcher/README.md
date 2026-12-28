@@ -124,13 +124,29 @@ fixed ports under the instance's advanced options.
 | Type | What it controls | Prerequisites |
 | --- | --- | --- |
 | No device | Nothing. Chat only. | None |
-| MobileGym simulator | A simulated Android phone accessed through the [phone API](../mobilegym/README.md) | Set `MOBILEGYM_PHONE_API_URL` and `MOBILEGYM_API_KEY` before starting Launcher. |
+| MobileGym simulator | A simulated Android phone accessed through the [phone API](../mobilegym/README.md) | Enter the required **MobileGym phone API URL** (API root without `/v1`). Enter the **MobileGym API key** or set `MOBILEGYM_API_KEY` before launching. |
 | Android (ADB) | An Android phone, emulator, or VM | [Android SDK Platform Tools](https://developer.android.com/tools/releases/platform-tools) (`adb`) and an authorized device. **Check** lists devices from `adb devices` and reports a missing or wrong **adb path**. |
 | Host desktop | This computer's screen, mouse, and keyboard | macOS or Linux with a graphical session. See [Host desktop](#host-desktop). |
 | iPhone Mirroring | A real iPhone through Apple's iPhone Mirroring app | macOS with iPhone Mirroring set up and Xcode Command Line Tools. See [iPhone Mirroring](#iphone-mirroring). |
 | iOS device | A real iPhone over USB through WebDriverAgent | macOS or Windows, Apple USB drivers on Windows, and a signed WebDriverAgent installed on the phone. See [iOS device](#ios-device). |
 | Virtual iPhone | A [vphone-cli](../../docs/10-benchmark/vphone-cli-setup-guide-en.md) virtual iPhone | macOS with a running vphone VM. See [Virtual iPhone](#virtual-iphone). |
 | Custom bridge | Any service that implements the [Environment Bridge Protocol](../environment_bridge.md) | A running bridge. Enter the URL the Agent container should use, normally `http://host.docker.internal:<port>`; `127.0.0.1` and `localhost` are rewritten to `host.docker.internal` for the container. The launcher checks `/health` at the address containers reach this computer at and derives the device type from the reported platform. On Linux that address is the Docker bridge gateway (usually `172.17.0.1`), so a bridge on this computer must listen on `0.0.0.0` or that gateway; a bridge that listens only on `127.0.0.1` is reported by **Check** and refused at start. |
+
+Each MobileGym instance leases one phone. For parallel environments, use the
+[standalone benchmark bridge](../mobilegym/README.md#start-the-bridge).
+A valid `MOBILEGYM_PHONE_API_URL` in the Launcher environment prefills the URL
+field. **Check** uses the URL in the form, and each instance starts with its
+saved URL. For older instances without a saved URL, click **Edit**, confirm the
+URL, and save before starting.
+
+A key entered in the dialog overrides `MOBILEGYM_API_KEY`. Launcher keeps it in
+memory for that instance and URL only. Leave the field blank when editing to
+keep the current key, or type a replacement. Changing the URL or bridge type
+and saving clears the old key. After restarting Launcher, re-enter the key
+before the next instance start or use the environment variable. Launcher never
+returns the key to the browser or saves it in `state.json`. **Check** verifies
+the key format and API version; the phone service authenticates the key when
+the bridge leases a phone.
 
 Launcher-started MobileGym environments enable an active simulated Aico App for
 each Agent route by default. The Agent state therefore reports
@@ -459,5 +475,6 @@ such as `registry-mirrors` in Docker Desktop's Docker Engine configuration.
 - **The instance shows an error after the launcher restarted.** A container or
   bridge exited while the launcher was not running. Open **Logs**, then start
   the instance again; the launcher removes leftovers first.
-- **MobileGym fails to start.** Check the API root and client key in the Launcher
-  environment. Check the bridge log for capacity limits or a service upgrade.
+- **MobileGym fails to start.** Check the API root and re-enter the API key in
+  the instance settings, or check `MOBILEGYM_API_KEY` in the Launcher environment.
+  Check the bridge log for capacity limits or a service upgrade.

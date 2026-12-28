@@ -216,6 +216,12 @@ type Session interface {
 	Close() error
 }
 
+// KeepAliveSender can maintain an otherwise idle link without creating a
+// turn. Providers already pacing their own audio need no additional writes.
+type KeepAliveSender interface {
+	KeepAlive(context.Context) error
+}
+
 // TurnCommitter is an optional session capability for providers that accept a
 // client-side end-of-turn marker. It is intentionally separate from Session:
 // a provider may use server VAD and have no meaningful Commit operation.

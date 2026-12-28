@@ -466,6 +466,13 @@ func (s *geminiSession) Info() SessionInfo {
 	defer s.infoMu.RUnlock()
 	return s.info
 }
+
+// BidiGenerateContent counts client messages, not WebSocket ping frames.
+// https://ai.google.dev/gemini-api/docs/live-api/session-management#inactivity-timeout
+func (s *geminiSession) KeepAlive(ctx context.Context) error {
+	return sendIdleSilence(ctx, s)
+}
+
 func (s *geminiSession) SendAudio(ctx context.Context, pcm []byte) error {
 	if len(pcm) == 0 {
 		return nil

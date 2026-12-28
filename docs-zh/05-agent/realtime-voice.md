@@ -58,6 +58,7 @@ PCM 上传、归一化事件、会话信息以及关闭/错误流。
 
 | 能力 | 用途 |
 | --- | --- |
+| `KeepAliveSender` | 保持空闲连接，不请求回复 |
 | `TurnCommitter` | 在提供商要求时发送客户端侧的轮次结束标记 |
 | `ResponseInterrupter` | 在插话打断时取消/截断回复 |
 | `VideoSender` | 在协商好的发送轨道上传输 H.264 屏幕视频，与工具图片输入无关 |
@@ -139,7 +140,8 @@ Gemini、xAI、Volcengine、Speko 和 StepFun 仅提供 `delegate(objective, con
 Aico 扬声器音量纠正为手机音量，辅助模型会取消后台任务并新建 GUI 目标。
 提供商已绑定任务的补充事件只能更新原任务，不能更改其类型。
 被明确取消的任务不接收追加目标。如果原任务在路由期间已完成，
-则单独启动新目标。后台查询和单独查询或调节 Aico 扬声器音量的请求独立于 GUI 任务运行。
+则单独启动新目标。后台查询、单独查询或调节 Aico 扬声器音量的请求，以及只涉及
+Aico App 中已连接的手机数据的请求，都独立于 GUI 任务运行。
 除非用户或上下文指明其他目标，否则辅助模型默认音量请求针对 Aico 自身的扬声器。
 手机、应用和通话音量请求由 GUI 任务处理。如果不需要任何变更，辅助模型可以
 返回 `{"actions":[]}`。此时 Live 不发送失败通知，函数调用收到 `{"status":"noop"}`。
@@ -321,6 +323,27 @@ Moss Live 每条消息最多 2,000 个 Unicode 字符。进展只包含
 因此 `web` 对话结束时不会打开开发板麦克风。在 `text` 会话期间，说出唤醒词、双击设备按键或
 点击 Web UI 语音按钮会结束该会话，并改为打开所请求的语音路由；对话历史会延续下来。
 当提供商限制了会话时长时，守护进程会重连，对话在同一路由上以相同的静音状态继续。
+
+GUI Worker 运行期间，守护进程会保留当前连接。连续 30 秒没有麦克风音频或回复结束事件后，
+守护进程会在对话轮次之间检查适配器是否需要发送保活消息。文字聊天不会因此打开麦克风，
+也不会添加用户消息。仅有排队中的任务或后台 Worker 时，不会触发保活。
+
+- [Gemini Live](https://ai.google.dev/gemini-api/docs/live-api/session-management#inactivity-timeout)
+  的 120 秒客户端空闲计时器不会因 WebSocket Ping/Pong 而重置，因此适配器会发送 100 毫秒的静音 PCM，
+  这可能产生音频输入费用。xAI、StepFun 和非双工 Qwen 也使用各自采样率的静音音频，不提交轮次。
+  Speko 沿用上游适配器的方式。
+- [Moss Live](https://platform.moss.cn/docs/reference/moss-live) 使用 `ping` 事件。
+  [GPT-Live](https://developers.openai.com/api/docs/guides/live-conversations)
+  和[双工 Qwen](https://help.aliyun.com/zh/model-studio/qwen-audio-live-go-sdk) 已自行维持音频时钟。
+  [Seed](https://docs.volcengine.com/docs/zh/doubao-voice/seedrealtime.md) 在采集停止和恢复时发送静音和取消静音事件。
+
+如果提供商在 GUI 任务运行期间仍因空闲关闭会话，且用户未主动结束对话，守护进程会尝试重连。
+重连期间音频可能中断。未发送的聊天请求会转交新连接；已发送的请求会报告中断，不会自动重发。
+Live 委托 ID 只在原连接有效。尚未绑定的进度会保留到重新绑定、被替换或撤回为止；
+最终结果仍可通过会话级通知送达。
+
+GUI 任务运行期间，如果只有本地麦克风检测到声音，而提供商始终没有确认该轮输入，
+60 秒看门狗超时后只会解除输入等待，不会结束对话。实际请求或回复停滞时仍会超时。
 
 Classic（`input_mode = "stt"`）会话使用相同的 Web UI 语音模式和端点，但只有
 `device` 和 `web` 两种路由；Classic 会话在各路由上的行为请参见
