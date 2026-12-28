@@ -94,6 +94,7 @@ static void parse_frame_metadata(cJSON* frame_json, FrameMetadata* metadata) {
     metadata->active_y = json_u32(frame_json, "active_y");
     metadata->active_width = json_u32(frame_json, "active_width");
     metadata->active_height = json_u32(frame_json, "active_height");
+    metadata->active_cached = json_bool(frame_json, "active_cached");
     metadata->pixel_format = json_string(frame_json, "pixel_format");
     metadata->stride = json_u32(frame_json, "stride");
     metadata->bytes = json_u64(frame_json, "bytes");
