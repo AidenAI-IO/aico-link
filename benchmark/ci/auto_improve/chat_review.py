@@ -115,13 +115,23 @@ async def _session(workspace: Path, messages: list[dict], model: str, key: str, 
     async with httpx.AsyncClient(headers={"Authorization": f"Bearer {key}"}, timeout=None) as client:
         for turn in range(1, max_turns + 1):
             usage["num_turns"] = turn
-            response = await _complete(client, f"{base_url}/chat/completions", {
-                "model": model, "messages": messages, "response_format": {"type": "json_object"},
-                "max_tokens": 8192,
-            })
+            payload = {"model": model, "messages": messages, "response_format": {"type": "json_object"},
+                       "max_tokens": 8192}
+            if model.lower().split("/")[-1].startswith("deepseek-"):
+                payload["thinking"] = {"type": "disabled"}
             try:
-                body = response.json()
-                choice = body["choices"][0]
+                for attempt in range(2):
+                    response = await _complete(client, f"{base_url}/chat/completions", payload)
+                    body = response.json()
+                    choice = body["choices"][0]
+                    counts = body.get("usage")
+                    for field in ("prompt_tokens", "completion_tokens"):
+                        value = counts.get(field) if isinstance(counts, dict) else None
+                        if type(value) is int:
+                            usage[field] = usage.get(field, 0) + value
+                    if choice["finish_reason"] != "length" or attempt:
+                        break
+                    payload["max_tokens"] *= 2
                 if choice["finish_reason"] != "stop":
                     raise RuntimeError("Chat Completions review returned an incomplete answer")
                 content = choice["message"]["content"]
@@ -130,11 +140,6 @@ async def _session(workspace: Path, messages: list[dict], model: str, key: str, 
                     raise ValueError
             except (ValueError, KeyError, IndexError, TypeError):
                 raise RuntimeError("Invalid Chat Completions review response") from None
-            counts = body.get("usage")
-            for field in ("prompt_tokens", "completion_tokens"):
-                value = counts.get(field) if isinstance(counts, dict) else None
-                if type(value) is int:
-                    usage[field] = usage.get(field, 0) + value
             if "requests" not in answer:
                 return answer
             requests = answer["requests"]

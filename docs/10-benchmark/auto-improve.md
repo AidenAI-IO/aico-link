@@ -196,6 +196,11 @@ The [Industry Analysis weekly report](../../.github/workflows/industry-analysis-
 shares the agent, model, base URL and review key. Its session has no tools. Use
 a manual preview with `dry_run=true` to check the report without publishing it.
 
+Both workflows request non-thinking mode for DeepSeek models so more of the
+output budget is available for JSON. If the gateway reports a length limit,
+Auto-Improve retries the same turn once with a larger budget. Industry Analysis
+requests a shorter report once. Neither workflow accepts a truncated result.
+
 Both reviewers can read only staged evidence and source. Both must return the
 same validated result. Reproduction uses separate `BENCHMARK_AGENT_*` and
 `BENCHMARK_JUDGE_*` credentials. Only the publisher can write issues.

@@ -238,7 +238,8 @@ def chat_review(tmp_path, monkeypatch):
         if isinstance(reply, int):
             return httpx.Response(reply, request=request, text="synthetic-review-key")
         return httpx.Response(200, request=request, json={
-            "choices": [{"message": {"content": json.dumps(reply)}, "finish_reason": "stop"}]})
+            "choices": [{"message": {"content": json.dumps(reply)},
+                         "finish_reason": "length" if reply == "truncated" else "stop"}]})
 
     monkeypatch.setattr(httpx.AsyncClient, "send", send)
     return stage, replies, requests
@@ -280,6 +281,15 @@ def test_chat_review_retries_transient_gateway_failure_without_losing_evidence(c
     assert review.ask(stage, "audit", review.ISSUE_AUDIT) == AUDIT_OUTPUT
     assert requests[1] == requests[2]
     assert json.loads((stage / "session-usage.json").read_text())["num_turns"] == 2
+
+
+def test_chat_review_discards_truncated_answer_and_increases_budget(chat_review, monkeypatch):
+    monkeypatch.setenv("AUTO_IMPROVE_REVIEW_MODEL", "provider/DeepSeek-Flash")
+    stage, replies, requests = chat_review
+    replies.extend(["truncated", AUDIT_OUTPUT])
+    assert review.ask(stage, "audit", review.ISSUE_AUDIT) == AUDIT_OUTPUT
+    assert requests[1]["max_tokens"] > requests[0]["max_tokens"]
+    assert requests[1]["messages"] == requests[0]["messages"]
 
 
 def test_chat_review_deadline_cancels_pending_request(chat_review):
