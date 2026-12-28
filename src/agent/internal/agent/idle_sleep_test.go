@@ -2,13 +2,17 @@ package agent
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"aico-agent/internal/agenttask"
 	"aico-agent/internal/mcu"
 	"aico-agent/internal/routines"
+	"nhooyr.io/websocket"
 )
 
 func TestUserAgentDeepSleepNeedsUninterruptedIdle(t *testing.T) {
@@ -36,6 +40,33 @@ func TestUserAgentDeepSleepNeedsUninterruptedIdle(t *testing.T) {
 	}
 	check(awakeSince.Add(time.Minute), false)
 	check(awakeSince.Add(time.Minute+time.Nanosecond), true)
+	s.bridge = newTestPhoneBridge(t)
+	handler := s.Handler()
+	for _, tc := range []struct {
+		method, origin string
+		status         int
+	}{
+		{http.MethodGet, "", http.StatusMethodNotAllowed},
+		{http.MethodPost, "https://other.example", http.StatusForbidden},
+		{http.MethodPost, "", http.StatusOK},
+		{http.MethodPost, "http://localhost", http.StatusOK},
+	} {
+		before := time.Now()
+		req := httptest.NewRequest(tc.method, "http://localhost/api/keepalive", nil)
+		req.Header.Set("Origin", tc.origin)
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, req)
+		if res.Code != tc.status {
+			t.Fatalf("keepalive %s from %q: %d", tc.method, tc.origin, res.Code)
+		}
+		check(before.Add(time.Minute), tc.status != http.StatusOK)
+		check(time.Now().Add(time.Minute+time.Nanosecond), true)
+	}
+	s.bridge.noteHTTPPollState("android", "", "active", "", "")
+	check(s.bridge.lastForegroundAt.Add(time.Minute), false)
+	expired := s.bridge.lastForegroundAt.Add(time.Minute + time.Nanosecond)
+	s.bridge.noteHTTPPollState("android", "", "background", "", "true")
+	check(expired, true)
 	for _, keep := range []bool{true, false} {
 		cfg := rt.ConfigSnapshot()
 		cfg.KeepWakeup = keep
@@ -101,4 +132,49 @@ func TestUserAgentDeepSleepNeedsUninterruptedIdle(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(time.Now().Add(time.Minute+time.Second), true)
+}
+
+func TestUserAgentForegroundHeartbeats(t *testing.T) {
+	pb := newTestPhoneBridge(t)
+	server := httptest.NewServer(http.HandlerFunc(pb.HandleWebSocket))
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	// A new connection must not inherit foreground status from an old one.
+	pb.noteHTTPPollState("ios", "", "active", "", "")
+	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(websocket.StatusNormalClosure, "")
+	send := func(msg string) {
+		t.Helper()
+		if err := conn.Write(ctx, websocket.MessageText, []byte(msg)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	beat := func(wantIdle bool) {
+		t.Helper()
+		since := time.Now()
+		send(`{"id":"heartbeat"}`)
+		if _, _, err := conn.Read(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got := pb.foregroundIdleSince(since); got != wantIdle {
+			t.Fatalf("foreground idle = %v, want %v", got, wantIdle)
+		}
+	}
+	beat(true)
+	send(`{"id":"phone_app_state","data":{"app_state":"active","reported_at":"2099-01-01T00:00:00Z"}}`)
+	beat(false)
+	// Simulate reports already read on the replaced socket but dispatched late.
+	old := new(websocket.Conn)
+	pb.handleAppEvent(old, BridgeCommandResponse{ID: "phone_app_state", Data: []byte(`{"app_state":"background"}`)})
+	beat(false)
+	send(`{"id":"phone_app_state","data":{"app_state":"inactive"}}`)
+	beat(true)
+	pb.handleAppEvent(old, BridgeCommandResponse{ID: "phone_app_state", Data: []byte(`{"app_state":"active"}`)})
+	beat(true)
+	send(`{"id":"phone_app_state","data":{"app_state":"background","pip_bridge_enabled":true}}`)
+	beat(true)
 }

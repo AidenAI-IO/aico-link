@@ -104,6 +104,9 @@ class Launcher:
                 "device_type": "",
             }
         normalized = bridge.normalize(config)
+        instance_id = body.get("instance_id") if isinstance(body, dict) else None
+        if bridge.type == "mobilegym" and instance_id and not normalized["api_key"]:
+            normalized["api_key"] = self.instances.mobilegym_key(validation.instance_id(instance_id), normalized)
         host = self.host.refresh(force=True)
         available, reason = bridge.availability(host)
         if not available:

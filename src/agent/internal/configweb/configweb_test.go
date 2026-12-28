@@ -2005,6 +2005,37 @@ func TestAPIRouteCatalogHasNoDuplicates(t *testing.T) {
 	}
 }
 
+func TestKeepAliveForwardsOnlySameOriginPosts(t *testing.T) {
+	var calls atomic.Int64
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Method != http.MethodPost || r.URL.Path != "/api/keepalive" {
+			t.Errorf("upstream request = %s %s", r.Method, r.URL.Path)
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	}))
+	defer upstream.Close()
+	options := testOptions(t)
+	options.AgentHTTPBaseURL = upstream.URL
+	server, err := NewServer(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := server.APIHandler()
+	cross := httptest.NewRequest(http.MethodPost, "/api/keepalive", nil)
+	cross.Header.Set("Sec-Fetch-Site", "cross-site")
+	resp := httptest.NewRecorder()
+	handler.ServeHTTP(resp, cross)
+	if resp.Code != http.StatusForbidden || calls.Load() != 0 {
+		t.Fatalf("cross-site status=%d calls=%d", resp.Code, calls.Load())
+	}
+	resp = httptest.NewRecorder()
+	handler.ServeHTTP(resp, httptest.NewRequest(http.MethodPost, "/api/keepalive", nil))
+	if resp.Code != http.StatusOK || calls.Load() != 1 {
+		t.Fatalf("status=%d calls=%d body=%s", resp.Code, calls.Load(), resp.Body.String())
+	}
+}
+
 func TestMemoryResetProxiesAgentClearAllAndSchedulesRestart(t *testing.T) {
 	var calls atomic.Int64
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

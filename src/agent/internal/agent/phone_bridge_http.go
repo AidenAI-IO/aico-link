@@ -265,11 +265,7 @@ func (pb *PhoneBridge) noteHTTPPollState(platform, phoneID, appState, pipBridgeE
 		pb.phoneID = phoneID
 	}
 	if appStateOK {
-		if pb.appState != appState {
-			pb.notifyAvailabilityChangeLocked()
-		}
-		pb.appState = appState
-		pb.appStateAt = now
+		pb.noteAppStateLocked(appState, now)
 	}
 	if enabledOK {
 		pb.setPipBridgeLocked(enabled)

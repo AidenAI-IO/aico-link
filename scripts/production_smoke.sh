@@ -93,9 +93,13 @@ for executable in "${agent_bins[@]}"; do
     if [ "$executable" = agent ]; then
         command_name=daemon
     fi
-    CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 \
-        go build -mod=readonly -trimpath -buildvcs=false \
-        -o "$BIN_DIR/$executable" "./cmd/$command_name"
+    if [ "$executable" = ota ]; then
+        bash "$REPO_ROOT/scripts/debian-apps/container-build-ota.sh" "$BIN_DIR/ota"
+    else
+        CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 \
+            go build -mod=readonly -trimpath -buildvcs=false \
+            -o "$BIN_DIR/$executable" "./cmd/$command_name"
+    fi
     header=$(readelf -hW "$BIN_DIR/$executable")
     grep -q 'Machine:.*ARM' <<<"$header" || fail "$executable is not an ARM binary"
     grep -q 'Version5 EABI' <<<"$header" || fail "$executable is not ARM EABI5"

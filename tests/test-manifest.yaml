@@ -62,7 +62,9 @@ suites:
     class: deterministic
     paths: [src/agent]
     workdir: src/agent
-    command: go test -count=1 -timeout=10m ./...
+    command: |
+      go test -count=1 -timeout=10m ./...
+      go test -tags ota_native,netgo,osusergo -count=1 -timeout=2m ./internal/ota ./cmd/ota
     quick: true
     quick_command: |
       go test -race -count=1 -timeout=2m ./internal/useragent
