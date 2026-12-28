@@ -951,9 +951,11 @@ func TestFastHelperModelMinimizesReasoning(t *testing.T) {
 	}
 }
 
-func TestRealtimeVoiceWaitingCandidateDefersLocalToHelperAndStripsContinuationStep(t *testing.T) {
+func TestRealtimeVoiceWaitingCandidateRouting(t *testing.T) {
 	waiting := []DelegationCandidate{{
 		ID: "wait-1", Goal: "Clean up messages", Status: DelegationWaiting, Kind: agenttask.KindGUI, Question: "Go back or delete?",
+	}, {
+		ID: "wait-2", Goal: "Choose a messenger", Status: DelegationWaiting, Kind: agenttask.KindGUI, Question: "Open WeChat or cancel?",
 	}}
 	for _, tc := range []struct {
 		name      string
@@ -970,11 +972,15 @@ func TestRealtimeVoiceWaitingCandidateDefersLocalToHelperAndStripsContinuationSt
 			wantStep:  false,
 		},
 		{
-			name:      "unrelated local command while takeover waits goes through helper and keeps helper step",
-			objective: "打开微信",
-			reply:     `{"actions":[{"action":"create","kind":"gui","task":"Open WeChat","operation":{"type":"open_app","app":"WeChat"}}]}`,
-			wantCalls: 1,
+			name:      "independent launch bypasses unrelated waits",
+			objective: "打开支付宝。",
 			wantStep:  true,
+		},
+		{
+			name:      "an app offered by a waiting question must reach the helper across languages",
+			objective: "打开微信",
+			reply:     `{"actions":[{"action":"create","kind":"gui","continues":"wait-2","task":"Open WeChat","operation":{"type":"open_app","app":"WeChat"}}]}`,
+			wantCalls: 1,
 		},
 		{
 			name:      "unrelated helper-routed request keeps helper single-step fast path",
@@ -1012,8 +1018,32 @@ func TestRealtimeVoiceWaitingCandidateDefersLocalToHelperAndStripsContinuationSt
 			if m.callCount != tc.wantCalls {
 				t.Fatalf("helper model calls = %d, want %d", m.callCount, tc.wantCalls)
 			}
+			if tc.wantCalls == 0 && (!actions[0].Local || actions[0].Step == nil || actions[0].Step.Command != "device-cli open Alipay") {
+				t.Fatalf("unrelated handoff changed the requested launch: %+v", actions)
+			}
 			if (actions[0].Step != nil) != tc.wantStep {
 				t.Fatalf("step = %+v, wantStep=%t", actions[0].Step, tc.wantStep)
+			}
+		})
+	}
+}
+
+func TestRealtimeBackgroundLookupKeepsExplicitDependencies(t *testing.T) {
+	for _, tc := range []struct{ caption, objective, goal string }{
+		{"等天气查完后再切到支付宝首页", "切换到支付宝首页", "等后台天气任务完成后再切到支付宝首页。"},
+		{"", "After the weather lookup, switch to the Alipay home tab", "Wait for the existing forecast before opening the Alipay home tab."},
+		{"", "打开查询结果", "在手机上展示之前查到的广州天气。"},
+		{"", "Open it", "Show the Guangzhou forecast on the phone."},
+	} {
+		t.Run(tc.objective, func(t *testing.T) {
+			m := &scriptedModel{responses: []*llms.ContentResponse{contentResponse(`{"actions":[{"action":"create","kind":"gui","task":"` + tc.goal + `"}]}`)}}
+			rt := &Runtime{models: m, tools: &ToolSet{tools: map[string]langtools.Tool{"shell": &ShellTool{}, "open_app": &stubTool{}}}}
+			ev := realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated, Delegation: &realtimevoice.Delegation{
+				Objective: tc.objective, CallerText: tc.caption,
+			}}
+			actions, err := rt.DecideRealtimeDelegation(t.Context(), ev, []DelegationCandidate{{ID: "weather", Kind: agenttask.KindBackground, Goal: "查询天气"}})
+			if err != nil || len(actions) != 1 || actions[0].Task != tc.goal || actions[0].Step != nil {
+				t.Fatalf("lost explicit dependency: %+v err=%v", actions, err)
 			}
 		})
 	}

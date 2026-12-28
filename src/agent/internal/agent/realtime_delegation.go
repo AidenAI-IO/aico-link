@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -80,7 +81,7 @@ func (r *Runtime) DecideRealtimeDelegationWithPreview(ctx context.Context, event
 	}
 	request := *event.Delegation
 	canPlan := r.canPlanVoiceStep(event, candidates) && !request.CallerTooLong && !(request.FromTranscript && request.CallerPartial)
-	localEligible := canPlan && !hasWaitingCandidate(candidates)
+	localEligible := canPlan
 	helperEligible := canPlan
 	phrase := voicePhrase(request.Objective)
 	var caller string
@@ -112,18 +113,12 @@ func (r *Runtime) DecideRealtimeDelegationWithPreview(ctx context.Context, event
 		}
 	}
 	if localEligible {
-		if action, ok := r.localVoiceAction(request.Objective, phrase); ok {
+		action, ok := r.localVoiceAction(request.Objective, phrase, !request.FromTranscript)
+		if ok && !action.MayAnswerHandoff(candidates) {
 			if action.Step.Continue && request.CallerText != "" && !request.CallerPartial {
 				action.Task = voiceStepTask(request.CallerText, true)
 			}
 			return []DelegationAction{action}, nil
-		}
-		if !request.FromTranscript && voiceHasProviderWrapper(phrase) {
-			if cmd := voiceSummaryCommand(phrase); cmd != "" {
-				if step := r.voiceStep(cmd, false); step != nil {
-					return []DelegationAction{{Action: "create", Kind: "gui", Task: voiceStepTask(request.Objective, false), Step: step, Local: true}}, nil
-				}
-			}
 		}
 	}
 	payload := map[string]any{"request": &request, "candidates": candidates}
@@ -143,6 +138,7 @@ For task work, list all explicit cancellations first, then at most one create or
 - Managing Aico timers, reminders and schedules is "background" work. Pass the requested timing and action to the Worker. Tell it to use schedule with an explicit kind on create: "background" for reminders and device-free work, "gui" for future phone operations. The schedule's task should describe only what to do when due. Setting an alarm in the phone's Clock app is itself "gui" work.
 - Default volume requests to Aico's own speaker. Talking to Aico is not a phone call. For Aico playback, tell the Worker to use audio_volume and report the current or verified new volume without touching the phone. If the user or context clearly targets phone, app or call volume, use "gui" instead.
 - For an additional GUI goal, return create with kind "gui" and only the added goal. The client appends it to the current GUI task if one exists, otherwise starts a new task. Preserve explicit timing and order. Do not restate existing work. For example, while cleaning up alarms, "这些做完之后打开B站" means {"actions":[{"action":"create","kind":"gui","task":"完成前面的操作后打开哔哩哔哩App；看到应用界面后即完成，无需继续浏览。"}]}.
+- Background tasks run independently. A leading "然后" or "then" alone does not make a phone request depend on a background result. Never ask the GUI Worker to repeat an existing lookup or its prerequisites. Include a dependency only when the caller explicitly requests it.
 - Stopping an activity on the phone (e.g. ending active navigation) is a GUI goal, not a cancellation of unrelated Worker tasks.
 - To stop multiple tasks, include {"action":"cancel","task_id":"..."} for each one. For "stop all", include every candidate. Never cancel merely because the user interrupted, corrected a detail within the same kind or requested unrelated work.
 - For a replacement ("stop X and do Y instead"), cancel X, then create the complete goal for Y. Choose "background" or "gui" from Y alone using the rules above. For new or retried work without a stop request, just create.
@@ -169,6 +165,14 @@ The caller_caption is recent speech that may be partial or mistranscribed. Prese
 	if !request.CallerPartial {
 		callerFinal = stripLeadingVoiceConnector(caller)
 	}
+	// Keep candidates available for corrections and cancellation. For a
+	// separate phone command, the helper may choose a route or a step, but
+	// its rewritten task must not import work owned by a background Worker.
+	backgroundActive := slices.ContainsFunc(candidates, func(c DelegationCandidate) bool {
+		return c.Kind == agenttask.KindBackground && c.Status != DelegationWaiting
+	})
+	separateGoal := backgroundActive && helperEligible && r.independentPhoneGoal(phrase) &&
+		(callerFinal == "" || r.independentPhoneGoal(callerFinal))
 	helperEligible = helperEligible && voiceSingleClause(phrase)
 	visual := helperEligible && r.isVoiceScreenTapIntent(callerFinal, phrase)
 	var frame *voiceFrame
@@ -208,10 +212,15 @@ The caller_caption is recent speech that may be partial or mistranscribed. Prese
 		helperEligible = false
 		actions, err = route(basePrompt, llms.TextParts(llms.ChatMessageTypeHuman, string(input)))
 	}
-	if helperEligible && len(actions) == 1 {
+	if len(actions) == 1 {
 		a := &actions[0]
 		if a.Action == "create" && a.Kind == "gui" && a.TaskID == "" && a.Continues == "" && a.Task != "" {
-			a.Step = r.helperVoiceStep(a.Operation, frame, phrase, callerFinal)
+			if helperEligible {
+				a.Step = r.helperVoiceStep(a.Operation, frame, phrase, callerFinal)
+			}
+			if separateGoal {
+				a.Task = request.Objective + "\nWork only on this phone request. Verify the requested result on screen and report any uncertainty. Do not repeat other tasks."
+			}
 		}
 	}
 	for i := range actions {

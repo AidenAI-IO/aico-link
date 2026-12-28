@@ -24,14 +24,43 @@ func CanStartVoiceStep(candidates []DelegationCandidate) bool {
 	return true
 }
 
-func hasWaitingCandidate(candidates []DelegationCandidate) bool {
+// MayAnswerHandoff keeps possible replies on the helper route so it can
+// bind "continues". An unrelated shortcut leaves the handoff pending.
+func (a DelegationAction) MayAnswerHandoff(candidates []DelegationCandidate) bool {
 	for _, candidate := range candidates {
-		if candidate.Status == DelegationWaiting {
+		if candidate.Status != DelegationWaiting {
+			continue
+		}
+		question := strings.ToLower(candidate.Question)
+		if question == "" || a.Step == nil {
+			return true
+		}
+		cmd := strings.TrimPrefix(a.Step.Command, "device-cli ")
+		switch {
+		case strings.HasPrefix(cmd, "open "):
+			app := strings.Trim(strings.TrimPrefix(cmd, "open "), "'")
+			if strings.Contains(question, strings.ToLower(app)) || voiceAppChoice.MatchString(question) {
+				return true
+			}
+			for alias, target := range voiceAppNames {
+				if target == app && strings.Contains(question, alias) {
+					return true
+				}
+			}
+		case cmd == "home", strings.HasPrefix(cmd, "quick "), strings.HasPrefix(cmd, "swipe "):
+			kind, _, _ := strings.Cut(strings.TrimPrefix(cmd, "quick "), " ")
+			if cue := voiceNavigationCues[kind]; cue == nil || cue.MatchString(question) {
+				return true
+			}
+		default:
+			// A bare "back" may be the user's way of declining.
 			return true
 		}
 	}
 	return false
 }
+
+var voiceAppChoice = regexp.MustCompile(`(?:哪个|哪個|什么|什麼|选择|選擇).{0,8}(?:应用|應用|软件|軟體|app)|\b(?:which|what|choose|select) (?:an? |the )?(?:app|application)\b`)
 
 // Match the delegation's current objective in either language. The reply
 // locale does not determine what language the caller or provider uses.
@@ -708,15 +737,18 @@ func (r *Runtime) MatchVoiceTranscript(text string) (DelegationAction, bool) {
 	if prefix, _ := voiceSummary(s); prefix != "" {
 		return DelegationAction{}, false
 	}
-	action, ok := r.localVoiceAction(text, s)
+	action, ok := r.localVoiceAction(text, s, false)
 	if !ok || action.Step.Continue {
 		return DelegationAction{}, false
 	}
 	return action, true
 }
 
-func (r *Runtime) localVoiceAction(objective, s string) (DelegationAction, bool) {
+func (r *Runtime) localVoiceAction(objective, s string, providerSummary bool) (DelegationAction, bool) {
 	cmd, more := r.localVoiceCommand(s)
+	if cmd == "" && providerSummary && voiceHasProviderWrapper(s) {
+		cmd = voiceSummaryCommand(s)
+	}
 	step := r.voiceStep(cmd, more)
 	if step == nil {
 		return DelegationAction{}, false
@@ -773,6 +805,32 @@ func stripLeadingVoiceConnector(s string) string {
 	}
 	return s
 }
+
+// Leave explicit dependencies, references and composite goals to the helper.
+// An app's home tab is a phone goal even when opening the app alone is
+// insufficient. This check never authorizes a device input.
+func (r *Runtime) independentPhoneGoal(s string) bool {
+	_, s = voiceSummary(s)
+	s = stripLeadingVoiceConnector(s)
+	if !voiceSingleClause(s) || voiceTaskReference.MatchString(s) {
+		return false
+	}
+	if r.isLocalVoiceCommand(s) || r.isVoiceScreenTapIntent("", s) {
+		return true
+	}
+	// Require a named destination. "Open it" needs the helper to resolve
+	// the reference. Accept a repeated 首 in speech without editing the goal.
+	launch := voiceHomeTabSuffix.ReplaceAllString(s, "")
+	if _, target := splitVoicePrefix(launch, "切到", "切至"); target != launch {
+		return r.exactVoiceAppWithDeviceQualifier(target) != ""
+	}
+	return r.voiceHelperApp(launch) != ""
+}
+
+var (
+	voiceTaskReference = regexp.MustCompile(`等到|等你|结束后|結束後|完[成了]?[后後]|之后|之後|结果|結果|刚才|剛才|上一个|上一個|前面|之前|这件事|這件事|\b(once|until|when|previous|earlier|result|results|that task|it finishes)\b`)
+	voiceHomeTabSuffix = regexp.MustCompile(`(?:的?(?:首{1,2}[页頁]|主[页頁])|(?:'s)? home (?:screen|page|tab))$`)
+)
 
 // voiceCaptionConflict reports a safety or intent contradiction between the
 // caller's spoken caption and the provider's summary that must block both

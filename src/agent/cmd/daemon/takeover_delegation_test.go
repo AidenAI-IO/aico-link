@@ -29,6 +29,7 @@ func TestDelegationSettlesWaitingTakeover(t *testing.T) {
 		"continue":                     {plan: func(id string) agent.DelegationAction { a := create; a.Continues = id; return a }, active: 1},
 		"native cancel after delivery": {},
 		"native cancel after answer":   {tapped: true},
+		"independent transcript":       {},
 		"drop":                         {plan: func(id string) agent.DelegationAction { return agent.DelegationAction{Action: "cancel", TaskID: id} }},
 		"unrelated":                    {plan: func(string) agent.DelegationAction { return create }, waiting: 1, active: 1, wantStep: true},
 		"update": {plan: func(id string) agent.DelegationAction {
@@ -63,7 +64,9 @@ func TestDelegationSettlesWaitingTakeover(t *testing.T) {
 			}
 			cfg := agent.DefaultConfig()
 			cfg.ConfigDir = t.TempDir()
-			rt := agent.NewRuntimeWithDeps(cfg, nil, nil, agent.NewBuiltinToolSetFromConfig(cfg, agent.ProxyConfig{}), agent.NewSkillIndex())
+			tools := agent.NewBuiltinToolSetFromConfig(cfg, agent.ProxyConfig{})
+			tools.RegisterEnterTextTool(delegationTestModel{}, cfg.DeviceTypeOrDefault)
+			rt := agent.NewRuntimeWithDeps(cfg, nil, nil, tools, agent.NewSkillIndex())
 			defer rt.Close()
 			if _, ok := rt.MatchVoiceTranscript("返回"); !ok {
 				t.Fatal("expected local transcript rule to match when idle")
@@ -93,6 +96,21 @@ func TestDelegationSettlesWaitingTakeover(t *testing.T) {
 			}
 			if len(tasks.Active()) != 0 {
 				t.Fatalf("takeover reply triggered local transcript shortcut: %+v", tasks.Active())
+			}
+			if name == "independent transcript" {
+				d.startTranscriptStep(t.Context(), realtimevoice.Event{
+					Kind: realtimevoice.EventTranscriptFinal, Final: true, Role: "user", TextSource: "audio", ItemID: "launch", Text: "打开支付宝。",
+				})
+				active := tasks.Active()
+				if len(active) != 1 || active[0].Cause.ItemID != "launch" || !strings.Contains(active[0].Prompt, "打开支付宝") {
+					t.Fatalf("waiting for a deletion decision blocked a separate launch: %+v", active)
+				}
+				if !d.matchTranscriptStep(realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated,
+					Delegation: &realtimevoice.Delegation{ID: "echo", Objective: "Open Alipay"}}) || d.boundTaskID("echo") != active[0].ID {
+					t.Fatal("the provider echo did not reuse the independent task")
+				}
+				checkWaiting(true)
+				return
 			}
 			if tc.tapped {
 				if _, err := tasks.ResolveTakeover(first.ID, agenttask.TakeoverReject, nil); err != nil {

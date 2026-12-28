@@ -197,11 +197,14 @@ func (d *realtimeDelegations) startTranscriptStep(ctx context.Context, event rea
 	d.lastInputItem = event.ItemID
 	previous := d.voiceStep
 	d.voiceStep = transcriptStep{final: true, at: time.Now()}
-	if event.HistoryOnly || event.SyntheticFinal || ctx.Err() != nil || len(d.pending) != 0 || d.executor.tasks == nil || d.executor.runtime == nil || len(d.executor.tasks.Takeovers()) != 0 {
+	if event.HistoryOnly || event.SyntheticFinal || ctx.Err() != nil || len(d.pending) != 0 || d.executor.tasks == nil || d.executor.runtime == nil {
 		return
 	}
 	action, ok := d.executor.runtime.MatchVoiceTranscript(event.Text)
 	if !ok || previous.taskID == "" && previous.matches(event.AudioTurn, action.Step.Command) {
+		return
+	}
+	if action.MayAnswerHandoff(d.waitingCandidates()) {
 		return
 	}
 	// The idle check and enqueue must be atomic. An occupied phone needs
@@ -383,6 +386,23 @@ func (d *realtimeDelegations) enqueue(ctx context.Context, wg *sync.WaitGroup, e
 	}
 }
 
+func (d *realtimeDelegations) waitingCandidates() []agent.DelegationCandidate {
+	// A takeover never expires. Offer the same recent questions and choices
+	// to transcript matching and to the delegation router.
+	waiting := d.executor.tasks.Takeovers()
+	var candidates []agent.DelegationCandidate
+	for _, task := range waiting[max(0, len(waiting)-maxWaitingCandidates):] {
+		question := task.Takeover.Instruction
+		for _, option := range task.Takeover.Options {
+			question += "\n" + option.Label
+		}
+		candidates = append(candidates, agent.DelegationCandidate{
+			ID: task.ID, Goal: task.Prompt, Status: agent.DelegationWaiting, Kind: task.Kind, Question: question,
+		})
+	}
+	return candidates
+}
+
 func (d *realtimeDelegations) start(wg *sync.WaitGroup) {
 	for len(d.pending) > 0 && d.pending[0].ctx.Err() != nil {
 		d.pending[0].preview.Cancel()
@@ -419,13 +439,7 @@ func (d *realtimeDelegations) start(wg *sync.WaitGroup) {
 		candidates = append(candidates, candidate)
 	}
 	if event.Kind == realtimevoice.EventDelegationCreated {
-		// A takeover never expires, so offer only the latest ones.
-		waiting := d.executor.tasks.Takeovers()
-		for _, task := range waiting[max(0, len(waiting)-maxWaitingCandidates):] {
-			candidates = append(candidates, agent.DelegationCandidate{
-				ID: task.ID, Goal: task.Prompt, Status: agent.DelegationWaiting, Kind: task.Kind, Question: task.Takeover.Instruction,
-			})
-		}
+		candidates = append(candidates, d.waitingCandidates()...)
 	}
 	wg.Go(func() {
 		start := time.Now()

@@ -848,9 +848,10 @@ func TestRealtimeTranscriptStepAdmission(t *testing.T) {
 }
 
 func TestRealtimePhoneStepDuringBackgroundLookup(t *testing.T) {
-	for _, tc := range []struct{ objective, route string }{
-		{"在当前设备上打开微信。", "local"},
-		{"Could you open WeChat please", "helper_step"},
+	for _, tc := range []struct{ objective, caption, route, command string }{
+		{"在当前设备上打开微信。", "打开微信。", "local", "device-cli open WeChat"},
+		{"Could you open WeChat please", "打开微信。", "helper_step", "device-cli open WeChat"},
+		{"切换到支付宝首页", "然后切到支付宝首首页。", "helper", ""},
 	} {
 		t.Run(tc.route, func(t *testing.T) {
 			started := make(voiceDispatchRunner)
@@ -866,13 +867,16 @@ func TestRealtimePhoneStepDuringBackgroundLookup(t *testing.T) {
 					return agenttask.Task{}
 				}
 			}
-			bg, err := tasks.CreateKind(agenttask.KindBackground, "check current time")
+			bg, err := tasks.CreateKind(agenttask.KindBackground, "查询广州天气")
 			if err != nil || next().ID != bg.ID {
 				t.Fatalf("start lookup: %v", err)
 			}
 			model := delegationTestModel{answer: func(input string) string {
 				if tc.route == "local" || !strings.Contains(input, bg.ID) {
 					t.Error("unexpected helper call or missing lookup context")
+				}
+				if tc.route == "helper" {
+					return `{"actions":[{"action":"create","kind":"gui","task":"天气查询完成后，打开手机上的支付宝应用首页；先定位并查询天气。"}]}`
 				}
 				return `{"actions":[{"action":"create","kind":"gui","task":"open WeChat","operation":{"type":"open_app","app":"WeChat"}}]}`
 			}}
@@ -886,16 +890,22 @@ func TestRealtimePhoneStepDuringBackgroundLookup(t *testing.T) {
 			var wg sync.WaitGroup
 			defer wg.Wait()
 			d.enqueue(t.Context(), &wg, realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated,
-				Delegation: &realtimevoice.Delegation{ID: "launch", Objective: tc.objective, CallerText: "打开微信。"}})
+				Delegation: &realtimevoice.Delegation{ID: "launch", Objective: tc.objective, CallerText: tc.caption,
+					Context: []realtimevoice.DelegationMessage{{Role: "user", Content: "看一下广州今天的天气。"}}}})
 			result := <-d.results
 			if _, _, err := d.apply(&wg, result); err != nil || result.route() != tc.route {
 				t.Fatalf("route=%s, want %s, err=%v", result.route(), tc.route, err)
 			}
 			gui := next()
-			if gui.FirstStep == nil || gui.FirstStep.Command != "device-cli open WeChat" || d.boundTaskID("launch") != gui.ID {
+			if tc.command == "" {
+				if gui.FirstStep != nil || !strings.Contains(gui.Prompt, "支付宝") || !strings.Contains(gui.Prompt, "首页") ||
+					strings.Contains(gui.Prompt, "天气") || strings.Contains(gui.Prompt, "定位") {
+					t.Fatalf("new GUI worker inherited an unrelated lookup or lost the home tab: %+v", gui)
+				}
+			} else if gui.FirstStep == nil || gui.FirstStep.Command != tc.command {
 				t.Fatalf("launch lost at dispatch: %+v", gui)
 			}
-			if active := tasks.Updatable(); len(active) != 2 {
+			if active := tasks.Updatable(); len(active) != 2 || d.boundTaskID("launch") != gui.ID || gui.Kind != agenttask.KindGUI {
 				t.Fatalf("launch displaced the lookup: %+v", active)
 			}
 		})
