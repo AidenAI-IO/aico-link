@@ -74,6 +74,17 @@ amixer sget 'DAC LINEOUT'
 - `DAC HPMIX`：`Mono: 2 [100%]`
 - `DAC LINEOUT`：`Mono: 30 [100%]`
 
+## 深度休眠后
+
+RV1106 编解码器驱动会在唤醒时恢复挂起前的 `DAC LINEOUT` 值，包括自定义设置。
+未运行最大音量脚本时，开发板默认值为 `26`（0 dB）。在旧版内核上，即使
+`audio_service` 仍报告音量为 `100`，深度休眠也可能将该值重置为 `0`（−39 dB）。
+
+在休眠前和唤醒后分别运行 `amixer -c rv1106acodec sget 'DAC LINEOUT'` 比较读数。
+在受影响的内核上，请先停止播放，再恢复原值。例如，使用
+`amixer -c rv1106acodec sset 'DAC LINEOUT' 26` 恢复开发板默认值。
+永久修复需要更新内核。
+
 ## 手动调节
 
 ```bash
