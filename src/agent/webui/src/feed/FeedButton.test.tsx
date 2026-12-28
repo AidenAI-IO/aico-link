@@ -34,6 +34,14 @@ const show = {
 const button = (name: string) => screen.getByRole("button", { name });
 const json = (value: unknown) => new Response(JSON.stringify(value));
 
+async function waitForFocusedRowRemoval(title: string) {
+  // The dialog restores focus in an effect after the row leaves the DOM.
+  await waitFor(() => {
+    expect(screen.queryByText(title)).toBeNull();
+    expect(document.activeElement).toBe(button("Close feed"));
+  });
+}
+
 beforeEach(() => {
   vi.spyOn(document, "hidden", "get").mockReturnValue(false);
 });
@@ -139,9 +147,8 @@ it("loads all pages only while open and preserves an expanded item on a feed eve
     changed = true;
     act(update);
     await screen.findByText("New opening hours");
-    expect(screen.queryByText(flight.title)).toBeNull();
+    await waitForFocusedRowRemoval(flight.title);
     expect(button("Show less")).toBeTruthy();
-    expect(document.activeElement).toBe(button("Close feed"));
     fireEvent.keyDown(button("Close feed"), { key: "Escape" });
     expect(document.activeElement).toBe(opener);
     const count = reads.length;
@@ -182,10 +189,11 @@ it("confirms deletion, retains items on failure and handles empty DELETE respons
   expect(screen.getByText(flight.title)).toBeTruthy();
   remove.focus();
   fireEvent.click(remove);
-  await waitFor(() => expect(screen.queryByText(flight.title)).toBeNull());
-  expect(document.activeElement).toBe(button("Close feed"));
+  await waitForFocusedRowRemoval(flight.title);
   expect(screen.getByText(show.title)).toBeTruthy();
-  fireEvent.click(button("Clear all"));
+  const clear = button("Clear all");
+  await waitFor(() => expect(clear.hasAttribute("disabled")).toBe(false));
+  fireEvent.click(clear);
   await screen.findByText("No feed items yet.");
   expect(deletes).toEqual([
     "/api/feed/flight",

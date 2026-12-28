@@ -42,7 +42,7 @@ flowchart TD
    run that failed before any task ran (its artifact holds only the dashboard)
    stays in the window as an empty source. Discovery also loads the repository's
    existing auto-improve issues and how people resolved them.
-2. **Diagnosis.** A read-only Claude Code session reviews all failures with their
+2. **Diagnosis.** A read-only review session examines all failures with their
    traces, judge reasons, screenshots and source code, and groups failures that
    share one root cause into findings. Each finding has a domain:
    - `agent`: agent Go code, prompts, tool descriptions or skills;
@@ -171,8 +171,9 @@ next run analyzes the same window again.
 | Name | Kind | Purpose |
 | --- | --- | --- |
 | `AUTO_IMPROVE_ENABLED` | Variable | Opt into scheduled execution; default disabled |
-| `AUTO_IMPROVE_REVIEW_MODEL` | Variable | Claude Code-compatible model for diagnosis and audit |
-| `AUTO_IMPROVE_REVIEW_BASE_URL` | Variable | Optional Anthropic Messages-compatible endpoint, not an OpenAI chat-completions URL |
+| `AUTO_IMPROVE_REVIEW_AGENT` | Variable | `chat-completions` (default) or `claude-code` for both diagnosis and audit |
+| `AUTO_IMPROVE_REVIEW_MODEL` | Variable | Model ID accepted by the selected gateway |
+| `AUTO_IMPROVE_REVIEW_BASE_URL` | Variable | Required API base for Chat Completions, optional Anthropic Messages base for Claude Code |
 | `AUTO_IMPROVE_REVIEW_API_KEY` | Secret | Review-model credential; supplied only to review sessions |
 | `AUTO_IMPROVE_REVIEW_MAX_TURNS` | Variable | Turns per review session, default 48, range 8-100 |
 | `AUTO_IMPROVE_MAX_ISSUES` | Variable | New issues per run, default 3; comments on existing issues are not counted |
@@ -180,16 +181,33 @@ next run analyzes the same window again.
 | `AUTO_IMPROVE_ISSUE_AUTHOR` | Variable | Login of that bot token, so its issues are trusted for deduplication |
 | `AUTO_IMPROVE_DELAY_HOURS` | Variable | Minimum age after a daily run completes; default 3 |
 
-Reproduction reuses the existing `BENCHMARK_AGENT_*` and `BENCHMARK_JUDGE_*`
-variables and secrets. The review base URL is passed as `ANTHROPIC_BASE_URL` with
-the review key as `ANTHROPIC_API_KEY`. Review sessions can only read the staged
-evidence and source with `Read`, `Grep` and `Glob`; they receive no GitHub or
-benchmark credentials. Only the publication job has write access, and only to
-issues.
+The built-in Chat Completions reviewer appends `/chat/completions` to the base
+(for example, `https://gateway.example/v1`) and uses the review key as a Bearer
+token. Choose a model that supports JSON object mode and image input for
+screenshots. The reviewer interprets JSON requests for file reads, literal text
+searches and path globs locally. Native tool calling is optional.
 
-Bounds: 48 turns and 15 minutes per review session, a two-hour driver budget and
-a 150-minute job. There is no model-cost cap; each session's estimated cost is
-recorded in the manifest and job summary.
+For an existing Anthropic Messages deployment, set `AUTO_IMPROVE_REVIEW_AGENT`
+to `claude-code` before the next run. Only this option installs Claude Code.
+The CLI receives the base without a trailing `/v1` as `ANTHROPIC_BASE_URL` and
+the review key as `ANTHROPIC_API_KEY`.
+
+The [Industry Analysis weekly report](../../.github/workflows/industry-analysis-weekly.yml)
+shares the agent, model, base URL and review key. Its session has no tools. Use
+a manual preview with `dry_run=true` to check the report without publishing it.
+
+Both workflows request non-thinking mode for DeepSeek models so more of the
+output budget is available for JSON. If the gateway reports a length limit,
+Auto-Improve retries the same turn once with a larger budget. Industry Analysis
+requests a shorter report once. Neither workflow accepts a truncated result.
+
+Both reviewers can read only staged evidence and source. Both must return the
+same validated result. Reproduction uses separate `BENCHMARK_AGENT_*` and
+`BENCHMARK_JUDGE_*` credentials. Only the publisher can write issues.
+
+Each review has 48 turns by default and a 15-minute deadline. The driver has
+two hours and the job has 150 minutes. There is no model-cost cap. The manifest
+records token counts when available. Missing cost estimates appear as unavailable.
 
 ## Boundaries
 

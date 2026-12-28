@@ -8,7 +8,7 @@ readonly REVISION=${AICO_BUSINESS_REVISION}
 readonly PACKAGE_VERSION=${VERSION}-${REVISION}
 readonly PACKAGE_NAME=aico-business
 readonly BINARIES=(
-  agent device-cli audio_service audio_service_cli ble_service mcu_service cpu_vad ekho frame_service
+  agent device-cli audio_service audio_service_cli ble_service mcu_service cpu_vad ltvox ekho frame_service
   frame_service_cli rknn_vad smart_turn_helper ui_grounding_helper speaker_verify_fbank speaker_verify_rknn speaker_verify_tail ota abctl aico-environment ttyd tailscale tailscaled
 )
 rm -rf "${PKG_ROOT}" "${OUTPUT_DIR}/${PACKAGE_NAME}_"*.deb
@@ -19,6 +19,11 @@ for binary in "${BINARIES[@]}"; do
 done
 install -m 0644 "${APPS_DIR}/metadata/tailscale.txt" "${PKG_ROOT}/usr/share/doc/${PACKAGE_NAME}/tailscale.txt"
 install -m 0644 "${REPO_ROOT}/scripts/debian-apps/tailscale-LICENSE" "${PKG_ROOT}/usr/share/doc/${PACKAGE_NAME}/tailscale-LICENSE"
+for file in build.txt LICENSE NOTICE licenses/CMUdict.txt licenses/PYPINYIN.txt; do
+  test -s "${APPS_DIR}/share/doc/ltvox/${file}" || { echo "missing LtVox ${file}" >&2; exit 1; }
+done
+(cd "${APPS_DIR}" && sha256sum -c metadata/ltvox-files.sha256 >/dev/null)
+rsync -aH --chown=0:0 "${APPS_DIR}/share/doc/ltvox/" "${PKG_ROOT}/usr/share/doc/${PACKAGE_NAME}/ltvox/"
 test -s "${APPS_DIR}/share/ekho-data/pinyin.voice" || { echo "missing Ekho Mandarin data" >&2; exit 1; }
 test -s "${APPS_DIR}/share/doc/ekho/build.txt" || { echo "missing Ekho build provenance" >&2; exit 1; }
 (cd "${APPS_DIR}" && sha256sum -c metadata/ekho-files.sha256 >/dev/null)
@@ -48,7 +53,7 @@ Depends: libc6, libgcc-s1, libstdc++6, libsndfile1, libflite1, libsonic0, libmpg
 Homepage: https://aico.link
 Description: Aico Link firmware and Aico AI Agent runtime
  Aico AI Agent, Aico Link hardware services, configuration web assets, bundled skills
- and runtime models, with local Ekho Mandarin and American English speech.
+ and runtime models, with offline LtVox and Ekho speech synthesis.
 CTL
 bash "${REPO_ROOT}/scripts/debian-package/write-maintainer-scripts.sh" "${PKG_ROOT}/DEBIAN"
 python3 "${REPO_ROOT}/scripts/release/contract.py" package \

@@ -104,9 +104,15 @@ replace only an index, metadata directory, or attachment subdirectory.
 ## Identity and compatibility
 
 New archives use same-device mode by default. The restore process compares the
-hardware identity recorded in the archive with the target device and rejects
-an identity mismatch unless an explicitly supported compatibility mode is
-requested. The target firmware controls immutable fields such as partition
+hardware identity recorded in the archive with the target device. If they
+differ, the device rejects any plan that includes `device_identity`. Config Web
+pauses the upload and offers **Skip identity and restore** when the archive
+contains other components. Confirming resubmits the plan for the same job
+without `device_identity`, preserving the target's machine ID, SSH host keys,
+and Bluetooth pairings. Cancelling or dismissing the prompt ends the job
+without applying the backup.
+
+The target firmware controls immutable fields such as partition
 layout, device nodes, lock paths, and temporary paths; those fields are never
 restored from the archive.
 

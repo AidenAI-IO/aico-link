@@ -220,7 +220,7 @@ func TestSkydiveVideoOrientationRespectsWorker(t *testing.T) {
 	r := &Runtime{tools: &ToolSet{mnkProvider: p, touchpadTurn: &touchpadTurnCorrector{provider: p}}}
 	s := r.NewSkydiveInput(t.Context())
 	defer s.Close()
-	frame := screenprovider.FrameMetadata{Width: 1200, Height: 800, ActiveWidth: 1200, ActiveHeight: 800}
+	frame := screenprovider.FrameMetadata{Width: 1200, Height: 800, ActiveWidth: 1200, ActiveHeight: 800, CaptureTSNS: 20}
 	release, _, _ := r.devicePermission.tryAcquire("worker")
 	s.ObserveFrame(&frame)
 	if p.TouchpadTurn() != mnk.TouchpadUpright || s.freshFrame() != nil {
@@ -231,6 +231,37 @@ func TestSkydiveVideoOrientationRespectsWorker(t *testing.T) {
 	if p.TouchpadTurn() != touchpadDefaultLandscapeTurn {
 		t.Fatal("landscape video did not turn the touchpad")
 	}
+	frame.CaptureTSNS = 40
+	s.ObserveFrame(&frame)
+	// A preview can deliver a pre-rotation sample late, or reuse it on a
+	// newer frame. Neither is evidence that the phone returned to portrait.
+	frame.ActiveWidth = 400
+	frame.CaptureTSNS = 30
+	r.observeVideoTurn(&frame, false)
+	cached := []byte(`{"width":1200,"height":800,"active_width":400,"active_height":800,"capture_ts_ns":"50","active_cached":true}`)
+	if err := json.Unmarshal(cached, &frame); err != nil {
+		t.Fatal(err)
+	}
+	r.observeVideoTurn(&frame, false)
+	s.ObserveFrame(&frame)
+	if p.TouchpadTurn() != touchpadDefaultLandscapeTurn || s.freshFrame() != nil {
+		t.Fatal("old or cached portrait bounds overrode a newer landscape turn")
+	}
+	frame.ActiveCached = false
+	release, _, _ = r.devicePermission.tryAcquire("")
+	if release == nil {
+		t.Fatal("could not start Classic contact")
+	}
+	r.observeVideoTurn(&frame, false)
+	if p.TouchpadTurn() != touchpadDefaultLandscapeTurn {
+		t.Fatal("preview reset the turn during a Classic contact")
+	}
+	frame.ActiveWidth = 1200
+	s.ObserveFrame(&frame)
+	if s.freshFrame() == nil || r.tools.touchpadTurn.lastVideoTS != 40 {
+		t.Fatal("matching frame should remain usable without taking over the Classic lease")
+	}
+	release()
 	frame.ActiveWidth = 400
 	s.ObserveFrame(&frame)
 	if p.TouchpadTurn() != mnk.TouchpadUpright {

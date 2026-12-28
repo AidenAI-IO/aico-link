@@ -15,6 +15,7 @@ import (
 	"unicode"
 
 	"aico-agent/internal/agent/tts"
+	"aico-agent/internal/agent/tts/adapters/internal/localpcm"
 )
 
 const sampleRate = 22050
@@ -82,7 +83,7 @@ func (a *Adapter) BeginStream(ctx context.Context, sink tts.AudioSink) (tts.Stre
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	if a.pace {
-		sink = &pacedSink{AudioSink: sink, ctx: ctx}
+		sink = localpcm.Pace(ctx, sink)
 	}
 	s := &session{
 		ctx: ctx, cancel: cancel, sink: sink, binary: binary, speed: a.speed,
@@ -272,7 +273,7 @@ func (s *session) enqueue(job synthesisJob) error {
 
 func (s *session) emit(flush bool) error {
 	for {
-		n := nextBoundary(s.buffer, flush)
+		n := localpcm.NextBoundary(s.buffer, flush)
 		if n == 0 {
 			return nil
 		}

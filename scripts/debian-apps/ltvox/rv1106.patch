@@ -1,0 +1,374 @@
+--- a/components/ltvox/src/assets.S
++++ b/components/ltvox/src/assets.S
+@@ -1,4 +1,4 @@
+-.section .rodata.chotu,"a",@progbits
++.section .rodata.chotu,"a",%progbits
+ .balign 64
+ .global ch8_acoustic,ch8_acoustic_end
+ ch8_acoustic:
+@@ -24,3 +24,5 @@
+ .incbin "u16/02.spk"
+ ch8_speaker03:
+ .incbin "u16/03.spk"
++
++.section .note.GNU-stack,"",%progbits
+--- a/components/ltvox/src/engine/assistant.inc
++++ b/components/ltvox/src/engine/assistant.inc
+@@ -16,7 +16,15 @@
+                 continue;
+             }
+         }
+-        marker[w]=0;s[w++]=s[i++];
++        // Resolve internal tokens before the dense U+4E00 lexicon lookup.
++        // U+9FA6 has no entry in speech16.lex and cannot join ordinary phrases.
++        if(extended(s[i])){
++            marker[w]=extendedPhones[s[i]-0xd800];
++            s[w++]=0x9fa6;
++            ++i;
++        }else{
++            marker[w]=0;s[w++]=s[i++];
++        }
+     }
+     s[w]=s[w+1]=0;
+     return w;
+--- a/components/ltvox/src/engine/core/q8base.h
++++ b/components/ltvox/src/engine/core/q8base.h
+@@ -88,7 +88,7 @@
+ }
+ inline I sigmoid(I x) { return transfer(x,sig_lut,448); }
+ #if defined(CH8_C3_NORM)
+-#if LTVOX_SIMD
++#if LTVOX_SIMD && defined(__XTENSA__)
+ extern "C" I ltvox_s3_silu(I*,int,const U*,int);
+ #endif
+ struct S3Gates {
+--- a/components/ltvox/src/engine/core/voice16.h
++++ b/components/ltvox/src/engine/core/voice16.h
+@@ -2,7 +2,7 @@
+ #include "q8base.h"
+ namespace ch8 {
+ #include "native_fft.inc"
+-#if LTVOX_SIMD
++#if LTVOX_SIMD && defined(__XTENSA__)
+ extern "C" int ltvox_s3_forward(Cplx*,Cplx*,Cplx*,const Cplx*,int,int);
+ extern "C" void ltvox_s3_inv_complex(Cplx*,Cplx*,const Cplx*,int,int);
+ extern "C" void ltvox_s3_inv_real(Cplx*,Cplx*,const Cplx*,int,int);
+--- a/components/ltvox/src/engine/eng.inc
++++ b/components/ltvox/src/engine/eng.inc
+@@ -87,6 +87,15 @@
+     if(l<=32){
+         for(int j=0;j<l;j++){w.word[j]=lower(s[j]);if(s[j]>='a'&&s[j]<='z')upper=false;}
+         w.word[l]=0;
++#if LTVOX_AICO_IPA
++        // /ˈaɪkoʊ/ = AY1 K OW0 in the U16 dictionary. Match whole tokens
++        // only, never a recursive CamelCase fragment.
++        if(camel && eq(w.word,"aico")){
++            static constexpr B phones[]={39,8,59};
++            memcpy(w.ph,phones,sizeof phones);
++            k=sizeof phones;
++        }else
++#endif
+         k=dict.english(w.word,w.ph);
+         if(k<0){b.err=-3;return false;}
+         bool special=wordset(w.word,ACR)||(upper&&l==1&&s[0]=='A')||
+--- a/components/ltvox/src/engine/han.inc
++++ b/components/ltvox/src/engine/han.inc
+@@ -129,6 +129,30 @@
+         else if(c==prev&&in(c,u"爸妈爷奶姐哥弟妹叔宝娃"))p[i]=tone(p[i],5);
+     }
+     dict.patch(s,n,p,dict.custom,8);
++    // Resolve ambiguous segment boundaries after phrase lookup, before sandhi.
++    for(int i=0;i<n;++i){
++        const C marker=zhbuf[(s-norm)+i];
++        if(marker>2){p[i]=marker;continue;}
++        const C* tail=s+i+1;
++        const int left=n-i-1;
++        if(s[i]==u'背' && left>1 && in(*tail,u"着起上") &&
++           starts(tail+1,left-1,u"背包|书包|双肩包|行囊|行李|包袱|孩子|小孩|宝宝|老人|弟弟|妹妹|儿子|女儿|伤员")){
++            // A following secrecy cue changes the sense to "without their knowledge".
++            bool secret=*tail==u'着' && left>3 &&
++                starts(tail+3,left-3,u"偷偷|商量|私下|悄悄|暗中|讨论|密谋");
++            p[i]=tone(dict.initial(u'背'),secret?4:1);
++        }else if(s[i]==u'弹' && left>1 && *tail==u'着' &&
++                starts(tail+1,left-1,u"钢琴|吉他|琴|古筝|琵琶|古琴|贝斯|乐器|曲子"))
++            p[i]=Z_tan2;
++        else if(s[i]==u'着' && i && s[i-1]==u'弹' && left && *tail==u'点')
++            p[i]=dict.initial(u'卓');
++        else if(s[i]==u'传' && left && *tail==u'来' && !starts(tail,left,u"来自") &&
++                ends(s,i,u"窗外|门外|屋外|墙外|楼外|室外|院外|城外|房间外|远处|外面"))
++            p[i]=dict.initial(u'船');
++        else if(s[i]==u'中' && i && s[i-1]==u'选' &&
++                (!left || starts(tail,left,u"照片|图片|视频|文件|文本|文字|内容|项目|选项|目标|联系人|设备|按钮|图标|区域|全部|这个|这些|列表|状态|后|了")))
++            p[i]=tone(dict.initial(u'中'),4);
++    }
+     const C* digits=u"零一二三四五六七八九";
+     dict.boundaries(s,n,known,z.score);
+     int total=0;
+@@ -159,7 +183,7 @@
+             a[7]=H((known[i]>>2)*(Q/2));
+             a[4+cc]=a[4+v]=frac(8,5);a[71+t]=2*Q;
+             int ai=zhbuf[(s-norm)+i];
+-            if(ai){
++            if(ai==1||ai==2){
+                 a[4]=-frac(8,5);a[5]=fl(ai==1);a[6]=fl(ai==2);a[7]=Q/2;
+             }
+             a[77]=fl(j==0);a[78]=fl(!rest);a[79]=unit(j,4);a[80]=unit(rest,4);
+--- a/components/ltvox/src/engine/normalize.inc
++++ b/components/ltvox/src/engine/normalize.inc
+@@ -1,4 +1,18 @@
+ // UTF-8 input and bounded date, number, unit and mixed-language normalization.
++#include "extended_han.inc"
++// A token is local to normalization. UTF-8 validation rejects surrogates, so
++// they cannot collide with input or require extra space in the scan buffer.
++static C extendedToken(I cp){
++    size_t lo=0,hi=sizeof(extendedKeys)/sizeof(extendedKeys[0]);
++    while(lo<hi){
++        const size_t mid=lo+(hi-lo)/2;
++        const I item=extendedKeys[mid];
++        if((item>>11)<cp)lo=mid+1;
++        else if((item>>11)>cp)hi=mid;
++        else return C(0xd800+(item&2047));
++    }
++    return 0;
++}
+ int Front::decode(const char* p,size_t n){
+     int pos=0;
+     for(size_t i=0;i<n;){
+@@ -14,11 +28,17 @@
+             if((extra==2&&v<2048)||(extra==3&&v<65536)||(v>=0xd800&&v<=0xdfff)||v>0x10ffff)return -2;
+         }
+         if(!v)return -2;
+-        if((v>=0x3400&&v<=0x4dbf)||(v>=0xf900&&v<=0xfaff))return -5;
+         if(v==0xfeff)continue;
+-        if(v>65535){
+-            if(v>=0x20000&&v<0x32400)return -5;
+-            v=32;
++        const bool extension=(v>=0x3400&&v<=0x4dbf)||(v>=0xf900&&v<=0xfaff)||
++            (v>=0x20000&&v<=0x2fa1f)||(v>=0x30000&&v<=0x3347f);
++        if(extension)v=extendedToken(v);
++        else if(v>65535)v=32;
++        if(!v || (v>=0x4e00 && v<=0x9fff && !dict.initial(C(v)))){
++            // Indicate a missing reading without silently shortening a name.
++            if(pos+3>MAXC)return -4;
++            ++b.stats.unknown_han;
++            for(C c:u"生僻字")if(c)src[pos++]=c;
++            continue;
+         }
+         if(v>=0xff01&&v<=0xff5e)v-=0xfee0;
+         if(v==0x2019||v==0x2018)v='\'';
+--- a/components/ltvox/src/engine/text8.cpp
++++ b/components/ltvox/src/engine/text8.cpp
+@@ -17,7 +17,8 @@
+ inline int numb(C x){return x-u'0';}
+ inline bool dig(C x){return x>=u'0'&&x<=u'9';}
+ inline bool latin(C x){return (x>=u'a'&&x<=u'z')||(x>=u'A'&&x<=u'Z');}
+-inline bool cn(C x){return x>=0x4e00&&x<=0x9fff;}
++inline bool extended(C x){return x>=0xd800&&x<=0xdfff;}
++inline bool cn(C x){return (x>=0x4e00&&x<=0x9fff)||extended(x);}
+ inline bool white(C c){return c==32||c==9||c==13||c==10||c==0x3000;}
+ inline char lower(C c){return char(c>='A'&&c<='Z'?c+32:c);}
+ inline U le16(const B* a){return U(a[0]|(U(a[1])<<8));}
+--- a/components/ltvox/src/engine/tri_terms_table.inc
++++ b/components/ltvox/src/engine/tri_terms_table.inc
+@@ -1,6 +1,6 @@
+ // Bilingual pronunciation overrides used by the streaming text frontend.
+ // Buckets: dot, a..z. Within each bucket, try the longest match first.
+-static constexpr uint16_t first[]={0,3,11,26,62,80,92,105,123,132,150,153,156,166,180,188,193,217,218,242,261,273,283,293,299,300,301,301};
++static constexpr uint16_t first[]={0,3,12,27,63,81,93,106,124,133,151,154,157,167,181,189,194,218,219,243,262,274,284,294,300,301,302,302};
+ static constexpr Entry entries[]={
+     {".gitignore","dot git ignore",false},
+     {".env","dot E N V",false},
+@@ -10,6 +10,11 @@
+     {"arduino","Arduino",false},
+     {"array","array",false},
+     {"audio","audio",false},
++#if LTVOX_AICO_IPA
++    {"aico","aico",false},
++#else
++    {"aico","爱口",false},
++#endif
+     {"api","API",false},
+     {"asr","ASR",false},
+     {"ai","AI",false},
+--- a/components/ltvox/src/opt/flow_speed/reuse/wide.inc
++++ b/components/ltvox/src/opt/flow_speed/reuse/wide.inc
+@@ -6,7 +6,7 @@
+ };
+ static_assert(sizeof(TileRow<144>)==160 && sizeof(TileRow<160>)==176);
+ struct DepthTap {H w[4]; I scale;};
+-#if LTVOX_SIMD
++#if LTVOX_SIMD && defined(__XTENSA__)
+ static_assert(sizeof(DepthTap)==12 && offsetof(Row<144>,scale)==144);
+ extern "C" I ltvox_s3_norm(const B*,const I*,const I*,I*,const I*);
+ extern "C" W ltvox_s3_stats(const B*,const B*);
+@@ -26,7 +26,7 @@
+             const Row<144>& input,Row<144>& out,I* __restrict data) {
+         const I xs=input.scale;
+         I sumq=0,sq=0;
+-#if LTVOX_SIMD
++#if LTVOX_SIMD && defined(__XTENSA__)
+         if(kernel_mode && !(uintptr_t(input.x)&15)){
+             alignas(16) static const B ones[16]={1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1};
+             W stats=ltvox_s3_stats(input.x,ones);
+@@ -52,7 +52,7 @@
+         const L A=L(xs)*inv,Bias=-L(mean)*inv+(1<<24);
+         const U ah=U((A+(1<<24))>>25),bh=U((Bias+(1<<24))>>25);
+         const I al=I(U(A)-(ah<<25)),bl=I(U(Bias)-(bh<<25));
+-#if LTVOX_SIMD
++#if LTVOX_SIMD && defined(__XTENSA__)
+         if(kernel_mode){
+             const I parts[4]={I(ah),I(bh),al,bl};
+             I peak=ltvox_s3_norm(input.x,gains,beta,data,parts);
+@@ -91,7 +91,7 @@
+                                 :narrow32<false,true>(dst,src,n,inv,0);
+     }
+     static __attribute__((noinline)) void hidden(Row<160>& row,I* data,int n){
+-#if LTVOX_SIMD
++#if LTVOX_SIMD && defined(__XTENSA__)
+         if(kernel_mode){
+             I peak=ltvox_s3_silu(data,n,S3Gates::center(),S3Gates::Edge);
+             row.z=0;
+@@ -301,7 +301,7 @@
+         // Signed inputs and weights have magnitude <=127. Export checks
+         // Q26 weight scales fit 24 bits, allowing one mulh and rounding.
+         if(sa+sb+sc<=132000){
+-#if LTVOX_SIMD
++#if LTVOX_SIMD && defined(__XTENSA__)
+             if(kernel_mode && taps){
+                 const I peak=ltvox_s3_depth(&a,&b,&c,taps,t);
+                 packed.z=0;
+--- a/components/ltvox/src/rt/panel.inc
++++ b/components/ltvox/src/rt/panel.inc
+@@ -52,9 +52,8 @@
+     if(k<=0 || k>160 || (k&3) || (uintptr_t(w)&3) || (uintptr_t(dst)&15) ||
+        U(ways*n*stride)>capacity)return nullptr;
+     const B* cached=find_tile(w,tile_shape(k,n,ways));
+-    if(cached && !((ways*n*stride)&31))ltvox_s3_copy(dst,cached,ways*n*stride/32);
+-    else if(cached)__builtin_memcpy(dst,cached,ways*n*stride);
+-    else transpose_panel(dst,w,k,n,ways);
++    if(cached)return cached;
++    transpose_panel(dst,w,k,n,ways);
+     return dst;
+ }
+ #else
+@@ -69,21 +68,63 @@
+ #endif
+     ch8_preload(src,k*n*ways);
+ }
++#if LTVOX_SIMD
++// A7 has no signed byte dot instruction. Widen each partial product before accumulation.
++static inline int32x4_t mac16(int32x4_t acc,int8x16_t a,int8x16_t b){
++    acc=vpadalq_s16(acc,vmull_s8(vget_low_s8(a),vget_low_s8(b)));
++    return vpadalq_s16(acc,vmull_s8(vget_high_s8(a),vget_high_s8(b)));
++}
++static inline int32x2_t sum_pair(int32x4_t a,int32x4_t b){
++    return vpadd_s32(vadd_s32(vget_low_s32(a),vget_high_s32(a)),
++                     vadd_s32(vget_low_s32(b),vget_high_s32(b)));
++}
++template<bool Pair>
++static inline void project_two(I* out,const B* x,const B* y,const B* weights,int stride,int n){
++    int j=0;
++    for(;j+1<n;j+=2){
++        auto a=vdupq_n_s32(0),b=a,c=a,d=a;
++        const B* w=weights+j*stride;
++        for(int k=0;k<stride;k+=16){
++            auto v=vld1q_s8(x+k),p=vld1q_s8(w+k),q=vld1q_s8(w+stride+k);
++            a=mac16(a,v,p);b=mac16(b,v,q);
++            if constexpr(Pair){
++                auto u=vld1q_s8(y+k);
++                c=mac16(c,u,p);d=mac16(d,u,q);
++            }
++        }
++        vst1_s32(out+j,sum_pair(a,b));
++        if constexpr(Pair)vst1_s32(out+PANEL+j,sum_pair(c,d));
++    }
++    if(j<n){
++        auto a=vdupq_n_s32(0),b=a;
++        for(int k=0;k<stride;k+=16){
++            auto p=vld1q_s8(weights+j*stride+k);
++            a=mac16(a,vld1q_s8(x+k),p);
++            if constexpr(Pair)b=mac16(b,vld1q_s8(y+k),p);
++        }
++        auto r=sum_pair(a,b);
++        out[j]=vget_lane_s32(r,0);
++        if constexpr(Pair)out[PANEL+j]=vget_lane_s32(r,1);
++    }
++}
++
++#endif
+ static __attribute__((noinline)) void s3_rows(I* out,const View* v,const B* w,
+                            const B* packed,int k,int n,int count){
+ #if LTVOX_SIMD
+     if(packed){
+-        alignas(16) B x[160];
+         const int stride=(k+15)&~15;
+-        if(k<stride)__builtin_memset(x+k,0,stride-k);
+-        for(int i=0;i<count;++i){
+-            const B* row=v[i].x;
+-            if(k<stride || (uintptr_t(row)&15)){
+-                __builtin_memcpy(x,row,k);
+-                row=x;
+-            }
+-            ltvox_s3_dot(out+i*PANEL,row,packed,stride/16,n);
+-        }
++        alignas(16) B tmp[2][160];
++        auto row=[&](int i,int slot)->const B*{
++            if(k==stride)return v[i].x;
++            __builtin_memcpy(tmp[slot],v[i].x,k);
++            __builtin_memset(tmp[slot]+k,0,stride-k);
++            return tmp[slot];
++        };
++        int i=0;
++        for(;i+1<count;i+=2)
++            project_two<true>(out+i*PANEL,row(i,0),row(i+1,1),packed,stride,n);
++        if(i<count)project_two<false>(out+i*PANEL,row(i,0),nullptr,packed,stride,n);
+         return;
+     }
+ #endif
+@@ -138,11 +179,11 @@
+     int extra;
+     I row_gain;
+-    static bool fused(int k,U maxrow){
+-        return maxrow<32768 &&
+-               (k==36 || k==64 || k==96 || k==120 || k==128 || k==144);
++    static bool fused(int,U){
++        // The fused kernel is Xtensa assembly. Use NEON rows and C++ scaling.
++        return false;
+     }
+     __attribute__((noinline)) void linear(I* dst,const View& v,const B* weights,int k,int n){
+-#if LTVOX_SIMD
++#if LTVOX_SIMD && defined(__XTENSA__)
+         alignas(16) B x[144];
+         const int stride=(k+15)&~15;
+         const B* row=v.x;
+--- a/components/ltvox/src/rt/render32.inc
++++ b/components/ltvox/src/rt/render32.inc
+@@ -194,7 +194,7 @@
+         x[k].r=a+b;
+         x[k+span]={a-b,0};
+         x[k+half].i=-x[k+span+half].r;
+-#if LTVOX_SIMD
++#if LTVOX_SIMD && defined(__XTENSA__)
+         if constexpr(span>=16){
+             if(kernel_mode){
+                 if(!ltvox_s3_forward(x+k+1,x+k+span+1,x+k+span-1,render_roots()+step,step*8,half-1))
+@@ -296,7 +296,7 @@
+                               {r[128+s],u[128+s]},{r[128-s],-u[128-s]});
+     }
+     inverse_step32<4>(x,4,64);
+-#if LTVOX_SIMD
++#if LTVOX_SIMD && defined(__XTENSA__)
+     if(kernel_mode){
+         for(int width=8,step=32;width<512;width*=2,step>>=1){
+             Cplx* v=x+width;
+--- a/components/ltvox/src/rt/voice_wide.inc
++++ b/components/ltvox/src/rt/voice_wide.inc
+@@ -130,7 +130,7 @@
+             }
+             project(b.up,count);
+             for(int i=0;i<count;i++){
+-#if LTVOX_SIMD
++#if LTVOX_SIMD && defined(__XTENSA__)
+                 if(kernel_mode){
+                     auto& row=a.packed[i];
+                     const I peak=ltvox_s3_silu(a.buf[i],128,S3Gates::center(),S3Gates::Edge);
