@@ -32,7 +32,10 @@ jobs:
     if: >-
       startsWith(github.ref, 'refs/heads/') &&
       github.event_name != 'pull_request' && github.event_name != 'pull_request_target' &&
-      github.ref_name == 'main' &&
+      (github.ref_name == 'main' ||
+        (github.ref == 'refs/heads/fix/opencode-auto-improve' &&
+         github.event_name == 'workflow_dispatch' && !inputs.publish_issues &&
+         inputs.source_run == '52150644567')) &&
       !(github.event_name != 'workflow_dispatch' &&
         !(github.event_name == 'schedule' && vars.AUTO_IMPROVE_ENABLED == 'true'))
     runs-on: aiden-hosted-02
@@ -151,7 +154,7 @@ jobs:
           if [ -f "$report" ]; then cat "$report" >> "$GITHUB_STEP_SUMMARY"; fi
       - name: Decide whether this run can settle its window
         id: marker
-        if: always() && steps.discover.outputs.found == 'true'
+        if: always() && github.ref == 'refs/heads/main' && steps.discover.outputs.found == 'true'
         working-directory: benchmark
         env:
           IDENTITY: ${{ steps.discover.outputs.identity }}
@@ -206,7 +209,7 @@ jobs:
     needs: analyze
     # Main-branch runs only; the publisher rechecks every draft against current issues.
     if: >-
-      !cancelled() && needs.analyze.outputs.artifact != '' &&
+      !cancelled() && github.ref == 'refs/heads/main' && needs.analyze.outputs.artifact != '' &&
       needs.analyze.outputs.publish == 'true' && fromJSON(needs.analyze.outputs.ready || '0') > 0
     runs-on: ubuntu-latest
     timeout-minutes: 15
