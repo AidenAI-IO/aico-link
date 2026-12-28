@@ -151,9 +151,12 @@ def reserve_deep_sleep(locks):
     # ota commands only hold the updater lock, even during long downloads.
     config_path = USERDATA / "debian/ota/config.json"
     config = json.loads(config_path.read_text()) if config_path.exists() else {}
-    if not isinstance(config, dict) or any(
-            not isinstance(config.get(key, ""), str) for key in ("state_dir", "update_lock_path")):
+    if not isinstance(config, dict):
         raise ValueError("invalid OTA configuration")
+    # Like the Go updater, use defaults for omitted, null or empty paths.
+    for key in ("state_dir", "update_lock_path"):
+        if config.get(key) is not None and not isinstance(config[key], str):
+            raise ValueError(f"invalid OTA configuration: {key}")
     ota_root = USERDATA / "ota"
     state_dir = Path(config.get("state_dir") or ota_root)
     update_lock = Path(config.get("update_lock_path") or state_dir / "update.lock")

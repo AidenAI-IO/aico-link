@@ -120,6 +120,10 @@ class AicoPowerTests(unittest.TestCase):
                           mock.call("suspend_resume")])
 
     def test_maintenance_vetoes_manual_and_idle_deep_sleep_before_disconnect(self):
+        # Explicit null paths must still honor the updater's default lock.
+        config = CLI.USERDATA / "debian/ota/config.json"
+        config.parent.mkdir(parents=True)
+        config.write_text('{"state_dir": null, "update_lock_path": null}')
         _, events = self.online_wifi()
         for path in (CLI.MAINTENANCE_LOCK, CLI.USERDATA / "ota/update.lock"):
             path.parent.mkdir(parents=True, exist_ok=True)
