@@ -89,6 +89,13 @@ class FeedbackReviewTest(unittest.TestCase):
 
         with patch.object(analysis, "urlopen", respond):
             self.assertEqual(analysis.model_review(payload), (report, {"prompt_tokens": 45}))
+            choice["message"]["content"] = f"```json\n{json.dumps(report)}\n```"
+            self.assertEqual(analysis.model_review(payload)[0], report)
+            choice["message"]["content"] = '{"private-issue-text": false}'
+            with self.assertRaisesRegex(ValueError, "schema mismatch") as failure:
+                analysis.model_review(payload)
+            self.assertNotIn("private-issue-text", str(failure.exception))
+            choice["message"]["content"] = json.dumps(report)
             choice["finish_reason"] = "length"
             with self.assertRaisesRegex(ValueError, "incomplete"):
                 analysis.model_review(payload)

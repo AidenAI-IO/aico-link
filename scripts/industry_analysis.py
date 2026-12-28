@@ -487,7 +487,8 @@ def chat_review(payload, model, key, base_url):
         data=json_text({
             "model": model, "max_tokens": 16384, "response_format": {"type": "json_object"},
             "messages": [
-                {"role": "system", "content": SYSTEM + "\nReturn JSON matching this schema:\n" + json_text(OUTPUT_SCHEMA)},
+                {"role": "system", "content": SYSTEM + "\nReturn one JSON object without Markdown. "
+                 "Include all five fields even when their arrays are empty. Schema:\n" + json_text(OUTPUT_SCHEMA)},
                 {"role": "user", "content": json_text(payload)},
             ],
         }).encode(),
@@ -496,16 +497,29 @@ def chat_review(payload, model, key, base_url):
         with urlopen(request, timeout=900) as response:
             body = json.load(response)
         choice = body["choices"][0]
-        if choice["finish_reason"] != "stop":
-            raise ValueError
-        result = json.loads(choice["message"]["content"])
-        if not isinstance(result, dict) or set(result) != set(OUTPUT_SCHEMA["required"]):
-            raise ValueError
+        content = choice["message"]["content"]
     except HTTPError as error:
         raise ValueError(f"Chat Completions review returned HTTP {error.code}") from None
     except (IndexError, KeyError, TypeError, ValueError):
-        raise ValueError("Invalid or incomplete Chat Completions review response") from None
-    usage = body.get("usage") or {}
+        raise ValueError("Invalid Chat Completions response envelope") from None
+    reason = choice.get("finish_reason")
+    if reason != "stop":
+        category = reason if reason in ("length", "content_filter", "tool_calls") else "unknown"
+        raise ValueError(f"Chat Completions review incomplete ({category})")
+    if not isinstance(content, str) or not content.strip():
+        raise ValueError("Chat Completions returned no report text")
+    fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", content.strip(), re.DOTALL | re.IGNORECASE)
+    try:
+        result = json.loads(fenced[1] if fenced else content)
+    except json.JSONDecodeError as error:
+        raise ValueError(f"Invalid report JSON at character {error.pos} of {len(content)}") from None
+    if not isinstance(result, dict):
+        raise ValueError("Expected a report object")
+    expected = set(OUTPUT_SCHEMA["required"])
+    if set(result) != expected:
+        missing = ", ".join(sorted(expected - set(result))) or "none"
+        raise ValueError(f"Report schema mismatch (missing {missing}, extra fields {len(set(result) - expected)})")
+    usage = body.get("usage") if isinstance(body.get("usage"), dict) else {}
     return result, {k: v for k, v in usage.items() if k.endswith("_tokens") and type(v) is int}
 
 
