@@ -341,6 +341,7 @@ func (s *Server) observeWiFiStatusContext(ctx context.Context, probeTimeout, add
 				status["detail"] = detail
 				status["state"], status["ssid"], status["ip_address"] = values["wpa_state"], ssid, values["ip_address"]
 				status["connected"] = values["wpa_state"] == "COMPLETED"
+				status["enabled"] = values["wpa_state"] != wifiInterfaceDisabled
 				if status["connected"] == true {
 					observeIPv4(values["ip_address"])
 					if signal, ok := s.queryWiFiLinkSignalContext(ctx); ok {
