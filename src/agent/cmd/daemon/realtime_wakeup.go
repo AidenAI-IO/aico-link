@@ -975,7 +975,7 @@ func realtimeSessionSetup(cfg agent.Config, runtime *agent.Runtime, tasks *agent
 	}
 	voice := cfg.VoiceModel
 	session := realtimevoice.SessionConfig{
-		APIKey: voice.APIKey, Model: voice.Model, Voice: voice.Voice,
+		APIKey: voice.APIKey, Model: cfg.RealtimeModel(), Voice: voice.Voice,
 		InputAudioFormat: voice.InputAudioFormat, OutputAudioFormat: voice.OutputAudioFormat,
 		ThinkingLevel: voice.ThinkingLevel, TextOutputOnly: textOnly,
 	}
@@ -988,13 +988,15 @@ func realtimeSessionSetup(cfg agent.Config, runtime *agent.Runtime, tasks *agent
 	// Native providers emit delegation events. All others can only call
 	// delegate; the four task-management functions belong to Classic.
 	provider, _ := realtimevoice.LookupProviderDescriptor(realtimeProviderType(cfg))
+	clientDelegation := realtimevoice.UsesClientDelegation(provider.Name, session.Model)
+	provider.ClientDelegation = clientDelegation
 	session.ScreenVideo = voice.ScreenVideo && !textOnly && !cfg.EnvironmentBridge.Enabled &&
-		realtimevoice.SupportsVideoInput(provider.Name, voice.Model)
-	if !provider.ClientDelegation {
+		realtimevoice.SupportsVideoInput(provider.Name, session.Model)
+	if !clientDelegation {
 		session.Tools = []realtimevoice.Tool{delegationTool()}
 	}
 	session.Instructions = withRealtimeUserProfile(runtime, cfg.RealtimeInstructions(provider, session.ScreenVideo))
-	return session, realtimeVoiceToolExecutor{runtime: runtime, tasks: tasks, clientDelegation: provider.ClientDelegation}
+	return session, realtimeVoiceToolExecutor{runtime: runtime, tasks: tasks, clientDelegation: clientDelegation}
 }
 
 func withRealtimeUserProfile(runtime *agent.Runtime, instructions string) string {

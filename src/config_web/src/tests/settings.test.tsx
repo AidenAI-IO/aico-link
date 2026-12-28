@@ -529,18 +529,30 @@ it('warns after saving a model when the connection probe fails', async () => {
   });
   app.model.dispose();
 });
-it.each(['voice', 'decision'])(
+it.each(['voice', 'voice-openrouter', 'decision'] as const)(
   'adds confirmed custom %s models to suggestions and keeps them after switching',
   async (kind) => {
+    const providerType = kind === 'voice-openrouter' ? 'openrouter' : 'qwen';
     let config: Configuration =
-      kind === 'voice'
-        ? {
+      kind === 'decision'
+        ? { decision: { provider: 'openrouter', model: 'custom/first' } }
+        : {
             voice_model: { provider: 'demo' },
-            voice_model_providers: { demo: { type: 'qwen', model: 'custom/first' } },
-          }
-        : { decision: { provider: 'openrouter', model: 'custom/first' } };
+            voice_model_providers: { demo: { type: providerType, model: 'custom/first' } },
+          };
+    const reads: string[] = [];
     const app = setup(async (path) => {
-      if (path.startsWith('/api/models')) return { models: [] };
+      if (path.startsWith('/api/models')) {
+        reads.push(path);
+        return kind === 'voice-openrouter'
+          ? {
+              status: 'auth_failed',
+              models: [
+                { id: 'catalog/live', name: 'Live Model', description: 'Audio', recommended: true },
+              ],
+            }
+          : { models: [] };
+      }
       if (path === '/api/config/schema')
         return {
           sections: [
@@ -553,20 +565,36 @@ it.each(['voice', 'decision'])(
       return { config, config_valid: true };
     }, config);
     app.props.route =
-      kind === 'voice'
-        ? { path: '/voice/model', query: { kind: 'realtime' } }
-        : { path: '/model/decision' };
-    app.mount(kind === 'voice' ? <VoiceOptions {...app.props} /> : <DecisionPage {...app.props} />);
+      kind === 'decision'
+        ? { path: '/model/decision' }
+        : { path: '/voice/model', query: { kind: 'realtime' } };
+    app.mount(
+      kind === 'decision' ? <DecisionPage {...app.props} /> : <VoiceOptions {...app.props} />,
+    );
     await act(flush);
     config =
-      kind === 'voice'
-        ? { ...config, voice_model_providers: { demo: { type: 'qwen', model: 'custom/second' } } }
-        : { decision: { provider: 'openrouter', model: 'custom/second' } };
+      kind === 'decision'
+        ? { decision: { provider: 'openrouter', model: 'custom/second' } }
+        : {
+            ...config,
+            voice_model_providers: { demo: { type: providerType, model: 'custom/second' } },
+          };
     act(() => app.model.publishSave({ config }));
     await act(flush);
     const input = screen.getByRole('combobox');
     fireEvent.focus(input);
-    fireEvent.change(input, { target: { value: '' } });
+    if (kind === 'voice-openrouter') {
+      const params = new URL(reads[0] || 'http://board', 'http://board').searchParams;
+      expect(params.get('provider')).toBe('openrouter');
+      expect(params.get('kind')).toBe('realtime');
+      expect(params.get('record')).toBe('demo');
+      const notice = screen.getByRole('status');
+      expect(input.getAttribute('aria-describedby')).toBe(notice.id);
+      expect(screen.getByRole('option', { name: /Live Model.*Audio/ })).toBeTruthy();
+    } else {
+      if (kind === 'voice') expect(reads).toEqual([]);
+      fireEvent.change(input, { target: { value: '' } });
+    }
     expect(screen.getByRole('option', { name: 'custom/first' })).toBeTruthy();
     expect(screen.getByRole('option', { name: 'custom/second' })).toBeTruthy();
     app.model.dispose();

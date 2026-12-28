@@ -752,7 +752,7 @@ configuration:
 - **Decision models:** TypeSafe, OpenAI, Gemini, and OpenRouter share two retries
   with 400 ms and 800 ms delays and a 15-second
   overall budget (or a shorter caller deadline).
-- **Realtime:** OpenAI, Qwen, Gemini Live, xAI, Moss, StepFun, and Speko retry failed
+- **Realtime:** OpenAI, OpenRouter, Qwen, Gemini Live, xAI, Moss, StepFun, and Speko retry failed
   connection/session setup twice, with 500 ms and 1 s delays. WebSocket upgrade
   failures preserve HTTP status and `Retry-After`; setup timeouts and structured
   transient server errors are retryable. Setup remains bounded by the caller's
@@ -1119,7 +1119,7 @@ Use `input_mode = "stt"` to select the existing VAD/STT/LLM/TTS wakeup loop.
 Config Web renders the selector when `agent.input_mode = "realtime"`. Provider
 credentials and model settings live in `[voice_settings.realtime.providers.<name>]`, so
 switching the selector never overwrites another provider's saved configuration.
-The current adapters are Qwen Live, Speko S2S, OpenAI GPT-Live, Google Gemini Live, xAI Grok Voice, Moss Live, Volcengine Seed Realtime, and StepFun StepAudio Realtime.
+The current adapters are Qwen Live, Speko S2S, OpenAI GPT-Live, OpenRouter Realtime, Google Gemini Live, xAI Grok Voice, Moss Live, Volcengine Seed Realtime, and StepFun StepAudio Realtime.
 The session always starts with the built-in realtime voice instruction. If
 `[conversation_settings.agent].prompt` is non-empty, it is appended after that
 base instruction; it does not replace it.
@@ -1187,6 +1187,12 @@ api_key = "$STEPFUN_API_KEY"
 model = "stepaudio-3-realtime"
 voice = "jingdiannvsheng"
 
+[voice_settings.realtime.providers.openrouter-main]
+type = "openrouter"
+api_key = "$OPENROUTER_API_KEY"
+model = "openai/gpt-realtime-2.1"
+voice = "marin"
+
 [voice_settings.realtime]
 provider = "speko-main"
 ```
@@ -1211,11 +1217,12 @@ environment bridges and other models do not stream video. Custom gateways
 must support HTTPS session creation for [Live WebRTC](realtime-voice.md),
 and the network must allow WebRTC media traffic.
 
-Configure the main model for Worker execution. [GPT-Live, Qwen Live and
-Moss Live](realtime-voice.md) use client delegation without any foreground
-tools. Other realtime providers expose only `delegate` and use the same helper
-model for routing. Missing backend credentials
-do not transfer device tools to the voice model.
+Configure the main model for Worker execution. [GPT-Live (including
+`openai/gpt-live-*` on OpenRouter), Qwen Live and Moss Live](realtime-voice.md)
+use client delegation without any foreground tools. Other realtime providers and
+OpenRouter GA models expose only `delegate` and use the same helper model for
+routing. Missing backend credentials do not transfer device tools to the voice
+model.
 
 To use [Doubao Seed Realtime 1.0](https://docs.volcengine.com/docs/zh/doubao-voice/seedrealtime.md),
 select `provider = "seed"` above or choose **Volcengine · Doubao Seed Realtime**
@@ -1236,16 +1243,50 @@ gateway. The `stepaudio-3-realtime-preview` ID expires on 31 December 2026.
 StepFun keeps text and audio output together, so text-only realtime sessions
 are rejected.
 
+To use **OpenRouter Realtime**, select `provider = "openrouter-main"` above or
+choose **OpenRouter Realtime** in Config Web. Use an OpenRouter API key from a
+Global-region workspace enabled for the Realtime alpha preview. The adapter
+connects to `wss://openrouter.ai/api/alpha/realtime?model=<author>/<slug>` (or
+an `endpoint` override) and dispatches protocols by `model`:
+
+- **OpenAI Realtime GA event schema** (24 kHz mono PCM16 both ways, `delegate`
+  function tool): conversational speech-to-speech models such as
+  `openai/gpt-realtime-2.1` (default; enables `gpt-transcribe` caller
+  transcription with automatic fallback if an upstream endpoint such as Azure
+  Voice Live rejects it), `openai/gpt-realtime-2.1-mini`, `x-ai/grok-voice`,
+  `elevenlabs/realtime-v1-mini` / `realtime-v1-max`,
+  `qwen/qwen3.8-omni-flash-realtime` / `qwen/qwen-audio-3.1-realtime-*` (no
+  caller transcripts during alpha), `google/gemini-4-live` / `gemini-3.8-live` /
+  `gemini-live-1` (audio-only output without reply transcripts or manual
+  cancellation during alpha; auto-continues after tool results),
+  `microsoft/realtime-flash-1` / `azure-realtime`, and
+  `fish-audio/realtime-1-mini`. Replays recent text and reference items after
+  connecting.
+- **GPT-Live native WebSocket protocol** (`openai/gpt-live-1`,
+  `openai/gpt-live-1.2`): full-duplex 24 kHz PCM16 audio/text with native client
+  delegation (`session.delegation.created` / `session.commentary.append`, no
+  foreground tools), startup history injected via `session.start` instructions,
+  and `openrouter-events` negotiated for session metadata/cost events. Does not
+  support WebRTC screen video; use the native `openai` provider for
+  `gpt-live-1.2` screen sharing.
+
+Dedicated STT/TTS models (`elevenlabs/scribe-*`, `inworld/*`, `assemblyai/*`)
+and single-shot deferred-channel models (`meta/muse-realtime-voice-*`,
+`google/gemini-live-duplex-*`) are rejected in realtime conversation mode. When
+an OpenRouter record is selected, Config Web fetches available conversational
+realtime models from `GET /api/alpha/realtime/models`, falling back to built-in
+recommendations when offline or before a key is saved.
+
 | Field | Providers | Description |
 | ----- | --------- | ----------- |
-| `type` | all | Adapter type: `qwen`, `speko`, `openai`, `gemini`, `xai`, `moss`, `volcengine`, or `stepfun`. |
+| `type` | all | Adapter type: `qwen`, `speko`, `openai`, `openrouter`, `gemini`, `xai`, `moss`, `volcengine`, or `stepfun`. |
 | `api_key` | all | Provider credential; supports `$ENV_VAR` expansion. For Gemini Vertex, this is an OAuth access token. |
 | `model` / `voice` | all | Provider-specific model and voice. Speko requires an explicit model; voice may stay empty for the selected upstream default. Moss Live uses its default persona and ignores `voice`. |
 | `model` / `voice` | Qwen Live | Foreground model: `qwen-audio-4.0-realtime-preview` (default, duplex) or `qwen-audio-3.1-realtime-flash`. The adapter defaults to `zhixia`. The URL always selects `qwen-audio-3.1-live`. |
 | `workspace_id` / `region` | Qwen Live | Beijing workspace ID required unless `endpoint` overrides routing. Leave region empty or use `cn-beijing`. |
 | `auth_mode` | Gemini | `api_key` (default) for the Gemini Developer API, or `vertex` for Vertex OAuth. |
 | `project_id` / `location` | Gemini Vertex | Required Google Cloud project and Vertex region, for example `us-central1`. |
-| `endpoint` | Qwen, OpenAI, Gemini, xAI, Moss, Volcengine, StepFun | Optional WebSocket endpoint override, primarily for regional gateways and protocol tests. |
+| `endpoint` | Qwen, OpenAI, OpenRouter, Gemini, xAI, Moss, Volcengine, StepFun | Optional WebSocket endpoint override, primarily for regional gateways and protocol tests. |
 | `thinking_level` | Gemini | Thinking depth for Live Extended Thinking models: `LOW` (default), `MINIMAL`, `MEDIUM`, or `HIGH`. Only applies to models that support thinking; other models ignore it. |
 | `upstream_provider` | Speko | Required S2S upstream: `google` (or `gemini`) or `xai`, paired with `model`. Automatic routing is disabled because it may select an unsupported WebRTC route. OpenAI is not a supported Speko route in Aico; use the top-level `openai` provider instead. |
 | `agent_id` / `base_url` | Speko | Optional Speko agent ID and API base URL override. |

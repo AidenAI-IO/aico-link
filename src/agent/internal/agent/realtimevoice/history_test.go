@@ -8,28 +8,47 @@ import (
 func TestConversationSnapshotDelivery(t *testing.T) {
 	const question = "which flight?"
 	const answer = "the morning flight"
-	for _, provider := range []string{ProviderGemini, ProviderXAI, ProviderSpeko, ProviderVolcengine, ProviderStepFun, ProviderOpenAI, ProviderQwen, ProviderMoss} {
-		t.Run(provider, func(t *testing.T) {
+	cases := []struct {
+		name     string
+		provider string
+		model    string
+		startup  bool
+	}{
+		{name: ProviderGemini, provider: ProviderGemini},
+		{name: ProviderXAI, provider: ProviderXAI},
+		{name: ProviderSpeko, provider: ProviderSpeko},
+		{name: ProviderVolcengine, provider: ProviderVolcengine},
+		{name: ProviderStepFun, provider: ProviderStepFun},
+		{name: ProviderOpenRouter, provider: ProviderOpenRouter},
+		{name: ProviderOpenRouter + "/gpt-live", provider: ProviderOpenRouter, model: "openai/gpt-live-1.2", startup: true},
+		{name: ProviderOpenAI, provider: ProviderOpenAI, startup: true},
+		{name: ProviderQwen, provider: ProviderQwen, startup: true},
+		{name: ProviderMoss, provider: ProviderMoss, startup: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
 			for _, recent := range []bool{false, true} {
-				cfg := SessionConfig{Instructions: "base"}
+				cfg := SessionConfig{Model: tc.model, Instructions: "base"}
 				h := ConversationSnapshot{Reference: "<state>flight CA1234</state>"}
 				if recent {
 					h.Recent = []DelegationMessage{{Role: "user", Content: question}, {Role: "assistant", Content: answer}}
 				} else {
 					h.Reference += "\n<earlier_conversation>" + question + " " + answer + "</earlier_conversation>"
 				}
-				items := h.Prepare(provider, &cfg)
+				items := h.Prepare(tc.provider, &cfg)
 				var history string
-				switch provider {
-				case ProviderOpenAI, ProviderQwen, ProviderMoss:
+				if tc.startup {
 					if len(items) != 0 || !strings.Contains(cfg.Instructions, h.Reference) || (!recent && len(cfg.InitialMessages) != 0) {
 						t.Fatalf("incorrect startup context: %+v, replay %+v", cfg, items)
+					}
+					if tc.provider == ProviderOpenRouter && len(cfg.InitialMessages) != 0 {
+						t.Fatalf("OpenRouter GPT-Live must not populate session.input InitialMessages: %+v", cfg.InitialMessages)
 					}
 					history = cfg.Instructions
 					for _, turn := range cfg.InitialMessages {
 						history += turn.Content
 					}
-				default:
+				} else {
 					if cfg.Instructions != "base" || len(cfg.InitialMessages) != 0 || len(items) != len(h.Recent)+1 {
 						t.Fatalf("history must only be replayed after connection: %+v, %+v", cfg, items)
 					}

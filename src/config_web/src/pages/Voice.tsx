@@ -13,13 +13,20 @@ import {
   placeholderFor,
   sectionFields,
 } from '../lib/schema';
-import { msg, resolve } from '../lib/i18n';
+import { getActiveLocale, msg, resolve } from '../lib/i18n';
 import { apiError } from '../api/client';
 import { ConfigField, QueryError } from '../components/fields';
 import { ProviderMark, SelectedCheck } from '../components/marks';
 import { Button, Group, Icon, Row, Text } from '../components/ui';
 import { confirmSheet, toast } from '../components/overlays';
-import { CONNECTION_KEYS, ProviderForm, recordsOf, deleteProvider, useCodexStatus } from './Models';
+import {
+  CONNECTION_KEYS,
+  ProviderForm,
+  recordsOf,
+  deleteProvider,
+  useCodexStatus,
+  type ModelCatalogue,
+} from './Models';
 import { SwipeRow } from '../components/SwipeRow';
 import { Loading } from '../components/Loading';
 import { isInitialLoading } from '../state/resource';
@@ -479,21 +486,62 @@ export function VoiceProviderEdit(props: PageProps) {
 }
 
 export function VoiceOptions(props: PageProps) {
+  const localeRevision = useAtomValue(props.model.locale);
   const history = useAtomValue(props.model.modelHistory);
   const mode = useAtomValue(props.model.voiceMode);
   const kind = kindOf(props),
     spec = KINDS[kind];
+  const modelOnly = props.route.path.endsWith('/model');
   const saver = useSettings(
     props,
-    msg(
-      props.route.path.endsWith('/model') ? 'model.model' : 'voice.extra',
-      props.route.path.endsWith('/model') ? '模型' : 'Extra',
-    ),
+    msg(modelOnly ? 'model.model' : 'voice.extra', modelOnly ? '模型' : 'Extra'),
     '/voice',
   );
   const schema = useSchema(props.model);
   const name = String(section(saver.config, spec.ref).provider || ''),
     record = recordsOf(saver.config, spec.records)[name];
+  const fetchRealtimeCatalog = kind === 'realtime' && modelOnly && record?.type === 'openrouter';
+  const catalog = useQuery(
+    (signal) =>
+      fetchRealtimeCatalog
+        ? props.model.send<ModelCatalogue>(
+            `/api/models?${new URLSearchParams({
+              provider: 'openrouter',
+              kind: 'realtime',
+              locale: getActiveLocale(),
+              ...(name ? { record: name } : {}),
+            })}`,
+            { signal },
+          )
+        : Promise.resolve({ models: [] } as ModelCatalogue),
+    [
+      fetchRealtimeCatalog,
+      name,
+      record?.base_url,
+      record?.endpoint,
+      record?.has_api_key,
+      props.model,
+      localeRevision,
+    ],
+  );
+  const catalogModels = (catalog.data?.models || []).map((entry) =>
+    entry.recommended
+      ? {
+          ...entry,
+          name: entry.name || entry.id,
+          description: [resolve(msg('provider.recommended', '推荐')), entry.description || '']
+            .filter(Boolean)
+            .join(' · '),
+        }
+      : entry,
+  );
+  const catalogStatus = fetchRealtimeCatalog ? catalog.data?.status : undefined;
+  const catalogMessage =
+    catalogStatus === 'auth_failed'
+      ? msg('model.catalog_auth_failed', '厂商拒绝了 API Key，请核对密钥')
+      : catalogStatus === 'access_denied'
+        ? msg('model.catalog_access_denied', '当前凭证无权访问厂商模型列表')
+        : undefined;
   const ctx = Object.fromEntries(
     Object.entries(record || {}).map(([key, value]) => [`${spec.records}.${key}`, value]),
   );
@@ -505,7 +553,6 @@ export function VoiceOptions(props: PageProps) {
   for (const field of sectionFields(schema.data, spec.records))
     if (record && field.enum?.length && ctx[`${spec.records}.${field.key}`] == null)
       ctx[`${spec.records}.${field.key}`] = displayDefault(field, String(record.type || ''));
-  const modelOnly = props.route.path.endsWith('/model');
   const fields = sectionFields(schema.data, spec.records).filter(
     (field) =>
       field.key !== 'type' &&
@@ -519,6 +566,7 @@ export function VoiceOptions(props: PageProps) {
       <QueryError {...schema} />
       {record ? (
         <Group>
+          {fetchRealtimeCatalog && <QueryError inGroup {...catalog} />}
           {!modelOnly &&
             sectionFields(schema.data, spec.ref)
               .filter(
@@ -549,14 +597,18 @@ export function VoiceOptions(props: PageProps) {
               suggestions={
                 field.key === 'model'
                   ? withModelHistory(
-                      optionsFor(field, record.type).map((option) => ({
-                        id: option.value,
-                        name: resolve(optionLabel(spec.records, field.key, option)),
-                      })),
+                      fetchRealtimeCatalog && catalogModels.length
+                        ? catalogModels
+                        : optionsFor(field, record.type).map((option) => ({
+                            id: option.value,
+                            name: resolve(optionLabel(spec.records, field.key, option)),
+                          })),
                       history[modelScope(spec.records, name, record)],
                     )
                   : undefined
               }
+              status={field.key === 'model' ? catalogMessage : undefined}
+              showAllOnFocus={field.key === 'model' && fetchRealtimeCatalog}
               save={(value) =>
                 saver.change(`${spec.records}.${name}.${field.key}`, {
                   [spec.records]: { [name]: { [field.key]: value } },

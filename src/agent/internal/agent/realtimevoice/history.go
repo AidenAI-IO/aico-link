@@ -17,14 +17,15 @@ type ConversationSnapshot struct {
 // items to replay after negotiation. Never send both forms of the same turn,
 // or put replayable history in a Speko credential mint request.
 func (h ConversationSnapshot) Prepare(provider string, cfg *SessionConfig) []ContextItem {
-	switch provider {
-	case ProviderOpenAI:
+	switch {
+	case provider == ProviderOpenAI:
 		cfg.InitialMessages = h.Recent
 		if h.Reference != "" {
 			cfg.Instructions += "\n\n" + h.Reference
 		}
 		return nil
-	case ProviderMoss, ProviderQwen, ProviderSkydive:
+	case provider == ProviderMoss, provider == ProviderQwen, provider == ProviderSkydive,
+		normalizeProviderName(provider) == ProviderOpenRouter && cfg != nil && IsOpenRouterGPTLiveModel(cfg.Model):
 		// These providers accept instructions but no history items. MOSS
 		// limits session.instructions to 16,000 Unicode characters. Drop
 		// whole blocks rather than truncating quoted data or the base prompt.
