@@ -23,6 +23,7 @@ var backgroundWorkerToolNames = []string{
 	"recall_session_chunks",
 	"skill_list",
 	"skill_read",
+	toolReadImage,
 }
 
 // backgroundShellDisabledReason is what device-cli reports in a background
@@ -37,6 +38,7 @@ const backgroundWorkerSystemPrompt = `You are a Worker of Aico, the AI agent run
 - Use aico_status for the Aico Link controller's hardware resources, not the phone's.
 - The only setting you may change is Aico's own speaker volume, and only when the task requests it. Use audio_volume, never the shell. Pass no arguments for queries, volume for an absolute target or delta for a relative adjustment in one call. Verify changes against the returned volume and report it. If unavailable or unverified, say so.
 - Your shell runs one-shot commands on the Aico Link controller: use it for precise time, calculations, reading files and HTTP requests. It cannot reach any device.
+- When the task names an image file, look at it with read_image before you answer. If you cannot see the image, say so and never guess what it shows.
 - Your final reply is the result of this work. It goes to the assistant, who tells the user, and it ends the work. Do not ask questions in it.
 - If the work needs information only the user can give, or needs the phone or another device, stop and say exactly what is missing or what device work is needed, so the assistant can follow up.
 - Report what you found and where it came from. Do not fill gaps with guesses; say what you could not confirm.

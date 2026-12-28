@@ -226,6 +226,48 @@ func TestChatImagesAreSavedAsSharedUploads(t *testing.T) {
 	}
 }
 
+// Realtime chat accepts the same attachments as Classic chat: the session gets
+// the image with its saved path, and the user message keeps it.
+func TestRealtimeChatForwardsAttachments(t *testing.T) {
+	for _, target := range []string{"/api/chat", "/api/chat?stream=1"} {
+		t.Run(target, func(t *testing.T) {
+			t.Setenv("AICO_SHARE_DIR", t.TempDir())
+			server := newHistoryPageTestServer(t, 0)
+			server.pendingResults = map[string]*chatPendingResult{}
+			requests := make(chan RealtimeChatRequest, 1)
+			server.SetRealtimeChatHandler(func(_ context.Context, req RealtimeChatRequest) (<-chan RealtimeChatEvent, error) {
+				requests <- req
+				events := make(chan RealtimeChatEvent, 1)
+				events <- RealtimeChatEvent{Type: RealtimeChatEventDone, Response: "a cat"}
+				close(events)
+				return events, nil
+			})
+			body, _ := json.Marshal(ChatRequest{RequestID: "photo", Attachments: []MessageAttachment{
+				{Kind: AttachmentKindImage, Name: "photo.png", MIMEType: "image/png", Data: base64.StdEncoding.EncodeToString([]byte("png"))},
+			}})
+			rec := httptest.NewRecorder()
+			server.handleChat(rec, httptest.NewRequest(http.MethodPost, target, bytes.NewReader(body)))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d: %s", rec.Code, rec.Body)
+			}
+			select {
+			case req := <-requests:
+				if req.Message == "" || len(req.Attachments) != 1 || string(req.Attachments[0].Data) != "png" || req.Attachments[0].Path == "" {
+					t.Fatalf("realtime request = %+v", req)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("the message did not reach the realtime session")
+			}
+			store := server.rawConversation()
+			store.mu.Lock()
+			defer store.mu.Unlock()
+			if len(store.messages) == 0 || len(store.messages[0].Attachments) != 1 || store.messages[0].Attachments[0].DownloadURL == "" {
+				t.Fatalf("the user message lost its image: %+v", store.messages)
+			}
+		})
+	}
+}
+
 func TestSharedImageName(t *testing.T) {
 	for _, tc := range []struct{ name, mimeType, want string }{
 		{"diagram", "image/svg+xml", "diagram.svg"},

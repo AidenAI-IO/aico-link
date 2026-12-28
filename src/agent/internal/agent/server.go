@@ -375,11 +375,13 @@ type ChatRequest struct {
 	PhoneID     string              `json:"phone_id,omitempty"`
 }
 
-// RealtimeChatRequest is the text-only request forwarded to an active
-// realtime voice session.
+// RealtimeChatRequest is a typed message forwarded to an active realtime voice
+// session. Attachments reach the voice model only when it accepts images;
+// otherwise a Worker opens them from their shared paths.
 type RealtimeChatRequest struct {
-	RequestID string
-	Message   string
+	RequestID   string
+	Message     string
+	Attachments []InputAttachment
 }
 
 // RealtimeChatEvent is emitted by a realtime chat handler. Delta events are
@@ -1120,11 +1122,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if handler := s.realtimeChatHandlerSnapshot(); handler != nil {
-		if len(turnInput.Attachments) > 0 {
-			http.Error(w, "realtime chat supports text messages only", http.StatusBadRequest)
-			return
-		}
-		s.handleRealtimeChatAsync(w, req, turnInput)
+		s.handleRealtimeChatAsync(w, req, turnInput, historyAttachments)
 		return
 	}
 	if s.runtime.ConfigSnapshot().Benchmark.RealtimeText {
@@ -2375,11 +2373,7 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if handler := s.realtimeChatHandlerSnapshot(); handler != nil {
-		if len(turnInput.Attachments) > 0 {
-			http.Error(w, "realtime chat supports text messages only", http.StatusBadRequest)
-			return
-		}
-		s.handleRealtimeChatStream(w, r, req, turnInput)
+		s.handleRealtimeChatStream(w, r, req, turnInput, historyAttachments)
 		return
 	}
 	inputText := turnInput.InputText
@@ -4774,10 +4768,7 @@ func (s *Server) resolveRequestInput(req ChatRequest) (TurnInput, []MessageAttac
 	if err != nil {
 		return TurnInput{}, nil, err
 	}
-	// Realtime chat refuses attachments, so do not leave copies behind for it.
-	if s.realtimeChatHandlerSnapshot() == nil {
-		s.shareChatImages(decodedAttachments, historyAttachments)
-	}
+	s.shareChatImages(decodedAttachments, historyAttachments)
 
 	audioAttachment, nonAudioAttachments, err := splitAudioAttachment(decodedAttachments)
 	if err != nil {

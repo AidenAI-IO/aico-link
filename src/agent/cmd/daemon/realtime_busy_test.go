@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -42,6 +43,7 @@ type busyTestSession struct {
 	capabilities realtimevoice.Capabilities
 	textMu       sync.Mutex
 	texts        []string
+	images       []realtimevoice.Image
 }
 
 func (s *busyTestSession) Info() realtimevoice.SessionInfo {
@@ -61,6 +63,19 @@ func (s *busyTestSession) SendText(_ context.Context, text string) error {
 	s.texts = append(s.texts, text)
 	s.textMu.Unlock()
 	return nil
+}
+
+func (s *busyTestSession) SendTextWithImages(ctx context.Context, text string, images []realtimevoice.Image) error {
+	s.textMu.Lock()
+	s.images = append(s.images, images...)
+	s.textMu.Unlock()
+	return s.SendText(ctx, text)
+}
+
+func (s *busyTestSession) sentImages() []realtimevoice.Image {
+	s.textMu.Lock()
+	defer s.textMu.Unlock()
+	return slices.Clone(s.images)
 }
 
 func (s *busyTestSession) countTexts(substr string) int {
@@ -226,6 +241,7 @@ type busySessionSetup struct {
 	capabilities realtimevoice.Capabilities
 	router       *delegationTestModel
 	audio        *watchdogAudio
+	model        string
 }
 
 // Socket reads prevent synctest's clock from advancing. Keep microphone traffic
@@ -285,7 +301,7 @@ func (setup busySessionSetup) start(t *testing.T, timeout time.Duration, bridges
 	registry := realtimevoice.NewProviderRegistry()
 	registry.Register("gemini", func(realtimevoice.ProviderConfig) realtimevoice.Provider { return busyTestProvider{raw} })
 	busyTestConfigDir = t.TempDir()
-	cfg := agent.Config{ConfigDir: busyTestConfigDir, Locale: "zh-CN", VoiceModel: agent.VoiceModelConfig{Provider: "gemini"},
+	cfg := agent.Config{ConfigDir: busyTestConfigDir, Locale: "zh-CN", VoiceModel: agent.VoiceModelConfig{Provider: "gemini", Model: setup.model},
 		Audio: agent.AudioConfig{Backend: "audio_service", SampleRate: 16000, Channels: 1, BitWidth: 16}}
 	var voice *agent.RealtimeVoiceSession
 	if setup.audio == nil {

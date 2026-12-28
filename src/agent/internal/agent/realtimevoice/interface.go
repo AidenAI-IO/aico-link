@@ -388,6 +388,14 @@ type Delegation struct {
 	Objective  string              `json:"objective,omitempty"`
 	Reason     string              `json:"reason,omitempty"`
 	Context    []DelegationMessage `json:"context,omitempty"`
+	// Attachments are the files of the user's latest message that had any. The
+	// client adds them for the router; providers never send them.
+	Attachments []DelegationAttachment `json:"attachments,omitempty"`
+}
+
+type DelegationAttachment struct {
+	Path     string `json:"path"`
+	MIMEType string `json:"mime_type,omitempty"`
 }
 
 type DelegationMessage struct {

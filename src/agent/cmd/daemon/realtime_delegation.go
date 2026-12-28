@@ -68,6 +68,10 @@ type realtimeDelegations struct {
 	// Only the latest request can end the session. Re-engagement while
 	// the router is running invalidates a close, not ordinary task work.
 	latestRequest string
+	// attachments are the files of the latest message that had any, sent in
+	// attachmentTurn. A later request can still refer to them.
+	attachments    []realtimevoice.DelegationAttachment
+	attachmentTurn string
 }
 
 type delegationResult struct {
@@ -180,6 +184,9 @@ func (d *realtimeDelegations) start(wg *sync.WaitGroup) {
 		return
 	}
 	event := d.pending[0]
+	if event.Kind == realtimevoice.EventDelegationCreated {
+		event.Delegation.Attachments = d.attachments
+	}
 	var tasks []agenttask.Task
 	if event.Kind == realtimevoice.EventDelegationCancel {
 		tasks = d.executor.tasks.Outstanding()
@@ -451,6 +458,9 @@ func (d *realtimeDelegations) dispatch(ctx context.Context, event realtimevoice.
 		default:
 			return agenttask.Task{}, errInvalidDelegationPlan
 		}
+		if request.TurnID != "" && request.TurnID == d.attachmentTurn {
+			next.Prompt = withAttachmentPaths(next.Prompt, request.Attachments)
+		}
 		next.Cause = agenttask.Cause{TurnID: request.TurnID, ResponseID: event.ResponseID, ItemID: event.ItemID, CallID: request.ID}
 	}
 	if withdrawal && len(stops) == 1 {
@@ -459,6 +469,21 @@ func (d *realtimeDelegations) dispatch(ctx context.Context, event realtimevoice.
 		return task, err
 	}
 	return d.executor.tasks.ApplyDelegation(stops, updateID, next, settled...)
+}
+
+// withAttachmentPaths names every file sent with the request in the goal, so the
+// Worker finds them even when the voice model or the helper dropped a path.
+func withAttachmentPaths(goal string, files []realtimevoice.DelegationAttachment) string {
+	var missing []string
+	for _, file := range files {
+		if !strings.Contains(goal, file.Path) {
+			missing = append(missing, "- "+file.Path)
+		}
+	}
+	if len(missing) == 0 {
+		return goal
+	}
+	return goal + "\n\nFiles the user sent with this request:\n" + strings.Join(missing, "\n")
 }
 
 // Only the active delegation can receive a milestone. Unlike a result,

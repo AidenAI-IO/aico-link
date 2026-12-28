@@ -50,6 +50,14 @@ func (i Image) mimeType() string {
 	return "image/jpeg"
 }
 
+// ImageTextSender is an optional session capability for providers that can
+// show the model the images a user sent with a typed message. Like SendText, it
+// does not start a response. Callers use it only for a model SupportsImageInput
+// reports.
+type ImageTextSender interface {
+	SendTextWithImages(ctx context.Context, text string, images []Image) error
+}
+
 // ImageToolResultSender is an optional session capability for providers that
 // can show the model the images a tool returned. Callers use it only for a
 // model SupportsImageInput reports; other models get a text tool result.

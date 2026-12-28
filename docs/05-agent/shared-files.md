@@ -97,8 +97,13 @@ root as if uploaded through `POST /api/files`: they are listed with
 `shared_by: user`, a taken name gets a random suffix, and a name without an
 image extension gets one from the MIME type. The Agent receives the saved path
 next to the image, and the history entry carries its `download_url`. A failed
-save is logged and does not stop the turn. Turns sent while a realtime voice
-session handles chat refuse attachments and save nothing.
+save is logged and does not stop the turn.
+
+Turns sent while a realtime voice session handles chat accept the same
+attachments. A voice model that accepts images (currently Gemini 3.8 Live) sees
+them directly. Any other voice model receives only the saved paths and delegates
+the request, and a background Worker opens the image with `read_image`, so that
+Worker's model must accept images. Other files always go to a Worker by path.
 
 `GET /api/files` advertises `max_upload_bytes`, `available_upload_bytes` (free
 space after a 128 MiB reserve), and `reserved_storage_bytes`. The App checks
