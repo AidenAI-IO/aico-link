@@ -161,7 +161,8 @@ func taskNoticeText(task agenttask.Task) string {
 
 // pushUpdates settles each event after a successful write. A nil handler
 // leaves that kind pending, e.g. for batched results that require playback.
-func (e *realtimeTaskEvents) pushUpdates(progress, finished func(agenttask.Task) error) error {
+// Progress can also be deferred per task when its Live delegation is absent.
+func (e *realtimeTaskEvents) pushUpdates(progress func(agenttask.Task) (bool, error), finished func(agenttask.Task) error) error {
 	if e.queue == nil {
 		if finished == nil {
 			return nil
@@ -180,22 +181,29 @@ func (e *realtimeTaskEvents) pushUpdates(progress, finished func(agenttask.Task)
 		if _, settling := e.acking[record.ID]; settling {
 			continue
 		}
-		var task agenttask.Task
-		var ok bool
-		var push func(agenttask.Task) error
 		switch {
 		case record.Kind == agenttask.EventProgress && progress != nil:
-			push = progress
-			task, ok = e.tasks.ResolveProgress(record.Event)
+			task, ok := e.tasks.ResolveProgress(record.Event)
+			if !ok {
+				continue
+			}
+			sent, err := progress(task)
+			if err != nil {
+				return err
+			}
+			if !sent {
+				continue
+			}
 		case record.Kind == agenttask.EventFinished && finished != nil:
-			push = finished
-			task, ok = agenttask.DecodeFinished(record.Event)
-		}
-		if !ok {
+			task, ok := agenttask.DecodeFinished(record.Event)
+			if !ok {
+				continue
+			}
+			if err := finished(task); err != nil {
+				return err
+			}
+		default:
 			continue
-		}
-		if err := push(task); err != nil {
-			return err
 		}
 		// A new milestone or final result may have arrived during the write.
 		e.acknowledge(record.ID)

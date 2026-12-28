@@ -17,6 +17,7 @@ import (
 func TestGeminiProviderNormalizesLiveSession(t *testing.T) {
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	clientContents := make(chan map[string]any, 1)
+	silence := make(chan struct{}, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if got := r.URL.Query().Get("key"); got != "gemini-key" {
 			t.Errorf("api key query = %q", got)
@@ -71,6 +72,10 @@ func TestGeminiProviderNormalizesLiveSession(t *testing.T) {
 				if audio["mimeType"] != "audio/pcm;rate=16000" {
 					t.Errorf("audio = %#v", audio)
 				}
+				if audio["data"] == base64.StdEncoding.EncodeToString(make([]byte, 3200)) {
+					silence <- struct{}{}
+					continue
+				}
 				_ = conn.WriteJSON(map[string]any{"serverContent": map[string]any{
 					"modelTurn":           map[string]any{"parts": []any{map[string]any{"inlineData": map[string]any{"mimeType": "audio/pcm;rate=24000", "data": base64.StdEncoding.EncodeToString([]byte{4, 5})}}}},
 					"outputTranscription": map[string]any{"text": "hello", "finished": false},
@@ -102,6 +107,14 @@ func TestGeminiProviderNormalizesLiveSession(t *testing.T) {
 	defer session.Close()
 	if got := session.Info(); got.ID != "" || got.InputSampleRate != 16000 || got.OutputSampleRate != 24000 || got.InputAudioFormat != (AudioFormat{Encoding: "pcm_s16le", SampleRate: 16000, Channels: 1, BitDepth: 16}) || got.OutputAudioFormat != (AudioFormat{Encoding: "pcm_s16le", SampleRate: 24000, Channels: 1, BitDepth: 16}) {
 		t.Fatalf("session info = %+v", got)
+	}
+	if err := session.(KeepAliveSender).KeepAlive(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-silence:
+	case <-time.After(2 * time.Second):
+		t.Fatal("missing silent Gemini realtimeInput")
 	}
 	if err := session.SendAudio(context.Background(), []byte{1, 2}); err != nil {
 		t.Fatal(err)

@@ -20,6 +20,8 @@ func TestIsSessionIdleCloseMessage(t *testing.T) {
 		idle   bool
 	}{
 		{"observed wording", observedIdleReason, true},
+		{"client inactivity", "Session closed due to client inactivity.", true},
+		{"other policy close", "The operation was aborted.", false},
 		{"different idle window", "Your session was closed because no response was generated for 600 seconds.", true},
 		{"quota error", "Quota exceeded for this project", false},
 		{"unrelated session close", "Session closed: internal error", false},
