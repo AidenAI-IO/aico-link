@@ -133,6 +133,7 @@ An evaluation may run up to 24 model iterations within 5 minutes.
   "updated_at": "2026-12-21T10:00:00Z",
   "title": "Tue 12/22 09:40 CA925 to Tokyo",
   "body": "CA925 departs 09:40 from PVG T2…",
+  "emoji": "✈️",
   "priority": "normal",
   "dedupe_key": "trip:2026-12-22:tokyo",
   "sources": [{"type": "memory", "ref": "mem_123"}, {"type": "calendar", "ref": "e1"}],
@@ -144,6 +145,8 @@ An evaluation may run up to 24 model iterations within 5 minutes.
   "run_id": "…"
 }
 ```
+
+`emoji` is one emoji the model picks for the subject of the item. The board drops a value that is not a single emoji, and an update without one keeps the previous emoji. Items without `emoji`, such as those from older firmware, show an icon for their source.
 
 `kind` is `discovery` for a [discovery](#discoveries) and is omitted for other items. The `trigger` field is `scheduled` for a regular check, `recheck` for an automatic retry or follow-up, or `daily` for a full evaluation.
 
