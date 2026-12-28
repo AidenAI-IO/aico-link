@@ -146,16 +146,17 @@ The client routes both forms through the same ordered queue.
 A provider cancelling a function call withdraws only pending routing, never
 a Worker already dispatched.
 
-All realtime audio providers share the same local rules. When a provider
-emits a confirmed final user transcript such as “打开短信”, it can start a
-single phone action immediately, even if the provider never delegates. Qwen
-and GPT-Live send only incremental captions without a confirmed
-transcript-done boundary: the adapter groups them on the first reply caption
-or a 900 ms gap for Web history and caption pairing, but synthetic flushes,
-partial captions and text flushed on disconnect do not start phone actions on
-their own—those providers still take the zero-LLM local path once a delegation
-arrives. Typed chat, screen-dependent actions and multi-step goals still need
-delegation.
+All realtime audio providers share the same local rules for Simplified
+Chinese, Traditional Chinese, English and mixed speech. The reply language
+does not affect matching. A confirmed final user transcript can start a
+single phone action before the provider delegates.
+
+Qwen and GPT-Live send incremental captions without a confirmed end of
+speech. The adapter groups captions on the first reply caption or after
+a 900 ms gap for Web history and turn matching. Partial, synthesized and
+disconnect-flushed transcripts cannot trigger actions. The router checks
+the local rules when a delegation arrives. Typed chat, screen-dependent
+actions and multi-step goals also require a delegation.
 
 During a spoken tap or long press, the client can start one plain read-only
 screenshot while captions arrive. App launches, navigation and ordinary
@@ -173,39 +174,33 @@ A fresh utterance can repeat the same command.
 
 An unmatched transcript never calls the helper on its own. For a new
 delegation with no editable GUI task or pending supplement, the router
-checks the delegated objective against the same rules.
-Background lookups can continue while a local command or a validated helper
-step runs on the phone. For example, asking for the time does not delay a
-subsequent “打开微信” once the lookup is running. The helper still sees
-background tasks for corrections and cancellations. Simplified
-Chinese, Traditional Chinese, English and mixed commands work independently
-of the reply language. A match creates a GUI task and skips both the helper
-request and the Worker's first planning turn.
+checks the objective against the same rules. A match starts a GUI task
+and skips the helper request and the Worker's first planning turn.
 
-| Request | First operation | What follows |
-| --- | --- | --- |
-| “返回上一頁”, “Go home”, “打开控制中心” | Use the active platform shortcut. App switcher and notification center are also supported. | Verify the result. |
-| “往下翻一页”, “Scroll down” | Swipe up once to advance the content. “Swipe down” moves the finger down. | Verify the result. |
-| “开微信”, “麻烦你打开微信”, “Open 微信”, “請打開 WeChat” | Launch an exact app alias through `open_app`. | Check the app that appeared. System search may need additional inputs and model calls. |
-| “打开一下京东”, “打開京東”, “Open JD” | Resolve all three to the Phone Bridge target `JD`. | A matching delegation refers to the same launch. |
-| “打开美团外卖”, “Open Google Maps” | Pass the entire app name as one argument. | Keep Meituan and Meituan Waimai distinct. An unknown name such as “京东金融” goes through delegation. |
-| “打开微信，然后找到张三”, “Open Wi-Fi settings” | Launch WeChat or Settings. | Keep the full objective and let the Worker navigate from the observed screen. |
-| “打开计算器算五乘五”, “Open Notes and write a shopping list” | Launch Calculator or Notes after delegation. | The Worker continues the calculation or writing task after checking the screen. |
+Local shortcuts cover system navigation, system panels, single swipes and
+app launches. The router distinguishes content scrolling from finger
+direction. For `open_app`, it matches the complete app name against built-in
+aliases or a unique available name from the current Phone Bridge inventory.
+The client does not enumerate installed apps. Unknown names require planning.
+If a delegated goal starts with a clear app launch, the Worker can launch
+the app while retrieving relevant memories, then check the screen and
+continue with the remaining steps.
 
-For direct launches, multi-step leading launches and helper `open_app`
-operations, a unique available display name reported by the connected phone can
-supplement the built-in aliases. Only names in the current Phone Bridge
-inventory are eligible. The client does not enumerate all installed apps. Multi-step
-goals that start with a planned launch still recall relevant long-term memories
-in parallel before the Worker's first planning turn.
+Background lookups can run alongside independent phone operations. The
+helper sees background tasks for corrections and cancellations. For a
+self-contained phone command, the GUI Worker receives only the current
+objective. The router preserves explicit dependencies on earlier work.
 
-Live models are asked to preserve short commands verbatim. Launch rules also
-recognize common summaries such as “在手机上打开微信”. Across providers, a
-caller caption received within the last two seconds can veto a local or helper
-step. For example, shortening “点搜索然后返回” to “点搜索” must not discard
-the second action. Questions, alternatives and compound actions go through
-ordinary planning unless an explicit app launch can safely start the goal.
-A delegation that arrives first can proceed without waiting for the final transcript.
+Pending handoffs can outlive a conversation. Both transcript and delegation
+routing check the pending questions and option labels. Possible answers go
+to the helper to continue or dismiss the original task. Unrelated shortcuts
+can run locally and leave the handoff pending.
+
+Live models are asked to preserve short commands verbatim. A caller caption
+received within the last two seconds can veto a local or helper step if a
+provider summary changes the target or drops part of the request. Questions,
+alternatives and compound actions require normal planning, except for a safe
+initial app launch. A delegation can proceed before the final transcript.
 
 For other requests the [helper model](configuration.md#model_settingsmodel)
 chooses the actions, targets and Worker kind. It defaults to the main model and
@@ -218,9 +213,9 @@ command locally. Corrections, cancellations and supplements use ordinary
 routing. Known negations, alternatives, repeated inputs and sensitive actions
 such as submitting a payment are excluded from direct input.
 
-For a request such as “点第二条搜索结果” or “Long press the first photo”, the
-router can send a current **phone screenshot to the helper** even when the
-voice provider receives no video. It includes numbered boxes when
+For a tap or long press, the router can send a **phone screenshot to the helper**
+even when the voice provider receives no video. The screenshot includes
+numbered boxes when
 [UI Grounding](ui-grounding.md) is available and enabled. The helper selects
 the visible target by its actual box ID or by a point in the 0–1000 coordinate
 range. A list position does not identify a box. If capture is unavailable or
@@ -231,44 +226,36 @@ The Worker owns the device during input. Before a tap or long press it checks
 the device, screenshot geometry, layout and target region against a fresh
 frame. A changed target or a routed observation older than 15 seconds triggers
 fresh inspection and normal planning. A goal change discards the proposed
-input. A direct Phone Bridge app launch or a single navigation/swipe gesture
-whose settled post-action frame visibly changed completes immediately without a
-post-action Worker model call. Visual taps, Spotlight search launches and
-unchanged or unsettled screens still run the Worker model: for non-launch
-inputs tool definitions stay attached for read-only observation (`look` and
-`wait`) while replayed or new device inputs are rejected, and app launches
-retain full Worker recovery such as waiting on a splash screen or falling back
-to visible search.
+input. A verified direct Phone Bridge launch or a navigation or swipe gesture
+that visibly changes the settled screen can complete without another model
+call. Visual taps, search-based launches and unchanged or unsettled screens
+still require verification. After a single non-launch input, the Worker can
+only observe the screen with `look` and `wait`. App launches retain the
+full recovery path, including system search.
 
 On iOS with keyboard isolation, the Worker reserves exclusive HID access
 before checking a planned step. A direct bridge launch or pointer gesture
-can run without a USB profile switch. Keyboard input such as typing in
-Spotlight attaches the keyboard on demand.
+can run without a USB profile switch. The keyboard attaches on demand for
+text input.
 
-One objective can stop several tasks and optionally create or revise one goal.
-For example, “stop the search and open Maps instead” produces a cancellation
-followed by a create, not an edit of the search. The helper returns an ordered
-`actions` array. The daemon validates the whole plan against the candidate
-list, and the task manager checks live state and queue capacity under one
-lock before applying changes. An unknown, duplicate or finished target rejects
+A delegation can cancel several tasks before creating or revising one goal.
+The helper returns an ordered `actions` array. The daemon validates the
+whole plan against the candidate list. The task manager checks live state
+and queue capacity under one lock before applying changes.
+An unknown, duplicate or finished target rejects
 the batch. Only the surviving goal owns the delegation's progress and result
 channel. Independent new goals require separate delegations.
 
-For each new or revised goal, the helper is prompted to state in `task`
-what evidence is enough to stop and what to report. For example, “a few
-recent posts” can mean three distinct posts, or fewer if the list ends.
-An explicit count takes precedence. The Worker can use recorded findings
-rather than scrolling back to confirm the same items.
+For each new or revised goal, the helper specifies the stopping condition
+and reporting requirements in `task`. Explicit counts take precedence.
+The Worker can reuse recorded findings to avoid repeating observations.
 
-For a new device goal, the helper supplies only the added work. If a GUI
-task is running or waiting to start, the manager appends the goal to that
-task instead of queuing a second one. The Worker keeps its history and task
-ID. “After that, open Bilibili” preserves the requested order; “end navigation”
-adds a phone action without cancelling unrelated work. A correction revises
-the complete goal in place if the worker kind stays the same. If a new user
-request corrects Aico speaker volume to phone volume, the helper cancels the
-background task and creates a GUI goal instead. A bound provider supplement
-can only update its original task, not change its kind.
+The helper supplies only the added work for a new device goal. If a GUI
+task is running or queued, the manager appends the goal to that task
+and preserves its history, ID and any explicit ordering constraints.
+A correction updates the complete goal in place if the Worker kind stays
+the same. A change of kind requires cancellation and a new task. A bound
+provider supplement can only update the original task within its kind.
 Explicitly cancelled tasks cannot receive additions.
 If the previous task finished during routing, the new goal starts on its own.
 Background lookups, standalone Aico speaker volume requests and work that needs
@@ -327,8 +314,7 @@ All Realtime providers delegate a request to end the current conversation
 separately from task work. Only a new delegation routed to
 `end_conversation` can trigger this [return to standby](foreground-background-agents.md#ending-a-conversation).
 It requires no farewell, creates no Worker and does not cancel existing work.
-For an explicit exit such as “结束对话”, a silent reply or a spoken goodbye
-without that delegation leaves the session open.
+Without this delegation, the session stays open even after a spoken farewell.
 
 By default, GPT-Live sends `session.start` on the [primary WebSocket](https://developers.openai.com/api/reference/resources/live/primary-websocket/)
 and waits for `session.started`. Recent user and assistant messages go in
