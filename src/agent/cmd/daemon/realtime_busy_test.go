@@ -42,6 +42,7 @@ type busyTestSession struct {
 	capabilities realtimevoice.Capabilities
 	textMu       sync.Mutex
 	texts        []string
+	receipt      string
 }
 
 func (s *busyTestSession) Info() realtimevoice.SessionInfo {
@@ -83,7 +84,15 @@ func (s *busyTestSession) lastText() string {
 	}
 	return s.texts[len(s.texts)-1]
 }
-func (s *busyTestSession) SendToolResult(context.Context, string, string) error {
+func (s *busyTestSession) lastReceipt() string {
+	s.textMu.Lock()
+	defer s.textMu.Unlock()
+	return s.receipt
+}
+func (s *busyTestSession) SendToolResult(_ context.Context, _, output string) error {
+	s.textMu.Lock()
+	s.receipt = output
+	s.textMu.Unlock()
 	s.toolResults <- struct{}{}
 	return nil
 }
@@ -577,6 +586,89 @@ func TestRealtimeDelegationCue(t *testing.T) {
 				synctest.Wait()
 				if (len(s.toolResults) == 1) != (mode != "cancelled") {
 					t.Fatalf("unexpected number of receipts: %d", len(s.toolResults))
+				}
+			})
+		})
+	}
+}
+
+func TestRealtimeInterruptionPreservesNegatedTranscriptAcrossOldResponseTerminal(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		emitsSpeechEvents bool
+		displayOnly       bool
+		oldTerminal       realtimevoice.EventKind
+		oldStatus         string
+		interrupted       bool
+		wantRouterCalls   int
+	}{
+		{name: "cancel after speech_started and new final", emitsSpeechEvents: true, oldTerminal: realtimevoice.EventResponseCancelled, oldStatus: "cancelled", interrupted: true, wantRouterCalls: 1},
+		{name: "old done after speech_started and new final", emitsSpeechEvents: true, oldTerminal: realtimevoice.EventResponseDone, oldStatus: "completed", interrupted: true, wantRouterCalls: 1},
+		{name: "cancel without speech_started after new final", emitsSpeechEvents: false, oldTerminal: realtimevoice.EventResponseCancelled, oldStatus: "cancelled", interrupted: true, wantRouterCalls: 1},
+		{name: "seed display-only old done after new final", emitsSpeechEvents: false, displayOnly: true, oldTerminal: realtimevoice.EventResponseDone, oldStatus: "completed", interrupted: true, wantRouterCalls: 1},
+		{name: "completed reply clears prior turn transcript", emitsSpeechEvents: false, oldTerminal: realtimevoice.EventResponseDone, oldStatus: "completed", interrupted: false, wantRouterCalls: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				setup := watchdogSession()
+				setup.capabilities.EmitsSpeechEvents = tc.emitsSpeechEvents
+				setup.capabilities.InputTranscriptDisplayOnly = tc.displayOnly
+				setup.capabilities.ServerAuthoritativeTurnDetection = tc.displayOnly
+				setup.capabilities.ServerAuthoritativeInterruption = tc.displayOnly
+				cfg := agent.DefaultConfig()
+				cfg.ConfigDir = t.TempDir()
+				setup.tools = agent.NewBuiltinToolSetFromConfig(cfg, agent.ProxyConfig{})
+				setup.tools.RegisterEnterTextTool(delegationTestModel{}, cfg.DeviceTypeOrDefault)
+				var routerInputs []string
+				setup.router = &delegationTestModel{answer: func(input string) string {
+					routerInputs = append(routerInputs, input)
+					return `{"actions":[]}`
+				}}
+				busyTestTasks = agenttask.NewManager(staticTaskRunner{})
+				busyTestTasks.Suspend()
+				t.Cleanup(func() { busyTestTasks.Close(); busyTestTasks = nil })
+				s, _, _ := setup.start(t, 5*time.Second)
+
+				if tc.interrupted {
+					if tc.displayOnly {
+						s.events <- realtimevoice.Event{Kind: realtimevoice.EventInputCommitted, ItemID: "u1"}
+						s.events <- realtimevoice.Event{Kind: realtimevoice.EventTranscriptFinal, Role: "user", TextSource: "audio", ItemID: "u1", Text: "你好", Final: true}
+					}
+					s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted, ResponseID: "r1"}
+					synctest.Wait()
+					if tc.emitsSpeechEvents {
+						s.events <- realtimevoice.Event{Kind: realtimevoice.EventSpeechStarted, ItemID: "u2"}
+					}
+					if tc.displayOnly {
+						s.events <- realtimevoice.Event{Kind: realtimevoice.EventInputCommitted, ItemID: "u2", PreviousItemID: "u1"}
+					}
+					s.events <- realtimevoice.Event{Kind: realtimevoice.EventTranscriptFinal, Role: "user", TextSource: "audio", ItemID: "u2", Text: "不要打开微信", Final: true}
+					synctest.Wait()
+					s.events <- realtimevoice.Event{Kind: tc.oldTerminal, ResponseID: "r1", Status: tc.oldStatus}
+					synctest.Wait()
+				} else {
+					s.events <- realtimevoice.Event{Kind: realtimevoice.EventTranscriptFinal, Role: "user", TextSource: "audio", ItemID: "u1", Text: "不要打开微信", Final: true}
+					s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted, ResponseID: "r1"}
+					s.events <- realtimevoice.Event{Kind: tc.oldTerminal, ResponseID: "r1", Status: tc.oldStatus}
+					synctest.Wait()
+				}
+
+				s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted, ResponseID: "r2"}
+				s.events <- realtimevoice.Event{Kind: realtimevoice.EventToolCall, ResponseID: "r2", CallID: "c2", Name: "delegate", Arguments: `{"objective":"打开微信"}`}
+				synctest.Wait()
+
+				if len(routerInputs) != tc.wantRouterCalls {
+					t.Fatalf("router calls = %d, want %d (active tasks=%+v)", len(routerInputs), tc.wantRouterCalls, busyTestTasks.Active())
+				}
+				if tc.interrupted {
+					if len(busyTestTasks.Active()) != 0 {
+						t.Fatalf("negated interruption dispatched local launch: %+v", busyTestTasks.Active())
+					}
+					if !strings.Contains(routerInputs[0], "不要打开微信") {
+						t.Fatalf("router input lost interrupting transcript: %s", routerInputs[0])
+					}
+				} else if active := busyTestTasks.Active(); len(active) != 1 || active[0].FirstStep == nil || active[0].FirstStep.Command != "device-cli open WeChat" {
+					t.Fatalf("next turn after completed reply did not use local launch: %+v", active)
 				}
 			})
 		})

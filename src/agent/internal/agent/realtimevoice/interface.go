@@ -410,6 +410,7 @@ type Event struct {
 	HistoryOnly    bool   `json:"-"`          // Consumed or flushed input must not start work.
 	SyntheticFinal bool   `json:"-"`          // Adapter-synthesized flush without a confirmed speech boundary.
 	LateTranscript bool   `json:",omitempty"` // Output for the just-completed response.
+	Revised        bool   `json:"-"`          // Text replaces the item's earlier partial transcript.
 	Kind           EventKind
 	Delegation     *Delegation
 	SessionID      string

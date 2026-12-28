@@ -458,6 +458,10 @@ type DeviceStep struct {
 	Command  string
 	Check    func(context.Context) bool
 	Continue bool
+	// AnyScreen marks a complete command that means the same on every page,
+	// such as opening an app. Back or a swipe refers to the page the user saw,
+	// so it must never run later on whatever page other work left behind.
+	AnyScreen bool
 }
 
 // Request is one task handed to the generic worker.
@@ -929,7 +933,10 @@ func (m *Manager) ApplyTaskChanges(stopIDs []string, updateID string, next *Requ
 func (m *Manager) ApplyDelegation(stopIDs []string, updateID string, next *Request, settled ...string) (Task, error) {
 	policy := appendGUI
 	// A continuation needs its own transcript and answer, not a goal revision.
-	if next != nil && next.Resume != nil {
+	// A command that does not depend on the page can wait for the phone and
+	// run as is. Any other step is dropped when its goal joins active work,
+	// and the Worker plans it from the screen.
+	if next != nil && (next.Resume != nil || next.FirstStep != nil && next.FirstStep.AnyScreen) {
 		policy = submitNew
 	}
 	return m.applyTaskChanges(stopIDs, updateID, next, policy, settled...)
@@ -1001,8 +1008,8 @@ func (m *Manager) applyTaskChanges(stopIDs []string, updateID string, next *Requ
 			return Task{}, err
 		}
 	} else if policy == appendGUI && task.Kind == KindGUI {
-		// The helper's snapshot may be stale. Select in execution order and
-		// append to the latest revision under the same lock as the stops.
+		// The helper's snapshot may be stale. Append to the latest revision of
+		// the last goal in execution order, under the same lock as the stops.
 		for _, current := range m.activeLocked() {
 			item := m.tasks[current.ID]
 			if current.Kind != KindGUI || stopping[current.ID] || validateUpdate(item, task.Prompt) != nil {
@@ -1011,7 +1018,6 @@ func (m *Manager) applyTaskChanges(stopIDs []string, updateID string, next *Requ
 			update = item
 			addition = "\n\nAdditional user goal:\n" + task.Prompt
 			goal = current.Prompt + addition
-			break
 		}
 	}
 	if update == nil && next != nil && len(m.pending) >= m.queueSize {

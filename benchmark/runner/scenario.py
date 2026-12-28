@@ -241,11 +241,17 @@ def evaluate_scenario(evidence: dict[str, Any], task: TaskSpec, judge_cfg: Judge
     events = evidence["events"]
     provider_failed = any(_provider_failed(e) for e in events)
     execution_available = evidence["complete"] and not provider_failed
+    scenario_unscored = any(c.get("id") == "scenario_completed" and c.get("verdict") == "unscored" for c in checks)
     device_metrics = {}
-    if (execution_available and "device_input" in scenario.completion
-            and evidence.get("turns", {}).get("initial") and not evidence.get("error")):
+    if execution_available and "device_input" in scenario.completion and not scenario_unscored:
+        initial_turn = (evidence.get("turns") or {}).get("initial") or ""
         device_metrics = measure_device_input(scenario.completion["device_input"], events,
-                                              evidence["fixture"], evidence["turns"]["initial"])
+                                              evidence["fixture"], initial_turn)
+        if evidence.get("error"):
+            # An eligible failure/timeout before completion still belongs in the
+            # fast-action denominator, without crediting route or input passes.
+            device_metrics["route_hit"] = False
+            device_metrics["inputs_correct"] = False
         for key in ("inputs_correct", "route_hit"):
             checks.append({"id": key, "verdict": "pass" if device_metrics[key] else "fail",
                            "reason": json.dumps(device_metrics)})

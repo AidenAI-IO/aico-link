@@ -24,18 +24,41 @@ func CanStartVoiceStep(candidates []DelegationCandidate) bool {
 	return true
 }
 
+// CanStart reports whether the step can start now or safely wait its turn.
+func (a DelegationAction) CanStart(candidates []DelegationCandidate) bool {
+	return a.Step != nil && (a.Step.AnyScreen || CanStartVoiceStep(candidates))
+}
+
+// EndsSoon reports a direct step that can start now, so its real outcome is
+// worth waiting for.
+func (a DelegationAction) EndsSoon(candidates []DelegationCandidate) bool {
+	return isDirectStep(a.Step) && CanStartVoiceStep(candidates)
+}
+
 // MayAnswerHandoff keeps possible replies on the helper route so it can
 // bind "continues". An unrelated shortcut leaves the handoff pending.
 func (a DelegationAction) MayAnswerHandoff(candidates []DelegationCandidate) bool {
+	spokenLine, _, _ := strings.Cut(a.Task, "\n")
+	spokenPhrase := voicePhrase(spokenLine)
 	for _, candidate := range candidates {
-		if candidate.Status != DelegationWaiting {
+		if candidate.Status != DelegationWaiting || candidate.TakeoverType == agenttask.TakeoverUserAction {
 			continue
 		}
 		question := strings.ToLower(candidate.Question)
-		if question == "" || a.Step == nil {
+		if (question == "" && len(candidate.Options) == 0) || a.Step == nil {
 			return true
 		}
 		cmd := strings.TrimPrefix(a.Step.Command, "device-cli ")
+		for _, option := range candidate.Options {
+			if voiceOptionMatchesAction(option, spokenPhrase, cmd, true) {
+				return true
+			}
+		}
+		for _, line := range strings.Split(candidate.Question, "\n") {
+			if voiceOptionMatchesAction(line, spokenPhrase, cmd, false) {
+				return true
+			}
+		}
 		switch {
 		case strings.HasPrefix(cmd, "open "):
 			app := strings.Trim(strings.TrimPrefix(cmd, "open "), "'")
@@ -60,13 +83,59 @@ func (a DelegationAction) MayAnswerHandoff(candidates []DelegationCandidate) boo
 	return false
 }
 
+func voiceOptionMatchesAction(option, spokenPhrase, cmd string, structured bool) bool {
+	opt := voicePhrase(option)
+	if opt == "" {
+		return false
+	}
+	if spokenPhrase != "" {
+		if spokenPhrase == opt {
+			return true
+		}
+		if structured && voicePhraseContainsLabel(spokenPhrase, opt) {
+			return true
+		}
+	}
+	switch sc := voiceShortcut(opt); sc {
+	case "":
+		if swipe := swipeCommand(voiceSwipe(opt)); swipe != "" && swipe == cmd {
+			return true
+		}
+		if strings.HasPrefix(cmd, "open ") {
+			app := strings.Trim(strings.TrimPrefix(cmd, "open "), "'")
+			if voiceAppName(opt) == app {
+				return true
+			}
+		}
+	case "home", "back":
+		if sc == cmd {
+			return true
+		}
+	default:
+		if "quick "+sc == cmd {
+			return true
+		}
+	}
+	return false
+}
+
+func voicePhraseContainsLabel(spoken, label string) bool {
+	if utf8.RuneCountInString(label) < 2 {
+		return false
+	}
+	if label[0] < utf8.RuneSelf {
+		return strings.Contains(" "+spoken+" ", " "+label+" ")
+	}
+	return strings.Contains(spoken, label) || strings.Contains(label, spoken)
+}
+
 var voiceAppChoice = regexp.MustCompile(`(?:哪个|哪個|什么|什麼|选择|選擇).{0,8}(?:应用|應用|软件|軟體|app)|\b(?:which|what|choose|select) (?:an? |the )?(?:app|application)\b`)
 
 // Match the delegation's current objective in either language. The reply
 // locale does not determine what language the caller or provider uses.
-func (r *Runtime) canPlanVoiceStep(event realtimevoice.Event, candidates []DelegationCandidate) bool {
+func (r *Runtime) canPlanVoiceStep(event realtimevoice.Event) bool {
 	d := event.Delegation
-	return event.Kind == realtimevoice.EventDelegationCreated && !d.Supplement && CanStartVoiceStep(candidates) && r.canUseVoiceRules(d.Objective)
+	return event.Kind == realtimevoice.EventDelegationCreated && !d.Supplement && r.canUseVoiceRules(d.Objective)
 }
 
 func (r *Runtime) canUseVoiceRules(text string) bool {
@@ -137,7 +206,7 @@ func indexVoiceApps() (map[string]string, map[string]string) {
 	add("Settings", "设置", "系统设置", "設定", "系統設定", "系统设定", "system settings")
 	add("Photos", "相册", "相冊", "照片", "图库", "圖庫", "gallery")
 	add("Camera", "相机", "相機", "拍照", "照相机", "照相機")
-	add("Clock", "时钟", "時鐘", "闹钟", "鬧鐘", "计时器", "計時器", "alarm", "timer")
+	add("Clock", "时钟", "時鐘")
 	add("Notes", "备忘录", "備忘錄", "记事本", "記事本")
 	add("Messages", "信息", "訊息", "短信", "簡訊", "imessage", "sms", "短訊")
 	add("Phone", "电话", "電話")
@@ -155,7 +224,7 @@ func indexVoiceApps() (map[string]string, map[string]string) {
 	add("Wallet", "钱包", "錢包")
 	add("Health", "健康")
 	add("Find My", "查找", "尋找", "findmy")
-	add("Voice Memos", "语音备忘录", "語音備忘錄", "录音", "錄音")
+	add("Voice Memos", "语音备忘录", "語音備忘錄")
 	add("Translate", "翻译", "翻譯")
 	add("Podcasts", "播客")
 	add("Stocks", "股市", "股票")
@@ -319,10 +388,24 @@ func voiceNamesTwoApps(name string) bool {
 }
 
 func (r *Runtime) exactVoiceApp(target string) string {
-	if app := voiceAppName(target); app != "" {
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return ""
+	}
+	if app := voiceAppNames[target]; app != "" {
 		return app
 	}
-	return r.reportedVoiceApp(trimVoiceApp(target))
+	if app := r.reportedVoiceApp(target); app != "" {
+		return app
+	}
+	trimmed := trimVoiceApp(target)
+	if trimmed == "" || trimmed == target {
+		return ""
+	}
+	if app := voiceAppNames[trimmed]; app != "" {
+		return app
+	}
+	return r.reportedVoiceApp(trimmed)
 }
 
 // Keep the ordinary parser strict. A display name with spaces or non-ASCII
@@ -418,7 +501,7 @@ func (r *Runtime) voiceLaunch(s string) (app string, more bool) {
 	_, s = splitVoicePrefix(s, "帮我", "幫我", "给我", "給我", "请", "請")
 	verb, target := splitVoicePrefix(s, "打开", "打開", "启动", "啟動", "开启", "開啟", "进入", "進入", "open", "launch", "start")
 	if verb == "" {
-		if verb, target := splitVoicePrefix(s, "开", "開", "回到", "返回到", "切回", "切换回", "切换到", "切換回", "切換到", "switch back to", "switch to", "return to", "go back to"); verb != "" {
+		if verb, target := splitVoicePrefix(s, "开", "開", "回到", "返回到", "返回", "切回", "切换回", "切换到", "切換回", "切換到", "switch back to", "switch to", "return to", "go back to"); verb != "" {
 			return r.exactVoiceAppWithDeviceQualifier(target), false
 		}
 		return "", false
@@ -459,7 +542,7 @@ func (r *Runtime) leadingVoiceApp(target string) string {
 		case "home", "red", "files", "文件", "檔案", "家庭", "商店", "健康":
 			continue
 		}
-		app := r.exactVoiceApp(name)
+		app := r.exactVoiceApp(head)
 		if app == "" {
 			continue
 		}
@@ -514,6 +597,8 @@ var (
 
 var voiceSwipeSuffixEN = regexp.MustCompile(`(?: (?:one|a) (?:page|screen))?(?: on (?:the|this|my) (?:current )?(?:screen|page|phone|device))?$`)
 
+// Chinese up and down say where to read next, whichever verb is used. Only an
+// explicitly named finger and the English "swipe" describe the gesture.
 func voiceSwipe(s string) (direction, distance string) {
 	s = trimTrailingRepeatAndPolite(trimLeadingRepeat(s))
 	s = strings.TrimSpace(voiceSwipeSuffixEN.ReplaceAllString(s, ""))
@@ -528,11 +613,11 @@ func voiceSwipe(s string) (direction, distance string) {
 	switch s {
 	case "向下滚动", "向下滾動", "往下滚动", "往下滾動", "往下滚", "往下滾", "往下滑", "往下滑一屏", "下滑", "下滑一屏", "往下翻", "往下翻一页", "往下翻一頁",
 		"向下滑动一页", "向下滑動一頁", "往下滑动一页", "往下滑動一頁",
-		"往下滑一页", "往下滑一頁", "翻下一页", "翻下一頁", "滑到下一页", "滑到下一頁", "滑下一页", "滑下一頁", "下一页", "下一頁", "scroll down", "page down", "swipe up", "手指向上滑", "向上滑":
+		"往下滑一页", "往下滑一頁", "翻下一页", "翻下一頁", "滑到下一页", "滑到下一頁", "滑下一页", "滑下一頁", "下一页", "下一頁", "scroll down", "page down", "swipe up", "手指向上滑", "向下滑":
 		return "up", distance
 	case "向上滚动", "向上滾動", "往上滚动", "往上滾動", "往上滚", "往上滾", "往上滑", "往上滑一屏", "上滑", "上滑一屏", "往上翻", "往上翻一页", "往上翻一頁",
 		"向上滑动一页", "向上滑動一頁", "往上滑动一页", "往上滑動一頁",
-		"往上滑一页", "往上滑一頁", "翻上一页", "翻上一頁", "滑到上一页", "滑到上一頁", "滑上一页", "滑上一頁", "scroll up", "page up", "swipe down", "手指向下滑", "向下滑":
+		"往上滑一页", "往上滑一頁", "翻上一页", "翻上一頁", "滑到上一页", "滑到上一頁", "滑上一页", "滑上一頁", "scroll up", "page up", "swipe down", "手指向下滑", "向上滑":
 		return "down", distance
 	case "左滑", "向左滑", "往左滑", "往左切一屏", "向左切一屏", "左切一屏", "往左切换一屏", "向左切换一屏",
 		"往左翻一页", "向左翻一页", "往左滑一屏", "向左滑一屏", "swipe left":
@@ -605,7 +690,8 @@ func (r *Runtime) voiceStep(command string, more bool) *agenttask.DeviceStep {
 	}
 	phone := tools.phoneBridge.HIDConnectionPhoneID()
 	dynamic := args[0] == "open" && voiceAppCommands[command] == ""
-	return &agenttask.DeviceStep{Command: command, Continue: more, Check: func(context.Context) bool {
+	anyScreen := !more && (args[0] == "open" || args[0] == "home" || args[0] == "quick")
+	return &agenttask.DeviceStep{Command: command, Continue: more, AnyScreen: anyScreen, Check: func(context.Context) bool {
 		switch {
 		case r.toolSnapshot() != tools:
 			logging.Infof("agent", "realtime", "delegation_guard reason=tools_changed")
@@ -729,7 +815,7 @@ func (r *Runtime) voiceProviderAction(s string) string {
 var (
 	voiceLocationPrefix    = regexp.MustCompile(`^(?:在[^\s，,。；;]{1,28}?(?:(?:设置|設定)?(?:页面|頁面|界面|列表|首页|首頁|屏幕|螢幕)(?:里|裡|中|上)?|(?:设置|設定)(?:里|裡|中|上)|里|裡|中|上)[，, ]*|(?:on|in) (?:the |this )?(?:current )?(?:[a-z0-9-]{1,20} ){0,2}(?:screen|page|view|list|settings|menu|dialog|popup)[ ,，:：]+)`)
 	voiceSummarySwipeDown  = regexp.MustCompile(`(向下|往下)(滑动|滑動|滑|滚动|滾動|滚|滾|翻页|翻頁|翻)|(^|[^往向])下滑|手指向上滑|\b(scroll down|page down|swipe up)\b`)
-	voiceSummarySwipeUp    = regexp.MustCompile(`(向上|往上)(滚动|滾動|滚|滾|翻页|翻頁|翻)|往上滑|(^|[^往向])上滑|手指向下滑|\b(scroll up|page up|swipe down)\b`)
+	voiceSummarySwipeUp    = regexp.MustCompile(`(向上|往上)(滑动|滑動|滑|滚动|滾動|滚|滾|翻页|翻頁|翻)|(^|[^往向])上滑|手指向下滑|\b(scroll up|page up|swipe down)\b`)
 	voiceSummarySwipeLeft  = regexp.MustCompile(`(向左|往左)(滑动|滑動|滑|切一屏|切换一屏|切換一屏|翻一页|翻一頁)|(^|[^往向])左滑|\bswipe left\b`)
 	voiceSummarySwipeRight = regexp.MustCompile(`(向右|往右)(滑动|滑動|滑|切一屏|切换一屏|切換一屏|翻一页|翻一頁)|(^|[^往向])右滑|\bswipe right\b`)
 	voiceSummaryShort      = regexp.MustCompile(`一点|一點|\b(a little bit|a little|just a bit|a bit|slightly)\b`)
@@ -746,7 +832,7 @@ func voiceSummaryCommand(s string) string {
 	if voiceHasUnsafeContext(s) {
 		return ""
 	}
-	s = trimTrailingRepeatAndPolite(stripVoiceContext(s))
+	s = stripVoiceAffirmativeIntro(trimTrailingRepeatAndPolite(stripVoiceContext(s)))
 	if !voiceSingleClause(s) || isVoiceVisualCue(s) || voiceSummaryOpenVerb.MatchString(s) ||
 		voiceFollowUp.MatchString(s) || voiceSummaryNonAction.MatchString(s) {
 		return ""
@@ -757,6 +843,7 @@ func voiceSummaryCommand(s string) string {
 		return cmd
 	}
 	var dir string
+	var matchedLoc []int
 	for _, entry := range []struct {
 		direction string
 		re        *regexp.Regexp
@@ -766,32 +853,41 @@ func voiceSummaryCommand(s string) string {
 		{"left", voiceSummarySwipeLeft},
 		{"right", voiceSummarySwipeRight},
 	} {
-		if entry.re.MatchString(s) {
+		if loc := entry.re.FindStringIndex(s); loc != nil {
 			if dir != "" {
 				return "" // Conflicting directions.
 			}
-			dir = entry.direction
+			dir, matchedLoc = entry.direction, loc
 		}
 	}
 	if dir != "" {
+		if matchedLoc[0] > 0 {
+			return "" // Unrecognized prefix before the action verb.
+		}
+		if voiceSummaryBack.MatchString(s) || voiceSummaryHome.MatchString(s) {
+			return "" // Two actions joined without a connector.
+		}
 		distance := ""
 		if voiceSummaryShort.MatchString(s) {
 			distance = "short"
 		}
 		return swipeCommand(dir, distance)
 	}
-	if voiceSummaryHome.MatchString(s) && !voiceSummaryBack.MatchString(s) {
-		return "home"
-	}
-	if voiceSummaryBack.MatchString(s) && !voiceSummaryHome.MatchString(s) {
-		return "back"
+	if !voiceInAppTarget.MatchString(s) {
+		if loc := voiceSummaryHome.FindStringIndex(s); loc != nil && loc[0] == 0 && !voiceSummaryBack.MatchString(s) {
+			return "home"
+		}
+		if loc := voiceSummaryBack.FindStringIndex(s); loc != nil && loc[0] == 0 && !voiceSummaryHome.MatchString(s) {
+			return "back"
+		}
 	}
 	return ""
 }
 
 func (r *Runtime) voiceObjectiveCommand(s string) (string, bool) {
 	cmd, more := r.localVoiceCommand(s)
-	if cmd == "" && voiceSingleClause(s) {
+	// An explicit tap names a control on the page, even one called Contacts.
+	if cmd == "" && voiceSingleClause(s) && !isVoiceVisualCue(s) {
 		if app := r.voiceHelperApp(s); app != "" {
 			cmd = voiceOpenCommand(app)
 		}
@@ -836,13 +932,11 @@ func voiceStepTask(objective string, more bool) string {
 }
 
 // Compare canonical commands across languages, including polite app
-// launches that still need a helper. Never let a summary drop a follow-up.
+// launches that still need a helper. Never let a summary drop a follow-up,
+// and never treat two distinct visual tap phrases as identical.
 func (r *Runtime) voiceGoalsAgree(caller, summary string) bool {
 	if prefix, _ := voiceSummary(caller); prefix != "" {
 		return false
-	}
-	if caller == summary {
-		return true
 	}
 	spoken, rest := r.voiceObjectiveCommand(caller)
 	planned, more := r.voiceObjectiveCommand(summary)
@@ -852,9 +946,7 @@ func (r *Runtime) voiceGoalsAgree(caller, summary string) bool {
 	if spoken != "" || planned != "" {
 		return spoken == planned && rest == more
 	}
-	return isVoiceVisualCue(caller) && isVoiceVisualCue(summary) &&
-		voiceSingleClause(caller) && voiceSingleClause(summary) &&
-		voiceLongPress.MatchString(caller) == voiceLongPress.MatchString(summary)
+	return caller == summary && !voiceHasUnsafeContext(caller)
 }
 
 // voiceHasProviderWrapper reports whether a provider summary explicitly wraps
@@ -932,12 +1024,26 @@ func (r *Runtime) voiceCaptionConflict(caller, summary string, partial bool) boo
 	if isVoiceVisualCue(callerBody) && planned != "" && !isVoiceVisualCue(summary) {
 		return true
 	}
+	if r.isVoiceScreenTapIntent("", summary) &&
+		(r.isVoiceScreenTapIntent(callerBody, "") || voiceScreenControlVerb.MatchString(normalizeVoiceVisualPhrase(callerBody))) &&
+		voiceVisualTargetConflict(callerBody, summary, partial) {
+		return true
+	}
 	if partial {
-		if voiceLongPress.MatchString(callerBody) && !voiceLongPress.MatchString(summary) {
+		callerLong := voiceLongPress.MatchString(callerBody)
+		summaryLong := voiceLongPress.MatchString(summary)
+		if callerLong && !summaryLong {
+			return true
+		}
+		if !callerLong && summaryLong && voiceExplicitTap.MatchString(normalizeVoiceVisualPhrase(callerBody)) {
 			return true
 		}
 		if spoken != "" {
 			return !r.voiceGoalsAgree(callerBody, summary)
+		}
+		if strings.HasPrefix(planned, "open ") && !r.isVoiceScreenTapIntent(callerBody, "") &&
+			r.voicePartialOpenAppConflict(callerBody, strings.Trim(strings.TrimPrefix(planned, "open "), "'")) {
+			return true
 		}
 		if isVoiceVisualCue(callerBody) {
 			return planned != "" || !r.isVoiceScreenTapIntent(callerBody, summary)
@@ -957,10 +1063,151 @@ func (r *Runtime) voiceCaptionConflict(caller, summary string, partial bool) boo
 	if spoken != "" && planned == "" && (!rest || !r.isVoiceScreenTapIntent(callerBody, summary)) {
 		return true
 	}
-	// If the caller tried to open an unrecognized app (e.g. "打开宝") while the
-	// summary substituted a known app launch, block both local and helper_step.
-	if spoken == "" && strings.HasPrefix(planned, "open ") && voiceNavigationCues["open_app"].MatchString(callerBody) && !r.isVoiceScreenTapIntent(callerBody, "") {
+	// If the summary planned a standalone command while the caller's complete
+	// speech did not form an anchored affirmative command (for example an
+	// unrecognized app "打开宝" or reported speech "我朋友让我返回上一页"),
+	// block both local and helper_step.
+	if spoken == "" && planned != "" && !r.isVoiceScreenTapIntent(callerBody, "") {
+		if strings.HasPrefix(planned, "open ") && voiceNavigationCues["open_app"].MatchString(callerBody) {
+			return true
+		}
+		if !voiceCallerStartsCommand(callerBody, planned) {
+			return true
+		}
+	}
+	// If the summary planned a screen tap while the caller's complete speech
+	// does not start with any visual/control verb (e.g. reported speech),
+	// leave routing to ordinary Helper planning.
+	if planned == "" && r.isVoiceScreenTapIntent("", summary) &&
+		!r.isVoiceScreenTapIntent(callerBody, "") && !voiceScreenControlVerb.MatchString(normalizeVoiceVisualPhrase(callerBody)) {
 		return true
 	}
 	return false
+}
+
+func voiceCallerStartsCommand(callerBody, planned string) bool {
+	s := stripVoiceAffirmativeIntro(stripVoiceContext(callerBody))
+	kind := planned
+	switch {
+	case strings.HasPrefix(planned, "open "):
+		kind = "open_app"
+	case strings.HasPrefix(planned, "swipe "):
+		kind = "swipe"
+	case strings.HasPrefix(planned, "quick "):
+		kind = strings.TrimPrefix(planned, "quick ")
+	}
+	re := voiceNavigationCues[kind]
+	if re == nil {
+		return false
+	}
+	loc := re.FindStringIndex(s)
+	return loc != nil && loc[0] == 0
+}
+
+func (r *Runtime) voicePartialOpenAppConflict(callerBody, app string) bool {
+	s := stripVoiceAffirmativeIntro(callerBody)
+	verb, target := splitVoicePrefix(s, "打开", "打開", "启动", "啟動", "开启", "開啟", "进入", "進入",
+		"开", "開", "回到", "返回到", "返回", "切回", "切换回", "切换到", "切換回", "切換到",
+		"open", "launch", "start", "switch back to", "switch to", "return to", "go back to")
+	if verb == "" {
+		// A non-imperative prefix before an open verb (e.g. reported speech)
+		// cannot authorize a local launch even in a partial caption.
+		return voiceNavigationCues["open_app"].MatchString(callerBody)
+	}
+	target = trimVoiceApp(strings.TrimSpace(target))
+	if target == "" {
+		return false
+	}
+	targetScript := voiceTextScript(target)
+	if targetScript == "" {
+		return false
+	}
+	lowerApp := strings.ToLower(app)
+	sameScriptCandidate := false
+	check := func(name string) bool {
+		if voiceTextScript(name) == targetScript {
+			sameScriptCandidate = true
+		}
+		return strings.HasPrefix(name, target)
+	}
+	if check(lowerApp) {
+		return false
+	}
+	for alias, canonical := range voiceAppNames {
+		if canonical == app && check(alias) {
+			return false
+		}
+	}
+	return sameScriptCandidate
+}
+
+// CanSettleDelegation reports whether a confirmed local command matches an
+// in-flight delegation's objective closely enough to settle routing early.
+func (r *Runtime) CanSettleDelegation(objective string, action DelegationAction) bool {
+	if action.Step == nil || action.Step.Continue {
+		return false
+	}
+	summary := voicePhrase(objective)
+	if summary == "" || voiceHasUnsafeContext(summary) {
+		return false
+	}
+	cmd := strings.TrimPrefix(action.Step.Command, "device-cli ")
+	if key := r.VoiceCommandKey(objective); key != "" {
+		return key == action.Step.Command
+	}
+	switch {
+	case strings.HasPrefix(cmd, "open "):
+		if !voiceNavigationCues["open_app"].MatchString(summary) {
+			return false
+		}
+		app := strings.Trim(strings.TrimPrefix(cmd, "open "), "'")
+		if strings.Contains(summary, strings.ToLower(app)) {
+			return true
+		}
+		for alias, target := range voiceAppNames {
+			if target == app && strings.Contains(summary, alias) {
+				return true
+			}
+		}
+		return false
+	case cmd == "back":
+		return voiceNavigationCues["back"].MatchString(summary) &&
+			!voiceNavigationCues["home"].MatchString(summary) &&
+			!voiceNavigationCues["swipe"].MatchString(summary) &&
+			!voiceInAppTarget.MatchString(summary)
+	case cmd == "home":
+		return voiceNavigationCues["home"].MatchString(summary) &&
+			!voiceNavigationCues["back"].MatchString(summary) &&
+			!voiceNavigationCues["swipe"].MatchString(summary) &&
+			!voiceInAppTarget.MatchString(summary)
+	case strings.HasPrefix(cmd, "quick "):
+		kind := strings.TrimPrefix(cmd, "quick ")
+		cue := voiceNavigationCues[kind]
+		return cue != nil && cue.MatchString(summary)
+	case strings.HasPrefix(cmd, "swipe "):
+		if !voiceNavigationCues["swipe"].MatchString(summary) {
+			return false
+		}
+		if wantDir, _ := voiceRequestedSwipe(summary); wantDir != "" {
+			return swipeCommand(wantDir, "") == cmd || swipeCommand(wantDir, "short") == cmd
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+// CaptionContradictsObjective reports whether a late final transcript appears
+// to negate a pending delegation objective that references the same action cue.
+func (r *Runtime) CaptionContradictsObjective(callerText, objective string) bool {
+	caller, summary := voicePhrase(callerText), voicePhrase(objective)
+	if caller == "" || summary == "" || !voiceHasUnsafeContext(caller) {
+		return false
+	}
+	for _, cue := range voiceNavigationCues {
+		if cue.MatchString(caller) && cue.MatchString(summary) {
+			return true
+		}
+	}
+	return isVoiceVisualCue(summary) && voiceVisualCue.MatchString(caller)
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"aico-agent/internal/agent/realtimevoice"
@@ -38,7 +39,9 @@ type DelegationCandidate struct {
 	Status       agenttask.Status `json:"status"`
 	Kind         agenttask.Kind   `json:"kind"`
 	// Question is what a waiting candidate needs from the user.
-	Question string `json:"question,omitempty"`
+	Question     string                 `json:"question,omitempty"`
+	TakeoverType agenttask.TakeoverType `json:"-"`
+	Options      []string               `json:"-"`
 }
 
 // Only fixed categories cross the logging boundary. Provider errors and JSON
@@ -80,9 +83,9 @@ func (r *Runtime) DecideRealtimeDelegationWithPreview(ctx context.Context, event
 		return nil, delegationFailure("missing_transcript")
 	}
 	request := *event.Delegation
-	canPlan := r.canPlanVoiceStep(event, candidates) && !request.CallerTooLong && !(request.FromTranscript && request.CallerPartial)
+	canPlan := r.canPlanVoiceStep(event) && !request.CallerTooLong && !(request.FromTranscript && request.CallerPartial)
 	localEligible := canPlan
-	helperEligible := canPlan
+	helperEligible := canPlan && CanStartVoiceStep(candidates)
 	phrase := voicePhrase(request.Objective)
 	expanded := false
 	if canPlan && !request.FromTranscript {
@@ -91,7 +94,6 @@ func (r *Runtime) DecideRealtimeDelegationWithPreview(ctx context.Context, event
 		phrase = action
 	}
 	var caller string
-	var caption string
 	if canPlan && request.CallerText != "" && !request.FromTranscript {
 		caller = voicePhrase(request.CallerText)
 		// A leading conversational "然后" is common in both partial and final
@@ -108,26 +110,24 @@ func (r *Runtime) DecideRealtimeDelegationWithPreview(ctx context.Context, event
 				localEligible = false
 				helperEligible = false
 				logging.Infof("agent", "realtime", "delegation_guard reason=caption_mismatch")
-				caption = request.CallerText
 			} else if !request.CallerPartial && !r.voiceGoalsAgree(caller, phrase) {
 				// Harmless paraphrase (e.g. "点开蓝牙页面" -> "打开蓝牙页面") or
 				// leading connector ("然后你再回到微信" -> "切换回微信"): skip the
-				// zero-LLM local shortcut, but pass both caller_caption and
-				// objective to the Helper LLM for helper_step planning.
+				// zero-LLM local shortcut, while letting the Helper LLM inspect
+				// both caller_caption and objective for helper_step planning.
 				localEligible = false
-				caption = request.CallerText
 			}
 		}
 	}
 	if localEligible {
-		// A confirmed, matching command takes precedence over a rewritten
-		// objective. A partial caption may veto a step but cannot supply one.
+		// The caller's finished words take precedence over a matching summary.
+		// A partial caption may veto a step but cannot supply one.
 		goal, localPhrase := request.Objective, phrase
-		if expanded && !request.CallerPartial && caller != "" && r.isLocalVoiceCommand(caller) {
+		if !request.CallerPartial && caller != "" && r.isLocalVoiceCommand(caller) {
 			goal, localPhrase = request.CallerText, caller
 		}
 		action, ok := r.localVoiceAction(goal, localPhrase, !request.FromTranscript)
-		if ok && !action.MayAnswerHandoff(candidates) {
+		if ok && action.CanStart(candidates) && !action.MayAnswerHandoff(candidates) {
 			if action.Step.Continue && request.CallerText != "" && !request.CallerPartial {
 				action.Task = voiceStepTask(request.CallerText, true)
 			}
@@ -138,9 +138,13 @@ func (r *Runtime) DecideRealtimeDelegationWithPreview(ctx context.Context, event
 		// The helper already has verification instructions. Preserve the
 		// original delegation for history, cancellation and task correlation.
 		request.Objective = phrase
-		if !request.CallerPartial {
-			caption = request.CallerText
-		}
+	}
+	var caption string
+	if !request.FromTranscript && request.CallerText != "" {
+		// Always give the Helper the caller's actual caption whenever we fall
+		// through to model routing, so visual target or intent discrepancies
+		// are never hidden behind a rewritten objective.
+		caption = request.CallerText
 	}
 	payload := map[string]any{"request": &request, "candidates": candidates}
 	if caption != "" {
@@ -177,8 +181,9 @@ The objective is the latest caller transcript, not a provider-written task. It c
 	}
 	if caption != "" {
 		prompt += `
-The caller_caption is recent speech that may be partial or mistranscribed. Preserve explicit conditions, negations and additional steps omitted from the objective. Do not act on a question or suggestion alone. If intent is uncertain, return {"actions":[]}.`
+The caller_caption is recent speech that may be partial or mistranscribed. Preserve explicit targets, ordinals, directions, conditions, negations and additional steps from caller_caption when omitted or altered in the objective. Do not act on a question, reported speech, or suggestion alone. If caller_caption conflicts with the objective or intent is uncertain, omit operation and return {"actions":[]} when no action was requested.`
 	}
+	parent := ctx
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	msg := llms.TextParts(llms.ChatMessageTypeHuman, string(input))
@@ -192,8 +197,9 @@ The caller_caption is recent speech that may be partial or mistranscribed. Prese
 	backgroundActive := slices.ContainsFunc(candidates, func(c DelegationCandidate) bool {
 		return c.Kind == agenttask.KindBackground && c.Status != DelegationWaiting
 	})
-	separateGoal := backgroundActive && helperEligible && r.independentPhoneGoal(phrase) &&
+	independent := helperEligible && r.independentPhoneGoal(phrase) &&
 		(callerFinal == "" || r.independentPhoneGoal(callerFinal))
+	separateGoal := backgroundActive && independent
 	helperEligible = helperEligible && voiceSingleClause(phrase)
 	visual := helperEligible && r.isVoiceScreenTapIntent(callerFinal, phrase)
 	var frame *voiceFrame
@@ -215,10 +221,21 @@ The caller_caption is recent speech that may be partial or mistranscribed. Prese
 	helper := fastHelperModel(r.models)
 	helperCalls := 0
 	route := func(system string, user llms.MessageContent) ([]DelegationAction, error) {
-		helperCalls++
-		resp, err := helper.GenerateContent(ctx, []llms.MessageContent{
+		var attempts atomic.Int64
+		start := time.Now()
+		resp, err := helper.GenerateContent(withHelperAttemptCounter(ctx, &attempts), []llms.MessageContent{
 			llms.TextParts(llms.ChatMessageTypeSystem, system), user,
 		}, llms.WithJSONMode())
+		reason := "none"
+		if err != nil {
+			reason = DelegationFailureReason(err)
+		}
+		logging.Infof("agent", "realtime", "helper_request elapsed_ms=%d image=%t reason=%s", time.Since(start).Milliseconds(), len(user.Parts) > 1, reason)
+		if n := int(attempts.Load()); n > 0 {
+			helperCalls += n
+		} else {
+			helperCalls++
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -233,6 +250,17 @@ The caller_caption is recent speech that may be partial or mistranscribed. Prese
 		helperEligible = false
 		actions, err = route(basePrompt, llms.TextParts(llms.ChatMessageTypeHuman, string(input)))
 	}
+	// Only fall back to creating a GUI task on helper timeout when there is no
+	// caption conflict or unfinished partial caption that could reverse intent.
+	timeoutSafe := independent && parent.Err() == nil && ctx.Err() != nil && !request.CallerPartial &&
+		(request.CallerText == "" || !r.voiceCaptionConflict(caller, phrase, false)) &&
+		!slices.ContainsFunc(candidates, func(c DelegationCandidate) bool {
+			return c.Status == DelegationWaiting && c.TakeoverType != agenttask.TakeoverUserAction
+		})
+	if err != nil && timeoutSafe {
+		logging.Infof("agent", "realtime", "delegation_guard reason=helper_timeout")
+		return []DelegationAction{{Action: "create", Kind: "gui", Task: request.Objective + separateGoalRule, HelperCalls: helperCalls}}, nil
+	}
 	if len(actions) == 1 {
 		a := &actions[0]
 		if a.Action == "create" && a.Kind == "gui" && a.TaskID == "" && a.Continues == "" && a.Task != "" {
@@ -240,7 +268,7 @@ The caller_caption is recent speech that may be partial or mistranscribed. Prese
 				a.Step = r.helperVoiceStep(a.Operation, frame, phrase, callerFinal)
 			}
 			if separateGoal {
-				a.Task = request.Objective + "\nWork only on this phone request. Verify the requested result on screen and report any uncertainty. Do not repeat other tasks."
+				a.Task = request.Objective + separateGoalRule
 			}
 		}
 	}
@@ -252,6 +280,8 @@ The caller_caption is recent speech that may be partial or mistranscribed. Prese
 	}
 	return actions, err
 }
+
+const separateGoalRule = "\nWork only on this phone request. Verify the requested result on screen and report any uncertainty. Do not repeat other tasks."
 
 // delegationKindRule sends work on phone data to the background while the App
 // can handle it. Otherwise a GUI Worker has to use the screen.

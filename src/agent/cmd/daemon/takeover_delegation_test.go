@@ -105,8 +105,8 @@ func TestDelegationSettlesWaitingTakeover(t *testing.T) {
 				if len(active) != 1 || active[0].Cause.ItemID != "launch" || !strings.Contains(active[0].Prompt, "打开支付宝") {
 					t.Fatalf("waiting for a deletion decision blocked a separate launch: %+v", active)
 				}
-				if !d.matchTranscriptStep(realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated,
-					Delegation: &realtimevoice.Delegation{ID: "echo", Objective: "Open Alipay"}}) || d.boundTaskID("echo") != active[0].ID {
+				if d.matchTranscriptStep(realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated,
+					Delegation: &realtimevoice.Delegation{ID: "echo", Objective: "Open Alipay"}}) == "" || d.boundTaskID("echo") != active[0].ID {
 					t.Fatal("the provider echo did not reuse the independent task")
 				}
 				checkWaiting(true)
@@ -173,5 +173,49 @@ func TestDelegationSettlesWaitingTakeover(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestTranscriptShortcutDefersToWaitingChoiceOptionLabel(t *testing.T) {
+	q, err := eventqueue.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tasks := agenttask.NewManager(userAgentRunnerFunc(func(ctx context.Context, prompt string) (string, error) {
+		if prompt != "browse" {
+			<-ctx.Done()
+			return "", ctx.Err()
+		}
+		agenttask.TakeoverRecorderFromContext(ctx)(agenttask.Takeover{
+			Type:        agenttask.TakeoverChoice,
+			Reason:      "ambiguous_situation",
+			Instruction: "还要继续吗？",
+			Options:     []agenttask.TakeoverOption{{ID: "next", Label: "下一页"}, {ID: "stop", Label: "停止"}},
+		})
+		return "Waiting for user choice.", nil
+	}))
+	defer tasks.Close()
+	if err := tasks.SetDeliveryQueue(q); err != nil {
+		t.Fatal(err)
+	}
+	first, err := tasks.CreateKind(agenttask.KindGUI, "browse")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tasks.Wait(t.Context(), first.ID); err != nil {
+		t.Fatal(err)
+	}
+	cfg := agent.DefaultConfig()
+	cfg.ConfigDir = t.TempDir()
+	tools := agent.NewBuiltinToolSetFromConfig(cfg, agent.ProxyConfig{})
+	tools.RegisterEnterTextTool(delegationTestModel{}, cfg.DeviceTypeOrDefault)
+	rt := agent.NewRuntimeWithDeps(cfg, nil, nil, tools, agent.NewSkillIndex())
+	defer rt.Close()
+	d := newRealtimeDelegations(&delegationTestSession{}, realtimeVoiceToolExecutor{tasks: tasks, runtime: rt})
+	d.startTranscriptStep(t.Context(), realtimevoice.Event{
+		Kind: realtimevoice.EventTranscriptFinal, Final: true, Role: "user", TextSource: "audio", ItemID: "u-next", Text: "下一页",
+	})
+	if len(tasks.Active()) != 0 || len(tasks.Takeovers()) != 1 {
+		t.Fatalf("choice option label triggered local swipe instead of deferring: active=%+v takeovers=%d", tasks.Active(), len(tasks.Takeovers()))
 	}
 }

@@ -167,6 +167,97 @@ func TestRealtimeTranscriptFunctionEcho(t *testing.T) {
 	}
 }
 
+func TestRealtimeStepReceipt(t *testing.T) {
+	for _, tc := range []struct {
+		name, objective, early string
+		slow, busy, finished   bool
+	}{
+		{name: "outcome", objective: "打开微信", finished: true},
+		{name: "after its transcript", objective: "Open WeChat", early: "打开微信。", finished: true},
+		{name: "slow step", objective: "打开微信", slow: true},
+		{name: "queued step", objective: "打开微信", busy: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q, err := eventqueue.Open("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			release := make(chan struct{})
+			unblock := sync.OnceFunc(func() { close(release) })
+			tasks := agenttask.NewManager(userAgentRunnerFunc(func(ctx context.Context, prompt string) (string, error) {
+				if tc.slow || tc.busy {
+					select {
+					case <-release:
+					case <-ctx.Done():
+						return "", ctx.Err()
+					}
+				}
+				return "已打开 WeChat。", nil
+			}))
+			t.Cleanup(tasks.Close)
+			t.Cleanup(unblock)
+			if err := tasks.SetDeliveryQueue(q); err != nil {
+				t.Fatal(err)
+			}
+			if tc.busy {
+				if _, err := tasks.CreateKind(agenttask.KindGUI, "long goal"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			busyTestTasks = tasks
+			t.Cleanup(func() { busyTestTasks = nil })
+			cfg := agent.DefaultConfig()
+			cfg.ConfigDir = t.TempDir()
+			setup := busySessionSetup{capabilities: realtimevoice.Capabilities{ExplicitToolContinuation: true}}
+			setup.router = &delegationTestModel{answer: func(string) string {
+				t.Error("a direct step reached the helper")
+				return `{"actions":[]}`
+			}}
+			setup.tools = agent.NewBuiltinToolSetFromConfig(cfg, agent.ProxyConfig{})
+			setup.tools.RegisterEnterTextTool(setup.router, cfg.DeviceTypeOrDefault)
+			s, _, done := setup.start(t, 10*time.Second)
+			if tc.early != "" {
+				s.events <- realtimevoice.Event{Kind: realtimevoice.EventTranscriptFinal, Role: "user", Text: tc.early, TextSource: "audio", Final: true}
+			}
+			start := time.Now()
+			s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted, ResponseID: "r"}
+			s.events <- realtimevoice.Event{Kind: realtimevoice.EventToolCall, ResponseID: "r", CallID: "step", Name: "delegate", Arguments: jsonArguments(tc.objective)}
+			s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseDone, ResponseID: "r"}
+			select {
+			case <-s.created:
+			case err := <-done:
+				t.Fatalf("session ended: %v", err)
+			case <-time.After(6 * time.Second):
+				t.Fatal("missing receipt")
+			}
+			waited := time.Since(start)
+			if len(s.toolResults) != 1 {
+				t.Fatalf("receipts=%d, want 1", len(s.toolResults))
+			}
+			receipt := s.lastReceipt()
+			if strings.Contains(receipt, `"finished"`) != tc.finished || strings.Contains(receipt, "已打开 WeChat") != tc.finished || strings.Contains(receipt, `"accepted"`) == tc.finished {
+				t.Fatalf("finished=%t, got %s", tc.finished, receipt)
+			}
+			if !tc.slow && waited > 2*time.Second {
+				t.Fatalf("receipt took %v", waited)
+			}
+			unblock()
+			for _, task := range tasks.Active() {
+				ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+				_, _ = tasks.Wait(ctx, task.ID)
+				cancel()
+			}
+			if pending := len(q.ListPending()); (pending == 0) != tc.finished {
+				t.Fatalf("finished=%t, but %d results are pending", tc.finished, pending)
+			}
+		})
+	}
+}
+
+func jsonArguments(objective string) string {
+	return realtimeToolJSON(map[string]string{"objective": objective})
+}
+
 func TestRealtimeFunctionProgressWaitsForIdleWithoutRequestingResponse(t *testing.T) {
 	q, err := eventqueue.Open("")
 	if err != nil {
@@ -799,12 +890,12 @@ func TestRealtimeTranscriptStepAdmission(t *testing.T) {
 	launch := realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated, Delegation: &realtimevoice.Delegation{ID: "early", Objective: "Open Messages"}}
 	// An unrelated ordinary delegation after a final does not reserve
 	// the next utterance. The following request arrives before any ASR.
-	if d.matchTranscriptStep(launch) || d.voiceStep.command != "" {
+	if d.matchTranscriptStep(launch) != "" || d.voiceStep.command != "" {
 		t.Fatal("a routed transcript reserved the next utterance")
 	}
 	launch.Delegation.ID = "before-asr"
 	launch.Delegation.Objective = "Open Messages, verify the result and report back."
-	if d.matchTranscriptStep(launch) {
+	if d.matchTranscriptStep(launch) != "" {
 		t.Fatal("a delegation before ASR must use ordinary routing")
 	}
 	d.startTranscriptStep(t.Context(), final)
@@ -821,7 +912,7 @@ func TestRealtimeTranscriptStepAdmission(t *testing.T) {
 		t.Fatalf("repeated utterance did not start alongside background work: %+v", active)
 	}
 	launch.AudioTurn, launch.Delegation.ID = 2, "late"
-	if !d.matchTranscriptStep(launch) || d.boundTaskID("late") != active[1].ID {
+	if d.matchTranscriptStep(launch) == "" || d.boundTaskID("late") != active[1].ID {
 		t.Fatal("late delegation did not inherit the running task")
 	}
 	final.AudioTurn, final.Text = 3, "打开微信"
@@ -830,7 +921,7 @@ func TestRealtimeTranscriptStepAdmission(t *testing.T) {
 		t.Fatal("new speech silently changed an occupied GUI task")
 	}
 	launch.Delegation.Supplement = true
-	if d.matchTranscriptStep(launch) {
+	if d.matchTranscriptStep(launch) != "" {
 		t.Fatal("a supplement must go through the router")
 	}
 	// A late echo of a submitted transcript step must still be deduplicated
@@ -845,15 +936,210 @@ func TestRealtimeTranscriptStepAdmission(t *testing.T) {
 	lateBack := realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated, AudioTurn: 4, Delegation: &realtimevoice.Delegation{
 		ID: "late-back", Objective: "在微信中返回上一页，以看到上一页界面为完成证据并报告结果。若无法确认已返回上一页，立即停止并报告未验证。",
 	}}
-	if !d.matchTranscriptStep(lateBack) {
+	if d.matchTranscriptStep(lateBack) == "" {
 		t.Fatal("late delegation echo was not recognized after a later utterance")
+	}
+}
+
+// A confirmed command settles an in-flight delegation only when it matches the
+// pending objective on the same turn. A contradicting late transcript revises
+// the helper call with caller_caption instead of settling or dropping negation.
+func TestRealtimeLateTranscriptSettlesRouting(t *testing.T) {
+	for _, tc := range []struct {
+		name, text  string
+		settles     bool
+		wantCaption bool
+		turn        uint64
+		mutate      func(*realtimeDelegations, *realtimevoice.Event)
+	}{
+		{name: "matching command", text: "返回上一页。", settles: true, turn: 1},
+		{name: "different command does not hijack", text: "打开微信。", turn: 1, wantCaption: true},
+		{name: "different command without AudioTurn does not hijack", text: "打开微信。", turn: 0},
+		{name: "negated command revises helper with caption", text: "不要返回上一页。", turn: 1, wantCaption: true},
+		{name: "negated command without AudioTurn revises helper with caption", text: "不要返回上一页。", turn: 0, wantCaption: true},
+		{name: "another turn", text: "返回上一页。", turn: 1, mutate: func(_ *realtimeDelegations, e *realtimevoice.Event) { e.AudioTurn = 2 }},
+		{name: "unconfirmed text", text: "返回上一页。", turn: 1, mutate: func(_ *realtimeDelegations, e *realtimevoice.Event) { e.SyntheticFinal = true }},
+		{name: "new speech", text: "返回上一页。", turn: 1, mutate: func(d *realtimeDelegations, _ *realtimevoice.Event) { d.speechStarted() }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			release := make(chan struct{})
+			unblock := sync.OnceFunc(func() { close(release) })
+			var mu sync.Mutex
+			var lastInput string
+			model := heldTestModel{release: release, delegationTestModel: delegationTestModel{answer: func(in string) string {
+				mu.Lock()
+				lastInput = in
+				mu.Unlock()
+				if strings.Contains(in, "不要返回上一页") {
+					return `{"actions":[]}`
+				}
+				return `{"actions":[{"action":"create","kind":"gui","task":"routed"}]}`
+			}}}
+			cfg := agent.DefaultConfig()
+			cfg.ConfigDir = t.TempDir()
+			tools := agent.NewBuiltinToolSetFromConfig(cfg, agent.ProxyConfig{})
+			tools.RegisterEnterTextTool(model, cfg.DeviceTypeOrDefault)
+			rt := agent.NewRuntimeWithDeps(cfg, model, nil, tools, agent.NewSkillIndex())
+			defer rt.Close()
+			tasks := agenttask.NewManager(staticTaskRunner{})
+			tasks.Suspend()
+			defer tasks.Close()
+			d := newRealtimeDelegations(&delegationTestSession{}, realtimeVoiceToolExecutor{runtime: rt, tasks: tasks, clientDelegation: true})
+			var wg sync.WaitGroup
+			defer wg.Wait()
+			defer unblock()
+			d.enqueue(t.Context(), &wg, realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated, AudioTurn: tc.turn,
+				Delegation: &realtimevoice.Delegation{ID: "back", Objective: "在当前页面执行返回操作，完成后说明情况"}})
+			final := realtimevoice.Event{Kind: realtimevoice.EventTranscriptFinal, Role: "user", Final: true, TextSource: "audio", Text: tc.text, AudioTurn: tc.turn, ItemID: "u"}
+			if tc.mutate != nil {
+				tc.mutate(&d, &final)
+			}
+			d.startTranscriptStep(t.Context(), final)
+			if !tc.settles {
+				unblock()
+			}
+			for len(d.pending) > 0 {
+				var result delegationResult
+				select {
+				case result = <-d.results:
+				case <-time.After(3 * time.Second):
+					t.Fatal("routing did not settle")
+				}
+				if _, _, err := d.apply(&wg, result); err != nil {
+					t.Fatal(err)
+				}
+			}
+			active := tasks.Active()
+			if tc.wantCaption {
+				mu.Lock()
+				got := lastInput
+				mu.Unlock()
+				if !strings.Contains(got, tc.text) {
+					t.Fatalf("revised helper did not receive late transcript %q: %s", tc.text, got)
+				}
+				if strings.Contains(tc.text, "不要") && len(active) != 0 {
+					t.Fatalf("negated late transcript still started task: %+v", active)
+				}
+				return
+			}
+			if len(active) != 1 || d.boundTaskID("back") != active[0].ID {
+				t.Fatalf("expected one task for the delegation: %+v", active)
+			}
+			if step := active[0].FirstStep; tc.settles != (step != nil && step.Command == "device-cli back") || tc.settles == (active[0].Prompt == "routed") {
+				t.Fatalf("settles=%t, got %+v", tc.settles, active[0])
+			}
+		})
+	}
+}
+
+func TestRealtimeLateTranscriptRevisionTimingAndIsolation(t *testing.T) {
+	for _, tc := range []struct {
+		label, summary, caption  string
+		turn                     uint64
+		resultReady, freshCommit bool
+	}{
+		{"inflight_same_turn", "在当前页面执行返回操作，完成后说明情况", "不要返回上一页", 1, false, false},
+		{"ready_same_turn", "在当前页面执行返回操作，完成后说明情况", "不要返回上一页", 1, true, false},
+		{"ready_local", "打开微信", "不要打开微信", 1, true, false},
+		{"no_id_negative_tap", "点搜索", "不要点搜索", 0, false, false},
+		{"no_id_different_tap", "点搜索", "点通讯录", 0, false, false},
+		{"new_utterance", "打开支付宝并进入账单", "不要打开微信", 0, false, true},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			release := make(chan struct{})
+			unblock := sync.OnceFunc(func() { close(release) })
+			model := heldTestModel{release: release, delegationTestModel: delegationTestModel{answer: func(input string) string {
+				if strings.Contains(input, tc.caption) {
+					return `{"actions":[]}`
+				}
+				return `{"actions":[{"action":"create","kind":"gui","task":"original from summary"}]}`
+			}}}
+			cfg := agent.DefaultConfig()
+			cfg.ConfigDir = t.TempDir()
+			tools := agent.NewBuiltinToolSetFromConfig(cfg, agent.ProxyConfig{})
+			tools.RegisterEnterTextTool(model, cfg.DeviceTypeOrDefault)
+			rt := agent.NewRuntimeWithDeps(cfg, model, nil, tools, agent.NewSkillIndex())
+			defer rt.Close()
+			tasks := agenttask.NewManager(staticTaskRunner{})
+			tasks.Suspend()
+			defer tasks.Close()
+			d := newRealtimeDelegations(&delegationTestSession{}, realtimeVoiceToolExecutor{runtime: rt, tasks: tasks, clientDelegation: true})
+			var wg sync.WaitGroup
+			defer wg.Wait()
+			defer unblock()
+			d.noteInputCommitted("a")
+			d.responseStarted()
+			d.enqueue(t.Context(), &wg, realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated, AudioTurn: tc.turn, Delegation: &realtimevoice.Delegation{ID: "d1", Objective: tc.summary}})
+			if tc.resultReady {
+				unblock()
+				wg.Wait()
+				if len(d.results) != 1 {
+					t.Fatal("expected queued result before late transcript")
+				}
+			}
+			item := "a"
+			if tc.freshCommit {
+				item = "b"
+				d.noteInputCommitted(item)
+			}
+			e := realtimevoice.Event{Kind: realtimevoice.EventTranscriptFinal, Final: true, Role: "user", TextSource: "audio", ItemID: item, AudioTurn: tc.turn, Text: tc.caption}
+			d.observeInput(t.Context(), &wg, e)
+			d.startTranscriptStep(t.Context(), e)
+			unblock()
+			for len(d.pending) > 0 {
+				var result delegationResult
+				select {
+				case result = <-d.results:
+				case <-time.After(3 * time.Second):
+					t.Fatal("routing did not settle")
+				}
+				if _, _, err := d.apply(&wg, result); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.freshCommit {
+				if d.input.text != tc.caption {
+					t.Fatalf("new item caption was consumed by previous delegation: %q", d.input.text)
+				}
+				d.enqueue(t.Context(), &wg, realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated, Delegation: &realtimevoice.Delegation{ID: "d2", Objective: "打开微信"}})
+				for len(d.pending) > 0 {
+					next := <-d.results
+					if _, _, err := d.apply(&wg, next); err != nil {
+						t.Fatal(err)
+					}
+				}
+				for _, task := range tasks.Active() {
+					if task.FirstStep != nil {
+						t.Fatalf("unexpected launch despite negation: %s", task.FirstStep.Command)
+					}
+				}
+				return
+			}
+			if active := tasks.Active(); len(active) > 0 {
+				t.Fatalf("stale dispatch for %q after %q: goal=%q firstStep=%v", tc.summary, tc.caption, active[0].Prompt, active[0].FirstStep)
+			}
+		})
+	}
+}
+
+type heldTestModel struct {
+	delegationTestModel
+	release <-chan struct{}
+}
+
+func (m heldTestModel) GenerateContent(ctx context.Context, input []llms.MessageContent, opts ...llms.CallOption) (*llms.ContentResponse, error) {
+	select {
+	case <-m.release:
+		return m.delegationTestModel.GenerateContent(ctx, input, opts...)
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
 }
 
 func TestRealtimePhoneStepDuringBackgroundLookup(t *testing.T) {
 	for _, tc := range []struct{ objective, caption, route, command string }{
 		{"在当前设备上打开微信。", "打开微信。", "local", "device-cli open WeChat"},
-		{"Could you open WeChat please", "打开微信。", "helper_step", "device-cli open WeChat"},
+		{"Could you open WeChat please", "", "helper_step", "device-cli open WeChat"},
 		{"切换到支付宝首页", "然后切到支付宝首首页。", "helper", ""},
 	} {
 		t.Run(tc.route, func(t *testing.T) {

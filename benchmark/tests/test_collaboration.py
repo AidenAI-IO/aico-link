@@ -638,3 +638,61 @@ def test_device_input_waits_for_route_and_terminal_even_after_foreground_settles
     assert not inputs_settled(events, "user-1")
     events.append(event(5, "task.updated", turn_id="", payload={"phase": "terminal"}))
     assert inputs_settled(events, "user-1")
+
+
+def test_fast_action_summary_retains_eligible_timeout_failures(tmp_path):
+    from runner.metrics import aggregate_rows
+    from runner.scenario import evaluate_scenario
+
+    def make_task(route, inputs):
+        return TaskSpec(
+            id=f"fast-{route}", category="fast_action", prompt="Open WeChat",
+            description_for_judge="Open WeChat", rubric=[], hard_assertions=HardAssertions(),
+            scenario=ScenarioSpec(version=1, steps=[], completion={"device_input": {"route": route, "inputs": inputs}},
+                                  assertions=[], policies=[], timeout_sec=30),
+        )
+
+    local_task = make_task("local", [{"tool": "open_app", "input_contains": {"app": "WeChat"}}])
+    passed_evidence = {
+        "complete": True, "turns": {"initial": "user-1"}, "error": None, "assertions": [],
+        "events": [
+            event(1, "delegation.received", task="", payload={"delegation_id": "d"}),
+            event(2, "task.updated", call_id="d", payload={"phase": "created"}),
+            event(3, "delegation.routed", task="", payload={"delegation_id": "d", "route": "local", "helper_calls": 0}),
+            event(4, "device.input", payload={"tool": "open_app", "call_id": "c", "dispatch_id": "disp-1"}),
+        ],
+        "fixture": {"events": [{"kind": "fixture.device_input", "payload": {
+            "tool": "open_app", "task_id": "A", "call_id": "c", "dispatch_id": "disp-1", "ok": True,
+            "input": {"app": "WeChat"},
+        }}]},
+    }
+    timeout_evidence = {
+        "complete": True, "turns": {"initial": "user-1"}, "error": "completion: timed out",
+        "assertions": [{"id": "scenario_completed", "verdict": "fail", "reason": "completion: timed out"}],
+        "events": [], "fixture": {"events": []},
+    }
+    pass_dir = tmp_path / "pass"
+    timeout_dir = tmp_path / "timeout"
+    none_dir = tmp_path / "none_timeout"
+    for d in (pass_dir, timeout_dir, none_dir):
+        d.mkdir()
+    passed_eval = evaluate_scenario(passed_evidence, local_task, None, pass_dir)
+    timeout_eval = evaluate_scenario(timeout_evidence, local_task, None, timeout_dir)
+    assert passed_eval["outcome"] == "pass" and timeout_eval["outcome"] == "fail"
+    assert timeout_eval["fast_action"]["expected_route"] == "local"
+    assert timeout_eval["fast_action"]["first_input_correct"] is False
+
+    summary = aggregate_rows([
+        {"task_id": local_task.id, "status": "passed", "metrics": {**passed_eval["fast_action"], "agent_eligible": True, "success": True}},
+        {"task_id": local_task.id, "status": "failed", "metrics": {**timeout_eval["fast_action"], "agent_eligible": True, "success": False}},
+    ])
+    assert summary["fast_action"]["local"]["attempts"] == 2
+    assert summary["fast_action"]["local"]["route_hit_rate"] == pytest.approx(0.5)
+    assert summary["fast_action"]["local"]["first_input_accuracy"] == pytest.approx(0.5)
+    assert summary["fast_action"]["local"]["input_sequence_accuracy"] == pytest.approx(0.5)
+
+    # A timed-out "none" route must never credit route_hit or inputs_correct.
+    none_task = make_task("none", [])
+    none_timeout = evaluate_scenario(timeout_evidence, none_task, None, none_dir)
+    assert none_timeout["fast_action"]["route_hit"] is False
+    assert none_timeout["fast_action"]["inputs_correct"] is False

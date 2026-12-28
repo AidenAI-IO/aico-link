@@ -1081,3 +1081,33 @@ func TestFinishedTaskDropsItsSystemPrompt(t *testing.T) {
 		}
 	}
 }
+
+// A command that means the same on every page waits behind running work. One
+// that refers to the current page must not run later on a different page.
+func TestDeviceStepBehindGUIWork(t *testing.T) {
+	for _, anyScreen := range []bool{true, false} {
+		m := NewManager(nil)
+		m.Suspend()
+		first, err := m.ApplyDelegation(nil, "", &Request{Kind: KindGUI, Prompt: "long goal"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		step := &DeviceStep{Command: "device-cli step", AnyScreen: anyScreen}
+		second, err := m.ApplyDelegation(nil, "", &Request{Kind: KindGUI, Prompt: "step", FirstStep: step})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if anyScreen {
+			if second.ID == first.ID || second.FirstStep != step {
+				t.Fatalf("command was not queued on its own: %+v", second)
+			}
+		} else if second.ID != first.ID || second.FirstStep != nil || !strings.Contains(second.Prompt, "step") {
+			t.Fatalf("page-dependent input was kept for later: %+v", second)
+		}
+		third, err := m.ApplyDelegation(nil, "", &Request{Kind: KindGUI, Prompt: "then search"})
+		if err != nil || third.ID != second.ID {
+			t.Fatalf("a later goal changed the order: %+v err=%v", third, err)
+		}
+		m.Close()
+	}
+}

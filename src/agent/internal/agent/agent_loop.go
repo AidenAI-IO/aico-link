@@ -842,7 +842,11 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 	}
 
 	if singleInput {
-		if answer := deterministicFirstStepAnswer(&toolExecution); answer != "" {
+		locale := ""
+		if rt, ok := ctx.Value(deviceCLIRuntimeKey{}).(*Runtime); ok && rt != nil {
+			locale = rt.ConfigSnapshot().LocaleOrDefault()
+		}
+		if answer := deterministicFirstStepAnswer(&toolExecution, locale); answer != "" {
 			if resumed, err := l.resumeForFinalSteer(ctx, llmExecutor, policy); err != nil || resumed {
 				return "", iterationRestartBudget, err
 			}
@@ -917,10 +921,16 @@ func (l *AgentLoop) firstStepIsLaunch() bool {
 }
 
 func (l *AgentLoop) firstStepMayBeDeterministic() bool {
-	if l.firstStep == nil || l.firstStep.Continue {
+	return isDirectStep(l.firstStep)
+}
+
+// isDirectStep reports a complete step that normally ends without a model
+// turn. A tap on screen content always needs one to check the result.
+func isDirectStep(step *agenttask.DeviceStep) bool {
+	if step == nil || step.Continue {
 		return false
 	}
-	cmd := strings.TrimSpace(l.firstStep.Command)
+	cmd := strings.TrimSpace(step.Command)
 	return strings.HasPrefix(cmd, "device-cli open ") ||
 		cmd == "device-cli back" ||
 		cmd == "device-cli home" ||
@@ -956,57 +966,39 @@ func verifyOnlyRejection() ToolResult {
 	return ToolResult{Output: msg, Error: NewToolErrorWithDetails(CodeToolExecutionFailed, msg, map[string]any{actionDispatchedDetail: false})}
 }
 
-// Skip the post-action verification model call only when a non-visual single
-// step has deterministic completion evidence: either a direct Phone Bridge app
-// launch or a navigation/swipe gesture that visibly changed a settled screen.
-// Visual taps, Spotlight search launches, errors and unchanged screens still
-// run the Worker model to inspect the resulting frame and report uncertainty.
-func deterministicFirstStepAnswer(execution *ToolCallExecutionResult) string {
-	if execution == nil || execution.Error != nil || execution.Result.IsError() || execution.Result.launchUnconfirmed {
+// Direct gestures and confirmed launches finish without a model turn. Visual
+// taps, unconfirmed launches and errors still need the Worker model to inspect
+// the resulting frame.
+//
+// Some voice providers read the answer aloud as written, so use the locale.
+func deterministicFirstStepAnswer(execution *ToolCallExecutionResult, locale string) string {
+	if execution == nil || execution.Error != nil || execution.Result.IsError() {
 		return ""
 	}
 	calls := execution.Result.deviceCalls
 	if len(calls) != 1 || calls[0].IsError || calls[0].NotDispatched {
 		return ""
 	}
-	frame := execution.Result.deviceFrame
-	if stable := frame.Result.ScreenStable; stable != nil && !*stable {
-		return ""
+	localized := func(zh, en string) string {
+		if strings.HasPrefix(strings.ToLower(locale), "zh") {
+			return zh
+		}
+		return en
 	}
 	call := calls[0]
 	if call.Tool == "open_app" {
-		if target := confirmedOpenAppTarget(execution.Result.Output); target != "" {
-			return fmt.Sprintf("Opened %s.", target)
+		if target := confirmedOpenAppTarget(execution.Result.Output); target != "" && !execution.Result.unconfirmed {
+			return fmt.Sprintf(localized("已打开 %s。", "Opened %s."), target)
 		}
 		return ""
 	}
-	moved := (frame.Result.ScreenChanged != nil && *frame.Result.ScreenChanged) ||
-		(frame.Result.ScreenStable != nil && *frame.Result.ScreenStable &&
-			frame.Result.FramesDiffered != nil && *frame.Result.FramesDiffered)
-	if !moved {
+	if !isDirectGesture(call) {
 		return ""
 	}
-	switch call.Tool {
-	case "quick_action":
-		action, _ := call.Input["action"].(string)
-		switch action {
-		case "back":
-			return "Navigated back one screen."
-		case "home":
-			return "Returned to the home screen."
-		case "app_switch":
-			return "Opened the app switcher."
-		case "notification_center":
-			return "Opened Notification Center."
-		case "control_center":
-			return "Opened Control Center."
-		}
-	case "touch_gesture":
-		if kind, _ := call.Input["type"].(string); kind == "swipe" {
-			return "Completed the requested swipe."
-		}
+	if execution.Result.unconfirmed {
+		return localized("操作已发出，但没看到画面变化，效果未确认。", "I sent the input, but saw no change on screen, so its effect is unconfirmed.")
 	}
-	return ""
+	return localized("已完成操作。", "Done.")
 }
 
 func (l *AgentLoop) initialDeviceCall(ctx context.Context, specs *ToolSpecs) (*llms.ContentResponse, bool) {

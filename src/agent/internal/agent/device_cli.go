@@ -120,7 +120,7 @@ type deviceCLICapture struct {
 	changeWait        *changeWaitResult // only when the last command was wait --change
 	calls             []deviceCLIToolEvidence
 	directOutput      string // result of a direct single device-cli command
-	launchUnconfirmed bool   // iOS URL-scheme open_app did not background the companion app
+	unconfirmed       bool   // direct step sent, but its effect was not seen
 	deferObservation  bool   // foreground shell, not standalone HTTP
 	needsScreenshot   bool
 	keyError          *ToolError // first failed key request, even if shell masks its exit status
@@ -613,6 +613,7 @@ func (c *deviceCLICapture) waitForFinalScreen(ctx context.Context, tools *ToolSe
 }
 
 const (
+	directGestureCheck                   = 1500 * time.Millisecond
 	iosURLSchemeBackgroundConfirmTimeout = 1500 * time.Millisecond
 	iosURLSchemeBackgroundConfirmPoll    = 50 * time.Millisecond
 )
@@ -697,7 +698,7 @@ func confirmedOpenAppTarget(output string) string {
 	return strings.TrimSpace(out.Target)
 }
 
-func isDeterministicNavOrSwipeCall(call deviceCLIToolEvidence) bool {
+func isDirectGesture(call deviceCLIToolEvidence) bool {
 	switch call.Tool {
 	case "quick_action":
 		action, _ := call.Input["action"].(string)
@@ -732,24 +733,31 @@ func (c *deviceCLICapture) finishShell(ctx context.Context, r *Runtime, succeede
 	deterministic := succeeded && ctx.Value(deterministicStepKey{}) == true &&
 		len(c.calls) == 1 && !c.calls[0].IsError && !c.calls[0].NotDispatched
 	tools := r.toolSnapshot()
-	// Confirmed single-step app launches (direct Phone Bridge URL-scheme opens
-	// whose companion app actually moved to background, or search_launch_app
-	// with internal VLM confirmation and no popup) do not need a post-action
-	// screenshot or a cold HDMI stability warm-up.
-	if deterministic && c.calls[0].Tool == "open_app" && confirmedOpenAppTarget(c.directOutput) != "" {
-		_, mechanism := directBridgeOpenAppInfo(c.directOutput)
-		confirmed := true
-		if mechanism == "ios_url_scheme" && tools != nil && tools.phoneBridge != nil {
-			waitStart := time.Now()
-			confirmed = waitIOSURLSchemeBackgrounded(ctx, tools.phoneBridge, iosURLSchemeBackgroundConfirmTimeout)
-			if !confirmed {
-				c.launchUnconfirmed = true
-				logging.Infof("agent", "device_cli", "open_app ios_url_scheme did not background within %dms; taking verification screenshot", time.Since(waitStart).Milliseconds())
+	// Direct steps finish without a model turn. A launch is confirmed by the
+	// bridge or system search. A gesture has no feedback over USB, so look
+	// briefly for any screen change and report honestly if none was seen. Do
+	// not hold the phone for a missing picture or a slow page.
+	if deterministic {
+		done := isDirectGesture(c.calls[0])
+		if done {
+			change, err := c.waitForChange(ctx, r, directGestureCheck)
+			c.unconfirmed = err != nil || !change.Changed
+		} else if c.calls[0].Tool == "open_app" && confirmedOpenAppTarget(c.directOutput) != "" {
+			done = true
+			if _, mechanism := directBridgeOpenAppInfo(c.directOutput); mechanism == "ios_url_scheme" && tools != nil && tools.phoneBridge != nil {
+				waitStart := time.Now()
+				if done = waitIOSURLSchemeBackgrounded(ctx, tools.phoneBridge, iosURLSchemeBackgroundConfirmTimeout); !done {
+					c.unconfirmed = true
+					logging.Infof("agent", "device_cli", "open_app ios_url_scheme did not background within %dms; taking verification screenshot", time.Since(waitStart).Milliseconds())
+				}
 			}
 		}
-		if confirmed {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if done {
 			r.waitReference.Store(nil)
-			logging.Infof("agent", "device_cli", "observation_timing: wait_ms=0 screenshot_ms=0 prepare_ms=0 grounding_ms=0 compress_ms=0 total_ms=0 skipped=deterministic")
+			logging.Infof("agent", "device_cli", "direct_step: tool=%s confirmed=%t", c.calls[0].Tool, !c.unconfirmed)
 			c.drag.release = nil
 			return nil
 		}
@@ -763,38 +771,16 @@ func (c *deviceCLICapture) finishShell(ctx context.Context, r *Runtime, succeede
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if deterministic {
-		gestureMoved := isDeterministicNavOrSwipeCall(c.calls[0]) && settled.OK && settled.Stable &&
-			settled.IgnoredMotionBlocks == 0 && settled.FramesDiffered != nil && *settled.FramesDiffered
-		if gestureMoved {
-			c.frame.Result.ScreenStable = &settled.Stable
-			c.frame.Result.StableWaitMs = &settled.ElapsedMs
-			if settled.FramesDiffered != nil && settled.IgnoredMotionBlocks == 0 {
-				c.frame.Result.FramesDiffered = settled.FramesDiffered
-			}
-			r.waitReference.Store(nil)
-			logging.Infof("agent", "device_cli", "observation_timing: wait_ms=%d screenshot_ms=0 prepare_ms=0 grounding_ms=0 compress_ms=0 total_ms=%d skipped=deterministic",
-				waited.Sub(start).Milliseconds(), time.Since(start).Milliseconds())
-			c.drag.release = nil
-			return nil
-		}
-	}
 	// The inline request returns the plain JPEG and optional annotation
 	// together. Bound the annotation, not the tool delivering the original:
 	// otherwise a late successful response is discarded by tool execution.
 	ground := c.turnCheckPoint == nil && tools.UIGroundingEnabled()
-	// When a deterministic gesture already settled without frames_differed
-	// (e.g. a fast swipe that finished before polling started), capture a plain
-	// frame first so progress_compare can verify movement without paying NPU
-	// grounding latency; fall back to grounding only if the screen did not move.
-	deferInlineGround := deterministic && isDeterministicNavOrSwipeCall(c.calls[0]) &&
-		settled.OK && settled.Stable && settled.IgnoredMotionBlocks == 0 && c.progress.started
 	groundDeadline := waited.Add(5 * time.Second)
-	if ground && !deferInlineGround {
+	if ground {
 		ctx = context.WithValue(ctx, deferredGroundingKey{}, &deferredGrounding{})
 	}
 	shotCtx := withProgressSample(context.WithValue(ctx, deviceCLICaptureKey{}, c), &c.progress.final, c.progress.tap)
-	if !ground || deferInlineGround {
+	if !ground {
 		var cancel context.CancelFunc
 		shotCtx, cancel = context.WithDeadline(shotCtx, groundDeadline)
 		defer cancel()
@@ -822,9 +808,6 @@ func (c *deviceCLICapture) finishShell(ctx context.Context, r *Runtime, succeede
 	if settled.OK {
 		c.frame.Result.ScreenStable = &settled.Stable
 		c.frame.Result.StableWaitMs = &settled.ElapsedMs
-		if settled.FramesDiffered != nil && settled.IgnoredMotionBlocks == 0 {
-			c.frame.Result.FramesDiffered = settled.FramesDiffered
-		}
 	}
 	for _, i := range c.lookEvidence {
 		c.calls[i].IsError = false
@@ -842,11 +825,6 @@ func (c *deviceCLICapture) finishShell(ctx context.Context, r *Runtime, succeede
 	} else if touch, _ := tools.Get("touch_gesture"); touch != nil {
 		if action, ok := touch.(*postActionScreenshotTool); ok && action.dragHeld != nil {
 			c.progress.dragHeld = action.dragHeld.Load()
-		}
-	}
-	if deferInlineGround {
-		if ratio, feedback, ok := c.progress.compare(nil); ok && (ratio > 0 || feedback > tapFeedbackLumaThreshold) {
-			ground = false
 		}
 	}
 	// Ground only the final model-facing frame.

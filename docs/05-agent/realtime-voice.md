@@ -173,13 +173,18 @@ is unavailable, the client pairs a matching command once within five seconds.
 A fresh utterance can repeat the same command.
 
 An unmatched transcript never calls the helper on its own. For a new
-delegation with no editable GUI task or pending supplement, the router
-checks the objective against the same rules. A match starts a GUI task
-and skips the helper request and the Worker's first planning turn.
+delegation that is not a supplement, the router checks the objective against
+the same rules. A match starts a GUI task and skips the helper request and
+the Worker's first planning turn. While the phone is busy, only a complete
+command that does not depend on the current page waits in the queue and then
+runs directly: opening an app, going home or opening a system panel. Back and
+swipes refer to the page the user saw, so they join the current task and the
+Worker looks at the screen before acting.
 
 Local shortcuts cover system navigation, system panels, single swipes and
-app launches. The router distinguishes content scrolling from finger
-direction. For `open_app`, it matches the complete app name against built-in
+app launches. Chinese phrases such as "向下滑" and "往下滑" ask for content
+further down. They describe finger travel only when the caller names the
+finger, and the Worker follows the same rule. For `open_app`, it matches the complete app name against built-in
 aliases or a unique available name from the current Phone Bridge inventory.
 The client does not enumerate installed apps. Unknown names require planning.
 If a delegated goal starts with a clear app launch, the Worker can launch
@@ -192,20 +197,29 @@ self-contained phone command, the GUI Worker receives only the current
 objective. The router preserves explicit dependencies on earlier work.
 
 Pending handoffs can outlive a conversation. Both transcript and delegation
-routing check the pending questions and option labels. Possible answers go
-to the helper to continue or dismiss the original task. Unrelated shortcuts
-can run locally and leave the handoff pending.
+routing check the pending questions and option labels. While a choice or an
+approval is pending, possible answers go to the helper to continue or dismiss
+the original task. Unrelated shortcuts can run locally and leave the handoff
+pending. A phone command never answers a request for the user to operate the
+phone, such as restoring the picture or signing in, so shortcuts still work.
 
 Live models are asked to preserve short commands verbatim. For matching and
 deduplication, the router can ignore a recognized verification or reporting
 clause that the provider appends to a single action. Any direction or target
 in that clause must agree with the action. The router keeps the caller's
-own instructions intact, and the Worker still verifies the result.
+own instructions intact, and the Worker still verifies the result. When a
+finished command agrees with the summary, the caller's words are used.
 
 A caller caption received within the last two seconds can veto a local or helper step if a
 provider summary changes the target or drops part of the request. Questions,
 alternatives and compound actions require normal planning, except for a safe
 initial app launch. A delegation can proceed before the final transcript.
+If the transcript confirmed next is a complete local command matching the pending
+delegation, the client cancels a helper request still in progress and runs the
+command, as it does when the transcript arrives first. If the confirmed transcript
+contradicts a captionless pending delegation from the same turn, the router
+re-evaluates with the caller's caption. New speech never settles an earlier
+delegation.
 For a single tap or long press, the router can treat a leading Chinese
 description of the current screen as context. It checks the full request
 for safety constraints before using the gesture.
@@ -214,7 +228,10 @@ For other requests the [helper model](configuration.md#model_settingsmodel)
 chooses the actions, targets and Worker kind. It defaults to the main model and
 automatically disables or minimizes reasoning effort during delegation routing
 to reduce first-action latency.
-The optional fixed-choice decision model has no delegation role. For an
+The optional fixed-choice decision model has no delegation role. If the
+helper times out, a self-contained single phone action becomes an ordinary
+GUI task with the original objective, unless a choice or approval is
+pending. For an
 independent GUI request the helper can include one optional `operation` in
 its create action. The client validates the operation and builds the device
 command locally. Corrections, cancellations and supplements use ordinary
@@ -234,11 +251,13 @@ The Worker owns the device during input. Before a tap or long press it checks
 the device, screenshot geometry, layout and target region against a fresh
 frame. A changed target or a routed observation older than 15 seconds triggers
 fresh inspection and normal planning. A goal change discards the proposed
-input. A verified direct Phone Bridge launch or a navigation or swipe gesture
-that visibly changes the settled screen can complete without another model
-call. Visual taps, search-based launches and unchanged or unsettled screens
-still require verification. After a single non-launch input, the Worker can
-only observe the screen with `look` and `wait`. App launches retain the
+input. A launch confirmed by Phone Bridge or system search completes without
+another model call. After a single navigation or swipe gesture, the board
+checks locally for a screen change for up to 1.5 seconds. It does not call
+the model or hold the phone when there is no picture. If no change is seen,
+the task still ends and says that the effect is unconfirmed. Visual taps and
+unconfirmed launches still require model verification. After a single
+non-launch input, the Worker can only observe the screen with `look` and `wait`. App launches retain the
 full recovery path, including system search.
 
 On iOS with keyboard isolation, the Worker reserves exclusive HID access
@@ -277,8 +296,13 @@ Missing or null `actions` is still an invalid response.
 During device voice sessions, the board can play a short local cue if a
 `delegate` function call is still pending after 350 ms and the provider has
 yet to speak. The cue indicates receipt only. Look for `delegation_cue queued=true`
-in `agent.log`. The function response reports the actual routing decision
-without waiting for the Worker to finish.
+in `agent.log`. The function response reports the actual routing decision.
+For an app launch, navigation or swipe that can run at once, the client waits
+up to three seconds and returns the outcome as
+`{"status":"finished","result":"..."}` instead of announcing it separately.
+Every provider that uses function calls then knows the current state. Actions
+that are queued, time out, need model verification or fail return `accepted`
+first, and their results are reported as usual.
 
 Once the foreground is idle, Gemini, xAI, Speko and StepFun receive
 the latest pending milestone for each running task through `SendText()` alone.
@@ -309,6 +333,10 @@ local match (`local`), a validated helper operation (`helper_step`) or
 ordinary routing (`helper`). It records the selection before Worker checks.
 For transcript shortcuts, look for `route=local reason=transcript` and the
 task ID. A matching provider echo logs `delegation_guard reason=transcript_echo`.
+A later transcript that completes routing logs `transcript_settled`, and a
+timeout that becomes an ordinary task logs `helper_timeout`.
+`helper_request` records the duration and error of a helper request, and
+`direct_step` records whether the effect of a single action was confirmed.
 For delegated requests, the event includes the delegation ID, candidate count, elapsed routing time
 (`helper_ms`, including any screenshot capture), action names and routing
 outcome (`applied`, `noop`, `ignored` or `failed`). The `reason` field

@@ -30,7 +30,7 @@ def measure_device_input(spec: dict, events: list[dict], fixture: dict, turn: st
     matches = [call["ok"] and call["tool"] == target["tool"]
                and dict_contains(call["input"], target["input_contains"])
                for call, target in zip(calls, expected)]
-    routes = [e["payload"] for e in events if e["kind"] == "delegation.routed" and e.get("turn_id") == turn]
+    routes = [e["payload"] for e in events if e["kind"] == "delegation.routed" and turn and e.get("turn_id") == turn]
     route = routes[0] if len(routes) == 1 else {}
     actual = route.get("route", "multiple" if routes else "none")
     wanted = spec["route"]
@@ -53,7 +53,7 @@ def measure_device_input(spec: dict, events: list[dict], fixture: dict, turn: st
     first = calls[0]
     task = first["task_id"]
     created = next((e for e in events if e["kind"] == "task.updated" and e.get("task_id") == task
-                    and e.get("turn_id") == turn and e["payload"].get("phase") == "created"), None)
+                    and turn and e.get("turn_id") == turn and e["payload"].get("phase") == "created"), None)
     if not task or not created or not created.get("call_id") or created["call_id"] != route.get("delegation_id"):
         return metrics
     start = next((e for e in events if e["kind"] == "delegation.received" and e.get("turn_id") == turn

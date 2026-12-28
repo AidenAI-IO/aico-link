@@ -156,6 +156,9 @@ func (m *ModelManager) GenerateContent(ctx context.Context, messages []llms.Mess
 		return nil, err
 	}
 	return withProviderRetry(ctx, defaultProviderRetryPolicy(), options, func(attemptCtx context.Context, attemptOptions []llms.CallOption) (*llms.ContentResponse, error) {
+		if counter, ok := attemptCtx.Value(helperAttemptCounterKey{}).(*atomic.Int64); ok && counter != nil {
+			counter.Add(1)
+		}
 		return model.GenerateContent(attemptCtx, messages, attemptOptions...)
 	})
 }
@@ -669,27 +672,35 @@ type adaptiveFastHelper struct {
 	active  *ModelManager
 }
 
+type helperAttemptCounterKey struct{}
+
+// withHelperAttemptCounter attaches a counter incremented for every underlying
+// provider request made by adaptiveFastHelper, including effort retries.
+func withHelperAttemptCounter(ctx context.Context, count *atomic.Int64) context.Context {
+	return context.WithValue(ctx, helperAttemptCounterKey{}, count)
+}
+
+func (h *adaptiveFastHelper) managerLocked() (*ModelManager, int) {
+	idx := h.index
+	if h.active == nil {
+		cfg := h.base
+		cfg.ReasoningEffort = h.efforts[idx]
+		h.active = h.parent.sibling(cfg)
+	}
+	return h.active, idx
+}
+
 func (h *adaptiveFastHelper) currentManager() *ModelManager {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.active == nil {
-		cfg := h.base
-		cfg.ReasoningEffort = h.efforts[h.index]
-		h.active = h.parent.sibling(cfg)
-	}
-	return h.active
+	mgr, _ := h.managerLocked()
+	return mgr
 }
 
 func (h *adaptiveFastHelper) GenerateContent(ctx context.Context, messages []llms.MessageContent, options ...llms.CallOption) (*llms.ContentResponse, error) {
 	for {
 		h.mu.Lock()
-		idx := h.index
-		if h.active == nil {
-			cfg := h.base
-			cfg.ReasoningEffort = h.efforts[idx]
-			h.active = h.parent.sibling(cfg)
-		}
-		mgr := h.active
+		mgr, idx := h.managerLocked()
 		h.mu.Unlock()
 
 		resp, err := mgr.GenerateContent(ctx, messages, options...)

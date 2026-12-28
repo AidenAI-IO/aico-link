@@ -203,6 +203,19 @@ func TestVolcengineSeedRealtimeSession(t *testing.T) {
 	send(`{"type":"response.created","response_id":"first"}`)
 	next(EventResponseStarted)
 	send(`{"type":"conversation.item.input_audio_transcription.started"}`)
+	// Seed resends the whole utterance so far. Only the new part is a delta.
+	for _, part := range []struct {
+		snapshot, text string
+		revised        bool
+	}{{"he", "he", false}, {"hello wor", "llo wor", false}, {"hello wor", "", false}, {"hello", "hello", true}} {
+		send(`{"type":"conversation.item.input_audio_transcription.delta","item_id":"q","delta":"` + part.snapshot + `"}`)
+		if part.text == "" {
+			continue
+		}
+		if e := next(EventTranscriptDelta); e.Role != "user" || e.Text != part.text || e.Revised != part.revised {
+			t.Fatalf("partial %q: %+v", part.snapshot, e)
+		}
+	}
 	send(`{"type":"conversation.item.input_audio_transcription.completed","item_id":"q","text":"hello"}`)
 	if e := next(EventTranscriptFinal); e.Role != "user" || e.Text != "hello" || e.ItemID != "q" {
 		t.Fatalf("transcription: %+v", e)
