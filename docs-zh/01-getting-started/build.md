@@ -59,6 +59,9 @@ SDK 的修改与其余固件源码一起跟踪。
 4. 为 `linux/arm GOARM=7` 交叉编译 Go Agent 和 BLE 守护进程；
 5. 审计 `output/debian-apps/` 下的应用程序和共享库包。
 
+应用包包含内置 U16 语音的 [LtVox](../../scripts/debian-apps/ltvox/README.md)。
+构建 Docker 镜像后，运行 `scripts/debian-apps/build-apps.sh ltvox` 可单独重建 Classic 默认 TTS 引擎。
+
 应用阶段还会构建固定版本的 Ekho 9.0 源码，并打上美式英语 Flite SLT 女声补丁，
 同时为 `aico-business` 暂存普通话数据。如果只想重新构建 Ekho，先运行
 `scripts/debian-apps/build-apps.sh builder`，再运行 `scripts/debian-apps/build-apps.sh ekho`；

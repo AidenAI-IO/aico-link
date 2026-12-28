@@ -578,7 +578,7 @@ model = "gpt-5.5"
 - **STT：** Whisper、OpenRouter、Google Cloud、腾讯 ASR 和 DashScope 允许重试两次，延迟为 500 ms 和 1 s，每次缓冲 WAV 尝试都有新的 30 秒超时。完整录音会被保留，并在每次尝试时重建。腾讯和 DashScope 的流式上传器会在上传音频之前重试连接/会话建立；一旦开始上传，识别失败仍由现有的完整录音回退机制负责。
 - **TTS：** 通过共享提供商持有者打开的所有提供商会话，在连接建立和合成操作中共享一个两次重试的预算，延迟为 500 ms 和 1 s。第一次写入 PCM 之前的阻塞式建立/合成操作被限制在 30 秒内。输入只保留到音频开始播放为止（最多 256 KiB）；失败的尝试会在重放之前被取消并关闭，且不能结束共享的播放接收端。一旦有任何 PCM 被提交播放，失败就会直接返回，不会重放语音。音频开始后，提供商特定的合成/播放超时仍然适用。
 - **决策模型：** TypeSafe、OpenAI、Gemini 和 OpenRouter 共享两次重试，延迟为 400 ms 和 800 ms，总预算为 15 秒（或更短的调用方截止时间）。
-- **实时语音：** OpenAI、Qwen、Gemini Live、xAI、Moss、阶跃和 Speko 会将失败的连接/会话建立重试两次，延迟为 500 ms 和 1 s。WebSocket 升级失败会保留 HTTP 状态和 `Retry-After`；建立超时和结构化的瞬时服务端错误可以重试。建立过程仍受调用方连接截止时间以及适配器握手/就绪超时的约束。嵌套的 mint 和 WebSocket 请求共享建立预算，Speko 在多次尝试之间保留相同的 mint 幂等键。活动会话中的音频、工具结果和对话轮次从不自动重放。
+- **实时语音：** OpenAI、OpenRouter、Qwen、Gemini Live、xAI、Moss、阶跃和 Speko 会将失败的连接/会话建立重试两次，延迟为 500 ms 和 1 s。WebSocket 升级失败会保留 HTTP 状态和 `Retry-After`；建立超时和结构化的瞬时服务端错误可以重试。建立过程仍受调用方连接截止时间以及适配器握手/就绪超时的约束。嵌套的 mint 和 WebSocket 请求共享建立预算，Speko 在多次尝试之间保留相同的 mint 幂等键。活动会话中的音频、工具结果和对话轮次从不自动重放。
 
 所有这些路径都会遵守更长的有效 `Retry-After`，并在调用方取消时立即停止。未知的提供商业务代码除非经过显式映射，否则都被视为永久失败；仅凭错误消息文本不会触发重试。
 
@@ -778,7 +778,7 @@ SkillOpt 样本分类器（`--sample-classifier typesafe`）可以离线使用 J
 对于具备文本输入能力的提供商，`/api/chat` 可以启动会话，并将排队的文本作为其第一条用户消息发送。Speko S2S 以音频为先；它所委托的原生提供商可能暴露可选的文本能力，但开发板麦克风路径仍是标准的全双工路径。所选的直连提供商负责轮次检测和打断；Speko 不中继 PCM，也不会另外合成一个 VAD 循环。
 使用 `input_mode = "stt"` 可选择现有的 VAD/STT/LLM/TTS 唤醒循环。
 当 `agent.input_mode = "realtime"` 时，Config Web 会渲染选择器。提供商凭据和模型设置位于 `[voice_settings.realtime.providers.<name>]` 中，因此切换选择器永远不会覆盖其他提供商已保存的配置。
-当前的适配器包括 Qwen Live、Speko S2S、OpenAI GPT-Live、Google Gemini Live、xAI Grok Voice、Moss Live、火山引擎 Seed Realtime 和阶跃 StepAudio Realtime。
+当前的适配器包括 Qwen Live、Speko S2S、OpenAI GPT-Live、OpenRouter Realtime、Google Gemini Live、xAI Grok Voice、Moss Live、火山引擎 Seed Realtime 和阶跃 StepAudio Realtime。
 会话始终以内置的实时语音指令开始。如果 `[conversation_settings.agent].prompt` 非空，它会被追加在该基础指令之后，而不会替换它。
 
 | 字段 | 默认值 | 说明 |
@@ -841,6 +841,12 @@ api_key = "$STEPFUN_API_KEY"
 model = "stepaudio-3-realtime"
 voice = "jingdiannvsheng"
 
+[voice_settings.realtime.providers.openrouter-main]
+type = "openrouter"
+api_key = "$OPENROUTER_API_KEY"
+model = "openai/gpt-realtime-2.1"
+voice = "marin"
+
 [voice_settings.realtime]
 provider = "speko-main"
 ```
@@ -859,8 +865,8 @@ provider = "speko-main"
 纯文字会话、环境桥接和其他模型不会发送视频。自定义网关须支持
 [Live WebRTC](realtime-voice.md) 的 HTTPS 会话创建请求，网络须允许 WebRTC 媒体传输。
 
-请配置主模型来执行 Worker 任务。[GPT-Live、Qwen Live 和 Moss Live](realtime-voice.md)
-使用客户端委派，不提供任何前台工具。其他实时提供商仅提供 `delegate` 函数。两种路径都会先匹配本地手机操作规则。
+请配置主模型来执行 Worker 任务。[GPT-Live（含 OpenRouter 上的 `openai/gpt-live-*`）、Qwen Live 和 Moss Live](realtime-voice.md)
+使用客户端委派，不提供任何前台工具。其他实时提供商及 OpenRouter GA 模型仅提供 `delegate` 函数。两种路径都会先匹配本地手机操作规则，未命中时再由同一辅助模型路由。
 需要定位画面上的目标时，即使关闭了实时视频，路由器也可能向辅助模型发送截图。
 缺少后端凭据时，系统也不会将设备操作工具转交给语音模型。
 
@@ -880,16 +886,47 @@ provider = "speko-main"
 覆盖为 `wss://api.stepfun.ai/v1/realtime`。`stepaudio-3-realtime-preview` 将于 2026 年 12 月 31 日失效。
 阶跃会同时输出文本和音频，因此纯文本实时会话会被拒绝。
 
+要使用 **OpenRouter Realtime**，请将上面的选择改为 `provider = "openrouter-main"`，
+或在 Config Web 中选择 **OpenRouter Realtime**。请使用已开通 Realtime 预览权限的
+Global 区域工作空间的 OpenRouter API Key。适配器连接到
+`wss://openrouter.ai/api/alpha/realtime?model=<author>/<slug>`（可通过 `endpoint`
+覆盖），并根据 `model` 分发协议：
+
+- **OpenAI Realtime GA 事件协议**（双向 24 kHz 单声道 PCM16，提供 `delegate` 函数工具）：支持对话式语音到语音模型，例如
+  `openai/gpt-realtime-2.1`（默认，启用 `gpt-transcribe` 输入转写；若 Azure Voice Live 等上游端点拒绝输入转写则自动回退）、
+  `openai/gpt-realtime-2.1-mini`、`x-ai/grok-voice`、`elevenlabs/realtime-v1-mini`、`elevenlabs/realtime-v1-max`、
+  `qwen/qwen3.8-omni-flash-realtime`、`qwen/qwen-audio-3.1-realtime-*`、
+  `google/gemini-4-live`、`google/gemini-3.8-live`、`google/gemini-live-1`（输出音频和转写，alpha 期间不支持手动取消，回传工具结果后自动继续）、
+  `microsoft/realtime-flash-1`、`microsoft/azure-realtime` 以及 `fish-audio/realtime-1-mini`。近期历史通过指令传入，因为部分上游会拒绝重放条目或对其限流。
+- **GPT-Live 原生 WebSocket 协议**（`openai/gpt-live-1`、`openai/gpt-live-1.2`）：全双工 24 kHz PCM16 音频/文本，使用原生客户端委派
+  （`session.delegation.created` / `session.commentary.append`，无前台工具），通过 `session.start` 指令注入启动历史，
+  并协商 `openrouter-events` 接收会话元数据/费用事件。不支持 WebRTC 屏幕视频；如需使用 `gpt-live-1.2` 共享屏幕，请改用原生的 `openai` 提供商。
+
+OpenRouter 上每个模型的音色各不相同。通过 Config Web 或配置 API 保存不同的 `model` 或 `type` 时会清空 `voice`，
+除非同一次修改也设置了音色；`voice` 留空时使用模型默认音色。手动编辑 TOML 时请同时修改两者。
+OpenRouter 文档没有为 GPT-Live 提供音色选项，因此不会发送 `voice`，并会记录一条警告日志。
+
+单个客户端事件被拒绝（例如 `unsupported_option`）时只记录日志，通话继续。回复请求被拒绝时，会等当前回复结束后重试；如果是限流，则稍等片刻后重试一次。
+如果仍被拒绝，会话会报错结束，因为不会再有回复。OpenRouter 因 30 分钟时长上限、
+服务重启或预扣额度过期而结束会话时，守护进程会带着近期历史自动重连。
+
+Realtime 不支持内容审核，因此 OpenRouter 会跳过对该账号要求审核的上游。没有其他上游可用时，连接会返回 HTTP 403；
+由其他上游接管时，功能可能不同，例如 Azure 上的 GPT-Realtime 不提供用户语音转写。
+
+专用 STT/TTS 模型（`elevenlabs/scribe-*`、`inworld/*`、`assemblyai/*`）和单次延迟通道模型
+（`meta/muse-realtime-voice-*`、`google/gemini-live-duplex-*`）在实时对话模式下会被拒绝。
+选中 OpenRouter 记录时，Config Web 会从 `GET /api/alpha/realtime/models` 获取可用的对话式实时模型；离线或尚未保存密钥时回退到内置推荐列表。
+
 | 字段 | 提供商 | 说明 |
 | ----- | --------- | ----------- |
-| `type` | 全部 | 适配器类型：`qwen`、`speko`、`openai`、`gemini`、`xai`、`moss`、`volcengine` 或 `stepfun`。 |
+| `type` | 全部 | 适配器类型：`qwen`、`speko`、`openai`、`openrouter`、`gemini`、`xai`、`moss`、`volcengine` 或 `stepfun`。 |
 | `api_key` | 全部 | 提供商凭据；支持 `$ENV_VAR` 展开。对于 Gemini Vertex，这里是 OAuth access token。 |
 | `model` / `voice` | 全部 | 提供商特定的模型和音色。Speko 要求显式指定模型；音色可以留空，以使用所选上游的默认值。Moss Live 使用其默认人设，忽略 `voice`。 |
 | `model` / `voice` | Qwen Live | 前台语音模型为 `qwen-audio-4.0-realtime-preview`（默认，双工）或 `qwen-audio-3.1-realtime-flash`。适配器默认音色为 `zhixia`。URL 始终选择 `qwen-audio-3.1-live` 服务。 |
 | `workspace_id` / `region` | Qwen Live | 未通过 `endpoint` 指定路由时，必须填写北京地域的业务空间 ID。地域可留空或填 `cn-beijing`。 |
 | `auth_mode` | Gemini | `api_key`（默认）表示使用 Gemini Developer API，`vertex` 表示使用 Vertex OAuth。 |
 | `project_id` / `location` | Gemini Vertex | 必填的 Google Cloud 项目和 Vertex 区域，例如 `us-central1`。 |
-| `endpoint` | Qwen, OpenAI, Gemini, xAI, Moss, Volcengine, StepFun | 可选的 WebSocket 端点覆盖，主要用于区域网关和协议测试。 |
+| `endpoint` | Qwen, OpenAI, OpenRouter, Gemini, xAI, Moss, Volcengine, StepFun | 可选的 WebSocket 端点覆盖，主要用于区域网关和协议测试。 |
 | `thinking_level` | Gemini | Live Extended Thinking 模型的思考深度：`LOW`（默认）、`MINIMAL`、`MEDIUM` 或 `HIGH`。只适用于支持思考的模型；其他模型会忽略它。 |
 | `upstream_provider` | Speko | 必填的 S2S 上游：`google`（或 `gemini`）或 `xai`，与 `model` 配对。自动路由已禁用，因为它可能选择不受支持的 WebRTC 路由。在 Aico 中，OpenAI 不是受支持的 Speko 路由；请改用顶层的 `openai` 提供商。 |
 | `agent_id` / `base_url` | Speko | 可选的 Speko agent ID 和 API Base URL 覆盖。 |
@@ -1053,7 +1090,8 @@ STT：
 
 TTS：
 
-- `provider = "ekho"`：本地 Ekho CLI（内置默认值），普通话，支持中英混合；不需要 API key。安装要求、句子缓冲和语速行为参见 [本地 Ekho](audio-features.md#本地-ekho默认)；
+- `provider = "ltvox"` 选择[默认的离线 LtVox 语音](audio-features.md#本地-ltvox默认)，支持中英文。模板中这条记录名为 `ltvox-local`。
+- `provider = "ekho"` 选择可选的本地 Ekho CLI，普通话，支持中英混合；不需要 API key。安装要求、句子缓冲和语速行为参见 [本地 Ekho](audio-features.md#本地-ekho)；
 - `provider = "minimax"`：Minimax WebSocket，国际端点 `api.minimax.io`；
 - `provider = "minimax-cn"`：Minimax WebSocket，中国大陆端点 `api.minimaxi.com`；
 - `provider = "fish-audio"`：Fish Audio WebSocket；
@@ -1067,7 +1105,7 @@ TTS 配置字段：
 | 字段 | 位置 | 说明 |
 | --- | --- | --- |
 | `provider`     | `[voice_settings.classic.tts]`                          | 必填，引用一条具名提供商记录；为了向后兼容，仍支持裸提供商类型 |
-| `api_key`      | `[voice_settings.classic.tts.providers.<name>]`         | 云端提供商必填；本地 Ekho 不使用 |
+| `api_key`      | `[voice_settings.classic.tts.providers.<name>]`         | 云端提供商必填；LtVox 和 Ekho 不使用 |
 | `model`        | `[voice_settings.classic.tts.providers.<name>]`         | 可选的 Minimax 模型、Fish Audio 模型请求头、阿里云 Realtime 模型、火山引擎 `X-Api-Resource-Id` 或 OpenRouter 模型 |
 | `voice_id`     | `[voice_settings.classic.tts.providers.<name>]`         | 可选的 Minimax、阿里云、OpenRouter 或 Google Cloud 音色；火山引擎发音人。Fish Audio 不使用（参见 `reference_id`） |
 | `reference_id` | `[voice_settings.classic.tts.providers.<name>]`         | 可选的 Fish Audio reference id；默认为 Config Web 中显示的内置演示音色。其他提供商会忽略 |

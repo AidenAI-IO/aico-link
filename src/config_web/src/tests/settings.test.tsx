@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { Provider } from 'jotai';
@@ -13,6 +13,8 @@ import {
   recordLabel,
   selectModel,
 } from '../pages/Models';
+import { BackupPanel } from '../pages/Backup';
+import { makeRestoreArchive, maintenanceSession } from './restore';
 import { ConversationPage, MemoryPage } from '../pages/Settings';
 import { VoiceOptions } from '../pages/Voice';
 import { RawConfigPage } from '../pages/Advanced';
@@ -529,18 +531,30 @@ it('warns after saving a model when the connection probe fails', async () => {
   });
   app.model.dispose();
 });
-it.each(['voice', 'decision'])(
+it.each(['voice', 'voice-openrouter', 'decision'] as const)(
   'adds confirmed custom %s models to suggestions and keeps them after switching',
   async (kind) => {
+    const providerType = kind === 'voice-openrouter' ? 'openrouter' : 'qwen';
     let config: Configuration =
-      kind === 'voice'
-        ? {
+      kind === 'decision'
+        ? { decision: { provider: 'openrouter', model: 'custom/first' } }
+        : {
             voice_model: { provider: 'demo' },
-            voice_model_providers: { demo: { type: 'qwen', model: 'custom/first' } },
-          }
-        : { decision: { provider: 'openrouter', model: 'custom/first' } };
+            voice_model_providers: { demo: { type: providerType, model: 'custom/first' } },
+          };
+    const reads: string[] = [];
     const app = setup(async (path) => {
-      if (path.startsWith('/api/models')) return { models: [] };
+      if (path.startsWith('/api/models')) {
+        reads.push(path);
+        return kind === 'voice-openrouter'
+          ? {
+              status: 'auth_failed',
+              models: [
+                { id: 'catalog/live', name: 'Live Model', description: 'Audio', recommended: true },
+              ],
+            }
+          : { models: [] };
+      }
       if (path === '/api/config/schema')
         return {
           sections: [
@@ -553,20 +567,36 @@ it.each(['voice', 'decision'])(
       return { config, config_valid: true };
     }, config);
     app.props.route =
-      kind === 'voice'
-        ? { path: '/voice/model', query: { kind: 'realtime' } }
-        : { path: '/model/decision' };
-    app.mount(kind === 'voice' ? <VoiceOptions {...app.props} /> : <DecisionPage {...app.props} />);
+      kind === 'decision'
+        ? { path: '/model/decision' }
+        : { path: '/voice/model', query: { kind: 'realtime' } };
+    app.mount(
+      kind === 'decision' ? <DecisionPage {...app.props} /> : <VoiceOptions {...app.props} />,
+    );
     await act(flush);
     config =
-      kind === 'voice'
-        ? { ...config, voice_model_providers: { demo: { type: 'qwen', model: 'custom/second' } } }
-        : { decision: { provider: 'openrouter', model: 'custom/second' } };
+      kind === 'decision'
+        ? { decision: { provider: 'openrouter', model: 'custom/second' } }
+        : {
+            ...config,
+            voice_model_providers: { demo: { type: providerType, model: 'custom/second' } },
+          };
     act(() => app.model.publishSave({ config }));
     await act(flush);
     const input = screen.getByRole('combobox');
     fireEvent.focus(input);
-    fireEvent.change(input, { target: { value: '' } });
+    if (kind === 'voice-openrouter') {
+      const params = new URL(reads[0] || 'http://board', 'http://board').searchParams;
+      expect(params.get('provider')).toBe('openrouter');
+      expect(params.get('kind')).toBe('realtime');
+      expect(params.get('record')).toBe('demo');
+      const notice = screen.getByRole('status');
+      expect(input.getAttribute('aria-describedby')).toBe(notice.id);
+      expect(screen.getByRole('option', { name: /Live Model.*Audio/ })).toBeTruthy();
+    } else {
+      if (kind === 'voice') expect(reads).toEqual([]);
+      fireEvent.change(input, { target: { value: '' } });
+    }
     expect(screen.getByRole('option', { name: 'custom/first' })).toBeTruthy();
     expect(screen.getByRole('option', { name: 'custom/second' })).toBeTruthy();
     app.model.dispose();
@@ -1094,6 +1124,90 @@ it('keeps raw TOML recovery writable only after a successful read and preserves 
   expect(input.value).toBe('draft = invalid');
   model.dispose();
 });
+it.each(['continue', 'cancel', 'same device', 'identity only', 'OTA pending'])(
+  'handles the restore identity check for %s',
+  async (scenario) => {
+    const components =
+      scenario === 'identity only'
+        ? ['device_identity']
+        : ['agent_config', 'device_identity', 'agent_memory'];
+    const plans: unknown[] = [];
+    const steps: string[] = [];
+    const job = '/api/restore/jobs/test';
+    vi.stubGlobal('fetch', async (path: string, options?: RequestInit) => {
+      if (path === '/api/maintenance/sessions') return maintenanceSession();
+      if (path === '/api/backup/capabilities' || path === '/api/maintenance/current')
+        return Response.json({});
+      if (path === '/api/restore/jobs')
+        return Response.json({ job_id: 'test', state: 'restore_ingest', chunk_size: 100 });
+      steps.push(options?.method === 'DELETE' ? 'cancel' : path.slice(job.length));
+      if (path === job + '/chunks/0')
+        return Response.json({
+          job_id: 'test',
+          state: 'awaiting_plan',
+          manifest: { components: components.map((id) => ({ id })) },
+        });
+      if (path === job + '/plan') {
+        plans.push(JSON.parse(String(options?.body)));
+        if (scenario === 'OTA pending')
+          return Response.json({ error: 'ota_pending_boot' }, { status: 409 });
+        if (plans.length === 1 && scenario !== 'same device')
+          return Response.json({ error: 'source_device_mismatch' }, { status: 409 });
+        return Response.json({ state: 'uploading_and_staging' });
+      }
+      if (path === job + '/chunks/1') return Response.json({ state: 'validating' });
+      if (path === job + '/validate')
+        return Response.json({ state: 'prepared', plan_digest: 'digest' });
+      if (path === job + '/apply') return Response.json({ state: 'completed' });
+      if (path === job && options?.method === 'DELETE')
+        return Response.json({ state: 'cancelled' });
+      throw new Error(`Unexpected request: ${path}`);
+    });
+    const { model, mount } = setup(vi.fn());
+    const { container } = mount(<BackupPanel model={model} />);
+    await act(flush);
+    fireEvent.change(container.querySelector('input[accept*=".aico-backup"]')!, {
+      target: { files: [makeRestoreArchive()] },
+    });
+    const first = await screen.findByRole('dialog', { name: 'Restore this backup?' });
+    fireEvent.click(within(first).getByText('Restore backup'));
+    if (scenario === 'continue' || scenario === 'cancel') {
+      const prompt = await screen.findByRole('dialog', {
+        name: 'Restore without the device identity?',
+      });
+      expect(prompt.textContent).toContain('SSH host keys');
+      expect(steps).toEqual(['/chunks/0', '/plan']);
+      fireEvent.click(
+        within(prompt).getByText(scenario === 'continue' ? 'Skip identity and restore' : 'Cancel'),
+      );
+    }
+    const success = scenario === 'continue' || scenario === 'same device';
+    await screen.findByText(
+      success
+        ? /Restore completed/
+        : scenario === 'cancel'
+          ? /Operation cancelled/
+          : /Restore failed/,
+    );
+    expect(plans[0]).toMatchObject({ components, confirm_identity: false });
+    expect(plans).toHaveLength(scenario === 'continue' ? 2 : 1);
+    if (scenario === 'continue')
+      expect(plans[1]).toEqual({
+        components: ['agent_config', 'agent_memory'],
+        sd_strategy: 'allow_different',
+        confirm_conflicts: true,
+        confirm_identity: false,
+      });
+    expect(steps).toEqual([
+      '/chunks/0',
+      '/plan',
+      ...(scenario === 'continue' ? ['/plan'] : []),
+      ...(success ? ['/chunks/1', '/validate', '/apply'] : ['cancel']),
+    ]);
+    model.dispose();
+  },
+);
+
 it('traps dialog focus and restores its opener on close', () => {
   const view = render(
     <>

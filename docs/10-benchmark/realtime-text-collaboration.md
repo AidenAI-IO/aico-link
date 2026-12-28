@@ -53,13 +53,14 @@ its result has been reported. Repetitions start from fresh state.
 The runner starts the daemon with `-benchmark-realtime-text`. In this mode the
 daemon:
 
-- uses the production routing path: GPT-Live and Qwen Live use native events;
-  function-based providers use `delegate`. Both paths check local phone commands
-  before calling the helper model. Workers use
-  the main model;
-- requests text-only output from Qwen and xAI. GPT-Live and native-audio
-  Gemini Live models are scored from their output transcripts. StepFun keeps
-  audio output and rejects a text-only session;
+- uses the production routing path: GPT-Live (including `openai/gpt-live-*` on
+  OpenRouter) and Qwen Live use native events; function-based providers
+  (including OpenRouter GA models) use `delegate`. Both paths check local phone
+  commands before calling the helper model. Workers use the main model;
+- requests text-only output from Qwen, xAI, and OpenRouter GA models that
+  support it. GPT-Live and Gemini Live (native or OpenRouter) and Grok on
+  OpenRouter keep audio output and are scored from their output transcripts. StepFun keeps audio output
+  and rejects a text-only session;
 - replaces audio devices with a silent sink and skips MCU wakeup, spoken
   failure announcements, and voice notifications;
 - records foreground, task-manager, and backend events in one ordered stream.

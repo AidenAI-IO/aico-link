@@ -187,7 +187,7 @@ func TestUserAgentRealtimeToolOwnership(t *testing.T) {
 		}
 	})
 
-	for _, provider := range []string{"moss", "qwen", "openai", "gemini", "speko", "xai", "volcengine", "stepfun"} {
+	for _, provider := range []string{"moss", "qwen", "openai", "gemini", "speko", "xai", "volcengine", "stepfun", "openrouter"} {
 		t.Run(provider, func(t *testing.T) {
 			cfg.VoiceModelProviders = map[string]agent.VoiceModelProvider{"Voice": {Type: provider}}
 			session, executor := realtimeSessionSetup(cfg, r, tasks, false)
@@ -214,6 +214,24 @@ func TestUserAgentRealtimeToolOwnership(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("openrouter_gpt_live", func(t *testing.T) {
+		cfg.VoiceModelProviders = map[string]agent.VoiceModelProvider{"Voice": {Type: "openai"}}
+		nativeSession, _ := realtimeSessionSetup(cfg, r, tasks, false)
+		cfg.VoiceModelProviders = map[string]agent.VoiceModelProvider{"Voice": {Type: "openrouter"}}
+		gaSession, _ := realtimeSessionSetup(cfg, r, tasks, false)
+
+		cfg.VoiceModelProviders = map[string]agent.VoiceModelProvider{
+			"Voice": {Type: "openrouter", Model: "openai/gpt-live-1.2"},
+		}
+		session, executor := realtimeSessionSetup(cfg, r, tasks, false)
+		if !executor.clientDelegation || len(session.Tools) != 0 {
+			t.Fatalf("OpenRouter GPT-Live must use native client delegation without tools: clientDelegation=%v tools=%+v", executor.clientDelegation, session.Tools)
+		}
+		if session.Instructions != nativeSession.Instructions || session.Instructions == gaSession.Instructions {
+			t.Fatalf("OpenRouter GPT-Live instructions must use client delegation rather than function delegation")
+		}
+	})
 }
 
 func TestUserAgentTaskDeliveryRecoversAfterReopenFailure(t *testing.T) {

@@ -22,7 +22,7 @@ outputs of the same provider session. The provider consumes microphone audio
 directly to produce a response. The client uses the final user transcript for
 Web history and local phone shortcuts without sending a second text prompt.
 
-GPT-Live, Qwen, xAI, Gemini, Volcengine, and StepFun use their provider-native transcription paths. The
+GPT-Live, OpenRouter, Qwen, xAI, Gemini, Volcengine, and StepFun use their provider-native transcription paths (some OpenRouter alpha routes omit caller transcripts; see the table below). The
 ordinary `[stt]` configuration applies only to `input_mode = "stt"` and does
 not configure a realtime session. The configured Agent locale controls the
 realtime response language through the session instructions; it does not set
@@ -41,7 +41,7 @@ internal/agent/realtimevoice
   device/provider media negotiation, and managed resampling
               │
               ▼
-  Native: qwen.go, openai.go, xai.go, gemini.go, moss.go, volcengine.go, stepfun.go
+  Native: qwen.go, openai.go, openrouter.go, xai.go, gemini.go, moss.go, volcengine.go, stepfun.go
   Broker: speko.go → mint credential, then delegate to Gemini Live or xAI
 ```
 
@@ -88,6 +88,7 @@ them:
 | Speko S2S | HTTP mint + delegated provider WebSocket | Mints a short-lived provider credential, then uses the selected Gemini or xAI adapter; OpenAI/WebRTC routing is intentionally rejected |
 | Moss | JSON + binary WebSocket | [MOSS-Live 1.1](https://platform.moss.cn/docs/reference/moss-live) (`moss-live-1.0` compatibility ID); 16 kHz PCM uplink / 48 kHz PCM downlink; immediate playback chunk acknowledgements and client delegation. Voice input only (no `/api/chat` text injection, configurable `voice`, or camera/screen frames). |
 | StepFun | JSON WebSocket | [StepAudio 3 Realtime](https://platform.stepfun.com/docs/zh/api-reference/realtime/chat) (`stepaudio-3-realtime`); 24 kHz PCM16 both ways; server VAD, nested function tools, and `delegate` routing. Tool results require an explicit `response.create`. Modalities stay `text` plus `audio`; text-only sessions are rejected. No native Live delegation events. |
+| OpenRouter Realtime | JSON WebSocket | OpenRouter Realtime Alpha (`wss://openrouter.ai/api/alpha/realtime?model=<author>/<slug>`); 24 kHz mono PCM16 both ways. Dispatches by `model`: **OpenAI Realtime GA** event schema with `delegate` tool for conversational S2S models (`openai/gpt-realtime-2.1` default with `gpt-transcribe` caller transcription and automatic fallback when rejected upstream, `openai/gpt-realtime-2.1-mini`, `x-ai/grok-voice`, `elevenlabs/realtime-v1-*`, `qwen/qwen3.8-omni-flash-realtime`, `qwen/qwen-audio-3.1-realtime-*`, `google/gemini-*-live` / `google/gemini-live-1` with transcripts, no manual cancellation in alpha, and automatic tool continuation, `microsoft/realtime-flash-1` / `microsoft/azure-realtime`, `fish-audio/realtime-1-mini`), or **GPT-Live** native WebSocket for `openai/gpt-live-1` and `openai/gpt-live-1.2` (native client delegation, `openrouter-events` session metadata/cost events, no WebRTC screen video). Dedicated STT/TTS and deferred single-shot models are rejected. |
 
 Speko is a control-plane adapter, not another PCM relay. Its lease wrapper
 emits `ErrSessionRotated` before expiry so the daemon can reconnect and replay
@@ -99,13 +100,17 @@ Each connection starts with the same bounded [conversation snapshot](foreground-
 The adapter chooses how to carry recent text and private reference data without
 requesting a response:
 
-- GPT-Live seeds `session.input` with recent dialogue only. Older transcripts,
-  timing and work data go into the instructions, not the delegation transcript.
+- GPT-Live on the native `openai` adapter seeds `session.input` with recent
+  dialogue only; older transcripts, timing and work data go into the
+  instructions, not the delegation transcript. On OpenRouter,
+  every model receives startup history in its instructions, because upstreams
+  differ in the history items they accept and how fast.
 - Qwen Live and MOSS Live receive quoted history blocks in `session.update`
   instructions. MOSS omits blocks that would exceed its 16,000-character limit
   rather than truncating the base instructions.
-- Gemini, xAI and StepFun replay text and a separate reference after connecting. Speko
-  uses the same upstream replay, never the broker's credential request.
+- Gemini, xAI and StepFun replay text and a separate
+  reference after connecting. Speko uses the same upstream replay, never the
+  broker's credential request.
 - Volcengine replays complete pairs. If the dialogue contains unpaired messages,
   it sends the dialogue as reference text to avoid losing interrupted turns.
 
@@ -136,11 +141,16 @@ they arrive. Assistant text/transcripts are persisted only for a completed,
 non-suppressed response. Tool calls are executed by the background-capable
 realtime tool executor; tool results are sent back through
 `ToolResultSender`, and providers that require explicit continuation receive a
-new `CreateResponse` after all results for that response have arrived.
+new `CreateResponse` after all results for that response have arrived. If another
+reply is running, already requested, or owed to the user's speech by then, the
+result is sent without a continuation: an accepted task announces its own
+outcome later. Only a failed call still gets a continuation, after that reply,
+unless the next reply already had the failure in its context.
 
-All Realtime providers use client delegation. GPT-Live, Qwen Live and Moss Live
-emit native events without tools. Gemini, xAI, Volcengine, Speko and StepFun expose
-**one function**, `delegate(objective, context?)`. Both arguments are strings.
+All Realtime providers use client delegation. GPT-Live (including
+`openai/gpt-live-*` on OpenRouter), Qwen Live and Moss Live emit native events
+without tools. Gemini, xAI, Volcengine, Speko, StepFun and OpenRouter GA models
+expose **one function**, `delegate(objective, context?)`. Both arguments are strings.
 The daemon converts the call into a delegation using the provider call ID.
 The client routes both forms through the same ordered queue.
 A provider cancelling a function call withdraws only pending routing, never
@@ -304,8 +314,9 @@ Every provider that uses function calls then knows the current state. Actions
 that are queued, time out, need model verification or fail return `accepted`
 first, and their results are reported as usual.
 
-Once the foreground is idle, Gemini, xAI, Speko and StepFun receive
-the latest pending milestone for each running task through `SendText()` alone.
+Once the foreground is idle, Gemini, xAI, Speko, StepFun and OpenRouter GA
+models receive the latest pending milestone for each running task through
+`SendText()` alone.
 This updates the current session without requesting a reply, sending another
 function response or adding progress to replayable history. While the user
 or model is speaking, a newer milestone replaces the pending one. A goal
@@ -359,11 +370,13 @@ Without this delegation, the session stays open even after a spoken farewell.
 
 By default, GPT-Live sends `session.start` on the [primary WebSocket](https://developers.openai.com/api/reference/resources/live/primary-websocket/)
 and waits for `session.started`. Recent user and assistant messages go in
-`session.input` at startup, never as new requests. Typed messages use
+`session.input` at startup on the native `openai` adapter (or in `session.start`
+instructions on OpenRouter, which also negotiates `openrouter-events`), never as
+new requests. Typed messages use
 `session.thinking.append` with a null delegation ID and a request to reply
 aloud. Text chat displays the reply transcript and still uses Live audio.
 
-With `screen_video = true` on a `gpt-live-1.2` record, voice sessions use
+With `screen_video = true` on a native `openai` `gpt-live-1.2` record, voice sessions use
 [Live WebRTC](https://developers.openai.com/api/docs/guides/voice-webrtc?api=live).
 The Agent posts the session configuration and SDP offer together to
 `POST /v1/live/sessions`, negotiating bidirectional Opus audio and send-only

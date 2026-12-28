@@ -2,7 +2,6 @@ package realtimevoice
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -233,13 +232,11 @@ func (s *xAISession) CreateResponse(ctx context.Context) error {
 	})
 }
 func translateXAIEventBase(body []byte) (Event, bool) {
-	var envelope struct {
-		Type string `json:"type"`
+	eventType, err := decodeJSONRealtimeEventType(body, "xai")
+	if err != nil {
+		return Event{Kind: EventError, Error: err}, true
 	}
-	if err := json.Unmarshal(body, &envelope); err != nil {
-		return Event{Kind: EventError, Error: fmt.Errorf("xai realtime: decode event: %w", err)}, true
-	}
-	switch envelope.Type {
+	switch eventType {
 	case "session.created", "session.updated", "conversation.created":
 		var event struct {
 			Session struct {
@@ -257,44 +254,6 @@ func translateXAIEventBase(body []byte) (Event, bool) {
 			id = event.Conversation.ID
 		}
 		return Event{Kind: EventReady, SessionID: id}, true
-	case "input_audio_buffer.speech_started":
-		var event struct {
-			ItemID       string `json:"item_id"`
-			AudioStartMS int    `json:"audio_start_ms"`
-		}
-		if err := json.Unmarshal(body, &event); err != nil {
-			return Event{Kind: EventError, Error: err}, true
-		}
-		return Event{Kind: EventSpeechStarted, ItemID: event.ItemID, AudioStartMS: event.AudioStartMS}, true
-	case "input_audio_buffer.speech_stopped":
-		var event struct {
-			ItemID     string `json:"item_id"`
-			AudioEndMS int    `json:"audio_end_ms"`
-		}
-		if err := json.Unmarshal(body, &event); err != nil {
-			return Event{Kind: EventError, Error: err}, true
-		}
-		return Event{Kind: EventSpeechStopped, ItemID: event.ItemID, AudioEndMS: event.AudioEndMS}, true
-	case "input_audio_buffer.committed":
-		var event struct {
-			ItemID         string `json:"item_id"`
-			PreviousItemID string `json:"previous_item_id"`
-		}
-		if err := json.Unmarshal(body, &event); err != nil {
-			return Event{Kind: EventError, Error: err}, true
-		}
-		return Event{Kind: EventInputCommitted, ItemID: event.ItemID, PreviousItemID: event.PreviousItemID}, true
-	case "conversation.item.input_audio_transcription.delta":
-		var event struct {
-			Delta          string `json:"delta"`
-			ItemID         string `json:"item_id"`
-			Sequence       uint64 `json:"sequence"`
-			SequenceNumber uint64 `json:"sequence_number"`
-		}
-		if err := json.Unmarshal(body, &event); err != nil {
-			return Event{Kind: EventError, Error: err}, true
-		}
-		return Event{Kind: EventTranscriptDelta, ItemID: event.ItemID, Sequence: normalizedSequence(event.Sequence, event.SequenceNumber), Role: "user", Text: event.Delta, TextSource: "audio"}, true
 	case "conversation.item.input_audio_transcription.completed":
 		var event xAIInputTranscription
 		if err := json.Unmarshal(body, &event); err != nil {
@@ -307,161 +266,50 @@ func translateXAIEventBase(body []byte) (Event, bool) {
 			return Event{}, false
 		}
 		return Event{Kind: EventTranscriptFinal, ItemID: event.ItemID, Sequence: normalizedSequence(event.Sequence, event.SequenceNumber), Role: "user", Text: event.Transcript, TextSource: "audio", Final: true}, true
-	case "conversation.item.input_audio_transcription.failed":
-		var event struct {
-			ItemID string `json:"item_id"`
-			Error  struct {
-				Code    string `json:"code"`
-				Message string `json:"message"`
-			} `json:"error"`
-		}
-		if err := json.Unmarshal(body, &event); err != nil {
-			return Event{Kind: EventError, Error: err}, true
-		}
-		err := errors.New(event.Error.Message)
-		if event.Error.Code != "" {
-			err = fmt.Errorf("%s: %w", event.Error.Code, err)
-		}
-		return Event{Kind: EventTranscriptFailed, ItemID: event.ItemID, Role: "user", TextSource: "audio", Error: err}, true
-	case "response.created":
-		var event struct {
-			Response struct {
-				ID string `json:"id"`
-			} `json:"response"`
-		}
-		if err := json.Unmarshal(body, &event); err != nil {
-			return Event{Kind: EventError, Error: err}, true
-		}
-		return Event{Kind: EventResponseStarted, ResponseID: event.Response.ID}, true
-	case "response.text.delta":
-		var event struct {
-			Delta          string `json:"delta"`
-			ResponseID     string `json:"response_id"`
-			ItemID         string `json:"item_id"`
-			Sequence       uint64 `json:"sequence"`
-			SequenceNumber uint64 `json:"sequence_number"`
-		}
-		if err := json.Unmarshal(body, &event); err != nil {
-			return Event{Kind: EventError, Error: err}, true
-		}
-		return Event{Kind: EventTranscriptDelta, ResponseID: event.ResponseID, ItemID: event.ItemID, Sequence: normalizedSequence(event.Sequence, event.SequenceNumber), Role: "assistant", Text: event.Delta, TextSource: "text"}, true
-	case "response.audio_transcript.delta":
-		var event struct {
-			Delta          string `json:"delta"`
-			ResponseID     string `json:"response_id"`
-			ItemID         string `json:"item_id"`
-			Sequence       uint64 `json:"sequence"`
-			SequenceNumber uint64 `json:"sequence_number"`
-		}
-		if err := json.Unmarshal(body, &event); err != nil {
-			return Event{Kind: EventError, Error: err}, true
-		}
-		return Event{Kind: EventTranscriptDelta, ResponseID: event.ResponseID, ItemID: event.ItemID, Sequence: normalizedSequence(event.Sequence, event.SequenceNumber), Role: "assistant", Text: event.Delta, TextSource: "audio"}, true
-	case "response.audio_transcript.done":
-		var event struct {
-			Transcript     string `json:"transcript"`
-			ResponseID     string `json:"response_id"`
-			ItemID         string `json:"item_id"`
-			Sequence       uint64 `json:"sequence"`
-			SequenceNumber uint64 `json:"sequence_number"`
-		}
-		if err := json.Unmarshal(body, &event); err != nil {
-			return Event{Kind: EventError, Error: err}, true
-		}
-		return Event{Kind: EventTranscriptFinal, ResponseID: event.ResponseID, ItemID: event.ItemID, Sequence: normalizedSequence(event.Sequence, event.SequenceNumber), Role: "assistant", Text: event.Transcript, TextSource: "audio", Final: true}, true
-	case "response.audio.delta":
-		var event struct {
-			Delta          string `json:"delta"`
-			ResponseID     string `json:"response_id"`
-			ItemID         string `json:"item_id"`
-			Sequence       uint64 `json:"sequence"`
-			SequenceNumber uint64 `json:"sequence_number"`
-		}
-		if err := json.Unmarshal(body, &event); err != nil {
-			return Event{Kind: EventError, Error: err}, true
-		}
-		pcm, err := base64.StdEncoding.DecodeString(event.Delta)
-		if err != nil {
-			return Event{Kind: EventError, Error: fmt.Errorf("xai realtime: decode audio delta: %w", err)}, true
-		}
-		return Event{Kind: EventAudio, ResponseID: event.ResponseID, ItemID: event.ItemID, Sequence: normalizedSequence(event.Sequence, event.SequenceNumber), PCM: pcm}, true
-	case "response.function_call_arguments.done":
-		var event struct {
-			ResponseID     string `json:"response_id"`
-			ItemID         string `json:"item_id"`
-			CallID         string `json:"call_id"`
-			Name           string `json:"name"`
-			Arguments      string `json:"arguments"`
-			Sequence       uint64 `json:"sequence"`
-			SequenceNumber uint64 `json:"sequence_number"`
-		}
-		if err := json.Unmarshal(body, &event); err != nil {
-			return Event{Kind: EventError, Error: err}, true
-		}
-		return Event{Kind: EventToolCall, ResponseID: event.ResponseID, ItemID: event.ItemID, Sequence: normalizedSequence(event.Sequence, event.SequenceNumber), CallID: event.CallID, Name: event.Name, Arguments: event.Arguments}, true
-	case "response.done":
-		var event struct {
-			Response struct {
-				ID     string `json:"id"`
-				Status string `json:"status"`
-				Usage  *struct {
-					InputTokens  int `json:"input_tokens"`
-					OutputTokens int `json:"output_tokens"`
-					TotalTokens  int `json:"total_tokens"`
-				} `json:"usage"`
-			} `json:"response"`
-		}
-		if err := json.Unmarshal(body, &event); err != nil {
-			return Event{Kind: EventError, Error: err}, true
-		}
-		var usage Usage
-		if event.Response.Usage != nil {
-			usage = Usage{InputTokens: event.Response.Usage.InputTokens, OutputTokens: event.Response.Usage.OutputTokens, TotalTokens: event.Response.Usage.TotalTokens}
-		}
-		return terminalResponseEvent("xai", event.Response.ID, event.Response.Status, usage), true
-	case "conversation.item.truncated", "response.cancelled":
-		return Event{Kind: EventInterruption, At: "assistant"}, true
 	case "error":
-		var event struct {
-			Error struct {
-				Type    string `json:"type"`
-				Code    string `json:"code"`
-				Message string `json:"message"`
-				Param   string `json:"param"`
-				EventID string `json:"event_id"`
-			} `json:"error"`
-		}
-		raw := compactXAIEvent(body)
-		if err := json.Unmarshal(body, &event); err != nil {
-			return Event{Kind: EventError, Error: err}, true
-		}
-		message := strings.TrimSpace(event.Error.Message)
-		if message == "" {
-			message = "xAI realtime server error"
-		}
-		if raw != "" {
-			message += " (raw=" + raw + ")"
-		}
-		var details []string
-		if event.Error.Type != "" {
-			details = append(details, "type="+event.Error.Type)
-		}
-		if event.Error.Code != "" {
-			details = append(details, "code="+event.Error.Code)
-		}
-		if event.Error.Param != "" {
-			details = append(details, "param="+event.Error.Param)
-		}
-		if event.Error.EventID != "" {
-			details = append(details, "event_id="+event.Error.EventID)
-		}
-		if len(details) > 0 {
-			message += " (" + strings.Join(details, ", ") + ")"
-		}
-		return Event{Kind: EventError, Error: providerServerError(body, message)}, true
-	default:
-		return Event{}, false
+		return translateXAIError(body), true
 	}
+	return translateJSONRealtimeEvent(body, eventType, "xai")
+}
+
+func translateXAIError(body []byte) Event {
+	var event struct {
+		Error struct {
+			Type    string `json:"type"`
+			Code    string `json:"code"`
+			Message string `json:"message"`
+			Param   string `json:"param"`
+			EventID string `json:"event_id"`
+		} `json:"error"`
+	}
+	raw := compactXAIEvent(body)
+	if err := json.Unmarshal(body, &event); err != nil {
+		return Event{Kind: EventError, Error: err}
+	}
+	message := strings.TrimSpace(event.Error.Message)
+	if message == "" {
+		message = "xAI realtime server error"
+	}
+	if raw != "" {
+		message += " (raw=" + raw + ")"
+	}
+	var details []string
+	if event.Error.Type != "" {
+		details = append(details, "type="+event.Error.Type)
+	}
+	if event.Error.Code != "" {
+		details = append(details, "code="+event.Error.Code)
+	}
+	if event.Error.Param != "" {
+		details = append(details, "param="+event.Error.Param)
+	}
+	if event.Error.EventID != "" {
+		details = append(details, "event_id="+event.Error.EventID)
+	}
+	if len(details) > 0 {
+		message += " (" + strings.Join(details, ", ") + ")"
+	}
+	return Event{Kind: EventError, Error: providerServerError(body, message)}
 }
 
 func compactXAIEvent(body []byte) string {
@@ -517,20 +365,18 @@ func (s *xAISession) cumulativeUserTranscriptDelta(frame xAIInputTranscription) 
 }
 
 func (s *xAISession) translateXAIEventForSession(body []byte) (Event, bool) {
-	var envelope struct {
-		Type string `json:"type"`
+	eventType, err := decodeJSONRealtimeEventType(body, "xai")
+	if err != nil {
+		return Event{Kind: EventError, Error: err}, true
 	}
-	if err := json.Unmarshal(body, &envelope); err != nil {
-		return Event{Kind: EventError, Error: fmt.Errorf("xai realtime: decode event: %w", err)}, true
-	}
-	if envelope.Type == "conversation.item.input_audio_transcription.updated" {
+	if eventType == "conversation.item.input_audio_transcription.updated" {
 		var update xAIInputTranscription
 		if err := json.Unmarshal(body, &update); err != nil {
 			return Event{Kind: EventError, Error: err}, true
 		}
 		return s.cumulativeUserTranscriptDelta(update)
 	}
-	if envelope.Type == "conversation.item.input_audio_transcription.completed" {
+	if eventType == "conversation.item.input_audio_transcription.completed" {
 		var completed xAIInputTranscription
 		if err := json.Unmarshal(body, &completed); err != nil {
 			return Event{Kind: EventError, Error: err}, true
@@ -549,13 +395,7 @@ func (s *xAISession) translateXAIEventForSession(body []byte) (Event, bool) {
 		delete(s.transcripts, completed.itemKey())
 		s.transcriptMu.Unlock()
 	}
-	aliases := map[string]string{
-		"response.output_audio.delta":            "response.audio.delta",
-		"response.output_audio_transcript.delta": "response.audio_transcript.delta",
-		"response.output_audio_transcript.done":  "response.audio_transcript.done",
-		"response.output_text.delta":             "response.text.delta",
-	}
-	if replacement, ok := aliases[envelope.Type]; ok {
+	if replacement, ok := jsonRealtimeOutputAliases[eventType]; ok {
 		var event map[string]any
 		if err := json.Unmarshal(body, &event); err != nil {
 			return Event{Kind: EventError, Error: err}, true

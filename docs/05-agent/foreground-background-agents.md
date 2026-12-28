@@ -93,9 +93,10 @@ timeout, and session release are logged separately for diagnosing busy reports.
 
 ## Foreground tools
 
-[All realtime providers](realtime-voice.md) use client delegation. GPT-Live,
-Qwen Live and Moss Live emit native events and receive no tools. Gemini, xAI,
-Volcengine, Speko and StepFun receive only `delegate(objective, context?)`. The daemon
+[All realtime providers](realtime-voice.md) use client delegation. GPT-Live
+(including `openai/gpt-live-*` on OpenRouter), Qwen Live and Moss Live emit
+native events and receive no tools. Gemini, xAI, Volcengine, Speko, StepFun
+and OpenRouter GA models receive only `delegate(objective, context?)`. The daemon
 routes both forms in order. Local rules can start an independent GUI task.
 The helper model handles other requests—choosing the Worker kind and target
 for new work, corrections and explicit cancellations—and can supply a single

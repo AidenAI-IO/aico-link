@@ -86,7 +86,17 @@ export function BackupPanel({ model }: { model: DeviceState }) {
         danger: true,
       });
       if (confirmed && sequence === restoreSequence.current)
-        await engine.startRestore({ confirmIdentity: false, selection: selection.id });
+        await engine.startRestore({
+          confirmIdentity: false,
+          selection: selection.id,
+          confirmSkipIdentity: () =>
+            confirmSheet({
+              title: t('backup.skip_identity_title'),
+              body: t('backup.skip_identity_body'),
+              confirmLabel: t('backup.skip_identity_continue'),
+              danger: true,
+            }),
+        });
     } catch (error) {
       toast(errorText(error));
     }

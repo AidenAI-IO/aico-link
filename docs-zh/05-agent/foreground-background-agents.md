@@ -29,8 +29,8 @@ Gemini 通过 `turnComplete=false` 的 clientContent 进行中断，让服务器
 
 ## 前台工具
 
-[所有实时提供商](realtime-voice.md) 都使用客户端委派。GPT-Live、Qwen Live 和 Moss Live
-使用原生事件，不接收工具。Gemini、xAI、Volcengine、Speko 和 StepFun 仅接收 `delegate(objective, context?)`。
+[所有实时提供商](realtime-voice.md) 都使用客户端委派。GPT-Live（含 OpenRouter 上的 `openai/gpt-live-*`）、Qwen Live 和 Moss Live
+使用原生事件，不接收工具。Gemini、xAI、Volcengine、Speko、StepFun 和 OpenRouter GA 模型仅接收 `delegate(objective, context?)`。
 守护进程按顺序处理两种形式的请求。本地规则可以直接创建独立的 GUI 任务。
 辅助模型处理其他请求（决定 Worker 类型、新建或修改任务及明确要求取消的目标），
 也可以为新建的 GUI 任务提供单步操作，包括点按画面上的目标。

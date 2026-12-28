@@ -80,6 +80,21 @@ func realtimeProviderPlaceholders(field string) []ConditionalPlaceholder {
 	return placeholders
 }
 
+// realtimeVoicePlaceholders puts OpenRouter's per-model voices first. Its last
+// entry is empty on purpose: without a match the form shows the field default,
+// which is a Qwen voice.
+func realtimeVoicePlaceholders() []ConditionalPlaceholder {
+	openRouter := eq("voice_model_providers.type", realtimevoice.ProviderOpenRouter)
+	const model = "voice_model_providers.model"
+	return append([]ConditionalPlaceholder{
+		placeholderWhen(realtimevoice.DefaultOpenRouterRealtimeVoice, openRouter,
+			in(model, "", realtimevoice.DefaultOpenRouterRealtimeModel, "openai/gpt-realtime-2.1-mini")),
+		placeholderWhen("ava", openRouter, eq(model, "microsoft/azure-realtime")),
+		placeholderWhen("en-US-AvaNeural", openRouter, eq(model, "microsoft/realtime-flash-1")),
+		placeholderWhen("", openRouter),
+	}, realtimeProviderPlaceholders("voice")...)
+}
+
 // modelTemperaturePlaceholders derives the temperature placeholder from the
 // model spec registry so the editor advertises the value the runtime will
 // actually resolve for the selected model. Without it the field shows the global
@@ -140,8 +155,8 @@ type Range struct {
 // Field is a dotted path like "model.provider" or "agent.input_mode".
 type Condition struct {
 	Field  string   `json:"field"`
-	Op     string   `json:"op"`               // eq | ne | in | notIn | truthy | providerType
-	Value  string   `json:"value,omitempty"`  // for eq / ne
+	Op     string   `json:"op"`               // eq | ne | in | notIn | notPrefix | truthy | providerType
+	Value  string   `json:"value,omitempty"`  // for eq / ne / notPrefix
 	Values []string `json:"values,omitempty"` // for in / notIn
 }
 
@@ -211,7 +226,10 @@ func enumOptions(values ...string) []EnumOption {
 // eq/ne/in/notIn/truthy are small helpers for building conditions.
 func eq(field, value string) Condition { return Condition{Field: field, Op: "eq", Value: value} }
 func ne(field, value string) Condition { return Condition{Field: field, Op: "ne", Value: value} }
-func truthy(field string) Condition    { return Condition{Field: field, Op: "truthy"} }
+func notPrefix(field, value string) Condition {
+	return Condition{Field: field, Op: "notPrefix", Value: value}
+}
+func truthy(field string) Condition { return Condition{Field: field, Op: "truthy"} }
 func providerTypeIs(field, value string) Condition {
 	return Condition{Field: field, Op: "providerType", Value: value}
 }
@@ -577,7 +595,7 @@ func ConfigMeta() ConfigMetadata {
 					{Key: "endpoint", Label: "WebSocket Endpoint", Widget: WidgetText, Layout: "wide",
 						Help:        "Optional provider WebSocket endpoint override. Leave empty to use the provider default.",
 						Advanced:    true,
-						VisibleWhen: all(in("voice_model_providers.type", "qwen", "openai", "gemini", "xai", "moss", "volcengine", "stepfun"))},
+						VisibleWhen: all(in("voice_model_providers.type", "qwen", "openai", "gemini", "xai", "moss", "volcengine", "stepfun", "openrouter"))},
 					{Key: "screen_video", Label: "Share connected screen", Widget: WidgetBoolean, Default: false,
 						Help:        "Send the connected device's entire screen to the provider during voice sessions, including notifications. Microphone mute does not stop video.",
 						VisibleWhen: all(eq("voice_model_providers.type", realtimevoice.ProviderOpenAI), eq("voice_model_providers.model", realtimevoice.OpenAILiveVideoModel))},
@@ -603,9 +621,12 @@ func ConfigMeta() ConfigMetadata {
 						Default: defaults.VoiceModel.Region, Advanced: true,
 						VisibleWhen: all(eq("voice_model_providers.type", "qwen"))},
 					{Key: "voice", Label: "Voice", Widget: WidgetText, Default: defaults.VoiceModel.Voice,
-						Help:            "Realtime system voice name or voice-clone ID (provider-specific). Moss Live ignores this field and uses its default persona.",
-						PlaceholderWhen: realtimeProviderPlaceholders("voice"),
-						VisibleWhen:     all(ne("voice_model_providers.type", "moss"))},
+						Help:            "Realtime system voice name or voice-clone ID (provider-specific). Moss Live ignores this field and uses its default persona. On OpenRouter each model has its own voices: changing the model clears this field, and GPT-Live does not offer a choice.",
+						PlaceholderWhen: realtimeVoicePlaceholders(),
+						// The openai/ prefix only occurs on OpenRouter; the native provider uses bare
+						// IDs and does take a voice. A prefix also covers variants such as ":nitro".
+						VisibleWhen: all(ne("voice_model_providers.type", "moss"),
+							notPrefix("voice_model_providers.model", "openai/gpt-live-"))},
 				},
 			},
 			{

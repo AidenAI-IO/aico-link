@@ -68,6 +68,10 @@ This workflow will:
 4. Cross-compile the Go Agent and BLE daemon for `linux/arm GOARM=7`;
 5. Audit the application and shared-library bundle under `output/debian-apps/`.
 
+The app bundle includes [LtVox](../../scripts/debian-apps/ltvox/README.md)
+with embedded U16 voices. After building the Docker image, run
+`scripts/debian-apps/build-apps.sh ltvox` to rebuild just the default Classic TTS engine.
+
 The application stage also builds the pinned Ekho 9.0 source with the American
 English Flite SLT female-voice patch and stages Mandarin data for `aico-business`.
 To rebuild only Ekho, run `scripts/debian-apps/build-apps.sh builder` followed by

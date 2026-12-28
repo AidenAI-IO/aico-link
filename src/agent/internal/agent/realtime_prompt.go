@@ -30,7 +30,7 @@ func (c Config) RealtimeInstructions(provider realtimevoice.ProviderDescriptor, 
 		screen = p.video
 	}
 	parts := []string{p.conversation, screen, p.delegation}
-	if !provider.ClientDelegation {
+	if !provider.ClientDelegation && !realtimevoice.UsesClientDelegation(provider.Name, c.RealtimeModel()) {
 		parts = append(parts, p.function)
 	}
 	if custom := strings.TrimSpace(c.Prompt); custom != "" {

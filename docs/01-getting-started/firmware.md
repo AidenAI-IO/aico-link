@@ -183,6 +183,14 @@ three minutes (including the boundary) keep it awake. The Agent verifies the
 MCU countdown for later schedules and stays awake if scheduling is unavailable.
 It starts a new idle window after wake or a failed attempt.
 
+Both automatic and manual deep sleep are blocked during OTA, including queued
+hybrid updates, firmware downloads and writes, boot health confirmation, rollback,
+and business package installation. Config Web backup, restore, reset, and recovery
+reboot operations also block deep sleep while they hold the maintenance lock.
+`aico-power` checks before disconnecting Wi-Fi. Manual `deep-sleep` reports an
+error; the Agent retries after another idle interval. This protection does not
+apply to manual `sleep` (`s2idle`).
+
 The Agent Web UI and Config Web send `POST /api/keepalive` while the page is
 visible. Companion apps can send the same empty request to the Agent (port
 8080) on entering the foreground and every 15 seconds while active. Stop

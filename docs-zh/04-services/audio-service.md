@@ -92,13 +92,17 @@ mic_sensitivity = "low"
 3. 使用 RKNN Silero VAD 检测语音边界；
 4. 需要播放时，启动播放会话并写入 PCM。
 
-每次打开或重新初始化麦克风时，录音服务都会在开启采集之前通过 ALSA 写入并回读 RV1106 左右声道的 ADC ALC 增益。写入或回读校验失败时会停止初始化，避免在用户不知情的情况下使用开机增益（`26`）。录音服务的三档灵敏度均使用 `10`。模拟增益过高会导致板载扬声器的回声在进入 VQE 之前就被削波，与数字参考信号相比产生失真，可能触发回声消除器重置。由于随时可能开始播放，即使在两次回复之间也保持 ADC 设置不变。
+每次打开或重新初始化麦克风时，录音服务都会在开启采集之前通过 ALSA 设置并回读 RV1106 左右声道的两项增益：`ADC MIC` 为 `3`（+12 dB），`ADC ALC` 为 `10`。深度休眠可能使麦克风前置放大器的增益重置为 `0`，此时即使 ALC 回读正常，采集到的 PCM 也可能只有很大的直流偏移而没有人声。写入或回读校验失败时会停止初始化。
+
+三档灵敏度的 ALC 增益均使用 `10`，而不是开机时的 `26`。模拟增益过高会导致板载扬声器的回声在进入 VQE 之前就被削波，与数字参考信号相比产生失真，可能触发回声消除器重置。由于随时可能开始播放，即使在两次回复之间也保持 ADC 设置不变。
 
 VQE 处理后，低（默认）、中、高三档分别将 PCM16 样本放大 8、16、32 倍，超出 PCM16 范围时做饱和处理。这样能恢复原来 `22`/`26`/`30` 三档 ADC 设置的标称增益（每步 1.5 dB）。这不是按距离过滤人声；近处轻声说话的音量也会降低。
 
-要验证模拟增益，请在 `/var/log/audio_service/audio_service.log` 中查找 `mic_gain_verified`，并在录音期间检查左右声道的控制值：
+要验证休眠恢复，请双击唤醒处于深度休眠的板子，在首次录音期间检查以下控制值，并在 `/var/log/audio_service/audio_service.log` 中确认 `mic_gain_verified` 包含 `alc=10 mic=3`：
 
 ```bash
+amixer -c rv1106acodec sget 'ADC MIC Left Gain'
+amixer -c rv1106acodec sget 'ADC MIC Right Gain'
 amixer -c rv1106acodec sget 'ADC ALC Left'
 amixer -c rv1106acodec sget 'ADC ALC Right'
 ```
@@ -113,7 +117,7 @@ amixer -c rv1106acodec sget 'ADC ALC Right'
 
 - **Processed** 走正常语音处理链路，包括 VQE/AEC 和配置的麦克风灵敏度增益。
 - **Raw** 直接提取 ADC 麦克风通道，不混入数字播放参考信号，跳过 VQE/AEC 和数字增益，
-  因此音量可能明显偏低。两种模式的硬件增益均保持为 `10`。
+  因此音量可能明显偏低。两种模式使用相同的前置放大器和 ALC 增益设置。
 
 请同时更新 Agent 和 `audio_service`。`start_debug_recording` 套接字操作接收 `mode`
 （`processed` 或 `raw`），不会抢占已有录音。请先结束正在进行的语音会话。

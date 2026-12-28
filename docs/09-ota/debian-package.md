@@ -19,6 +19,7 @@ Package contents use standard Debian paths:
 /usr/share/aico/config-web/    # Config Web static assets
 /usr/share/aico/skills/        # bundled skills
 /usr/share/aico/audio/         # Business audio assets
+/usr/share/doc/aico-business/ltvox/ # LtVox provenance and licenses
 /usr/share/aico/ekho-data/     # Mandarin voice and mixed-language alphabet assets
 /usr/share/doc/aico-business/ekho/ # Ekho/voice licenses, provenance, upstream source, and patch
 /etc/aico/ and others         # In-scope runtime configuration, registered as conffiles
@@ -71,6 +72,7 @@ New platform paths and package ownership:
 | Contents | Path | Owner |
 | --- | --- | --- |
 | Business programs and self-check CLI | `/usr/lib/aico/` | aico-business |
+| LtVox with embedded voices and license records | `/usr/lib/aico/ltvox`, `/usr/share/doc/aico-business/ltvox/` | aico-business |
 | Ekho executable, Mandarin data, and source/license records | `/usr/lib/aico/ekho`, `/usr/share/aico/ekho-data/`, `/usr/share/doc/aico-business/ekho/` | aico-business |
 | Business models and notification audio | `/usr/lib/aico/models/`, `/usr/share/aico/audio/voice-notifications/` | aico-business |
 | Runtime configuration and Aico Link service helpers | Namespaces defined by `config-package.json` (excluding platform items) | aico-business |
@@ -185,7 +187,7 @@ sudo -u aico /usr/lib/aico/ekho -v Mandarin -s 20 --english-speed -10 -a 0 \
 ```
 
 This produces a WAV without playing it. See
-[local Ekho speech](../05-agent/audio-features.md#local-ekho-default) for Agent
+[local Ekho speech](../05-agent/audio-features.md#local-ekho) for Agent
 settings and playback behavior. Remove the smoke WAV after checking it.
 
 Starting with revision 2, the `preinst/prerm/postinst/postrm` maintainer scripts
