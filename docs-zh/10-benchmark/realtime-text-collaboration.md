@@ -45,7 +45,7 @@ runner 使用 `-benchmark-realtime-text` 启动守护进程。在该模式下，
 
 - 使用生产环境的路由机制：GPT-Live（含 OpenRouter 上的 `openai/gpt-live-*`）和 Qwen Live 使用原生事件，基于函数调用的提供商（含 OpenRouter GA 模型）调用 `delegate`，两者都由辅助模型路由。
   Worker 使用主模型；
-- 向 Qwen、xAI 以及支持文本/转写回复的 OpenRouter GA 模型请求纯文本输出（OpenRouter 上的 `google/gemini-*-live` 和 `gemini-live-1` 在 alpha 期间仅输出音频且不返回回复转写，不适用于此模式）。GPT-Live（原生或 OpenRouter）和 Gemini Live 原生音频模型依据输出转写文本进行评分。阶跃会保留音频输出，并拒绝纯文本会话；
+- 向 Qwen、xAI 以及支持纯文本回复的 OpenRouter GA 模型请求纯文本输出。GPT-Live 和 Gemini Live（原生或 OpenRouter）以及 OpenRouter 上的 Grok 保留音频输出，依据输出转写文本进行评分。阶跃会保留音频输出，并拒绝纯文本会话；
 - 用静音输出替代音频设备，并跳过 MCU 唤醒、语音失败播报和语音通知；
 - 将前台、任务管理器和后台的事件记录到同一个有序流中。
 

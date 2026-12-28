@@ -58,10 +58,8 @@ daemon:
   (including OpenRouter GA models) use `delegate`. The helper model routes both.
   Workers use the main model;
 - requests text-only output from Qwen, xAI, and OpenRouter GA models that
-  support text/transcript replies (`google/gemini-*-live` and `gemini-live-1`
-  on OpenRouter emit audio without reply transcripts during alpha and are not
-  usable here). GPT-Live (native or OpenRouter) and native-audio Gemini Live
-  models are scored from their output transcripts. StepFun keeps audio output
+  support it. GPT-Live and Gemini Live (native or OpenRouter) and Grok on
+  OpenRouter keep audio output and are scored from their output transcripts. StepFun keeps audio output
   and rejects a text-only session;
 - replaces audio devices with a silent sink and skips MCU wakeup, spoken
   failure announcements, and voice notifications;

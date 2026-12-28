@@ -88,8 +88,8 @@ var openRouterRealtimeRecommendations = []openRouterRealtimeModelRecommendation{
 	{
 		id:            "qwen/qwen3.8-omni-flash-realtime",
 		recommended:   false,
-		descriptionEN: "Low-cost Qwen-Omni realtime voice (no caller transcript during alpha)",
-		descriptionZH: "低成本 Qwen-Omni 实时语音（Alpha 期间无用户侧文字转录）",
+		descriptionEN: "Low-cost Qwen-Omni speech-to-speech with delegate tool calling and transcripts",
+		descriptionZH: "低成本 Qwen-Omni 语音对话，支持 delegate 工具委派与双向转录",
 	},
 	{
 		id:            "qwen/qwen-audio-3.1-realtime-plus",
@@ -106,14 +106,14 @@ var openRouterRealtimeRecommendations = []openRouterRealtimeModelRecommendation{
 	{
 		id:            "google/gemini-4-live",
 		recommended:   false,
-		descriptionEN: "Gemini 4 Live audio responses (no reply transcript during alpha)",
-		descriptionZH: "Gemini 4 Live 语音回复（Alpha 期间无助手回复文字转录）",
+		descriptionEN: "Gemini 4 Live speech-to-speech with delegate tool calling and transcripts",
+		descriptionZH: "Gemini 4 Live 语音对话，支持 delegate 工具委派与双向转录",
 	},
 	{
 		id:            "google/gemini-live-1",
 		recommended:   false,
-		descriptionEN: "Gemini Live 1 audio responses (no reply transcript during alpha)",
-		descriptionZH: "Gemini Live 1 语音回复（Alpha 期间无助手回复文字转录）",
+		descriptionEN: "Gemini Live 1 speech-to-speech with delegate tool calling and transcripts",
+		descriptionZH: "Gemini Live 1 语音对话，支持 delegate 工具委派与双向转录",
 	},
 	{
 		id:            "microsoft/realtime-flash-1",

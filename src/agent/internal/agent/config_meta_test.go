@@ -1053,7 +1053,6 @@ providerVisible:
 		{path: "voice_model_providers.voice", provider: "gemini", value: "Puck"},
 		{path: "voice_model_providers.voice", provider: "xai", value: "eve"},
 		{path: "voice_model_providers.voice", provider: "stepfun", value: realtimevoice.DefaultStepFunRealtimeVoice},
-		{path: "voice_model_providers.voice", provider: "openrouter", value: realtimevoice.DefaultOpenRouterRealtimeVoice},
 	} {
 		t.Run(tt.path+"_"+tt.provider, func(t *testing.T) {
 			field := idx[tt.path]
@@ -1064,6 +1063,44 @@ providerVisible:
 			}
 			t.Fatalf("%s missing %s placeholder %#v: %#v", tt.path, tt.provider, tt.value, field.PlaceholderWhen)
 		})
+	}
+}
+
+// Voices differ per OpenRouter model, and an unmatched placeholder falls back
+// to the field default, which is a Qwen voice.
+func TestConfigMeta_OpenRouterVoiceFollowsModel(t *testing.T) {
+	field := fieldIndex(t)["voice_model_providers.voice"]
+	matches := func(rule VisibleRule, model string) bool {
+		values := map[string]string{"voice_model_providers.type": "openrouter", "voice_model_providers.model": model}
+		for _, cond := range rule.All {
+			value := values[cond.Field]
+			if cond.Op == "eq" && value != cond.Value || cond.Op == "ne" && value == cond.Value ||
+				cond.Op == "in" && !slices.Contains(cond.Values, value) {
+				return false
+			}
+		}
+		return true
+	}
+	for model, want := range map[string]string{
+		"":                             "marin",
+		"openai/gpt-realtime-2.1":      "marin",
+		"openai/gpt-realtime-2.1-mini": "marin",
+		"microsoft/azure-realtime":     "ava",
+		"microsoft/realtime-flash-1":   "en-US-AvaNeural",
+		"x-ai/grok-voice":              "",
+	} {
+		index := slices.IndexFunc(field.PlaceholderWhen, func(p ConditionalPlaceholder) bool { return matches(p.When, model) })
+		if index < 0 || field.PlaceholderWhen[index].Value != want {
+			t.Errorf("voice placeholder for %q: index=%d, want %q", model, index, want)
+		}
+		if !matches(*field.VisibleWhen, model) {
+			t.Errorf("voice hidden for %q", model)
+		}
+	}
+	for _, model := range []string{"openai/gpt-live-1", "openai/gpt-live-1.2"} {
+		if matches(*field.VisibleWhen, model) {
+			t.Errorf("voice offered for %q, which ignores it", model)
+		}
 	}
 }
 

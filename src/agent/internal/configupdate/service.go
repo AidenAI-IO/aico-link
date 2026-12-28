@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"aico-agent/internal/agent"
+	"aico-agent/internal/agent/realtimevoice"
 	"aico-agent/internal/configdoc"
 	"github.com/BurntSushi/toml"
 )
@@ -172,6 +173,9 @@ func (s *Service) update(path string, patchJSON []byte, commit bool) (Result, er
 		return Result{}, invalidConfigUpdate(err)
 	}
 	if err := preserveProviderCredentials(patch, current); err != nil {
+		return Result{}, invalidConfigUpdate(err)
+	}
+	if err := resetVoicesOfChangedModels(patch, current); err != nil {
 		return Result{}, invalidConfigUpdate(err)
 	}
 	patch = filterNoopConfigPatch(patch, currentValues)
@@ -775,6 +779,56 @@ func preserveProviderCredentials(patch map[string]json.RawMessage, current agent
 		}
 		patch[section] = encoded
 	}
+	return nil
+}
+
+// resetVoicesOfChangedModels clears a realtime voice that belongs to the model
+// being replaced, unless the patch also chooses a voice. An empty voice lets
+// the new model use its own default.
+func resetVoicesOfChangedModels(patch map[string]json.RawMessage, current agent.Config) error {
+	const section = "voice_model_providers"
+	rawSection, ok := patch[section]
+	if !ok {
+		return nil
+	}
+	var records map[string]json.RawMessage
+	if err := json.Unmarshal(rawSection, &records); err != nil {
+		return fmt.Errorf("%s provider patch must be an object: %w", section, err)
+	}
+	changed := false
+	for name, rawRecord := range records {
+		previous, exists := current.VoiceModelProviders[name]
+		if !exists || previous.Voice == "" {
+			continue
+		}
+		var record map[string]json.RawMessage
+		if json.Unmarshal(rawRecord, &record) != nil || record == nil {
+			continue // a deletion, or a value the schema check rejects
+		}
+		rawModel, modelSubmitted := record["model"]
+		if _, voiceSubmitted := record["voice"]; !modelSubmitted || voiceSubmitted {
+			continue
+		}
+		var model string
+		if json.Unmarshal(rawModel, &model) != nil || realtimevoice.VoiceSurvivesModelChange(previous.Type, previous.Model, model) {
+			continue
+		}
+		record["voice"] = json.RawMessage("null")
+		encoded, err := json.Marshal(record)
+		if err != nil {
+			return err
+		}
+		records[name] = encoded
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	encoded, err := json.Marshal(records)
+	if err != nil {
+		return err
+	}
+	patch[section] = encoded
 	return nil
 }
 

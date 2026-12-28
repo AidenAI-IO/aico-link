@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"aico-agent/internal/logging"
@@ -31,6 +32,7 @@ const (
 	DefaultOpenRouterRealtimeVoice = "marin"
 	openRouterSampleRate           = 24000
 	openRouterEventsSubprotocol    = "openrouter-events"
+	openRouterCreatePrefix         = "response-create-"
 )
 
 // OpenRouterProvider bridges OpenRouter's Realtime/Live WebSocket alpha,
@@ -96,6 +98,39 @@ func (p OpenRouterProvider) endpoint(model string) (string, error) {
 	return u.String(), nil
 }
 
+// openRouterDialError explains a refused connection in words the Web UI can
+// show, keeping the original error for status classification.
+type openRouterDialFailure struct {
+	message string
+	cause   error
+}
+
+func (e *openRouterDialFailure) Error() string { return e.message }
+func (e *openRouterDialFailure) Unwrap() error { return e.cause }
+
+func openRouterDialError(model string, resp *http.Response, err error) error {
+	var refused *providerretry.StatusError
+	if !errors.As(err, &refused) {
+		return dialError("openrouter "+model, resp, err)
+	}
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	reason := strings.Join(strings.Fields(refused.Body), " ")
+	var body struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if json.Unmarshal([]byte(refused.Body), &body) == nil && strings.TrimSpace(body.Error.Message) != "" {
+		reason = strings.TrimSpace(body.Error.Message)
+	}
+	if refused.Status == http.StatusForbidden && strings.Contains(strings.ToLower(reason), "moderation is required") {
+		reason = "your account, or every provider available to it for this model, requires content moderation, which Realtime does not support. Check the workspace guardrails and plugins on OpenRouter, or choose another model."
+	}
+	return &openRouterDialFailure{message: fmt.Sprintf("OpenRouter refused %s (HTTP %d): %s", model, refused.Status, reason), cause: err}
+}
+
 func openRouterHeaders(apiKey string) http.Header {
 	header := make(http.Header, 3)
 	header.Set("Authorization", bearer(apiKey))
@@ -143,9 +178,13 @@ func (p OpenRouterProvider) openGPTLive(ctx context.Context, cfg SessionConfig, 
 	}
 	conn, resp, err := providerretry.Dial(ctx, dialerWithOpenRouterEvents(p.Dialer), endpoint, openRouterHeaders(cfg.APIKey))
 	if err != nil {
-		return nil, dialError("openrouter gpt-live", resp, err)
+		return nil, openRouterDialError(model, resp, err)
 	}
 	base := &openAISession{timeline: &liveTranscript{}, seen: make(map[string]bool)}
+	if voice := strings.TrimSpace(cfg.Voice); voice != "" {
+		// The alpha documents no voice option for GPT-Live's session.start.
+		logging.Warnf("agent", "openrouter", "ignoring configured voice: model=%s voice=%s reason=not selectable for GPT-Live over OpenRouter", model, voice)
+	}
 	transport := newJSONWebSocketTransport(conn, "openrouter gpt-live", p.EventBuffer)
 	ws := newDuplexSession(transport, "OpenRouter GPT-Live")
 	ws.timeline = base.timeline
@@ -155,11 +194,11 @@ func (p OpenRouterProvider) openGPTLive(ctx context.Context, cfg SessionConfig, 
 		openAISession: base,
 		sessionID:     cfg.SessionID,
 	}
+	transport.closeCause = openRouterCloseCause(&live.ready)
 	start := buildOpenRouterGPTLiveStart(cfg)
 	if err := ws.start(ctx, cfg, openRouterSampleRate, true, start, live.translate); err != nil {
 		return nil, err
 	}
-	live.errs = classifyOpenRouterErrors(transport.errs)
 	return live, nil
 }
 
@@ -179,9 +218,9 @@ func buildOpenRouterGPTLiveStart(cfg SessionConfig) map[string]any {
 
 type openRouterLiveSession struct {
 	*openAISession
+	ready     atomic.Bool
 	mu        sync.RWMutex
 	sessionID string
-	errs      <-chan error
 }
 
 func (s *openRouterLiveSession) setSessionID(id string) {
@@ -206,13 +245,6 @@ func (s *openRouterLiveSession) Info() SessionInfo {
 		info.ID = id
 	}
 	return info
-}
-
-func (s *openRouterLiveSession) Errors() <-chan error {
-	if s.errs != nil {
-		return s.errs
-	}
-	return s.openAISession.Errors()
 }
 
 func (s *openRouterLiveSession) translate(body []byte) []Event {
@@ -244,13 +276,26 @@ func (s *openRouterLiveSession) translate(body []byte) []Event {
 		if envelope.Session.ID != "" {
 			s.setSessionID(envelope.Session.ID)
 		} else if fallback := s.getSessionID(); fallback != "" && envelope.Session.Delegation.Type == "client" {
+			s.ready.Store(true)
 			return []Event{{Kind: EventReady, SessionID: fallback}}
 		}
-		return s.openAISession.translate(body)
+		events := s.openAISession.translate(body)
+		if len(events) > 0 && events[0].Kind == EventReady {
+			s.ready.Store(true)
+		}
+		return events
 	case "error":
 		err, ignored := parseOpenRouterErrorFrame(body)
 		if ignored {
 			return nil
+		}
+		var orErr *openRouterServerError
+		if s.ready.Load() && errors.As(err, &orErr) {
+			if orErr.nonFatal() {
+				logging.Warnf("agent", "openrouter", "GPT-Live refused a client event: %v", orErr)
+				return nil
+			}
+			err = openRouterSessionEnd(orErr.code, orErr)
 		}
 		return []Event{{Kind: EventError, Error: err}}
 	default:
@@ -261,7 +306,6 @@ func (s *openRouterLiveSession) translate(body []byte) []Event {
 type openRouterGAProfile struct {
 	transcription                   map[string]any
 	supportsTextOnly                bool
-	hasOutputTranscript             bool
 	supportsCancel                  bool
 	emitsSpeechEvents               bool
 	speechStopExpectsResponse       bool
@@ -276,7 +320,6 @@ func resolveOpenRouterGAProfile(model string) openRouterGAProfile {
 		return openRouterGAProfile{
 			transcription:             map[string]any{"model": "gpt-transcribe"},
 			supportsTextOnly:          true,
-			hasOutputTranscript:       true,
 			supportsCancel:            true,
 			emitsSpeechEvents:         true,
 			speechStopExpectsResponse: true,
@@ -286,7 +329,6 @@ func resolveOpenRouterGAProfile(model string) openRouterGAProfile {
 		return openRouterGAProfile{
 			transcription:             map[string]any{},
 			supportsTextOnly:          false,
-			hasOutputTranscript:       true,
 			supportsCancel:            true,
 			emitsSpeechEvents:         true,
 			speechStopExpectsResponse: false,
@@ -296,7 +338,6 @@ func resolveOpenRouterGAProfile(model string) openRouterGAProfile {
 		return openRouterGAProfile{
 			transcription:             map[string]any{},
 			supportsTextOnly:          true,
-			hasOutputTranscript:       true,
 			supportsCancel:            true,
 			emitsSpeechEvents:         true,
 			speechStopExpectsResponse: true,
@@ -306,17 +347,15 @@ func resolveOpenRouterGAProfile(model string) openRouterGAProfile {
 		return openRouterGAProfile{
 			transcription:             nil,
 			supportsTextOnly:          true,
-			hasOutputTranscript:       true,
 			supportsCancel:            true,
 			emitsSpeechEvents:         true,
 			speechStopExpectsResponse: true,
 			explicitToolContinuation:  true,
 		}
-	case (strings.HasPrefix(base, "google/gemini-") || strings.HasPrefix(base, "gemini-")) && strings.Contains(base, "live") && !strings.Contains(base, "duplex"):
+	case isOpenRouterGeminiLiveModel(base):
 		return openRouterGAProfile{
 			transcription:                   map[string]any{},
 			supportsTextOnly:                false,
-			hasOutputTranscript:             false,
 			supportsCancel:                  false,
 			emitsSpeechEvents:               false,
 			speechStopExpectsResponse:       false,
@@ -327,7 +366,6 @@ func resolveOpenRouterGAProfile(model string) openRouterGAProfile {
 		return openRouterGAProfile{
 			transcription:             nil,
 			supportsTextOnly:          true,
-			hasOutputTranscript:       true,
 			supportsCancel:            true,
 			emitsSpeechEvents:         true,
 			speechStopExpectsResponse: true,
@@ -337,7 +375,6 @@ func resolveOpenRouterGAProfile(model string) openRouterGAProfile {
 		return openRouterGAProfile{
 			transcription:             map[string]any{},
 			supportsTextOnly:          true,
-			hasOutputTranscript:       true,
 			supportsCancel:            true,
 			emitsSpeechEvents:         true,
 			speechStopExpectsResponse: true,
@@ -416,9 +453,6 @@ func (p OpenRouterProvider) openGA(ctx context.Context, cfg SessionConfig, model
 	if cfg.ScreenVideo && !cfg.TextOutputOnly {
 		return nil, fmt.Errorf("openrouter realtime: %s does not support screen video: %w", model, ErrUnsupportedCapability)
 	}
-	if cfg.TextOutputOnly && !profile.hasOutputTranscript {
-		return nil, fmt.Errorf("openrouter realtime: %s does not emit text or output transcripts during the OpenRouter alpha: %w", model, ErrUnsupportedCapability)
-	}
 	transcription := cloneStringAnyMap(profile.transcription)
 	session, err := p.openGAAttempt(ctx, cfg, model, endpoint, profile, transcription)
 	if err != nil {
@@ -440,7 +474,7 @@ func (p OpenRouterProvider) openGAAttempt(
 ) (Session, error) {
 	conn, resp, err := providerretry.Dial(ctx, dialerWithOpenRouterEvents(p.Dialer), endpoint, openRouterHeaders(cfg.APIKey))
 	if err != nil {
-		return nil, dialError("openrouter realtime", resp, err)
+		return nil, openRouterDialError(model, resp, err)
 	}
 	transport := newJSONWebSocketTransport(conn, "openrouter realtime", p.EventBuffer)
 	s := &openRouterGASession{
@@ -451,7 +485,9 @@ func (p OpenRouterProvider) openGAAttempt(
 			ServerAuthoritativeInterruption: profile.serverAuthoritativeInterruption,
 		})),
 		transcripts: make(map[string]string),
+		scope:       uuid.NewString()[:8],
 	}
+	transport.closeCause = openRouterCloseCause(&s.ready)
 	transport.start(func(body []byte) []Event {
 		event, ok := s.translate(body)
 		if !ok {
@@ -467,7 +503,6 @@ func (p OpenRouterProvider) openGAAttempt(
 		_ = s.Close()
 		return nil, err
 	}
-	s.errs = classifyOpenRouterErrors(transport.errs)
 	if profile.supportsCancel {
 		return &openRouterCancelableGASession{s}, nil
 	}
@@ -478,11 +513,13 @@ var errOpenRouterStreamClosedBeforeReady = errors.New("openrouter realtime: even
 
 type openRouterGASession struct {
 	*jsonRealtimeSession
-	errs         <-chan error
+	scope        string // makes provider IDs unique across sessions
+	ready        atomic.Bool
 	transcriptMu sync.Mutex
 	transcripts  map[string]string
 	responseMu   sync.Mutex
 	responseID   string
+	creates      int // response.create events not yet started or refused
 }
 
 type openRouterCancelableGASession struct {
@@ -493,11 +530,23 @@ func (s *openRouterCancelableGASession) Interrupt(ctx context.Context, _ Respons
 	return s.cancelResponse(ctx)
 }
 
-func (s *openRouterGASession) Errors() <-chan error {
-	if s.errs != nil {
-		return s.errs
-	}
-	return s.jsonWebSocketTransport.Errors()
+// CreateResponse tags the request so that a refusal can be told apart from a
+// refused event that nobody is waiting on.
+func (s *openRouterGASession) CreateResponse(ctx context.Context) error {
+	s.responseMu.Lock()
+	s.creates++
+	s.responseMu.Unlock()
+	return s.writeJSON(ctx, map[string]any{"type": "response.create", "event_id": openRouterCreatePrefix + uuid.NewString()})
+}
+
+// refuseCreate settles a refused response.create and reports whether another
+// response was running or already requested, which explains the refusal when
+// the upstream gives no code.
+func (s *openRouterGASession) refuseCreate() (busy bool) {
+	s.responseMu.Lock()
+	defer s.responseMu.Unlock()
+	s.creates = max(0, s.creates-1)
+	return s.responseID != "" || s.creates > 0
 }
 
 func (s *openRouterGASession) setSessionID(id string) {
@@ -531,7 +580,7 @@ func (s *openRouterGASession) waitConfigured(
 		case err, ok := <-errsCh:
 			errsCh = nil
 			if ok && err != nil {
-				pendingTransportErr = classifyOpenRouterTransportError(err)
+				pendingTransportErr = err
 			}
 			// Drain buffered s.events before returning so a structured error frame
 			// sent immediately prior to peer socket close is preserved.
@@ -627,7 +676,28 @@ func (s *openRouterGASession) cumulativeUserTranscriptDelta(frame xAIInputTransc
 	}, true
 }
 
+// scoped qualifies an upstream ID. Some upstreams restart their counters in
+// every session (ElevenLabs items, Gemini responses), while conversation
+// history identifies rows by these IDs across sessions. Call IDs stay as they
+// are because they are sent back with the tool result.
+func (s *openRouterGASession) scoped(id string) string {
+	if id == "" {
+		return ""
+	}
+	return id + "-" + s.scope
+}
+
 func (s *openRouterGASession) translate(body []byte) (Event, bool) {
+	event, ok := s.trackResponse(body)
+	if ok {
+		event.ItemID = s.scoped(event.ItemID)
+		event.PreviousItemID = s.scoped(event.PreviousItemID)
+		event.ResponseID = s.scoped(event.ResponseID)
+	}
+	return event, ok
+}
+
+func (s *openRouterGASession) trackResponse(body []byte) (Event, bool) {
 	event, ok := s.translateRaw(body)
 	if !ok {
 		return Event{}, false
@@ -636,12 +706,13 @@ func (s *openRouterGASession) translate(body []byte) (Event, bool) {
 	defer s.responseMu.Unlock()
 	switch event.Kind {
 	case EventResponseStarted:
+		s.creates = max(0, s.creates-1)
 		if event.ResponseID != "" {
 			s.responseID = event.ResponseID
 		} else {
 			event.ResponseID = s.responseID
 		}
-	case EventToolCall, EventAudio, EventInterruption, EventResponseDone, EventResponseCancelled:
+	case EventToolCall, EventAudio, EventInterruption, EventResponseDone, EventResponseCancelled, EventResponseRejected:
 		if event.ResponseID == "" {
 			event.ResponseID = s.responseID
 		}
@@ -650,11 +721,6 @@ func (s *openRouterGASession) translate(body []byte) (Event, bool) {
 			event.ResponseID = s.responseID
 		}
 	case EventError:
-		var orErr *openRouterServerError
-		if errors.As(event.Error, &orErr) && strings.EqualFold(orErr.code, "unsupported_event") && s.responseID == "" {
-			logging.Warnf("agent", "openrouter", "ignoring unsupported_event with no active response: %v", orErr)
-			return Event{}, false
-		}
 		if event.ResponseID == "" && event.Status != "" {
 			event.ResponseID = s.responseID
 		}
@@ -726,6 +792,7 @@ func (s *openRouterGASession) translateRaw(body []byte) (Event, bool) {
 			return Event{Kind: EventError, Error: err}, true
 		}
 		s.setSessionID(event.Session.ID)
+		s.ready.Store(true)
 		return Event{Kind: EventReady, SessionID: event.Session.ID}, true
 	case "input_audio_buffer.speech_started":
 		var event struct {
@@ -989,8 +1056,14 @@ func (s *openRouterGASession) translateRaw(body []byte) (Event, bool) {
 			return Event{}, false
 		}
 		var orErr *openRouterServerError
-		if errors.As(err, &orErr) && isStepFunIdleCancelError(orErr.code, orErr.message) {
-			return Event{Kind: EventResponseCancelled}, true
+		if errors.As(err, &orErr) {
+			if isStepFunIdleCancelError(orErr.code, orErr.message) {
+				return Event{Kind: EventResponseCancelled}, true
+			}
+			// During setup every refusal matters: waitConfigured decides.
+			if s.ready.Load() {
+				return s.translateServerError(orErr)
+			}
 		}
 		return Event{Kind: EventError, Error: err}, true
 	default:
@@ -998,8 +1071,27 @@ func (s *openRouterGASession) translateRaw(body []byte) (Event, bool) {
 	}
 }
 
+// translateServerError separates a refused client event, which leaves the
+// session open, from an error that ends it.
+func (s *openRouterGASession) translateServerError(err *openRouterServerError) (Event, bool) {
+	refusedCreate := strings.HasPrefix(err.eventID, openRouterCreatePrefix)
+	busy := refusedCreate && s.refuseCreate()
+	// OpenAI-shaped upstreams report recoverable client mistakes this way.
+	// If one does end the session, the socket close still reports it.
+	recoverable := err.nonFatal() || strings.EqualFold(err.errType, "invalid_request_error") && !strings.EqualFold(err.code, "client_frame_rejected")
+	if err.activeResponseConflict() || recoverable && busy {
+		return Event{Kind: EventResponseRejected, Error: err}, true
+	}
+	if recoverable && !refusedCreate {
+		logging.Warnf("agent", "openrouter", "realtime client event refused: %v", err)
+		return Event{}, false
+	}
+	return Event{Kind: EventError, Error: openRouterSessionEnd(err.code, err)}, true
+}
+
 type openRouterServerError struct {
 	*providerFrameError
+	eventID string
 	errType string
 	code    string
 	param   string
@@ -1007,6 +1099,26 @@ type openRouterServerError struct {
 }
 
 func (e *openRouterServerError) ProviderErrorCode() string { return e.code }
+
+// nonFatal reports the codes OpenRouter documents as refusing one client event
+// while keeping the session open.
+func (e *openRouterServerError) nonFatal() bool {
+	switch strings.ToLower(e.code) {
+	case "unsupported_option", "unpriced_option", "unsupported_event", "unsupported_item",
+		"invalid_item", "invalid_session", "session_already_configured":
+		return true
+	}
+	return false
+}
+
+// activeResponseConflict reports a response.create that lost a race with a
+// response the provider had already started. Not every upstream sends a code.
+func (e *openRouterServerError) activeResponseConflict() bool {
+	message := strings.ToLower(e.message)
+	return strings.EqualFold(e.code, "conversation_already_has_active_response") ||
+		strings.Contains(message, "already has an active response") ||
+		strings.Contains(message, "another response is in progress")
+}
 
 func parseOpenRouterErrorFrame(body []byte) (error, bool) {
 	var event struct {
@@ -1072,11 +1184,43 @@ func parseOpenRouterErrorFrame(body []byte) (error, bool) {
 	baseErr.status = status
 	return &openRouterServerError{
 		providerFrameError: baseErr,
+		eventID:            event.Error.EventID,
 		errType:            event.Error.Type,
 		code:               code,
 		param:              event.Error.Param,
 		message:            message,
 	}, false
+}
+
+// openRouterSessionEnd marks the endings of a healthy session: OpenRouter's
+// session timer, lost spend hold or deploy, all of which it documents as
+// "reconnect", and its idle timer. Other errors are returned unchanged.
+func openRouterSessionEnd(reason string, err error) error {
+	reason = strings.ToLower(reason)
+	switch {
+	case strings.Contains(reason, "max_session_duration"),
+		strings.Contains(reason, "reservation_expired"),
+		strings.Contains(reason, "server_restart"):
+		return fmt.Errorf("%w: %w", ErrSessionRotated, err)
+	case strings.Contains(reason, "idle_timeout"):
+		return fmt.Errorf("%w: %w", ErrSessionIdleTimeout, err)
+	}
+	return err
+}
+
+// openRouterCloseCause reads the close reason before the close code, because a
+// session timer closes with the normal code 1000. Until the session is ready
+// nothing can be renewed, and reporting a renewal would reconnect in a loop.
+func openRouterCloseCause(ready *atomic.Bool) func(error) error {
+	return func(err error) error {
+		var closeErr *websocket.CloseError
+		if ready.Load() && errors.As(err, &closeErr) {
+			if ended := openRouterSessionEnd(closeErr.Text, err); ended != err {
+				return ended
+			}
+		}
+		return classifyOpenRouterTransportError(transportCloseCause(err))
+	}
 }
 
 func classifyOpenRouterTransportError(err error) error {
@@ -1104,19 +1248,6 @@ func classifyOpenRouterTransportError(err error) error {
 	default:
 		return err
 	}
-}
-
-func classifyOpenRouterErrors(raw <-chan error) <-chan error {
-	out := make(chan error, 1)
-	go func() {
-		defer close(out)
-		for err := range raw {
-			if err != nil {
-				out <- classifyOpenRouterTransportError(err)
-			}
-		}
-	}()
-	return out
 }
 
 func parseJSONStringOrScalar(raw json.RawMessage) string {

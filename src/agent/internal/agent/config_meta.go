@@ -80,6 +80,21 @@ func realtimeProviderPlaceholders(field string) []ConditionalPlaceholder {
 	return placeholders
 }
 
+// realtimeVoicePlaceholders puts OpenRouter's per-model voices first. Its last
+// entry is empty on purpose: without a match the form shows the field default,
+// which is a Qwen voice.
+func realtimeVoicePlaceholders() []ConditionalPlaceholder {
+	openRouter := eq("voice_model_providers.type", realtimevoice.ProviderOpenRouter)
+	const model = "voice_model_providers.model"
+	return append([]ConditionalPlaceholder{
+		placeholderWhen(realtimevoice.DefaultOpenRouterRealtimeVoice, openRouter,
+			in(model, "", realtimevoice.DefaultOpenRouterRealtimeModel, "openai/gpt-realtime-2.1-mini")),
+		placeholderWhen("ava", openRouter, eq(model, "microsoft/azure-realtime")),
+		placeholderWhen("en-US-AvaNeural", openRouter, eq(model, "microsoft/realtime-flash-1")),
+		placeholderWhen("", openRouter),
+	}, realtimeProviderPlaceholders("voice")...)
+}
+
 // modelTemperaturePlaceholders derives the temperature placeholder from the
 // model spec registry so the editor advertises the value the runtime will
 // actually resolve for the selected model. Without it the field shows the global
@@ -603,9 +618,11 @@ func ConfigMeta() ConfigMetadata {
 						Default: defaults.VoiceModel.Region, Advanced: true,
 						VisibleWhen: all(eq("voice_model_providers.type", "qwen"))},
 					{Key: "voice", Label: "Voice", Widget: WidgetText, Default: defaults.VoiceModel.Voice,
-						Help:            "Realtime system voice name or voice-clone ID (provider-specific). Moss Live ignores this field and uses its default persona.",
-						PlaceholderWhen: realtimeProviderPlaceholders("voice"),
-						VisibleWhen:     all(ne("voice_model_providers.type", "moss"))},
+						Help:            "Realtime system voice name or voice-clone ID (provider-specific). Moss Live ignores this field and uses its default persona. On OpenRouter each model has its own voices: changing the model clears this field, and GPT-Live does not offer a choice.",
+						PlaceholderWhen: realtimeVoicePlaceholders(),
+						// The openai/ prefix only occurs on OpenRouter; the native provider uses bare IDs.
+						VisibleWhen: all(ne("voice_model_providers.type", "moss"),
+							ne("voice_model_providers.model", "openai/gpt-live-1"), ne("voice_model_providers.model", "openai/gpt-live-1.2"))},
 				},
 			},
 			{

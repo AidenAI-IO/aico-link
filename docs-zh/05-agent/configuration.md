@@ -894,12 +894,22 @@ Global 区域工作空间的 OpenRouter API Key。适配器连接到
 - **OpenAI Realtime GA 事件协议**（双向 24 kHz 单声道 PCM16，提供 `delegate` 函数工具）：支持对话式语音到语音模型，例如
   `openai/gpt-realtime-2.1`（默认，启用 `gpt-transcribe` 输入转写；若 Azure Voice Live 等上游端点拒绝输入转写则自动回退）、
   `openai/gpt-realtime-2.1-mini`、`x-ai/grok-voice`、`elevenlabs/realtime-v1-mini` / `realtime-v1-max`、
-  `qwen/qwen3.8-omni-flash-realtime` / `qwen/qwen-audio-3.1-realtime-*`（alpha 期间不返回输入转写）、
-  `google/gemini-4-live` / `gemini-3.8-live` / `gemini-live-1`（alpha 期间仅输出音频，不提供回复转写或手动取消，回传工具结果后自动继续）、
-  `microsoft/realtime-flash-1` / `azure-realtime` 以及 `fish-audio/realtime-1-mini`。连接后会重放近期文本和参考条目。
+  `qwen/qwen3.8-omni-flash-realtime`、`qwen/qwen-audio-3.1-realtime-*`（文档未说明是否返回输入转写）、
+  `google/gemini-4-live` / `gemini-3.8-live` / `gemini-live-1`（输出音频和转写，alpha 期间不支持手动取消，回传工具结果后自动继续）、
+  `microsoft/realtime-flash-1` / `azure-realtime` 以及 `fish-audio/realtime-1-mini`。近期历史通过指令传入，因为部分上游会拒绝重放条目或对其限流。
 - **GPT-Live 原生 WebSocket 协议**（`openai/gpt-live-1`、`openai/gpt-live-1.2`）：全双工 24 kHz PCM16 音频/文本，使用原生客户端委派
   （`session.delegation.created` / `session.commentary.append`，无前台工具），通过 `session.start` 指令注入启动历史，
   并协商 `openrouter-events` 接收会话元数据/费用事件。不支持 WebRTC 屏幕视频；如需使用 `gpt-live-1.2` 共享屏幕，请改用原生的 `openai` 提供商。
+
+OpenRouter 上每个模型的音色各不相同。通过 Config Web 或配置 API 保存不同的 `model` 时会清空 `voice`，
+除非同一次修改也设置了音色；`voice` 留空时使用模型默认音色。手动编辑 TOML 时请同时修改两者。
+OpenRouter 文档没有为 GPT-Live 提供音色选项，因此不会发送 `voice`，并会记录一条警告日志。
+
+单个客户端事件被拒绝（例如 `unsupported_option`）时只记录日志，通话继续。OpenRouter 因 30 分钟时长上限、
+服务重启或预扣额度过期而结束会话时，守护进程会带着近期历史自动重连。
+
+Realtime 不支持内容审核，因此 OpenRouter 会跳过对该账号要求审核的上游。没有其他上游可用时，连接会返回 HTTP 403；
+由其他上游接管时，功能可能不同，例如 Azure 上的 GPT-Realtime 不提供用户语音转写。
 
 专用 STT/TTS 模型（`elevenlabs/scribe-*`、`inworld/*`、`assemblyai/*`）和单次延迟通道模型
 （`meta/muse-realtime-voice-*`、`google/gemini-live-duplex-*`）在实时对话模式下会被拒绝。

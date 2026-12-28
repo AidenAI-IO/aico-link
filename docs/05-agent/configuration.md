@@ -1255,13 +1255,13 @@ an `endpoint` override) and dispatches protocols by `model`:
   transcription with automatic fallback if an upstream endpoint such as Azure
   Voice Live rejects it), `openai/gpt-realtime-2.1-mini`, `x-ai/grok-voice`,
   `elevenlabs/realtime-v1-mini` / `realtime-v1-max`,
-  `qwen/qwen3.8-omni-flash-realtime` / `qwen/qwen-audio-3.1-realtime-*` (no
-  caller transcripts during alpha), `google/gemini-4-live` / `gemini-3.8-live` /
-  `gemini-live-1` (audio-only output without reply transcripts or manual
-  cancellation during alpha; auto-continues after tool results),
+  `qwen/qwen3.8-omni-flash-realtime`, `qwen/qwen-audio-3.1-realtime-*` (caller
+  transcripts not documented), `google/gemini-4-live` / `gemini-3.8-live` /
+  `gemini-live-1` (audio output with transcripts, no manual cancellation
+  during alpha; auto-continues after tool results),
   `microsoft/realtime-flash-1` / `azure-realtime`, and
-  `fish-audio/realtime-1-mini`. Replays recent text and reference items after
-  connecting.
+  `fish-audio/realtime-1-mini`. Recent history is supplied in the
+  instructions, because some upstreams refuse or rate-limit replayed items.
 - **GPT-Live native WebSocket protocol** (`openai/gpt-live-1`,
   `openai/gpt-live-1.2`): full-duplex 24 kHz PCM16 audio/text with native client
   delegation (`session.delegation.created` / `session.commentary.append`, no
@@ -1269,6 +1269,21 @@ an `endpoint` override) and dispatches protocols by `model`:
   and `openrouter-events` negotiated for session metadata/cost events. Does not
   support WebRTC screen video; use the native `openai` provider for
   `gpt-live-1.2` screen sharing.
+
+Each OpenRouter model has its own voices. Saving a different `model` through
+Config Web or the configuration API clears `voice`, unless the same change also
+sets one; an empty `voice` uses the model's default. When editing the TOML file
+by hand, change both. GPT-Live over OpenRouter documents no voice option, so
+`voice` is not sent and a warning is logged.
+
+A refused client event, such as `unsupported_option`, is logged and the call
+continues. The daemon reconnects with recent history when OpenRouter ends a
+session at its 30-minute limit, for a restart, or after an expired spend hold.
+
+OpenRouter skips providers that require content moderation for the account,
+because Realtime does not support it. If no provider is left, the connection
+fails with HTTP 403. If another provider takes over, features can differ:
+GPT-Realtime on Azure has no caller transcripts.
 
 Dedicated STT/TTS models (`elevenlabs/scribe-*`, `inworld/*`, `assemblyai/*`)
 and single-shot deferred-channel models (`meta/muse-realtime-voice-*`,

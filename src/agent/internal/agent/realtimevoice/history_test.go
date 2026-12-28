@@ -19,8 +19,9 @@ func TestConversationSnapshotDelivery(t *testing.T) {
 		{name: ProviderSpeko, provider: ProviderSpeko},
 		{name: ProviderVolcengine, provider: ProviderVolcengine},
 		{name: ProviderStepFun, provider: ProviderStepFun},
-		{name: ProviderOpenRouter, provider: ProviderOpenRouter},
+		{name: ProviderOpenRouter, provider: ProviderOpenRouter, startup: true},
 		{name: ProviderOpenRouter + "/gpt-live", provider: ProviderOpenRouter, model: "openai/gpt-live-1.2", startup: true},
+		{name: ProviderOpenRouter + "/gemini", provider: ProviderOpenRouter, model: "google/gemini-4-live", startup: true},
 		{name: ProviderOpenAI, provider: ProviderOpenAI, startup: true},
 		{name: ProviderQwen, provider: ProviderQwen, startup: true},
 		{name: ProviderMoss, provider: ProviderMoss, startup: true},
@@ -42,7 +43,7 @@ func TestConversationSnapshotDelivery(t *testing.T) {
 						t.Fatalf("incorrect startup context: %+v, replay %+v", cfg, items)
 					}
 					if tc.provider == ProviderOpenRouter && len(cfg.InitialMessages) != 0 {
-						t.Fatalf("OpenRouter GPT-Live must not populate session.input InitialMessages: %+v", cfg.InitialMessages)
+						t.Fatalf("OpenRouter must not populate session.input InitialMessages: %+v", cfg.InitialMessages)
 					}
 					history = cfg.Instructions
 					for _, turn := range cfg.InitialMessages {

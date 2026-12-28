@@ -198,16 +198,16 @@ func TestOpenRouterGASessionLifecycle(t *testing.T) {
 	if uf := expectEvent(EventTranscriptFinal); uf.Role != "user" || uf.Text != "open maps" {
 		t.Fatalf("user final = %+v", uf)
 	}
-	if started := expectEvent(EventResponseStarted); started.ResponseID != "resp_1" {
+	if started := expectEvent(EventResponseStarted); !strings.HasPrefix(started.ResponseID, "resp_1-") {
 		t.Fatalf("started = %+v", started)
 	}
-	if audio := expectEvent(EventAudio); audio.ResponseID != "resp_1" || len(audio.PCM) != 4 {
+	if audio := expectEvent(EventAudio); !strings.HasPrefix(audio.ResponseID, "resp_1-") || len(audio.PCM) != 4 {
 		t.Fatalf("audio = %+v", audio)
 	}
-	if af := expectEvent(EventTranscriptFinal); af.Role != "assistant" || af.TextSource != "audio" || af.Text != "Opening maps." || af.ResponseID != "resp_1" {
+	if af := expectEvent(EventTranscriptFinal); af.Role != "assistant" || af.TextSource != "audio" || af.Text != "Opening maps." || !strings.HasPrefix(af.ResponseID, "resp_1-") {
 		t.Fatalf("assistant audio transcript = %+v", af)
 	}
-	if tc := expectEvent(EventToolCall); tc.CallID != "call_1" || tc.Name != "delegate" || tc.ResponseID != "resp_1" {
+	if tc := expectEvent(EventToolCall); tc.CallID != "call_1" || tc.Name != "delegate" || !strings.HasPrefix(tc.ResponseID, "resp_1-") {
 		t.Fatalf("tool call = %+v", tc)
 	}
 	expectEvent(EventResponseDone)
@@ -221,10 +221,10 @@ func TestOpenRouterGASessionLifecycle(t *testing.T) {
 	if err := conv.ResponseContinuer.CreateResponse(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if started := expectEvent(EventResponseStarted); started.ResponseID != "resp_2" {
+	if started := expectEvent(EventResponseStarted); !strings.HasPrefix(started.ResponseID, "resp_2-") {
 		t.Fatalf("started 2 = %+v", started)
 	}
-	if tf := expectEvent(EventTranscriptFinal); tf.Role != "assistant" || tf.TextSource != "text" || tf.Text != "Maps is open." || tf.ResponseID != "resp_2" {
+	if tf := expectEvent(EventTranscriptFinal); tf.Role != "assistant" || tf.TextSource != "text" || tf.Text != "Maps is open." || !strings.HasPrefix(tf.ResponseID, "resp_2-") {
 		t.Fatalf("assistant text final = %+v", tf)
 	}
 	expectEvent(EventResponseDone)
@@ -346,19 +346,14 @@ func TestOpenRouterAdaptiveTranscriptionFallback(t *testing.T) {
 	}
 }
 
-func TestOpenRouterGeminiLiveCapabilitiesAndTextOnlyGuard(t *testing.T) {
-	if _, err := (OpenRouterProvider{}).Open(context.Background(), SessionConfig{
-		APIKey:         "or-key",
-		Model:          "google/gemini-4-live",
-		TextOutputOnly: true,
-	}); !errors.Is(err, ErrUnsupportedCapability) {
-		t.Fatalf("gemini TextOutputOnly err = %v, want %v", err, ErrUnsupportedCapability)
-	}
-
-	// Grok ignores TextOutputOnly and stays on audio output; GPT-Realtime switches to text.
-	grokUpdate := buildOpenRouterGASessionUpdate(SessionConfig{TextOutputOnly: true}, resolveOpenRouterGAProfile("x-ai/grok-voice-1"), nil)
-	if mods := grokUpdate["session"].(map[string]any)["output_modalities"].([]string); len(mods) != 1 || mods[0] != "audio" {
-		t.Fatalf("grok output_modalities = %v, want [audio]", mods)
+func TestOpenRouterGeminiLiveCapabilities(t *testing.T) {
+	// Grok and Gemini only reply in audio, so a text session reads their reply
+	// transcripts; GPT-Realtime switches to text.
+	for _, model := range []string{"x-ai/grok-voice-1", "google/gemini-4-live"} {
+		update := buildOpenRouterGASessionUpdate(SessionConfig{TextOutputOnly: true}, resolveOpenRouterGAProfile(model), nil)
+		if mods := update["session"].(map[string]any)["output_modalities"].([]string); len(mods) != 1 || mods[0] != "audio" {
+			t.Fatalf("%s output_modalities = %v, want [audio]", model, mods)
+		}
 	}
 	gptUpdate := buildOpenRouterGASessionUpdate(SessionConfig{TextOutputOnly: true}, resolveOpenRouterGAProfile("openai/gpt-realtime-2.1"), nil)
 	if mods := gptUpdate["session"].(map[string]any)["output_modalities"].([]string); len(mods) != 1 || mods[0] != "text" {
