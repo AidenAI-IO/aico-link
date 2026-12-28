@@ -2160,6 +2160,47 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 		logging.Infof("agent", "realtime", "Retried a response the provider had refused while its own was running: request_id=%s", realtimeChatRequestID(activeChat))
 		return nil
 	}
+	// A tool result can arrive after the conversation has moved on. It is sent
+	// at once, but no reply is requested over the one underway: that would cut
+	// it off, or be refused. A receipt then needs no reply at all, because the
+	// task announces its own outcome. A failure has no later announcement, so
+	// its reply is due once the conversation is free. The next reply to start
+	// has the failure in its context and settles that, unless it had been
+	// requested before the result was sent.
+	var toolReply struct{ failed, due, requestedEarlier bool }
+	requestToolReply := func() error {
+		if responseContinuer == nil {
+			return fmt.Errorf("realtime provider %s cannot continue tool responses", providerName)
+		}
+		failed := toolReply.failed
+		toolReply.failed = false
+		if turnState.replyUnderway() {
+			if failed {
+				toolReply.due = true
+				toolReply.requestedEarlier = turnState.responseRequestPending
+			}
+			logging.Infof("agent", "realtime", "Tool result sent during another reply: response_id=%s failed=%t reply_due=%t", turnState.responseID, failed, toolReply.due)
+			return nil
+		}
+		toolReply.due = false
+		requestResponse()
+		requestOwner = chatOutput()
+		if err := responseContinuer.CreateResponse(ctx); err != nil {
+			return markRealtimeProviderFailure(fmt.Errorf("continue realtime response after tool call: %w", err))
+		}
+		return nil
+	}
+	tryDueToolReply := func() error {
+		if !toolReply.due {
+			return nil
+		}
+		admission := currentAdmission()
+		admission.turnBlocked = turnState.replyUnderway()
+		if !admission.canInjectBackgroundResponse() {
+			return nil
+		}
+		return requestToolReply()
+	}
 	stopTaskDrain := func() {
 		if taskDrainCancel != nil {
 			taskDrainCancel()
@@ -2412,6 +2453,9 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 		if err := tryRetryRejectedResponse(); err != nil || rejectedResponseRetry {
 			return err
 		}
+		if err := tryDueToolReply(); err != nil {
+			return err
+		}
 		admission := currentAdmission()
 		if !admission.canInjectTaskUpdates() {
 			// Gemini clientContent can interrupt generation even without a
@@ -2638,15 +2682,9 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 				return fmt.Errorf("persist realtime tool call and result: %w", err)
 			}
 		}
+		toolReply.failed = toolReply.failed || result.isError
 		if info.Capabilities.ExplicitToolContinuation && toolTracker.complete(call.ResponseID) {
-			requestResponse()
-			if responseContinuer == nil {
-				return fmt.Errorf("realtime provider %s cannot continue tool responses", providerName)
-			}
-			requestOwner = chatOutput()
-			if err := responseContinuer.CreateResponse(ctx); err != nil {
-				return markRealtimeProviderFailure(fmt.Errorf("continue realtime response after tool call: %w", err))
-			}
+			return requestToolReply()
 		}
 		return nil
 	}
@@ -2922,7 +2960,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 			// text-only sessions and capture gaps, use the provider's idle
 			// input, never a new turn or a scheduled disconnect.
 			if session.KeepAliveSender != nil && time.Since(lastProviderActivity) >= realtimeGUIKeepAlive &&
-				!responseBusy && queuedChat == nil && len(delegations.pending) == 0 && !rejectedResponseRetry &&
+				!responseBusy && queuedChat == nil && len(delegations.pending) == 0 && !rejectedResponseRetry && !toolReply.due &&
 				currentAdmission().foregroundIdle() && runningGUIWorker(tasks) {
 				if err := session.KeepAliveSender.KeepAlive(ctx); err != nil {
 					return markRealtimeProviderFailure(fmt.Errorf("keep realtime session alive: %w", err))
@@ -3210,6 +3248,10 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 			case realtimevoice.EventResponseStarted:
 				ownerTurn := turnState.responseOwnerTurn()
 				duplicateCreated := event.ResponseID != "" && event.ResponseID == turnState.responseID && !turnState.responseRequestPending
+				if !duplicateCreated {
+					toolReply.due = toolReply.due && toolReply.requestedEarlier
+					toolReply.requestedEarlier = false
+				}
 				if !turnState.responseStarted(event.ResponseID) {
 					logging.Warnf("agent", "realtime", "Ignoring stale response.created: response_id=%s input_turn=%d request_turn=%d", event.ResponseID, turnState.inputTurnSequence, turnState.responseRequestTurn)
 					// The user spoke after this response was requested. Left
@@ -3479,13 +3521,8 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 				// A tool-level cancellation does not interrupt the response or
 				// discard other tools that the provider is still waiting for.
 				if info.Capabilities.ExplicitToolContinuation && toolTracker.complete(tool.call.ResponseID) {
-					requestResponse()
-					if responseContinuer == nil {
-						return fmt.Errorf("realtime provider %s cannot continue tool responses", providerName)
-					}
-					requestOwner = chatOutput()
-					if err := responseContinuer.CreateResponse(ctx); err != nil {
-						return fmt.Errorf("continue realtime response after tool cancellation: %w", err)
+					if err := requestToolReply(); err != nil {
+						return err
 					}
 				}
 			case realtimevoice.EventUsage:
@@ -3577,13 +3614,8 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 						if !continueNow {
 							continue
 						}
-						requestResponse()
-						if responseContinuer == nil {
-							continue
-						}
-						requestOwner = chatOutput()
-						if err := responseContinuer.CreateResponse(ctx); err != nil {
-							return markRealtimeProviderFailure(fmt.Errorf("continue realtime response after tool call: %w", err))
+						if err := requestToolReply(); err != nil {
+							return err
 						}
 						continue
 					}
@@ -3785,6 +3817,8 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 				if turnState.responseRequestPending {
 					turnState.responseRequestPending = false
 				}
+				// Whatever starts next was not requested before the tool result.
+				toolReply.requestedEarlier = false
 				if requestOwner != nil && requestOwner != activeChat {
 					// The chat that asked was cancelled (a served chat clears
 					// its ownership); nothing is owed to it.
@@ -3871,6 +3905,10 @@ type realtimeTurnState struct {
 	retiredResponseOrder    []string
 	inputSpeechActive       bool
 	inputTurnPending        bool
+	// speechTurnPending is the part of inputTurnPending known from speech
+	// events: the provider still owes that speech a reply. A late transcript
+	// also sets inputTurnPending, but for a turn that was already answered.
+	speechTurnPending bool
 	// Keep interrupted output suppressed independently of input admission.
 	bargedInResponseID      string
 	bargedInAnonymous       bool
@@ -3880,6 +3918,12 @@ type realtimeTurnState struct {
 
 func (s *realtimeTurnState) canInjectResponse() bool {
 	return !s.responseActive && !s.responseTerminalPending && !s.inputSpeechActive && !s.inputTurnPending
+}
+
+// replyUnderway reports a reply that is running, requested, or owed to speech.
+// A tool continuation requested now would compete with it.
+func (s *realtimeTurnState) replyUnderway() bool {
+	return s.responseActive || s.responseTerminalPending || s.inputSpeechActive || s.speechTurnPending
 }
 
 // responseOwnerTurn identifies which input turn a newly arriving response
@@ -3918,6 +3962,7 @@ func (s *realtimeTurnState) speechStarted() {
 	}
 	s.inputSpeechActive = true
 	s.inputTurnPending = true
+	s.speechTurnPending = true
 	if s.responseActive || s.responseTerminalPending {
 		if s.responseID != "" {
 			s.bargedInResponseID = s.responseID
@@ -3933,6 +3978,7 @@ func (s *realtimeTurnState) speechStopped(status string) {
 	s.inputSpeechActive = false
 	if !s.speechStopExpectsResponse || status == "turn_invalid" {
 		s.inputTurnPending = false
+		s.speechTurnPending = false
 	}
 	if status == "turn_invalid" {
 		// The provider rejected this speech as a turn, so roll back the
@@ -4011,6 +4057,7 @@ func (s *realtimeTurnState) responseStarted(responseID string) bool {
 	s.bargedInAnonymous = false
 	s.anonymousResponseStale = false
 	s.inputTurnPending = false
+	s.speechTurnPending = false
 	return true
 }
 
@@ -4021,6 +4068,7 @@ func (s *realtimeTurnState) responseOutputObserved(responseID string) {
 		s.responseID = responseID
 	}
 	s.inputTurnPending = false
+	s.speechTurnPending = false
 }
 
 func (s *realtimeTurnState) acceptsResponseEvent(responseID string) bool {
@@ -4069,6 +4117,7 @@ func (s *realtimeTurnState) settleSupersededResponse() bool {
 	s.supersededResponse = supersededRealtimeResponse{}
 	if response.inputTurn == s.inputTurnSequence {
 		s.inputTurnPending = false
+		s.speechTurnPending = false
 	}
 	return true
 }

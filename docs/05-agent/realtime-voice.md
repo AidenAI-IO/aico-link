@@ -88,7 +88,7 @@ them:
 | Speko S2S | HTTP mint + delegated provider WebSocket | Mints a short-lived provider credential, then uses the selected Gemini or xAI adapter; OpenAI/WebRTC routing is intentionally rejected |
 | Moss | JSON + binary WebSocket | [MOSS-Live 1.1](https://platform.moss.cn/docs/reference/moss-live) (`moss-live-1.0` compatibility ID); 16 kHz PCM uplink / 48 kHz PCM downlink; immediate playback chunk acknowledgements and client delegation. Voice input only (no `/api/chat` text injection, configurable `voice`, or camera/screen frames). |
 | StepFun | JSON WebSocket | [StepAudio 3 Realtime](https://platform.stepfun.com/docs/zh/api-reference/realtime/chat) (`stepaudio-3-realtime`); 24 kHz PCM16 both ways; server VAD, nested function tools, and `delegate` routing. Tool results require an explicit `response.create`. Modalities stay `text` plus `audio`; text-only sessions are rejected. No native Live delegation events. |
-| OpenRouter Realtime | JSON WebSocket | OpenRouter Realtime Alpha (`wss://openrouter.ai/api/alpha/realtime?model=<author>/<slug>`); 24 kHz mono PCM16 both ways. Dispatches by `model`: **OpenAI Realtime GA** event schema with `delegate` tool for conversational S2S models (`openai/gpt-realtime-2.1` default with `gpt-transcribe` caller transcription and automatic fallback when rejected upstream, `openai/gpt-realtime-2.1-mini`, `x-ai/grok-voice`, `elevenlabs/realtime-v1-*`, `qwen/qwen3.8-omni-flash-realtime` / `qwen-audio-3.1-realtime-*` without caller transcripts in alpha, `google/gemini-*-live` / `gemini-live-1` with audio-only replies, no manual cancellation in alpha, and automatic tool continuation, `microsoft/realtime-flash-1` / `azure-realtime`, `fish-audio/realtime-1-mini`), or **GPT-Live** native WebSocket for `openai/gpt-live-1` and `openai/gpt-live-1.2` (native client delegation, `openrouter-events` session metadata/cost events, no WebRTC screen video). Dedicated STT/TTS and deferred single-shot models are rejected. |
+| OpenRouter Realtime | JSON WebSocket | OpenRouter Realtime Alpha (`wss://openrouter.ai/api/alpha/realtime?model=<author>/<slug>`); 24 kHz mono PCM16 both ways. Dispatches by `model`: **OpenAI Realtime GA** event schema with `delegate` tool for conversational S2S models (`openai/gpt-realtime-2.1` default with `gpt-transcribe` caller transcription and automatic fallback when rejected upstream, `openai/gpt-realtime-2.1-mini`, `x-ai/grok-voice`, `elevenlabs/realtime-v1-*`, `qwen/qwen3.8-omni-flash-realtime`, `qwen-audio-3.1-realtime-*`, `google/gemini-*-live` / `gemini-live-1` with transcripts, no manual cancellation in alpha, and automatic tool continuation, `microsoft/realtime-flash-1` / `azure-realtime`, `fish-audio/realtime-1-mini`), or **GPT-Live** native WebSocket for `openai/gpt-live-1` and `openai/gpt-live-1.2` (native client delegation, `openrouter-events` session metadata/cost events, no WebRTC screen video). Dedicated STT/TTS and deferred single-shot models are rejected. |
 
 Speko is a control-plane adapter, not another PCM relay. Its lease wrapper
 emits `ErrSessionRotated` before expiry so the daemon can reconnect and replay
@@ -103,11 +103,12 @@ requesting a response:
 - GPT-Live on the native `openai` adapter seeds `session.input` with recent
   dialogue only; older transcripts, timing and work data go into the
   instructions, not the delegation transcript. On OpenRouter,
-  `openai/gpt-live-*` injects startup history via `session.start` instructions.
+  every model receives startup history in its instructions, because upstreams
+  differ in the history items they accept and how fast.
 - Qwen Live and MOSS Live receive quoted history blocks in `session.update`
   instructions. MOSS omits blocks that would exceed its 16,000-character limit
   rather than truncating the base instructions.
-- Gemini, xAI, StepFun and OpenRouter GA models replay text and a separate
+- Gemini, xAI and StepFun replay text and a separate
   reference after connecting. Speko uses the same upstream replay, never the
   broker's credential request.
 - Volcengine replays complete pairs. If the dialogue contains unpaired messages,
@@ -140,7 +141,11 @@ they arrive. Assistant text/transcripts are persisted only for a completed,
 non-suppressed response. Tool calls are executed by the background-capable
 realtime tool executor; tool results are sent back through
 `ToolResultSender`, and providers that require explicit continuation receive a
-new `CreateResponse` after all results for that response have arrived.
+new `CreateResponse` after all results for that response have arrived. If another
+reply is running, already requested, or owed to the user's speech by then, the
+result is sent without a continuation: an accepted task announces its own
+outcome later. Only a failed call still gets a continuation, after that reply,
+unless the next reply already had the failure in its context.
 
 All Realtime providers use client delegation. GPT-Live (including
 `openai/gpt-live-*` on OpenRouter), Qwen Live and Moss Live emit native events
