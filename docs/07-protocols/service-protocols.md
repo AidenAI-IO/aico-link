@@ -135,8 +135,11 @@ source timestamp used to construct the 90 kHz RTP presentation clock. Each codec
 requires the NV12 DMA path and `crop_black: false`. A temporary CPU-only source
 frame is skipped without ending the subscription; its sequence still advances,
 and the frame wait budget continues to apply. Optional `active_x`,
-`active_y`, `active_width`, and `active_height` describe the luma bounds from that
-same source frame, and are omitted when bounds cannot be established. JPEG screenshots remain
+`active_y`, `active_width`, and `active_height` describe the subscription's
+latest luma bounds, not necessarily those of the current frame. Detection runs
+on the first encoded frame and at intervals of at least 200 ms (5 Hz), with
+immediate resampling after capture resumes or source dimensions change.
+Failed detection omits all four fields until a later sample succeeds. JPEG screenshots remain
 available from the same raw source during either encoding mode. The browser preview
 prefers H.265 Main over WebRTC and falls back to H.264 Baseline when HEVC
 cannot be negotiated or decoded; MJPEG fallback remains disabled.

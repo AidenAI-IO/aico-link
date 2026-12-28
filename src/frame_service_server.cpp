@@ -317,6 +317,8 @@ void FrameServiceServer::set_restart_handler(const std::function<void()>& handle
 
 void FrameServiceServer::invalidate_stream_frame() {
     std::lock_guard<std::mutex> lock(mutex_);
+    // A same-mode rearm keeps subscriptions alive, but not their old bounds.
+    invalidated_through_seq_ = on_demand_latest_seq_;
     stream_frame_.reset();
 }
 
@@ -857,6 +859,7 @@ void FrameServiceServer::serve_video_stream(cJSON* request, int fd) {
     Clock::time_point deadline = Clock::now() + std::chrono::milliseconds(timeout_ms);
     FrameServiceStatus status = FrameServiceStatus::OK;
     FrameVideoEncoder encoder;
+    VideoActiveAreaSampler active_area;
     while (true) {
         struct pollfd peer = {fd, POLLIN, 0};
         if (::poll(&peer, 1, 0) > 0) break;  // close or unexpected input
@@ -870,6 +873,7 @@ void FrameServiceServer::serve_video_stream(cJSON* request, int fd) {
             const Clock::time_point now = Clock::now();
             if (now >= next_frame && stream_frame_ && stream_frame_->metadata.seq > since_seq) {
                 frame = stream_frame_;
+                if (since_seq <= invalidated_through_seq_) active_area = VideoActiveAreaSampler{};
             } else if (now >= deadline) {
                 status = FrameServiceStatus::TIMEOUT;
                 break;
@@ -884,7 +888,8 @@ void FrameServiceServer::serve_video_stream(cJSON* request, int fd) {
         // the timer after sending adds that work to every requested interval.
         // Anchor to this frame's start so a delayed client never catches up
         // with a burst of frames.
-        next_frame = Clock::now() + interval;
+        const auto frame_start = Clock::now();
+        next_frame = frame_start + interval;
         if (encoded_video) {
             if (!frame->image) {
                 // A temporarily exhausted DMA pool must not end a subscription.
@@ -904,11 +909,7 @@ void FrameServiceServer::serve_video_stream(cJSON* request, int fd) {
                 metadata.source_height = metadata.crop_height = metadata.height;
                 metadata.crop_x = metadata.crop_y = 0;
                 metadata.bytes = encoded.size();
-                FrameActiveArea area;
-                if (frame->image->active_area(&area)) {
-                    metadata.active_x = area.x; metadata.active_y = area.y;
-                    metadata.active_width = area.width; metadata.active_height = area.height;
-                }
+                active_area.apply(*frame->image, metadata, frame_start);
                 const std::string header = "{\"type\":\"response\",\"method\":\"video_stream\",\"status\":\"OK\",\"frame\":" +
                     frame_metadata_json(metadata) + "}";
                 status = write_uds_message(fd, header, encoded);

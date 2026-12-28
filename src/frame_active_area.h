@@ -9,8 +9,7 @@ struct FrameActiveArea {
     uint32_t x = 0, y = 0, width = 0, height = 0;
 };
 
-// Inspect bounded luma samples in this exact immutable source frame. Do not
-// reuse a rectangle from another frame: rotations can retain HDMI dimensions.
+// Inspect bounded luma samples in this immutable source frame.
 // Near-black content cannot establish screen bounds and intentionally fails.
 inline bool detect_luma_active_area(const uint8_t* luma, size_t bytes,
                                     uint32_t width, uint32_t height, uint32_t stride,

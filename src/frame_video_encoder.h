@@ -2,10 +2,36 @@
 
 #include "frame_image.h"
 #include "frame_service_protocol.h"
+#include <chrono>
 #include <memory>
 #include <vector>
 
 namespace aico {
+
+// Per subscription, retain only the bounds, never the DMA image. A rotation
+// can keep the HDMI dimensions unchanged, so expire even a valid rectangle.
+class VideoActiveAreaSampler {
+public:
+    using Clock = std::chrono::steady_clock;
+
+    void apply(const FrameImage& image, FrameMetadata& metadata, Clock::time_point now) {
+        if (now >= next_sample_ || metadata.width != width_ || metadata.height != height_) {
+            width_ = metadata.width;
+            height_ = metadata.height;
+            next_sample_ = now + std::chrono::milliseconds(200);
+            if (!image.active_area(&area_)) area_ = FrameActiveArea{};
+        }
+        metadata.active_x = area_.x;
+        metadata.active_y = area_.y;
+        metadata.active_width = area_.width;
+        metadata.active_height = area_.height;
+    }
+
+private:
+    Clock::time_point next_sample_{};
+    uint32_t width_ = 0, height_ = 0;
+    FrameActiveArea area_;
+};
 
 // One low-latency Annex B H.264/H.265 encoder per subscription. Input DMA ownership
 // remains with the immutable image until SendFrame/GetStream have completed.
