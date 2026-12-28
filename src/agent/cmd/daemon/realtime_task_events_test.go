@@ -803,6 +803,7 @@ func TestRealtimeTranscriptStepAdmission(t *testing.T) {
 		t.Fatal("a routed transcript reserved the next utterance")
 	}
 	launch.Delegation.ID = "before-asr"
+	launch.Delegation.Objective = "Open Messages, verify the result and report back."
 	if d.matchTranscriptStep(launch) {
 		t.Fatal("a delegation before ASR must use ordinary routing")
 	}
@@ -841,7 +842,9 @@ func TestRealtimeTranscriptStepAdmission(t *testing.T) {
 	d.startTranscriptStep(t.Context(), back)
 	d.voiceStep = transcriptStep{} // simulates EventSpeechStarted
 	d.startTranscriptStep(t.Context(), realtimevoice.Event{Kind: realtimevoice.EventTranscriptFinal, Role: "user", Final: true, TextSource: "audio", Text: "嗯", AudioTurn: 5, ItemID: "u-filler"})
-	lateBack := realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated, AudioTurn: 4, Delegation: &realtimevoice.Delegation{ID: "late-back", Objective: "返回"}}
+	lateBack := realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated, AudioTurn: 4, Delegation: &realtimevoice.Delegation{
+		ID: "late-back", Objective: "在微信中返回上一页，以看到上一页界面为完成证据并报告结果。若无法确认已返回上一页，立即停止并报告未验证。",
+	}}
 	if !d.matchTranscriptStep(lateBack) {
 		t.Fatal("late delegation echo was not recognized after a later utterance")
 	}

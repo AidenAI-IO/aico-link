@@ -38,6 +38,8 @@ func TestRealtimeVisualDelegation(t *testing.T) {
 		{"", "Long press the first photo", `{"type":"long_press","point":{"x":800,"y":350}}`, "device-cli long-press 800 350"},
 		{"", "在当前手机设置中打开蓝牙页面", `{"type":"tap","element_id":17}`, "device-cli tap 800 350"},
 		{"", "在微信发现页点击进入朋友圈", `{"type":"tap","element_id":17}`, "device-cli tap 800 350"},
+		{"点一加那个通讯录。", "在微信中点击底部的“通讯录”选项卡，进入通讯录页面并确认界面已显示", `{"type":"tap","element_id":17}`, "device-cli tap 800 350"},
+		{"", "点击底部的通讯录，进入通讯录页面并确认界面已显示", `{"type":"tap","element_id":17}`, "device-cli tap 800 350"},
 		{"然後再點一下通訊錄", "在微信發現頁點選通訊錄", `{"type":"tap","element_id":17}`, "device-cli tap 800 350"},
 		{"点开蓝牙页面。", "在当前手机设置中打开蓝牙页面", `{"type":"tap","element_id":17}`, "device-cli tap 800 350"},
 		{"关闭一下蓝牙。", "在当前手机的蓝牙设置页面关闭蓝牙", `{"type":"tap","element_id":17}`, "device-cli tap 800 350"},
@@ -285,6 +287,17 @@ func TestRealtimePhoneCommands(t *testing.T) {
 		{"The user wants to scroll down to see more posts and open WeChat", ""},
 		{"用户想向下滑动一页，查看更多消息", "swipe 500 750 500 250"},
 		{"用户想向下滑动一页，查看更多消息并打开微信", ""},
+		{"在微信中返回上一页，以看到上一页界面为完成证据并报告结果。若无法确认已返回上一页，立即停止并报告未验证。", "back"},
+		{"往下滑一页。", "swipe 500 750 500 250"},
+		{"在支付宝界面向下滑动一页，确认界面已下移后停止并报告结果", "swipe 500 750 500 250"},
+		{"在支付宝界面向下滑动一页，确认界面已上移后停止并报告结果", ""},
+		{"在支付宝界面向下滑动一页。返回上一页，确认操作成功并报告结果", ""},
+		{"在支付宝界面向下滑动一页后返回上一页，确认界面已下移并报告结果", ""},
+		{"在当前页面向上滑动一页，确认界面已上移后停止并报告结果", "swipe 500 250 500 750"},
+		{"在支付宝界面向下滑动一页，确认界面已下移并汇报结果。", "swipe 500 750 500 250"},
+		{"在微信中返回上一页，确认操作成功并报告结果，然后打开通讯录", ""},
+		{"不要返回上一页，确认操作成功并报告结果", ""},
+		{"返回上一页，确认支付并报告结果", ""},
 	} {
 		t.Run(tc.speech, func(t *testing.T) {
 			m := &scriptedModel{responses: []*llms.ContentResponse{contentResponse(`{"actions":[]}`)}}
@@ -419,6 +432,17 @@ func TestRealtimeVoiceAppDispatch(t *testing.T) {
 
 func TestRealtimeCaptionGuardsSingleStep(t *testing.T) {
 	for _, tc := range []struct{ caption, summary, operation string }{
+		{"不要返回上一页", "在微信中返回上一页，确认操作成功并报告结果", `{"type":"back"}`},
+		{"返回上一页再点搜索", "在微信中返回上一页，确认操作成功并报告结果", `{"type":"back"}`},
+		{"返回上一页。读出内容", "在微信中返回上一页，确认操作成功并报告结果", `{"type":"back"}`},
+		{"往上滑一页", "在支付宝界面向下滑动一页，确认界面已下移后停止并报告结果", `{"type":"swipe","direction":"up"}`},
+		{"点击发现", "在微信中点击发现，进入朋友圈页面并确认界面已显示", `{"type":"tap","element_id":17}`},
+		{"点一下发现", "在微信中点击底部的“通讯录”选项卡，进入通讯录页面并确认界面已显示", `{"type":"tap","element_id":17}`},
+		{"点击通讯录之后打开群聊", "点击通讯录，进入通讯录页面并确认界面已显示", `{"type":"tap","element_id":17}`},
+		{"点击通讯录。打开群聊", "点击通讯录，进入通讯录页面并确认界面已显示", `{"type":"tap","element_id":17}`},
+		{"点击发现后点那个通讯录", "点击通讯录，进入通讯录页面并确认界面已显示", `{"type":"tap","element_id":17}`},
+		{"点击发现", "点击发现，确认操作成功并报告结果后点击朋友圈", `{"type":"tap","element_id":17}`},
+		{"点击群聊", "在微信通讯录中打开群聊标签，查看群聊列表内容并汇报所见结果", `{"type":"tap","element_id":17}`},
 		{"现在是微信首页，你不要点发现", "在微信首页点击发现", `{"type":"tap","element_id":17}`},
 		{"现在是微信首页，点发现再点朋友圈", "在微信首页点击发现", `{"type":"tap","element_id":17}`},
 		{"现在是微信首页，你帮我点发现吗？", "在微信首页点击发现", `{"type":"tap","element_id":17}`},
@@ -460,6 +484,28 @@ func TestRealtimeCaptionGuardsSingleStep(t *testing.T) {
 	a, err := rt.DecideRealtimeDelegation(t.Context(), ev, nil)
 	if err != nil || len(a) != 1 || a[0].Local || a[0].Step != nil || m.callCount != 1 {
 		t.Fatalf("partial transcript delegation should skip shortcuts: %+v calls=%d err=%v", a, m.callCount, err)
+	}
+}
+
+func TestRealtimeProviderVerification(t *testing.T) {
+	const summary = "在微信中返回上一页，确认操作成功并报告结果。"
+	const speech = "请帮我返回上一页。"
+	model := &scriptedModel{responses: []*llms.ContentResponse{contentResponse(`{"actions":[]}`)}}
+	rt := &Runtime{models: model, tools: &ToolSet{tools: map[string]langtools.Tool{"shell": &ShellTool{}, "quick_action": &stubTool{}}}}
+	request := &realtimevoice.Delegation{Objective: summary, CallerText: speech}
+	ev := realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated, Delegation: request}
+	actions, err := rt.DecideRealtimeDelegation(t.Context(), ev, nil)
+	if err != nil || len(actions) != 1 || !actions[0].Local || actions[0].Step == nil ||
+		actions[0].Step.Command != "device-cli back" || !strings.HasPrefix(actions[0].Task, speech) || model.callCount != 0 {
+		t.Fatalf("expected the original spoken command: %+v err=%v", actions, err)
+	}
+	if request.Objective != summary || rt.VoiceCommandKey(summary) != actions[0].Step.Command {
+		t.Fatal("delegation must keep its original text and match the transcript action")
+	}
+	request.CallerText, request.FromTranscript = "", true
+	actions, err = rt.DecideRealtimeDelegation(t.Context(), ev, nil)
+	if err != nil || len(actions) != 0 || model.callCount != 1 {
+		t.Fatal("a caller's own follow-up must not be stripped")
 	}
 }
 
@@ -994,6 +1040,12 @@ func TestRealtimeVoiceWaitingCandidateRouting(t *testing.T) {
 			reply:     `{"actions":[{"action":"create","kind":"gui","continues":"wait-1","task":"User chose to go back","operation":{"type":"back"}}]}`,
 			wantCalls: 1,
 			wantStep:  false,
+		},
+		{
+			name:      "provider verification does not bypass a waiting handoff",
+			objective: "在微信中返回上一页，确认操作成功并报告结果。",
+			reply:     `{"actions":[{"action":"create","kind":"gui","continues":"wait-1","task":"User chose to go back","operation":{"type":"back"}}]}`,
+			wantCalls: 1,
 		},
 		{
 			name:      "independent launch bypasses unrelated waits",

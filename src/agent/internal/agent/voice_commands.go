@@ -527,10 +527,12 @@ func voiceSwipe(s string) (direction, distance string) {
 	s = strings.TrimSuffix(strings.TrimSuffix(s, "一下"), "一次")
 	switch s {
 	case "向下滚动", "向下滾動", "往下滚动", "往下滾動", "往下滚", "往下滾", "往下滑", "往下滑一屏", "下滑", "下滑一屏", "往下翻", "往下翻一页", "往下翻一頁",
-		"翻下一页", "翻下一頁", "滑到下一页", "滑到下一頁", "滑下一页", "滑下一頁", "下一页", "下一頁", "scroll down", "page down", "swipe up", "手指向上滑", "向上滑":
+		"向下滑动一页", "向下滑動一頁", "往下滑动一页", "往下滑動一頁",
+		"往下滑一页", "往下滑一頁", "翻下一页", "翻下一頁", "滑到下一页", "滑到下一頁", "滑下一页", "滑下一頁", "下一页", "下一頁", "scroll down", "page down", "swipe up", "手指向上滑", "向上滑":
 		return "up", distance
 	case "向上滚动", "向上滾動", "往上滚动", "往上滾動", "往上滚", "往上滾", "往上滑", "往上滑一屏", "上滑", "上滑一屏", "往上翻", "往上翻一页", "往上翻一頁",
-		"翻上一页", "翻上一頁", "滑到上一页", "滑到上一頁", "滑上一页", "滑上一頁", "scroll up", "page up", "swipe down", "手指向下滑", "向下滑":
+		"向上滑动一页", "向上滑動一頁", "往上滑动一页", "往上滑動一頁",
+		"往上滑一页", "往上滑一頁", "翻上一页", "翻上一頁", "滑到上一页", "滑到上一頁", "滑上一页", "滑上一頁", "scroll up", "page up", "swipe down", "手指向下滑", "向下滑":
 		return "down", distance
 	case "左滑", "向左滑", "往左滑", "往左切一屏", "向左切一屏", "左切一屏", "往左切换一屏", "向左切换一屏",
 		"往左翻一页", "向左翻一页", "往左滑一屏", "向左滑一屏", "swipe left":
@@ -648,7 +650,7 @@ func (r *Runtime) VoiceCommandKey(objective string) string {
 	if utf8.RuneCountInString(objective) > 120 || strings.IndexFunc(objective, unicode.IsControl) >= 0 {
 		return ""
 	}
-	_, s := voiceSummary(voicePhrase(objective))
+	_, s := voiceSummary(r.voiceProviderAction(voicePhrase(objective)))
 	cmd, more := r.voiceObjectiveCommand(s)
 	if cmd == "" && !more {
 		cmd = voiceSummaryCommand(s)
@@ -657,6 +659,71 @@ func (r *Runtime) VoiceCommandKey(objective string) string {
 		return ""
 	}
 	return "device-cli " + cmd
+}
+
+const voiceReportResult = `(?:后停止)?并(?:报告|汇报)结果`
+
+var (
+	voiceResultCheck = regexp.MustCompile(`^(?:确认操作成功` + voiceReportResult + `|確認操作成功並報告結果|verify the result and report back)$`)
+	voiceBackCheck   = regexp.MustCompile(`^(?:以看到上一页(?:界面)?为完成证据|确认已返回上一页)` + voiceReportResult + `(?:。若无法确认已返回上一页, *立即停止并报告未验证)?$`)
+	voiceScrollCheck = regexp.MustCompile(`^确认(?:界面|页面)已([上下])移` + voiceReportResult + `$`)
+	voiceTabCheck    = regexp.MustCompile(`^进入([\p{Han}a-z0-9]{1,20})页面并确认(?:界面|页面)已显示$`)
+	// ASR can render 点一下那个 as 点一加那个. Match the whole prefix,
+	// never just a trailing label that could belong to a second action.
+	voiceTabTap = regexp.MustCompile(`^(?:点击|点一下|点一加那个|点)(?:(?:顶部|底部)的?)?(?:一个|这个|那个)?([\p{Han}a-z0-9]{1,20}?)(?:选项卡|标签)?$`)
+)
+
+func voiceTabLabel(s string) string {
+	if m := voiceTabTap.FindStringSubmatch(normalizeVoiceVisualPhrase(s)); m != nil {
+		return m[1]
+	}
+	return ""
+}
+
+// A provider may add a location or expand a tab label into a destination
+// page. A different spoken label must still veto the suggested tap.
+func voiceExpandedCaptionConflict(caller, summary string) bool {
+	if strings.ContainsAny(caller, "。.!") {
+		return true
+	}
+	target := voiceTabLabel(summary)
+	if target == "" {
+		return false
+	}
+	spoken := voiceTabLabel(caller)
+	return voiceTaskReference.MatchString(caller) || spoken != "" && spoken != target
+}
+
+// Some providers append a stopping condition to the objective. Recognize
+// only a complete verification clause for the same action. The caller's
+// transcript never goes through this function.
+func (r *Runtime) voiceProviderAction(s string) string {
+	head, tail, ok := strings.Cut(s, ",")
+	if !ok || strings.ContainsAny(head, "。.!") || voiceCompound.MatchString(head) || !voiceSingleClause(head) {
+		return s
+	}
+	head, tail = strings.TrimSpace(head), strings.TrimSpace(tail)
+	body := stripVoiceContext(head)
+	if voiceResultCheck.MatchString(tail) {
+		cmd, more := r.localVoiceCommand(body)
+		if cmd != "" && !more || voiceTabLabel(head) != "" {
+			return head
+		}
+	}
+	if voiceBackCheck.MatchString(tail) && voiceShortcut(body) == "back" {
+		return head
+	}
+	if m := voiceScrollCheck.FindStringSubmatch(tail); m != nil {
+		// The check describes content travel, opposite to finger travel.
+		dir, _ := voiceSwipe(body)
+		if dir == "up" && m[1] == "下" || dir == "down" && m[1] == "上" {
+			return head
+		}
+	}
+	if m := voiceTabCheck.FindStringSubmatch(tail); m != nil && voiceTabLabel(head) == m[1] {
+		return head
+	}
+	return s
 }
 
 var (
@@ -683,6 +750,11 @@ func voiceSummaryCommand(s string) string {
 	if !voiceSingleClause(s) || isVoiceVisualCue(s) || voiceSummaryOpenVerb.MatchString(s) ||
 		voiceFollowUp.MatchString(s) || voiceSummaryNonAction.MatchString(s) {
 		return ""
+	}
+	// Use the same direction as the transcript for an exact command
+	// before falling back to the looser paraphrase patterns.
+	if cmd := swipeCommand(voiceSwipe(s)); cmd != "" {
+		return cmd
 	}
 	var dir string
 	for _, entry := range []struct {

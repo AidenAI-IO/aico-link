@@ -196,8 +196,13 @@ routing check the pending questions and option labels. Possible answers go
 to the helper to continue or dismiss the original task. Unrelated shortcuts
 can run locally and leave the handoff pending.
 
-Live models are asked to preserve short commands verbatim. A caller caption
-received within the last two seconds can veto a local or helper step if a
+Live models are asked to preserve short commands verbatim. For matching and
+deduplication, the router can ignore a recognized verification or reporting
+clause that the provider appends to a single action. Any direction or target
+in that clause must agree with the action. The router keeps the caller's
+own instructions intact, and the Worker still verifies the result.
+
+A caller caption received within the last two seconds can veto a local or helper step if a
 provider summary changes the target or drops part of the request. Questions,
 alternatives and compound actions require normal planning, except for a safe
 initial app launch. A delegation can proceed before the final transcript.

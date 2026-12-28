@@ -84,6 +84,12 @@ func (r *Runtime) DecideRealtimeDelegationWithPreview(ctx context.Context, event
 	localEligible := canPlan
 	helperEligible := canPlan
 	phrase := voicePhrase(request.Objective)
+	expanded := false
+	if canPlan && !request.FromTranscript {
+		action := r.voiceProviderAction(phrase)
+		expanded = action != phrase
+		phrase = action
+	}
 	var caller string
 	var caption string
 	if canPlan && request.CallerText != "" && !request.FromTranscript {
@@ -97,7 +103,8 @@ func (r *Runtime) DecideRealtimeDelegationWithPreview(ctx context.Context, event
 		shortcutCandidate := r.voiceHasShortcutCue(phrase) || r.isLocalVoiceCommand(phrase) || voiceSummaryCommand(phrase) != "" ||
 			(!request.CallerPartial && r.voiceHasShortcutCue(callerCheck))
 		if shortcutCandidate {
-			if !r.canUseVoiceRules(request.CallerText) || r.voiceCaptionConflict(caller, phrase, request.CallerPartial) {
+			if !r.canUseVoiceRules(request.CallerText) || r.voiceCaptionConflict(caller, phrase, request.CallerPartial) ||
+				expanded && voiceExpandedCaptionConflict(callerCheck, phrase) {
 				localEligible = false
 				helperEligible = false
 				logging.Infof("agent", "realtime", "delegation_guard reason=caption_mismatch")
@@ -113,12 +120,26 @@ func (r *Runtime) DecideRealtimeDelegationWithPreview(ctx context.Context, event
 		}
 	}
 	if localEligible {
-		action, ok := r.localVoiceAction(request.Objective, phrase, !request.FromTranscript)
+		// A confirmed, matching command takes precedence over a rewritten
+		// objective. A partial caption may veto a step but cannot supply one.
+		goal, localPhrase := request.Objective, phrase
+		if expanded && !request.CallerPartial && caller != "" && r.isLocalVoiceCommand(caller) {
+			goal, localPhrase = request.CallerText, caller
+		}
+		action, ok := r.localVoiceAction(goal, localPhrase, !request.FromTranscript)
 		if ok && !action.MayAnswerHandoff(candidates) {
 			if action.Step.Continue && request.CallerText != "" && !request.CallerPartial {
 				action.Task = voiceStepTask(request.CallerText, true)
 			}
 			return []DelegationAction{action}, nil
+		}
+	}
+	if expanded && helperEligible {
+		// The helper already has verification instructions. Preserve the
+		// original delegation for history, cancellation and task correlation.
+		request.Objective = phrase
+		if !request.CallerPartial {
+			caption = request.CallerText
 		}
 	}
 	payload := map[string]any{"request": &request, "candidates": candidates}
