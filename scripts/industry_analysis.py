@@ -499,6 +499,8 @@ def chat_review(payload, model, key, base_url):
             with urlopen(request, timeout=450) as response:
                 body = json.load(response)
             choice = body["choices"][0]
+            if not isinstance(choice, dict):
+                raise ValueError
             if isinstance(body.get("usage"), dict):
                 for field in ("prompt_tokens", "completion_tokens", "total_tokens"):
                     value = body["usage"].get(field)

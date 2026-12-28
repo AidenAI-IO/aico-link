@@ -73,7 +73,7 @@ class FeedbackReviewTest(unittest.TestCase):
         "AUTO_IMPROVE_REVIEW_MODEL": "test-model", "AUTO_IMPROVE_REVIEW_API_KEY": "review-only",
         "AUTO_IMPROVE_REVIEW_BASE_URL": "https://gateway.example/v1/", "GH_TOKEN": "github-only",
     }, clear=True)
-    def test_chat_review_keeps_feedback_tool_free_and_rejects_truncated_output(self):
+    def test_chat_review_keeps_feedback_tool_free_and_validates_responses(self):
         report = dict(overview=None, feedback=[], scenarios=[], opportunities=[], benchmark_candidates=[])
         choice = {"message": {"content": json.dumps(report)}, "finish_reason": "stop"}
         payload = {"issues": [{"title": "Public feedback"}]}
@@ -99,6 +99,10 @@ class FeedbackReviewTest(unittest.TestCase):
             choice["finish_reason"] = "length"
             with self.assertRaisesRegex(ValueError, "incomplete"):
                 analysis.model_review(payload)
+            for choice in (None, [], "invalid"):
+                with self.subTest(choice=choice):
+                    with self.assertRaisesRegex(ValueError, "Invalid Chat Completions response envelope"):
+                        analysis.model_review(payload)
 
     def test_overlap_skips_processed_content_and_old_comment_edits_are_reviewed(self):
         github = Feedback()
