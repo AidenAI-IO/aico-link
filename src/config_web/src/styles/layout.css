@@ -78,7 +78,7 @@
  * bar jumped on every navigation between the two.
  */
 .app__topbar {
-  --topbar-height: calc(var(--size-control) + var(--space-md));
+  --topbar-height: calc(var(--size-round-button) + var(--space-xl));
   position: sticky;
   top: 0;
   z-index: 10;
@@ -159,15 +159,6 @@
   white-space: nowrap;
   font-size: var(--font-title);
   font-weight: var(--font-weight-bold);
-  color: var(--color-ink);
-}
-
-.app__back {
-  display: flex;
-  align-items: center;
-  justify-content: flex-start;
-  width: var(--size-control);
-  height: var(--size-control);
   color: var(--color-ink);
 }
 
@@ -399,9 +390,10 @@
 }
 
 .page__title {
-  margin-top: var(--space-md);
-  font-size: var(--font-title);
-  font-weight: var(--font-weight-bold);
+  margin-top: var(--space-xs);
+  font-size: 20px;
+  line-height: 1.3;
+  font-weight: var(--font-weight-semibold);
   color: var(--color-ink);
 }
 
@@ -444,8 +436,9 @@
 .page__note {
   display: block;
   margin: 0 var(--layout-page-margin) var(--space-md);
-  font-size: var(--font-caption);
-  line-height: var(--font-line-caption);
+  padding: 0 2px;
+  font-size: var(--font-help);
+  line-height: var(--font-line-help);
   color: var(--color-ink-secondary);
 }
 
@@ -455,7 +448,7 @@
  */
 .page__note--below {
   margin-top: var(--space-sm);
-  margin-bottom: var(--space-xxl);
+  margin-bottom: var(--space-lg);
 }
 
 /* A page whose content fills the viewport height, e.g. the TOML editor. */

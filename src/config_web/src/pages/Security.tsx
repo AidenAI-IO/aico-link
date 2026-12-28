@@ -57,6 +57,7 @@ export function SecurityPage({
           <Row
             label={msg('lan.title', '局域网访问')}
             loading={loading}
+            descriptionFlush
             description={msg(
               'lan.help',
               '开启后，同一局域网内的设备也能访问设置页和 Agent。MCP 使用单独的令牌，不受这个开关影响。',

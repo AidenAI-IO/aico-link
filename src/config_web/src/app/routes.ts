@@ -18,8 +18,6 @@ export const routes: RouteDefinition[] = [
   '/voice',
   '/voice/providers',
   '/voice/providers/edit',
-  '/voice/model',
-  '/voice/extra',
   '/memory',
   '/storage',
   '/advanced',

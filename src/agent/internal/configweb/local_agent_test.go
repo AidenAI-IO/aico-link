@@ -314,7 +314,7 @@ func testPCSettingsRoundTrip(t *testing.T, container bool) {
 	if s.storage != nil || s.services != nil || s.usbHTTP != nil || s.lanAccess != nil {
 		t.Fatal("PC settings initialized board services")
 	}
-	for _, path := range []string{"/", "/voice/model", "/model/main", "/memory"} {
+	for _, path := range []string{"/", "/voice/providers", "/model/main", "/memory"} {
 		if w := localRequest(s, "GET", path, ""); w.Code != 200 || w.Body.String() != shell {
 			t.Fatalf("PC route %s: %d %s", path, w.Code, w.Body)
 		}

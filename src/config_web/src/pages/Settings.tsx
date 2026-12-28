@@ -29,14 +29,13 @@ export function BasicPage(props: PageProps) {
         <ChoiceRow
           label={msg('basic.device_type', '设备类型')}
           options={[
-            { value: 'iOS', label: 'iOS', icon: 'apple' },
-            { value: 'Android', label: 'Android', icon: 'android' },
-            { value: 'macOS', label: 'macOS', icon: 'monitor' },
-            { value: 'windows', label: 'Windows', icon: 'windows' },
-            { value: 'linux', label: 'Linux', icon: 'terminal' },
+            { value: 'iOS', label: 'iOS' },
+            { value: 'Android', label: 'Android' },
+            { value: 'macOS', label: 'macOS' },
+            { value: 'windows', label: 'Windows' },
+            { value: 'linux', label: 'Linux' },
           ]}
           selected={String(section(config, 'device').device_type || 'iOS')}
-          layout="cards"
           action="open-device-type"
           onSelect={(value) =>
             saver.change('device.device_type', { device: { device_type: value } })
@@ -49,7 +48,6 @@ export function BasicPage(props: PageProps) {
             label: value.toUpperCase(),
           }))}
           selected={String(section(config, 'hid').keyboard_layout || 'qwerty')}
-          layout="cards"
           action="open-keyboard-layout"
           onSelect={(value) =>
             saver.change('hid.keyboard_layout', { hid: { keyboard_layout: value } })
@@ -189,31 +187,11 @@ export function LanguagePage(props: PageProps) {
   return (
     <div className="ds-screen">
       <Group>
-        <div className="basic-intro">
-          <IntroTile kind="language" />
-          <Text value={msg('basic.language_title', '语言与时区')} className="page__title" />
-          <Text
-            value={
-              props.model.local
-                ? msg('local.language_help', '设置 Agent 和配置界面的语言，以及任务使用的时区。')
-                : msg(
-                    'basic.language_description',
-                    '连接后，Aico 可实现消息推送、信息捕捉，还能学习你的操作方式，借助自动化能力简化重复任务。',
-                  )
-            }
-            className="page__description"
-          />
-        </div>
         {[
           { value: 'en-US', label: 'English' },
           { value: 'zh-CN', label: '简体中文' },
         ].map((option) => (
-          <Row
-            key={option.value}
-            label={option.label}
-            className="ds-row--plain"
-            onPress={() => void choose(option.value)}
-          >
+          <Row key={option.value} label={option.label} onPress={() => void choose(option.value)}>
             {saver.config.agent?.locale === option.value && <SelectedCheck />}
           </Row>
         ))}
@@ -294,7 +272,6 @@ export function ConversationPage(props: PageProps) {
             }))}
             action="open-audio.mic_sensitivity"
             selected={String(audio.mic_sensitivity || 'low')}
-            layout="cards"
             onSelect={(value) =>
               saver.change('audio.mic_sensitivity', { audio: { mic_sensitivity: value } })
             }
@@ -565,13 +542,15 @@ export function MemoryPage(props: PageProps) {
   return (
     <div className="ds-screen">
       {!props.model.local && (
-        <Group
-          footnote={msg(
-            'memory.screen_enabled_help',
-            '开启后，按下设备上的截屏按键会保存当前屏幕内容，供 Aico 之后回忆。',
-          )}
-        >
-          <Row label={msg('memory.screen_enabled', '屏幕记忆')}>
+        <Group>
+          <Row
+            label={msg('memory.screen_enabled', '屏幕记忆')}
+            description={msg(
+              'memory.screen_enabled_help',
+              '开启后，按下设备上的截屏按键会保存当前屏幕内容，供 Aico 之后回忆。',
+            )}
+            descriptionFlush
+          >
             <ConfigToggle
               saver={saver}
               name="quick_capture"
@@ -582,9 +561,10 @@ export function MemoryPage(props: PageProps) {
           </Row>
         </Group>
       )}
-      <Group>
+      <Group caption={msg('memory.retention', '保留时间')}>
         <ChoiceRow
           label={msg('memory.screen_ttl', '屏幕记忆保留期')}
+          chevron="down"
           selected={ttl}
           options={[...new Set([ttl, '7d', '30d', '90d', '180d', '365d', 'forever'])].map(
             (value) => ({
@@ -608,6 +588,7 @@ export function MemoryPage(props: PageProps) {
         />
         <ChoiceRow
           label={msg('memory.notification_days', '通知记忆保留天数')}
+          chevron="down"
           selected={String(retention ?? '')}
           options={[
             ...new Set([
@@ -631,20 +612,20 @@ export function MemoryPage(props: PageProps) {
         />
       </Group>
       <ProactiveFeedSettings props={props} saver={saver} />
-      <Group
-        footnote={
-          restartsOnReset
-            ? msg(
-                'memory.reset_help',
-                '删除对话历史和所有持久化记忆（包括主动动态），然后重启 Agent 并开始新的对话。',
-              )
-            : msg(
-                'memory.reset_local_help',
-                '删除对话历史和所有持久化记忆（包括主动动态），并开始新的对话。',
-              )
-        }
-      >
+      <Group>
         <Row
+          descriptionFlush
+          description={
+            restartsOnReset
+              ? msg(
+                  'memory.reset_help',
+                  '删除对话历史和所有持久化记忆（包括主动动态），然后重启 Agent 并开始新的对话。',
+                )
+              : msg(
+                  'memory.reset_local_help',
+                  '删除对话历史和所有持久化记忆（包括主动动态），并开始新的对话。',
+                )
+          }
           labelTone="danger"
           leading={<Icon name="alertBadge" className="ds-row__badge" />}
           label={msg('memory.reset', '重置对话与记忆')}
@@ -753,6 +734,7 @@ function ProactiveFeedSettings({
         {enabled && !local && (
           <ChoiceRow
             label={msg('memory.feed_frequency', '通知频率')}
+            chevron="down"
             selected={frequency}
             options={FEED_FREQUENCIES.map((value) => ({ value, label: frequencyLabels[value] }))}
             onSelect={(value) =>

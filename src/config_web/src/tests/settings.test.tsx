@@ -16,7 +16,7 @@ import {
 import { BackupPanel } from '../pages/Backup';
 import { makeRestoreArchive, maintenanceSession } from './restore';
 import { ConversationPage, MemoryPage } from '../pages/Settings';
-import { VoiceOptions } from '../pages/Voice';
+import { VoicePage } from '../pages/Voice';
 import { RawConfigPage } from '../pages/Advanced';
 import { ValueField } from '../components/fields';
 import { ChoiceRow, Dropdown } from '../components/choices';
@@ -537,6 +537,7 @@ it.each(['voice', 'decision'])(
     let config: Configuration =
       kind === 'voice'
         ? {
+            agent: { input_mode: 'realtime' },
             voice_model: { provider: 'demo' },
             voice_model_providers: { demo: { type: 'qwen', model: 'custom/first' } },
           }
@@ -554,11 +555,8 @@ it.each(['voice', 'decision'])(
         };
       return { config, config_valid: true };
     }, config);
-    app.props.route =
-      kind === 'voice'
-        ? { path: '/voice/model', query: { kind: 'realtime' } }
-        : { path: '/model/decision' };
-    app.mount(kind === 'voice' ? <VoiceOptions {...app.props} /> : <DecisionPage {...app.props} />);
+    app.props.route = kind === 'voice' ? { path: '/voice' } : { path: '/model/decision' };
+    app.mount(kind === 'voice' ? <VoicePage {...app.props} /> : <DecisionPage {...app.props} />);
     await act(flush);
     config =
       kind === 'voice'
@@ -1077,7 +1075,7 @@ it('keeps raw TOML recovery writable only after a successful read and preserves 
   props.route.path = '/advanced/config';
   mount(<RawConfigPage {...props} />);
   await act(flush);
-  const input = screen.getByLabelText('Edit configuration') as HTMLTextAreaElement;
+  const input = screen.getByLabelText('Edit Configuration') as HTMLTextAreaElement;
   expect(input.disabled).toBe(true);
   offline = false;
   fireEvent.click(screen.getByText('Retry'));
@@ -1142,7 +1140,7 @@ it.each(['continue', 'cancel', 'same device', 'identity only', 'OTA pending'])(
       target: { files: [makeRestoreArchive()] },
     });
     const first = await screen.findByRole('dialog', { name: 'Restore this backup?' });
-    fireEvent.click(within(first).getByText('Restore backup'));
+    fireEvent.click(within(first).getByText('Restore Backup'));
     if (scenario === 'continue' || scenario === 'cancel') {
       const prompt = await screen.findByRole('dialog', {
         name: 'Restore without the device identity?',
@@ -1199,7 +1197,9 @@ it('traps dialog focus and restores its opener on close', () => {
   );
   const input = screen.getByLabelText('Password');
   expect(document.activeElement).toBe(input);
-  fireEvent.keyDown(input, { key: 'Tab', shiftKey: true });
+  const close = document.querySelector<HTMLElement>('[data-action="close-sheet"]')!;
+  close.focus();
+  fireEvent.keyDown(close, { key: 'Tab', shiftKey: true });
   expect(document.activeElement).toBe(screen.getByText('Join', { selector: 'button' }));
   fireEvent.keyDown(input, { key: 'Escape' });
   expect(screen.queryByRole('dialog')).toBe(null);
@@ -1591,12 +1591,12 @@ it('shows proactive feed sources only for data connected in the App and saves ne
   fireEvent.click(screen.getByRole('switch', { name: 'Health' }));
   await act(flush);
   expect(writes).toEqual([{ proactive_feed: { sources: { health: true } } }]);
-  fireEvent.click(screen.getByRole('button', { name: 'Notification frequency Medium' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Notification Frequency Medium' }));
   fireEvent.click(screen.getByRole('button', { name: 'Low' }));
   await act(flush);
   expect(writes[1]).toEqual({ proactive_feed: { notification_frequency: 'low' } });
   act(() => model.publishSave({ config: { proactive_feed: { enabled: false } } }));
-  expect(screen.queryByText('Notification frequency')).toBeNull();
+  expect(screen.queryByText('Notification Frequency')).toBeNull();
   expect(screen.queryByText('Phone data it may use')).toBeNull();
 });
 it('shows a retry when proactive feed sources cannot be read', async () => {
@@ -1632,7 +1632,7 @@ it('updates proactive feed switches when the App connects or disconnects a sourc
   try {
     mount(<MemoryPage {...props} />);
     await act(flush);
-    expect(screen.getByText('Notification frequency')).toBeTruthy();
+    expect(screen.getByText('Notification Frequency')).toBeTruthy();
     expect(screen.queryByText('Phone data it may use')).toBeNull();
     connected.push('health');
     await act(async () => vi.advanceTimersByTimeAsync(10000));
