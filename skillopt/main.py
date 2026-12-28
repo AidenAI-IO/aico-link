@@ -743,32 +743,7 @@ def _load_json_file(path: Path):
 
 
 def _render_failure_report_html(manifest: dict, original_skill: str, diff_text: str = "", result: OptimizationResult | None = None) -> str:
-    skill = html.escape(str(manifest.get("skill") or ""))
-    train_suite = html.escape(str(manifest.get("train_suite") or ""))
-    validation_suite = html.escape(str(manifest.get("validation_suite") or ""))
-    error = html.escape(str(manifest.get("error") or ""))
-    phase_rows = _render_phase_rows(manifest.get("phase_records", []))
-    step_rows = _render_step_rows(result) if result is not None else _render_failure_step_rows(manifest)
-    edit_rows = _render_edit_rows(result) if result is not None else _render_failure_edit_rows(manifest)
-    artifact_rows = _render_artifact_rows(manifest)
-    diff = _render_diff_html(diff_text)
-    original_len = len(original_skill.splitlines())
-    initial_score = float(result.initial_score) if result is not None else 0.0
-    best_score = float(result.best_score) if result is not None else 0.0
-    return f"""<!doctype html>
-<html><head><meta charset="utf-8"><title>SkillOpt Report</title>
-<style>
-{REPORT_STYLE}
-</style></head><body>
-<h1>SkillOpt Report</h1>
-<div class="card"><p><strong>Status:</strong> failed</p><p><strong>Skill:</strong> {skill}</p><p><strong>Train:</strong> {train_suite}</p><p><strong>Verification:</strong> {validation_suite}</p><p><strong>Initial score:</strong> {initial_score:.3f} <strong>Best score:</strong> {best_score:.3f}</p><p><strong>Stop reason:</strong> {error}</p><p><strong>Skill size:</strong> {original_len} lines</p></div>
-<div class="card"><h2>SkillOpt Phases</h2><p>{PHASE_TIMELINE_COPY}</p><table><thead><tr><th>Phase</th><th>Kind</th><th>Suite</th><th>Status</th><th>Tasks</th><th>Failed / error</th><th>Score</th><th>Report</th></tr></thead><tbody>{phase_rows}</tbody></table></div>
-<div class="card"><h2>Steps</h2><table><thead><tr><th>Step</th><th>Decision</th><th>Current</th><th>Candidate</th><th>Reason</th></tr></thead><tbody>{step_rows}</tbody></table></div>
-<div class="card"><h2>Edits</h2><table><thead><tr><th>Step</th><th>Status</th><th>Summary</th><th>Details</th></tr></thead><tbody>{edit_rows}</tbody></table></div>
-<div class="card"><h2>Artifacts</h2><table><thead><tr><th>Name</th><th>Path</th></tr></thead><tbody>{artifact_rows}</tbody></table></div>
-<div class="card"><h2>Diff</h2>{diff}</div>
-{_artifact_drawer_markup(manifest, result)}
-</body></html>"""
+    return _render_report_page(manifest, result, original_skill, diff_text, failed=True)
 
 
 def _score_to_dict(score) -> dict:
@@ -828,29 +803,50 @@ def _raw_score_summary(cfg: OptimizationConfig, result: OptimizationResult) -> d
 
 
 def _render_report_html(manifest: dict, result: OptimizationResult, original_skill: str, diff_text: str) -> str:
-    step_rows = _render_step_rows(result)
-    skill = html.escape(manifest["skill"])
-    train_suite = html.escape(manifest.get("train_suite", ""))
-    validation_suite = html.escape(manifest.get("validation_suite", ""))
-    diff = _render_diff_html(diff_text)
-    original_len = len(original_skill.splitlines())
-    best_len = len(result.best_skill.splitlines())
-    phase_rows = _render_phase_rows(
-        manifest.get("phase_records", []),
-        result=result,
-        linked_reports=manifest.get("linked_reports", {}),
-        raw_scores=manifest.get("raw_score_summary", {}),
-    )
-    edit_rows = _render_edit_rows(result)
+    return _render_report_page(manifest, result, original_skill, diff_text, failed=False)
+
+
+def _render_report_page(manifest: dict, result: OptimizationResult | None, original_skill: str, diff_text: str, *, failed: bool) -> str:
+    if failed:
+        skill = html.escape(str(manifest.get("skill") or ""))
+        train_suite = html.escape(str(manifest.get("train_suite") or ""))
+        validation_suite = html.escape(str(manifest.get("validation_suite") or ""))
+        stop_reason = html.escape(str(manifest.get("error") or ""))
+        phase_rows = _render_phase_rows(manifest.get("phase_records", []))
+        initial_score = 0.0 if result is None else float(result.initial_score)
+        best_score = 0.0 if result is None else float(result.best_score)
+    else:
+        skill = html.escape(manifest["skill"])
+        train_suite = html.escape(manifest.get("train_suite", ""))
+        validation_suite = html.escape(manifest.get("validation_suite", ""))
+        stop_reason = html.escape(result.stop_reason or "completed budget or accepted best candidate")
+        phase_rows = _render_phase_rows(
+            manifest.get("phase_records", []),
+            result=result,
+            linked_reports=manifest.get("linked_reports", {}),
+            raw_scores=manifest.get("raw_score_summary", {}),
+        )
+        initial_score = result.initial_score
+        best_score = result.best_score
+    if result is None:
+        step_rows = _render_failure_step_rows(manifest)
+        edit_rows = _render_failure_edit_rows(manifest)
+    else:
+        step_rows = _render_step_rows(result)
+        edit_rows = _render_edit_rows(result)
+    skill_size = f"{len(original_skill.splitlines())} lines"
+    if not failed:
+        skill_size += f" to {len(result.best_skill.splitlines())} lines"
+    status = "failed" if failed else "completed"
     artifact_rows = _render_artifact_rows(manifest)
-    stop_reason = html.escape(result.stop_reason or "completed budget or accepted best candidate")
+    diff = _render_diff_html(diff_text)
     return f"""<!doctype html>
 <html><head><meta charset="utf-8"><title>SkillOpt Report</title>
 <style>
 {REPORT_STYLE}
 </style></head><body>
 <h1>SkillOpt Report</h1>
-<div class="card"><p><strong>Status:</strong> completed</p><p><strong>Skill:</strong> {skill}</p><p><strong>Train:</strong> {train_suite}</p><p><strong>Verification:</strong> {validation_suite}</p><p><strong>Initial score:</strong> {result.initial_score:.3f} <strong>Best score:</strong> {result.best_score:.3f}</p><p><strong>Stop reason:</strong> {stop_reason}</p><p><strong>Skill size:</strong> {original_len} lines to {best_len} lines</p></div>
+<div class="card"><p><strong>Status:</strong> {status}</p><p><strong>Skill:</strong> {skill}</p><p><strong>Train:</strong> {train_suite}</p><p><strong>Verification:</strong> {validation_suite}</p><p><strong>Initial score:</strong> {initial_score:.3f} <strong>Best score:</strong> {best_score:.3f}</p><p><strong>Stop reason:</strong> {stop_reason}</p><p><strong>Skill size:</strong> {skill_size}</p></div>
 <div class="card"><h2>SkillOpt Phases</h2><p>{PHASE_TIMELINE_COPY}</p><table><thead><tr><th>Phase</th><th>Kind</th><th>Suite</th><th>Status</th><th>Tasks</th><th>Failed / error</th><th>Score</th><th>Report</th></tr></thead><tbody>{phase_rows}</tbody></table></div>
 <div class="card"><h2>Steps</h2><table><thead><tr><th>Step</th><th>Decision</th><th>Current</th><th>Candidate</th><th>Reason</th></tr></thead><tbody>{step_rows}</tbody></table></div>
 <div class="card"><h2>Edits</h2><table><thead><tr><th>Step</th><th>Status</th><th>Summary</th><th>Details</th></tr></thead><tbody>{edit_rows}</tbody></table></div>
