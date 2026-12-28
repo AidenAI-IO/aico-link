@@ -171,9 +171,9 @@ next run analyzes the same window again.
 | Name | Kind | Purpose |
 | --- | --- | --- |
 | `AUTO_IMPROVE_ENABLED` | Variable | Opt into scheduled execution; default disabled |
-| `AUTO_IMPROVE_REVIEW_AGENT` | Variable | `chat-completions` (default) or `claude-code` for both diagnosis and audit |
+| `AUTO_IMPROVE_REVIEW_AGENT` | Variable | `opencode` (default), `chat-completions` or `claude-code` for both diagnosis and audit |
 | `AUTO_IMPROVE_REVIEW_MODEL` | Variable | Model ID accepted by the selected gateway |
-| `AUTO_IMPROVE_REVIEW_BASE_URL` | Variable | Required API base for Chat Completions, optional Anthropic Messages base for Claude Code |
+| `AUTO_IMPROVE_REVIEW_BASE_URL` | Variable | Required API base for OpenCode and Chat Completions, optional Anthropic Messages base for Claude Code |
 | `AUTO_IMPROVE_REVIEW_API_KEY` | Secret | Review-model credential; supplied only to review sessions |
 | `AUTO_IMPROVE_REVIEW_MAX_TURNS` | Variable | Turns per review session, default 48, range 8-100 |
 | `AUTO_IMPROVE_MAX_ISSUES` | Variable | New issues per run, default 3; comments on existing issues are not counted |
@@ -181,11 +181,16 @@ next run analyzes the same window again.
 | `AUTO_IMPROVE_ISSUE_AUTHOR` | Variable | Login of that bot token, so its issues are trusted for deduplication |
 | `AUTO_IMPROVE_DELAY_HOURS` | Variable | Minimum age after a daily run completes; default 3 |
 
-The built-in Chat Completions reviewer appends `/chat/completions` to the base
-(for example, `https://gateway.example/v1`) and uses the review key as a Bearer
-token. Choose a model that supports JSON object mode and image input for
-screenshots. The reviewer interprets JSON requests for file reads, literal text
-searches and path globs locally. Native tool calling is optional.
+The workflow installs a pinned OpenCode CLI by default. Set the base to the
+OpenAI-compatible API root (for example, `https://gateway.example/v1`). The
+gateway must support streaming Chat Completions, native tool calls and image
+input for screenshots. OpenCode uses the configured model ID unchanged and
+the review key as a Bearer token. Each diagnosis and independent audit runs
+in a fresh session with only `read`, `grep` and `glob` allowed inside the staged
+workspace. The driver validates the final JSON before accepting a result.
+
+For gateways without native tool calls, select `chat-completions` to use the
+built-in JSON reviewer. It uses the same API root and requires JSON object mode.
 
 For an existing Anthropic Messages deployment, set `AUTO_IMPROVE_REVIEW_AGENT`
 to `claude-code` before the next run. Only this option installs Claude Code.
@@ -193,15 +198,16 @@ The CLI receives the base without a trailing `/v1` as `ANTHROPIC_BASE_URL` and
 the review key as `ANTHROPIC_API_KEY`.
 
 The [Industry Analysis weekly report](../../.github/workflows/industry-analysis-weekly.yml)
-shares the agent, model, base URL and review key. Its session has no tools. Use
-a manual preview with `dry_run=true` to check the report without publishing it.
+shares the model, base URL and review key. With OpenCode selected, the report
+still uses direct Chat Completions without tools. Use a manual preview with
+`dry_run=true` to check the report without publishing it.
 
-Both workflows request non-thinking mode for DeepSeek models so more of the
-output budget is available for JSON. If the gateway reports a length limit,
-Auto-Improve retries the same turn once with a larger budget. Industry Analysis
-requests a shorter report once. Neither workflow accepts a truncated result.
+OpenCode and the built-in reviewer request non-thinking mode for DeepSeek.
+The built-in reviewer retries a truncated turn once with a larger budget.
+Industry Analysis requests a shorter report once. Neither workflow accepts
+a truncated result.
 
-Both reviewers can read only staged evidence and source. Both must return the
+All reviewers can read only staged evidence and source. They must return the
 same validated result. Reproduction uses separate `BENCHMARK_AGENT_*` and
 `BENCHMARK_JUDGE_*` credentials. Only the publisher can write issues.
 

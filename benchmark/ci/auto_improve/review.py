@@ -119,7 +119,7 @@ def validate_output(value, schema: dict) -> None:
 
 
 def ask(workspace: Path, prompt: str, schema: dict, *, timeout: float = 900) -> dict:
-    agent = os.environ.get("AUTO_IMPROVE_REVIEW_AGENT", "chat-completions")
+    agent = os.environ.get("AUTO_IMPROVE_REVIEW_AGENT", "opencode")
     model = os.environ.get("AUTO_IMPROVE_REVIEW_MODEL", "").strip()
     key = os.environ.get("AUTO_IMPROVE_REVIEW_API_KEY", "").strip()
     base_url = os.environ.get("AUTO_IMPROVE_REVIEW_BASE_URL", "").strip().rstrip("/")
@@ -132,11 +132,14 @@ def ask(workspace: Path, prompt: str, schema: dict, *, timeout: float = 900) -> 
                "Batch independent reads where possible. Finish with the requested structured output "
                "before exhausting this budget; mark unresolved cases insufficient_evidence rather "
                "than continuing an open-ended investigation.")
-    if agent == "chat-completions":
-        from ci.auto_improve import chat_review
+    if agent in ("opencode", "chat-completions"):
+        if agent == "opencode":
+            from ci.auto_improve import opencode_review as backend
+        else:
+            from ci.auto_improve import chat_review as backend
         try:
-            result = chat_review.ask(workspace, SYSTEM, prompt, schema, model=model, key=key,
-                                     base_url=base_url, max_turns=max_turns, timeout=timeout)
+            result = backend.ask(workspace, SYSTEM, prompt, schema, model=model, key=key,
+                                 base_url=base_url, max_turns=max_turns, timeout=timeout)
             validate_output(result, schema)
         except (RuntimeError, ValueError, TimeoutError) as exc:
             (workspace / "session-error.log").write_text(sanitize(str(exc)) + "\n")
@@ -146,7 +149,7 @@ def ask(workspace: Path, prompt: str, schema: dict, *, timeout: float = 900) -> 
                          max_turns=max_turns, timeout=timeout)
         validate_output(result, schema)
     else:
-        raise ValueError("AUTO_IMPROVE_REVIEW_AGENT must be chat-completions or claude-code")
+        raise ValueError("AUTO_IMPROVE_REVIEW_AGENT must be opencode, chat-completions or claude-code")
     (workspace / "response.json").write_text(json.dumps(result, indent=2) + "\n")
     return result
 

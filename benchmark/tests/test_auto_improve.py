@@ -213,8 +213,68 @@ def test_review_preserves_stdout_errors_without_leaking_secrets(tmp_path, monkey
 
 
 @pytest.fixture
-def chat_review(tmp_path, monkeypatch):
+def opencode(tmp_path, monkeypatch):
     monkeypatch.delenv("AUTO_IMPROVE_REVIEW_AGENT", raising=False)
+    monkeypatch.setenv("AUTO_IMPROVE_REVIEW_MODEL", "provider/DeepSeek-Flash")
+    monkeypatch.setenv("AUTO_IMPROVE_REVIEW_API_KEY", "review-only-key")
+    monkeypatch.setenv("AUTO_IMPROVE_REVIEW_BASE_URL", "https://gateway.example/v1/")
+    monkeypatch.setenv("AUTO_IMPROVE_REVIEW_MAX_TURNS", "8")
+    monkeypatch.setenv("GH_TOKEN", "private-github-token")
+    monkeypatch.setenv("BENCHMARK_JUDGE_API_KEY", "private-judge-key")
+    executable = tmp_path / "opencode"
+    executable.write_text("""#!/usr/bin/env python3
+import json, os, sys, time
+from pathlib import Path
+assert "GH_TOKEN" not in os.environ and "BENCHMARK_JUDGE_API_KEY" not in os.environ
+assert "review-only-key" not in str(sys.argv) + os.environ["OPENCODE_CONFIG_CONTENT"]
+cfg = json.loads(os.environ["OPENCODE_CONFIG_CONTENT"])
+assert cfg["permission"]["*"] == cfg["permission"]["external_directory"] == "deny"
+assert {name for name, action in cfg["permission"].items() if action == "allow"} == {"read", "grep", "glob"}
+assert cfg["agent"]["reviewer"]["steps"] == 8
+assert Path.cwd() not in Path.home().parents and Path.cwd() != Path.home()
+assert "verdict" in sys.stdin.read()
+for event in json.loads(Path("events.json").read_text()):
+    if event == "wait":
+        time.sleep(30)
+    print(json.dumps(event), flush=True)
+""")
+    executable.chmod(0o700)
+    monkeypatch.setenv("AUTO_IMPROVE_OPENCODE", str(executable))
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    return stage
+
+
+def test_opencode_uses_only_the_completed_final_step(opencode):
+    events = [{"type": "step_start"}, {"type": "text", "part": {"text": "Inspecting source"}},
+              {"type": "step_finish", "part": {"reason": "tool-calls", "tokens": {"input": 12}}},
+              {"type": "step_start"}, {"type": "text", "part": {"text": json.dumps(AUDIT_OUTPUT)}},
+              {"type": "step_finish", "part": {"reason": "stop", "tokens": {"input": 24, "output": 8}}}]
+    (opencode / "events.json").write_text(json.dumps(events))
+    assert review.ask(opencode, "audit", review.ISSUE_AUDIT) == AUDIT_OUTPUT
+    usage = json.loads((opencode / "session-usage.json").read_text())
+    assert (usage["num_turns"], usage["input_tokens"], usage["output_tokens"]) == (2, 36, 8)
+
+
+@pytest.mark.parametrize("events,error", [
+    ([{"type": "error", "error": {"data": {"statusCode": 401, "message": "private provider response"}}}], "HTTP 401"),
+    ([{"type": "text", "part": {"text": json.dumps(AUDIT_OUTPUT)}},
+      {"type": "step_finish", "part": {"reason": "length"}}], "complete answer"),
+    ([{"type": "text", "part": {"text": "{}"}}, {"type": "step_finish", "part": {"reason": "stop"}}], "fields"),
+    ([{"type": "step_finish", "part": {"reason": "tool-calls"}}] * 8 + ["wait"], "turn limit"),
+    (["wait"], "timed out"),
+])
+def test_opencode_rejects_incomplete_and_invalid_sessions(opencode, events, error):
+    (opencode / "events.json").write_text(json.dumps(events))
+    with pytest.raises((RuntimeError, ValueError, TimeoutError), match=error):
+        review.ask(opencode, "audit", review.ISSUE_AUDIT, timeout=0.15 if error == "timed out" else 5)
+    assert not (opencode / "response.json").exists()
+    assert "private provider response" not in (opencode / "session-error.log").read_text()
+
+
+@pytest.fixture
+def chat_review(tmp_path, monkeypatch):
+    monkeypatch.setenv("AUTO_IMPROVE_REVIEW_AGENT", "chat-completions")
     monkeypatch.setenv("AUTO_IMPROVE_REVIEW_MODEL", "review-model")
     monkeypatch.setenv("AUTO_IMPROVE_REVIEW_API_KEY", "synthetic-review-key")
     monkeypatch.setenv("AUTO_IMPROVE_REVIEW_BASE_URL", "https://gateway.example/v1/")
