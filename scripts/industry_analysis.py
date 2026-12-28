@@ -478,21 +478,88 @@ OUTPUT_SCHEMA = object_schema({
 })
 
 
+def chat_review(payload, model, key, base_url):
+    if not base_url:
+        raise ValueError("Configure AUTO_IMPROVE_REVIEW_BASE_URL for Chat Completions")
+    data = {
+        "model": model, "max_tokens": 16384, "response_format": {"type": "json_object"},
+        "messages": [
+            {"role": "system", "content": SYSTEM + "\nReturn one compact JSON object without Markdown. "
+             "Include all five fields even when their arrays are empty. Schema:\n" + json_text(OUTPUT_SCHEMA)},
+            {"role": "user", "content": json_text(payload)},
+        ],
+    }
+    if model.lower().split("/")[-1].startswith("deepseek-"):
+        data["thinking"] = {"type": "disabled"}
+    usage = {}
+    try:
+        for attempt in range(2):
+            request = Request(f"{base_url}/chat/completions", data=json_text(data).encode(),
+                              headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+            with urlopen(request, timeout=450) as response:
+                body = json.load(response)
+            choice = body["choices"][0]
+            if not isinstance(choice, dict):
+                raise ValueError
+            if isinstance(body.get("usage"), dict):
+                for field in ("prompt_tokens", "completion_tokens", "total_tokens"):
+                    value = body["usage"].get(field)
+                    if type(value) is int:
+                        usage[field] = usage.get(field, 0) + value
+            if choice.get("finish_reason") != "length" or attempt:
+                break
+            print(f"Report truncated ({usage}). Retrying once with a shorter report.", file=sys.stderr)
+            data["messages"][0]["content"] += (
+                "\nThe first attempt exceeded the output limit. Select at most three rows per section, "
+                "with at most 60 characters per description. Return the complete JSON object.")
+        content = choice["message"]["content"]
+    except HTTPError as error:
+        raise ValueError(f"Chat Completions review returned HTTP {error.code}") from None
+    except (IndexError, KeyError, TypeError, ValueError):
+        raise ValueError("Invalid Chat Completions response envelope") from None
+    reason = choice.get("finish_reason")
+    if reason != "stop":
+        category = reason if reason in ("length", "content_filter", "tool_calls") else "unknown"
+        raise ValueError(f"Chat Completions review incomplete ({category}, {usage})")
+    if not isinstance(content, str) or not content.strip():
+        raise ValueError("Chat Completions returned no report text")
+    fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", content.strip(), re.DOTALL | re.IGNORECASE)
+    try:
+        result = json.loads(fenced[1] if fenced else content)
+    except json.JSONDecodeError as error:
+        raise ValueError(f"Invalid report JSON at character {error.pos} of {len(content)}") from None
+    if not isinstance(result, dict):
+        raise ValueError("Expected a report object")
+    expected = set(OUTPUT_SCHEMA["required"])
+    if set(result) != expected:
+        missing = ", ".join(sorted(expected - set(result))) or "none"
+        raise ValueError(f"Report schema mismatch (missing {missing}, extra fields {len(set(result) - expected)})")
+    return result, usage
+
+
 def model_review(payload):
-    """Run one tool-less Claude Code session, as Benchmark Auto-Improve does."""
+    """Use the Auto-Improve gateway and model without granting access to tools."""
+    agent = os.environ.get("AUTO_IMPROVE_REVIEW_AGENT", "chat-completions")
     model = os.environ.get("AUTO_IMPROVE_REVIEW_MODEL", "").strip()
     key = os.environ.get("AUTO_IMPROVE_REVIEW_API_KEY", "").strip()
+    base_url = os.environ.get("AUTO_IMPROVE_REVIEW_BASE_URL", "").strip().rstrip("/")
+    if not model or not key:
+        raise ValueError("Configure AUTO_IMPROVE_REVIEW_MODEL and AUTO_IMPROVE_REVIEW_API_KEY")
+    if agent == "chat-completions":
+        return chat_review(payload, model, key, base_url)
+    if agent != "claude-code":
+        raise ValueError("AUTO_IMPROVE_REVIEW_AGENT must be chat-completions or claude-code")
     executable = shutil.which("claude")
-    if not model or not key or not executable:
-        raise ValueError("Configure AUTO_IMPROVE_REVIEW_MODEL/API_KEY and install the pinned Claude Code CLI")
+    if not executable:
+        raise ValueError("Install the pinned Claude Code CLI")
     with tempfile.TemporaryDirectory() as workspace:
         # Bare mode skips hooks and settings. The session has no tools, so issue text cannot act.
         env = {name: os.environ[name] for name in ("PATH", "LANG", "SSL_CERT_FILE", "https_proxy", "no_proxy")
                if name in os.environ}
         env.update({"ANTHROPIC_API_KEY": key, "CLAUDE_CONFIG_DIR": str(Path(workspace) / ".session"),
                     "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"})
-        if os.environ.get("AUTO_IMPROVE_REVIEW_BASE_URL"):
-            env["ANTHROPIC_BASE_URL"] = os.environ["AUTO_IMPROVE_REVIEW_BASE_URL"]
+        if base_url:
+            env["ANTHROPIC_BASE_URL"] = base_url.removesuffix("/v1")
         command = [executable, "--restricted", "--bare", "-p", "--model", model, "--tools", "",
                    "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
                    "--no-session-persistence", "--permission-mode", "dontAsk",
