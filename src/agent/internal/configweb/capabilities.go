@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"aico-agent/internal/agent"
+	"aico-agent/internal/agent/realtimevoice"
 	"aico-agent/internal/decision"
 )
 
@@ -54,6 +55,10 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"provider": provider, "models": models})
+		return
+	}
+	if r.Method == http.MethodGet && query.Get("kind") == "realtime" {
+		s.handleRealtimeModels(w, r, provider)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
@@ -176,6 +181,91 @@ func markRecommendedModels(models, recommended []agent.LocalizedModelInfo) {
 		}); index >= 0 {
 			models[i].Recommended = true
 			if description := recommended[index].Description; description != "" {
+				models[i].Description = description
+			}
+		}
+	}
+	slices.SortStableFunc(models, func(a, b agent.LocalizedModelInfo) int {
+		if a.Recommended == b.Recommended {
+			return 0
+		}
+		if a.Recommended {
+			return -1
+		}
+		return 1
+	})
+}
+
+func (s *Server) handleRealtimeModels(w http.ResponseWriter, r *http.Request, provider string) {
+	if provider != realtimevoice.ProviderOpenRouter {
+		writeJSONError(w, http.StatusBadRequest, "realtime model catalog requires provider=openrouter")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	query := r.URL.Query()
+	runtimeConfig, configErr := agent.LoadRuntimeConfig(s.options.AgentConfigPath)
+	if configErr != nil {
+		runtimeConfig, configErr = agent.LoadResolvedConfigForUpdate(s.options.AgentConfigPath)
+	}
+	locale := strings.TrimSpace(query.Get("locale"))
+	if locale == "" {
+		locale = "en-US"
+		if configErr == nil {
+			locale = runtimeConfig.LocaleOrDefault()
+		}
+	}
+	connection := agent.VoiceModelProvider{Type: provider}
+	status := agent.ModelCatalogAvailable
+	recordName := strings.TrimSpace(query.Get("record"))
+	if configErr == nil {
+		if saved, ok := runtimeConfig.SavedRealtimeCatalogProvider(provider, recordName); ok {
+			connection = saved
+		} else {
+			status = agent.ModelCatalogOffline
+		}
+	} else if recordName != "" {
+		status = agent.ModelCatalogOffline
+	}
+
+	var models []agent.LocalizedModelInfo
+	if status == agent.ModelCatalogAvailable {
+		client := s.mainModelsClient
+		if client == nil {
+			client = &http.Client{Transport: agent.ProxyConfigFromEnvironment().Transport()}
+			defer client.CloseIdleConnections()
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), mainModelListTimeout)
+		models, status = agent.ListOpenRouterRealtimeModels(ctx, client, connection, true)
+		cancel()
+	}
+
+	local := agent.GetLocalizedOpenRouterRealtimeModels(locale)
+	source := "fallback"
+	if status == agent.ModelCatalogAvailable {
+		source = "provider"
+		applyRealtimeCatalogAnnotations(models, local)
+	} else {
+		models = local
+	}
+	response := map[string]any{
+		"provider": provider,
+		"models":   models,
+		"default":  realtimevoice.DefaultOpenRouterRealtimeModel,
+		"source":   source,
+	}
+	if status != agent.ModelCatalogAvailable {
+		response["status"] = status
+	}
+	writeJSON(w, http.StatusOK, response)
+}
+
+func applyRealtimeCatalogAnnotations(models, curated []agent.LocalizedModelInfo) {
+	for i, model := range models {
+		if index := slices.IndexFunc(curated, func(entry agent.LocalizedModelInfo) bool {
+			return entry.ID == model.ID
+		}); index >= 0 {
+			models[i].Recommended = curated[index].Recommended
+			if description := curated[index].Description; description != "" {
 				models[i].Description = description
 			}
 		}

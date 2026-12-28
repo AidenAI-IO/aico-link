@@ -45,15 +45,21 @@ type socketFailure struct {
 	first atomic.Pointer[error]
 }
 
-func (f *socketFailure) watchClose(conn *websocket.Conn) {
+func (f *socketFailure) watchClose(conn *websocket.Conn, closeCause func(error) error) {
 	reply := conn.CloseHandler()
 	conn.SetCloseHandler(func(code int, text string) error {
-		err := &websocket.CloseError{Code: code, Text: text}
-		if !normalClose(err) {
-			f.record(classifyTransportError(err))
-		}
+		f.record(closeCause(&websocket.CloseError{Code: code, Text: text}))
 		return reply(code, text)
 	})
+}
+
+// transportCloseCause returns the failure behind a read error, or nil when the
+// connection ended in an orderly way.
+func transportCloseCause(err error) error {
+	if normalClose(err) {
+		return nil
+	}
+	return classifyTransportError(err)
 }
 
 func (f *socketFailure) record(err error) error {
@@ -61,6 +67,14 @@ func (f *socketFailure) record(err error) error {
 		f.first.CompareAndSwap(nil, &err)
 	}
 	return f.or(err)
+}
+
+// forget drops a recorded error that the session has recovered from, so that
+// it does not hide how the session really ends. Other errors are kept.
+func (f *socketFailure) forget(err error) {
+	if cause := f.first.Load(); cause != nil && *cause == err {
+		f.first.CompareAndSwap(cause, nil)
+	}
 }
 
 func (f *socketFailure) or(fallback error) error {
@@ -78,8 +92,11 @@ type jsonWebSocketTransport struct {
 	done      chan struct{}
 	writeGate chan struct{}
 	failure   socketFailure
-	closeOnce sync.Once
-	closeErr  error
+	// closeCause may be replaced before start by providers whose close reasons
+	// carry more meaning than the close code.
+	closeCause func(error) error
+	closeOnce  sync.Once
+	closeErr   error
 }
 
 func newJSONWebSocketTransport(conn *websocket.Conn, label string, eventBuffer int) *jsonWebSocketTransport {
@@ -90,6 +107,8 @@ func newJSONWebSocketTransport(conn *websocket.Conn, label string, eventBuffer i
 		errs:      make(chan error, 1),
 		done:      make(chan struct{}),
 		writeGate: make(chan struct{}, 1),
+
+		closeCause: transportCloseCause,
 	}
 	transport.writeGate <- struct{}{}
 	return transport
@@ -156,16 +175,16 @@ func (t *jsonWebSocketTransport) Close() error {
 }
 
 func (t *jsonWebSocketTransport) readLoop(translate func([]byte) []Event) {
-	t.failure.watchClose(t.conn)
+	t.failure.watchClose(t.conn, t.closeCause)
 	defer close(t.events)
 	defer close(t.errs)
 	defer t.closeOnce.Do(func() { close(t.done); _ = t.conn.Close() })
 	for {
 		_, body, err := t.conn.ReadMessage()
 		if err != nil {
-			if !normalClose(err) && !errors.Is(err, context.Canceled) {
+			if cause := t.closeCause(err); cause != nil && !errors.Is(err, context.Canceled) {
 				select {
-				case t.errs <- t.failure.record(classifyTransportError(err)):
+				case t.errs <- t.failure.record(cause):
 				default:
 				}
 			}

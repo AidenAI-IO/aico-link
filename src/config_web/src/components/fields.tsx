@@ -314,7 +314,11 @@ export function ValueField({
     </div>
   );
   const fieldStatus = status && (
-    <p id={`${id}-status`} role="status" className="ds-field__error">
+    <p
+      id={`${id}-status`}
+      role="status"
+      className={`ds-field__error${inline ? ' ds-value-field__error ds-value-field__error--inline' : ''}`}
+    >
       <Text value={status} />
     </p>
   );
@@ -371,6 +375,8 @@ export function ConfigField({
   label: labelOverride,
   description,
   suggestions,
+  status,
+  showAllOnFocus,
 }: {
   section: string;
   field: Field;
@@ -381,6 +387,8 @@ export function ConfigField({
   label?: TextSpec;
   description?: TextSpec;
   suggestions?: ModelOption[];
+  status?: TextSpec;
+  showAllOnFocus?: boolean;
 }) {
   const [draft, setDraft] = useState<JsonValue | undefined>(undefined);
   const [busy, setBusy] = useState(false);
@@ -467,6 +475,8 @@ export function ConfigField({
       }
       onCommit={save}
       suggestions={suggestions}
+      status={status}
+      showAllOnFocus={showAllOnFocus}
     />
   );
 }
