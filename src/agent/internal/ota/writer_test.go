@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -51,7 +52,7 @@ func TestWriterWritesOnlyInactiveCanonicalPartitions(t *testing.T) {
 func TestWriterVerifiesPartitionReadback(t *testing.T) {
 	dir := t.TempDir()
 	body := []byte("boot image")
-	if err := os.WriteFile(filepath.Join(dir, "boot_b"), body, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "boot_b"), append(body, "unused partition tail"...), 0o644); err != nil {
 		t.Fatalf("WriteFile(block) error = %v", err)
 	}
 	src := filepath.Join(dir, "boot_b.img")
@@ -61,6 +62,13 @@ func TestWriterVerifiesPartitionReadback(t *testing.T) {
 	w := PartitionWriter{BlockDir: dir, ActiveSlot: SlotA, PartitionSizes: map[string]int64{"boot_b": 100}}
 	if err := w.VerifyPart("boot", SlotB, src, testSHA256Hex(body)); err != nil {
 		t.Fatalf("VerifyPart() error = %v", err)
+	}
+	short := body[:len(body)-1]
+	if err := os.WriteFile(filepath.Join(dir, "boot_b"), short, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.VerifyPart("boot", SlotB, src, testSHA256Hex(short)); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("short partition with matching prefix digest: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "boot_b"), []byte("corruption"), 0o644); err != nil {
 		t.Fatalf("WriteFile(corruption) error = %v", err)
@@ -97,12 +105,13 @@ func TestWriterHashesTarGzImageWhileWriting(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "rootfs_b"), []byte{}, 0o644); err != nil {
 		t.Fatalf("WriteFile(block) error = %v", err)
 	}
-	body := []byte("rootfs image")
+	// Exercise multiple digest updates and a final partial block.
+	body := bytes.Repeat([]byte("rootfs image"), 10001)
 	src := filepath.Join(dir, "rootfs.img.tar.gz")
 	if err := os.WriteFile(src, testTarGzImage(t, "rootfs.img", body), 0o644); err != nil {
 		t.Fatalf("WriteFile(src) error = %v", err)
 	}
-	w := PartitionWriter{BlockDir: dir, ActiveSlot: SlotA, PartitionSizes: map[string]int64{"rootfs_b": 100}}
+	w := PartitionWriter{BlockDir: dir, ActiveSlot: SlotA}
 
 	imageSize, err := w.writePartWithProgressAndVerify("rootfs", SlotB, src, testSHA256Hex(body), nil)
 	if err != nil {
@@ -113,6 +122,34 @@ func TestWriterHashesTarGzImageWhileWriting(t *testing.T) {
 	}
 	if err := w.verifyPartWithSize("rootfs", SlotB, imageSize, testSHA256Hex(body)); err != nil {
 		t.Fatalf("verifyPartWithSize() error = %v", err)
+	}
+}
+
+func TestImageGzipRejectsPlainAndTruncatedInput(t *testing.T) {
+	body := []byte("rootfs image")
+	archive := testTarGzImage(t, "rootfs.img", body)
+	gz, err := gzip.NewReader(bytes.NewReader(archive))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gz.Close()
+	plainTar, err := io.ReadAll(gz)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, invalid := range map[string][]byte{
+		"uncompressed tar": plainTar,
+		"truncated gzip":   archive[:len(archive)/2],
+	} {
+		t.Run(name, func(t *testing.T) {
+			src := filepath.Join(t.TempDir(), "rootfs.img.tar.gz")
+			if err := os.WriteFile(src, invalid, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := verifyPartitionImage(src, testSHA256Hex(body)); err == nil {
+				t.Fatal("accepted invalid gzip archive")
+			}
+		})
 	}
 }
 

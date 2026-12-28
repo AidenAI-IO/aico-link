@@ -150,18 +150,6 @@ def optional_image_ref(value: Any, *, field: str) -> str:
     return image_ref(text, field=field) if text else ""
 
 
-def integer(value: Any, *, field: str, minimum: int, maximum: int) -> int:
-    if isinstance(value, bool):
-        raise ValidationError(f"{field} must be a whole number.")
-    try:
-        number = int(value)
-    except (TypeError, ValueError):
-        raise ValidationError(f"{field} must be a whole number.") from None
-    if float(value) != number or not minimum <= number <= maximum:
-        raise ValidationError(f"{field} must be a whole number from {minimum} to {maximum}.")
-    return number
-
-
 _UDID_RE = re.compile(r"^[A-Za-z0-9-]{1,64}$")
 _BUNDLE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]{0,254}$")
 _HOSTNAME_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$")

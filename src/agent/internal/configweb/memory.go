@@ -13,7 +13,7 @@ import (
 // the request to the Agent's existing clear-all endpoint and returns its result
 // without exposing the Agent service topology to the browser.
 func (s *Server) handleMemoryReset(w http.ResponseWriter, r *http.Request) {
-	if !s.proxyAgentReset(w, r, "/api/clear-all", "memory reset") {
+	if !s.proxyAgentPost(w, r, "/api/clear-all", "memory reset") {
 		return
 	}
 	if s.options.LocalAgent && !s.options.ContainerAgent {
@@ -33,15 +33,15 @@ func (s *Server) handleMemoryReset(w http.ResponseWriter, r *http.Request) {
 // handleConversationReset clears the current conversation history only, via
 // the Agent's /api/clear. Memory is kept and the Agent keeps running.
 func (s *Server) handleConversationReset(w http.ResponseWriter, r *http.Request) {
-	if !s.proxyAgentReset(w, r, "/api/clear", "conversation reset") {
+	if !s.proxyAgentPost(w, r, "/api/clear", "conversation reset") {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-// proxyAgentReset POSTs to an Agent clear endpoint. It writes the error
+// proxyAgentPost sends a bodiless POST to an Agent JSON endpoint. It writes the error
 // response itself and reports whether the Agent accepted the request.
-func (s *Server) proxyAgentReset(w http.ResponseWriter, r *http.Request, agentPath, action string) bool {
+func (s *Server) proxyAgentPost(w http.ResponseWriter, r *http.Request, agentPath, action string) bool {
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return false

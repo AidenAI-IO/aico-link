@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -134,6 +135,21 @@ func phoneBridgeCanUseBLEBackground(status PhoneBridgeStatus, commandType string
 	}
 	state := strings.ToLower(strings.TrimSpace(status.AppState))
 	return state != "active"
+}
+
+// phoneBridgeCanServeDataInBackground follows sendRoutedBridgeCommand without
+// its last step, which brings the App forward by tapping the phone. The data
+// commands offered to background work share these routes, so one stands for all.
+func phoneBridgeCanServeDataInBackground(ctx context.Context, bridge *PhoneBridge) bool {
+	if bridge == nil {
+		return false
+	}
+	const command = "health_query"
+	status := bridge.getStatus()
+	return phoneBridgeCanUseFGSBackground(status, command) ||
+		phoneBridgeReadyForCommand(status, command) ||
+		phoneBridgeCanUsePiPBackground(status, command) ||
+		(phoneBridgeCanUseBLEBackground(status, command) && bridge.bleWakeAvailable(ctx))
 }
 
 func phoneBridgeShouldNotifyBLEWake(status PhoneBridgeStatus, commandType string) bool {

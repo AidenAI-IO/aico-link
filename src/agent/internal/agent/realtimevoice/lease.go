@@ -79,6 +79,7 @@ func (s *leasedSession) forwardEvents(expiresAt time.Time, refreshMargin time.Du
 
 type leasedGeminiSession struct {
 	*leasedSession
+	KeepAliveSender
 	tool   ToolResultSender
 	text   TextSession
 	replay ContextReplayer
@@ -86,10 +87,11 @@ type leasedGeminiSession struct {
 
 func newLeasedGeminiSession(session Session, expiresAt time.Time, refreshMargin time.Duration) Session {
 	return &leasedGeminiSession{
-		leasedSession: newLeasedSession(session, expiresAt, refreshMargin),
-		tool:          session.(ToolResultSender),
-		text:          session.(TextSession),
-		replay:        session.(ContextReplayer),
+		leasedSession:   newLeasedSession(session, expiresAt, refreshMargin),
+		KeepAliveSender: session.(KeepAliveSender),
+		tool:            session.(ToolResultSender),
+		text:            session.(TextSession),
+		replay:          session.(ContextReplayer),
 	}
 }
 
@@ -121,10 +123,11 @@ type leasedXAISession struct {
 func newLeasedXAISession(session Session, expiresAt time.Time, refreshMargin time.Duration) Session {
 	return &leasedXAISession{
 		leasedGeminiSession: &leasedGeminiSession{
-			leasedSession: newLeasedSession(session, expiresAt, refreshMargin),
-			tool:          session.(ToolResultSender),
-			text:          session.(TextSession),
-			replay:        session.(ContextReplayer),
+			leasedSession:   newLeasedSession(session, expiresAt, refreshMargin),
+			KeepAliveSender: session.(KeepAliveSender),
+			tool:            session.(ToolResultSender),
+			text:            session.(TextSession),
+			replay:          session.(ContextReplayer),
 		},
 		commit:    session.(TurnCommitter),
 		interrupt: session.(ResponseInterrupter),

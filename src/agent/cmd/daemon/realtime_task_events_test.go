@@ -948,14 +948,27 @@ func TestRealtimeCommentaryProgressAckCannotSettleResult(t *testing.T) {
 	if pending := events.pending(); len(pending) != 0 {
 		t.Fatalf("progress entered the playback and standby path: %+v", pending)
 	}
-	if err := events.pushUpdates(func(update agenttask.Task) error {
+	// A replacement connection has no valid provider binding for the
+	// existing Worker. Reading that milestone must not acknowledge it.
+	provider := &delegationTestSession{}
+	delegations := newRealtimeDelegations(provider, realtimeVoiceToolExecutor{tasks: tasks})
+	if err := events.pushUpdates(func(update agenttask.Task) (bool, error) {
+		return delegations.reportProgress(t.Context(), update)
+	}, nil); err != nil || provider.message != "" || len(q.ListPending()) != 1 {
+		t.Fatalf("unbound progress was sent or lost: message=%q err=%v", provider.message, err)
+	}
+	delegations.byTask[task.ID] = "new-session-binding"
+	if err := events.pushUpdates(func(update agenttask.Task) (bool, error) {
+		if sent, err := delegations.reportProgress(t.Context(), update); !sent || err != nil {
+			t.Fatalf("bound progress not sent: %v", err)
+		}
 		if update.ID != task.ID || update.Progress != "searching" {
 			t.Fatalf("unexpected commentary: %+v", update)
 		}
 		// Finish while the progress write is in flight.
 		close(finish)
 		_, err := tasks.Wait(t.Context(), task.ID)
-		return err
+		return true, err
 	}, nil); err != nil {
 		t.Fatal(err)
 	}

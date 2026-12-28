@@ -25,6 +25,7 @@ from .bridges import (
     BridgeContext,
     Cancelled,
     HostFacts,
+    MobileGymBridge,
     get_bridge,
     route_id,
 )
@@ -124,6 +125,8 @@ class InstanceManager:
         self._lock = threading.RLock()
         self._workers: dict[str, threading.Thread] = {}
         self._cancel: dict[str, threading.Event] = {}
+        # Web-supplied keys are scoped to one instance and API root, never to state.json.
+        self._mobilegym_keys: dict[str, tuple[str, str]] = {}
         self._last_health_check = -1e9
         self.health_check_interval = 3.0
         self.ready_timeout_sec = AGENT_READY_TIMEOUT_SEC
@@ -163,14 +166,15 @@ class InstanceManager:
                 urls["terminal"] = f"http://127.0.0.1:{ports.get('agent_web')}/webtty/"
             if runtime.get("environment_web_port"):
                 urls["environment_web"] = f"http://127.0.0.1:{runtime['environment_web_port']}/"
+        bridge = record.get("bridge") or {}
+        config = dict(bridge.get("config") or {})
+        if bridge.get("type") == "mobilegym":
+            config["has_api_key"] = bool(self.mobilegym_key(record["id"], config))
         return {
             "id": record["id"],
             "name": record.get("name", ""),
             "image": record.get("image", ""),
-            "bridge": {
-                "type": (record.get("bridge") or {}).get("type", "none"),
-                "config": dict((record.get("bridge") or {}).get("config") or {}),
-            },
+            "bridge": {"type": bridge.get("type", "none"), "config": config},
             "ports": {"config_web": ports.get("config_web"), "agent_web": ports.get("agent_web")},
             "enable_terminal": bool(record.get("enable_terminal")),
             "status": status,
@@ -204,7 +208,18 @@ class InstanceManager:
 
     # -- configuration ------------------------------------------------------
 
-    def _validated(self, body: Any, *, instance_id: str, current: dict[str, Any] | None) -> dict[str, Any]:
+    def mobilegym_key(self, instance_id: str, config: dict[str, Any]) -> str:
+        with self._lock:
+            url, key = self._mobilegym_keys.get(instance_id, ("", ""))
+            return key if url == config.get("phone_api_url") else ""
+
+    def _remember_mobilegym_key(self, record: dict[str, Any], key: str) -> None:
+        if key:
+            self._mobilegym_keys[record["id"]] = (record["bridge"]["config"]["phone_api_url"], key)
+        else:
+            self._mobilegym_keys.pop(record["id"], None)
+
+    def _validated(self, body: Any, *, instance_id: str, current: dict[str, Any] | None) -> tuple[dict[str, Any], str]:
         if not isinstance(body, dict):
             raise validation.ValidationError("Request body must be a JSON object.")
         name = validation.instance_name(body.get("name"))
@@ -217,6 +232,9 @@ class InstanceManager:
             raise validation.ValidationError(f"{bridge.label} is not available yet.")
         config = bridge.normalize(bridge_body.get("config"))
         bridge.require_complete(config, self.host)
+        api_key = ""
+        if bridge.type == "mobilegym":
+            api_key = config.pop("api_key") or self.mobilegym_key(instance_id, config)
         ports_body = body.get("ports") or {}
         if not isinstance(ports_body, dict):
             raise validation.ValidationError("Ports must be an object.")
@@ -241,7 +259,7 @@ class InstanceManager:
             "ports": ports,
             "ports_auto": {key: not requested[key] for key in ports},
             "enable_terminal": validation.boolean(body.get("enable_terminal"), field="Terminal"),
-        }
+        }, api_key
 
     def _ports_of_others(self, instance_id: str) -> set[int]:
         ports: set[int] = set()
@@ -254,7 +272,7 @@ class InstanceManager:
     def create(self, body: Any) -> dict[str, Any]:
         instance_id = os.urandom(4).hex()
         with self._lock:
-            fields = self._validated(body, instance_id=instance_id, current=None)
+            fields, api_key = self._validated(body, instance_id=instance_id, current=None)
             stamp = now_iso()
             record = {
                 "id": instance_id,
@@ -269,6 +287,7 @@ class InstanceManager:
                 "updated_at": stamp,
             }
             self.store.put_instance(record)
+            self._remember_mobilegym_key(record, api_key)
         self.log(instance_id, f"Created instance {fields['name']!r} with image {fields['image']}")
         return self.payload(record)
 
@@ -277,12 +296,13 @@ class InstanceManager:
             current = self._record(instance_id)
             if current.get("status") not in EDITABLE_STATUSES:
                 raise Conflict("Stop the instance before editing it.")
-            fields = self._validated(body, instance_id=current["id"], current=current)
+            fields, api_key = self._validated(body, instance_id=current["id"], current=current)
             if fields["bridge"] != (current.get("bridge") or {}) and self._bridge_leftovers(current):
                 # Teardown and device claims follow the saved bridge; changing it
                 # would leave the running bridge untracked or its device unclaimed.
                 raise Conflict("The previous bridge is still running. Stop the instance before changing its bridge.")
             record = self.store.patch_instance(current["id"], **fields)
+            self._remember_mobilegym_key(record, api_key)
         self.log(current["id"], "Updated the instance configuration")
         return self.payload(record)
 
@@ -299,7 +319,9 @@ class InstanceManager:
         except Exception:
             self.store.patch_instance(record["id"], status=record.get("status") or "error", step="")
             raise
-        self.store.delete_instance(record["id"])
+        with self._lock:
+            self.store.delete_instance(record["id"])
+            self._mobilegym_keys.pop(record["id"], None)
         shutil.rmtree(self.instance_dir(record["id"]), ignore_errors=True)
 
     def _bridge_leftovers(self, record: dict[str, Any]) -> bool:
@@ -360,9 +382,14 @@ class InstanceManager:
             worker = self._workers.get(record["id"])
             if worker is not None and worker.is_alive():
                 raise Conflict("The instance is still busy; try again in a moment.")
-            bridge = get_bridge((record.get("bridge") or {}).get("type"))
-            # Records saved by an older launcher may lack a confirmation.
-            bridge.require_complete(dict((record.get("bridge") or {}).get("config") or {}), self.host)
+            saved_bridge = record.get("bridge") or {}
+            bridge = get_bridge(saved_bridge.get("type"))
+            config = dict(saved_bridge.get("config") or {})
+            bridge.require_complete(config, self.host)
+            if isinstance(bridge, MobileGymBridge):
+                # After Launcher restarts, reject a missing key before Reload stops a working instance.
+                config["api_key"] = self.mobilegym_key(instance_id, config)
+                bridge.service_key(config, self.system)
             self._check_device(record)
             cancel = threading.Event()
             thread = threading.Thread(
@@ -409,9 +436,12 @@ class InstanceManager:
     def _context(self, record: dict[str, Any], cancel: threading.Event | None = None) -> BridgeContext:
         instance_id = record["id"]
         bridge = record.get("bridge") or {}
+        config = dict(bridge.get("config") or {})
+        if bridge.get("type") == "mobilegym":
+            config["api_key"] = self.mobilegym_key(instance_id, config)
         return BridgeContext(
             instance_id=instance_id,
-            config=dict(bridge.get("config") or {}),
+            config=config,
             settings=self.store.settings(),
             system=self.system,
             docker=self.docker,

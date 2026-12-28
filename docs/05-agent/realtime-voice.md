@@ -65,6 +65,7 @@ them:
 
 | Capability | Purpose |
 | --- | --- |
+| `KeepAliveSender` | Maintain an idle connection without requesting a response |
 | `TurnCommitter` | Send a client-side end-of-turn marker when the provider requires it |
 | `ResponseInterrupter` | Cancel/truncate a response during barge-in |
 | `VideoSender` | Stream H.264 screen video on a negotiated send-only track, independently of tool images |
@@ -171,8 +172,8 @@ background task and creates a GUI goal instead. A bound provider supplement
 can only update its original task, not change its kind.
 Explicitly cancelled tasks cannot receive additions.
 If the previous task finished during routing, the new goal starts on its own.
-Background lookups and standalone Aico speaker volume requests run
-independently of GUI work. The helper defaults volume requests to Aico's
+Background lookups, standalone Aico speaker volume requests and work that needs
+only phone data the user connected in the Aico App run independently of GUI work. The helper defaults volume requests to Aico's
 speaker unless the user or context indicates another target. Phone, app
 and call volume requests use GUI work. When nothing should change,
 the helper can return `{"actions":[]}`. Live sends
@@ -414,6 +415,35 @@ during a `text` session ends that session and opens the requested voice route
 instead; the conversation history carries over. When the provider caps a
 session's lifetime, the daemon reconnects and the conversation continues on the
 same route with its mute state.
+
+While a GUI Worker is running, the daemon keeps the current connection open.
+After 30 seconds without microphone audio or a completed response, it checks
+between turns whether the adapter needs idle input. This does not open a
+microphone for text chat or add a user message. Queued tasks and background
+Workers alone do not trigger keepalives.
+
+- [Gemini Live](https://ai.google.dev/gemini-api/docs/live-api/session-management#inactivity-timeout)
+  ignores WebSocket Ping/Pong for its 120-second client inactivity limit. The
+  adapter sends 100 ms of silent PCM instead. Audio input charges can apply.
+  xAI, StepFun and non-duplex Qwen also use uncommitted silence at their native
+  sample rates. Speko follows the upstream adapter.
+- [Moss Live](https://platform.moss.cn/docs/reference/moss-live) uses its `ping`
+  event. [GPT-Live](https://developers.openai.com/api/docs/guides/live-conversations)
+  and [duplex Qwen](https://help.aliyun.com/zh/model-studio/qwen-audio-live-go-sdk)
+  already maintain their audio clocks. [Seed](https://docs.volcengine.com/docs/zh/doubao-voice/seedrealtime.md)
+  signals mute and unmute when capture stops and resumes.
+
+If the provider still closes an idle session during GUI work, the daemon
+reconnects unless the user stopped the conversation. Audio can be interrupted
+while reconnecting. Unsent chats carry over; a sent request is reported as
+interrupted, never automatically repeated. Live delegation IDs are valid only
+on their original connection. Unbound progress stays pending until rebound,
+replaced or withdrawn; final results can still use session-wide commentary.
+
+If only the local microphone detected speech and the provider never confirms
+that turn, the 60-second watchdog releases the pending input instead of ending
+the conversation during GUI work. Actual requests and responses still time out
+if they stall.
 
 Classic (`input_mode = "stt"`) sessions use the same Web UI voice mode and
 endpoints, with the `device` and `web` routes only; see

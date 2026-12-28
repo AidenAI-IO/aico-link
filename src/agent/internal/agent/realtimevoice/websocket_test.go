@@ -95,3 +95,54 @@ func TestDialErrorReportsRejectedUpgradeReason(t *testing.T) {
 		t.Fatalf("dial error = %v", err)
 	}
 }
+
+func TestWebSocketWritePreservesPeerClose(t *testing.T) {
+	for _, reason := range []string{"Session closed due to client inactivity.", "The operation was aborted."} {
+		t.Run(reason, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				peer, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+				if err != nil {
+					return
+				}
+				defer peer.Close()
+				_ = peer.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(1008, reason), time.Now().Add(time.Second))
+				_, _, _ = peer.ReadMessage()
+			}))
+			defer server.Close()
+			conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			transport := newJSONWebSocketTransport(conn, "test", 1)
+			defer transport.Close()
+			// Hold the reader after it replies but before ReadMessage can
+			// return. A concurrent microphone write now sees ErrCloseSent.
+			replied, release := make(chan struct{}), make(chan struct{})
+			reply := conn.CloseHandler()
+			conn.SetCloseHandler(func(code int, text string) error {
+				err := reply(code, text)
+				close(replied)
+				<-release
+				return err
+			})
+			transport.start(nil)
+			select {
+			case <-replied:
+			case <-time.After(3 * time.Second):
+				close(release)
+				t.Fatal("missing close reply")
+			}
+			concurrent := transport.writeJSON(t.Context(), "audio")
+			close(release)
+			<-transport.Done()
+			late := transport.writeJSON(t.Context(), "audio")
+			read := <-transport.Errors()
+			for _, err := range []error{concurrent, late, read} {
+				var closeErr *websocket.CloseError
+				if !errors.As(err, &closeErr) || closeErr.Text != reason || errors.Is(err, ErrSessionIdleTimeout) != strings.Contains(reason, "inactivity") {
+					t.Fatalf("lost peer close: %v", err)
+				}
+			}
+		})
+	}
+}
