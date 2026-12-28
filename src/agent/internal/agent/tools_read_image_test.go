@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"aico-agent/internal/agent/screen"
+	"aico-agent/internal/agenttask"
 
 	"github.com/tmc/langchaingo/llms"
 	"github.com/tmc/langchaingo/schema"
@@ -56,6 +57,40 @@ func TestReadImageToolIsBackendOnly(t *testing.T) {
 	if w.Code != http.StatusNotFound {
 		t.Fatalf("HTTP read_image status=%d", w.Code)
 	}
+}
+
+func TestBackgroundWorkerReadImageReachesModel(t *testing.T) {
+	share := t.TempDir()
+	t.Setenv("AICO_SHARE_DIR", share)
+	path := filepath.Join(share, "photo.png")
+	writeTestPNG(t, path, 40, 20, color.White)
+	want, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args, _ := json.Marshal(map[string]string{"path": path})
+	model := &scriptedModel{responses: []*llms.ContentResponse{
+		toolCallResponse("photo", "read_image", string(args)), contentResponse("done"),
+	}}
+	manager := testWorkerTasks(t, model, nil)
+	task, err := manager.Submit(agenttask.Request{Kind: agenttask.KindBackground, SystemPrompt: "Inspect images.", Prompt: "Describe the photo.", Tools: []agenttask.Tool{agenttask.Bind(NewReadImageTool())}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.Wait(t.Context(), task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if len(model.messages) != 2 {
+		t.Fatalf("model calls = %d", len(model.messages))
+	}
+	for _, msg := range model.messages[1] {
+		for _, part := range msg.Parts {
+			if img, ok := part.(llms.BinaryContent); ok && img.MIMEType == "image/png" && bytes.Equal(img.Data, want) {
+				return
+			}
+		}
+	}
+	t.Fatal("worker follow-up missing original PNG bytes")
 }
 
 func TestReadImageToolReturnsImageObservation(t *testing.T) {
