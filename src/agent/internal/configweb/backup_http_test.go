@@ -3,6 +3,7 @@ package configweb
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -109,12 +110,14 @@ func TestMaintenanceSessionAdmitsSignedInLANClient(t *testing.T) {
 
 func TestBackupArchiveMaintenanceConflict(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		ota  bool
-		want string
+		name      string
+		operation string
+		marker    bool
+		want      string
 	}{
-		{"external maintenance", false, "maintenance_in_progress"},
-		{"firmware update", true, "ota_in_progress"},
+		{"external maintenance", "backup", false, "maintenance_in_progress"},
+		{"retained marker", "restore", true, "maintenance_in_progress"},
+		{"firmware update", "ota", false, "ota_in_progress"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := newRestoreTestServer(t, t.TempDir())
@@ -127,15 +130,13 @@ func TestBackupArchiveMaintenanceConflict(t *testing.T) {
 				t.Fatal(created.Body.String())
 			}
 			job := decodeJSON(t, created)
-			if tc.ota {
-				lock, err := server.acquireOTALock()
-				if err != nil {
+			if tc.marker {
+				if err := os.WriteFile(server.options.HybridUpdateMarkerPath, []byte(`{"phase":"pending-reboot"}`), 0600); err != nil {
 					t.Fatal(err)
 				}
-				defer lock.Close()
 			}
 			other := newMaintenanceController(server.options.MaintenanceLockPath)
-			lease, err := other.begin("external", "other", false)
+			lease, err := other.begin(tc.operation, "other", false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -157,5 +158,30 @@ func TestBackupArchiveMaintenanceConflict(t *testing.T) {
 				t.Fatalf("job status=%v", payload)
 			}
 		})
+	}
+}
+
+func TestMaintenanceConflictKeepsOTAOwnerAfterRelease(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "maintenance.lock")
+	other := newMaintenanceController(path)
+	lease, err := other.begin("ota", "update", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := newMaintenanceController(path)
+	_, err = reader.begin("backup", "job", true)
+	lease.Release()
+	var busy *maintenanceBusyError
+	if !errors.As(err, &busy) || busy.Snapshot.Operation != "ota" {
+		t.Fatalf("lost OTA owner after release: %#v", err)
+	}
+	lease, err = other.begin("backup", "next", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Release()
+	_, err = reader.begin("backup", "job", true)
+	if !errors.As(err, &busy) || busy.Snapshot.Operation != "" {
+		t.Fatalf("stale OTA owner: %#v", err)
 	}
 }

@@ -83,6 +83,15 @@ def exclusive_lock(path):
         yield
 
 
+@contextmanager
+def ota_maintenance():
+    # Match Config Web: advertise OTA only while holding maintenance.
+    with exclusive_lock(MAINTENANCE_LOCK):
+        with Path(str(MAINTENANCE_LOCK) + ".ota").open("a") as owner:
+            fcntl.flock(owner, fcntl.LOCK_EX)
+            yield
+
+
 def ota_lock_path():
     config = json.loads(Path(CONFIG).read_text())
     return Path(config.get("update_lock_path") or STATE.parent / "update.lock")
@@ -200,7 +209,7 @@ def main():
                 # Power loss during dpkg requires explicit recovery, not an
                 # automatic apt invocation on every boot.
                 raise RuntimeError("Package upgrade was interrupted; check dpkg status before retrying")
-            with exclusive_lock(MAINTENANCE_LOCK):
+            with ota_maintenance():
                 if not update(marker):
                     return 0
             code = 0

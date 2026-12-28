@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKER = ROOT / "overlay-debian/usr/lib/aico/aico-hybrid-update"
@@ -91,6 +92,18 @@ sys.exit(worker["main"]())
     def events(self):
         path = self.root / "events"
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def test_ota_owner_lock_only_held_during_maintenance(self):
+        import runpy
+        with mock.patch.dict(os.environ, self.env):
+            worker = runpy.run_path(str(WORKER))
+        with worker["ota_maintenance"]():
+            owner = self.root / "maintenance.lock.ota"
+            with owner.open() as probe:
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(probe, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        with owner.open() as probe:
+            fcntl.flock(probe, fcntl.LOCK_SH | fcntl.LOCK_NB)
 
     def test_up_to_date_never_installs_or_reboots(self):
         log = self.run_worker()

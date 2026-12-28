@@ -29,6 +29,7 @@ type maintenanceController struct {
 	mu         sync.Mutex
 	path       string
 	file       *os.File
+	otaOwner   *os.File
 	operation  string
 	jobID      string
 	phase      string
@@ -72,17 +73,52 @@ func (m *maintenanceController) begin(operation, jobID string, cancelable bool) 
 	if err != nil {
 		return nil, fmt.Errorf("open maintenance lock: %w", err)
 	}
-	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+	// Only OTA holds the companion lock, nested inside the maintenance
+	// lease. Its file can outlive the process, but its flock cannot.
+	tryLock := func() error { return unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB) }
+	err = tryLock()
+	if errors.Is(err, unix.EWOULDBLOCK) {
+		if otaOwnsMaintenance(m.path) {
+			_ = f.Close()
+			return nil, &maintenanceBusyError{Snapshot: maintenanceSnapshot{Operation: "ota"}}
+		}
+		// The updater may have finished between contention and the probe.
+		err = tryLock()
+	}
+	if err != nil {
 		_ = f.Close()
-		if errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, unix.EAGAIN) {
+		if errors.Is(err, unix.EWOULDBLOCK) {
 			return nil, &maintenanceBusyError{}
 		}
 		return nil, fmt.Errorf("lock maintenance file: %w", err)
+	}
+	if operation == "ota" {
+		owner, err := os.OpenFile(m.path+".ota", os.O_CREATE|os.O_RDWR, 0o600)
+		if err == nil {
+			err = unix.Flock(int(owner.Fd()), unix.LOCK_EX)
+		}
+		if err != nil {
+			if owner != nil {
+				_ = owner.Close()
+			}
+			_ = f.Close()
+			return nil, fmt.Errorf("mark OTA maintenance owner: %w", err)
+		}
+		m.otaOwner = owner
 	}
 	m.file = f
 	m.operation, m.jobID, m.phase = operation, jobID, "starting"
 	m.startedAt, m.cancelable = time.Now().UTC(), cancelable
 	return &maintenanceLease{owner: m}, nil
+}
+
+func otaOwnsMaintenance(path string) bool {
+	f, err := os.Open(path + ".ota")
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	return errors.Is(unix.Flock(int(f.Fd()), unix.LOCK_SH|unix.LOCK_NB), unix.EWOULDBLOCK)
 }
 
 func (l *maintenanceLease) Update(phase string) {
@@ -104,6 +140,10 @@ func (l *maintenanceLease) Release() {
 		m := l.owner
 		m.mu.Lock()
 		f := m.file
+		if m.otaOwner != nil {
+			_ = m.otaOwner.Close()
+			m.otaOwner = nil
+		}
 		m.file = nil
 		m.operation, m.jobID, m.phase = "", "", ""
 		m.startedAt = time.Time{}

@@ -479,7 +479,7 @@ func (s *Server) handleBackupArchive(w http.ResponseWriter, r *http.Request, id 
 		code := "maintenance_in_progress"
 		// The hybrid updater holds the maintenance lock outside Config Web.
 		var busy *maintenanceBusyError
-		if errors.As(err, &busy) && busy.Snapshot.Operation == "" && s.otaUpdateRunning() {
+		if errors.As(err, &busy) && busy.Snapshot.Operation == "ota" {
 			code = "ota_in_progress"
 			err = &backupAPIError{
 				Code: code, Status: http.StatusLocked, Retryable: true,
