@@ -41,8 +41,12 @@ def _config(model: str, base_url: str, system: str, max_turns: int) -> dict:
 
 
 def _collect(proc: subprocess.Popen, prompt: str, max_turns: int, usage: dict) -> str:
-    with proc.stdin:
-        proc.stdin.write(prompt)
+    try:
+        with proc.stdin:
+            proc.stdin.write(prompt)
+    except BrokenPipeError:
+        # The CLI can exit during startup. Preserve its error event or exit status.
+        pass
     final, reason = [], None
     for line in proc.stdout:
         if not line.strip():
@@ -95,6 +99,26 @@ def _collect(proc: subprocess.Popen, prompt: str, max_turns: int, usage: dict) -
     return fenced[1] if fenced else text
 
 
+def _embedded_verdict(text: str, allowed: list[str]) -> str | None:
+    """Preserve a verdict in prose without treating the embedded object as a complete review."""
+    decoder = json.JSONDecoder()
+    verdict = None
+    start = text.find("{")
+    while start >= 0:
+        try:
+            obj, end = decoder.raw_decode(text, start)
+        except json.JSONDecodeError:
+            end = start + 1
+        else:
+            candidate = obj.get("verdict")
+            if candidate in allowed:
+                if verdict is not None and verdict != candidate:
+                    raise ValueError("OpenCode returned conflicting audit verdicts")
+                verdict = candidate
+        start = text.find("{", end)
+    return verdict
+
+
 def ask(workspace: Path, system: str, prompt: str, schema: dict, *, model: str, key: str,
         base_url: str, max_turns: int, timeout: float) -> dict:
     executable = shutil.which(os.environ.get("AUTO_IMPROVE_OPENCODE", "opencode"))
@@ -142,15 +166,17 @@ def ask(workspace: Path, system: str, prompt: str, schema: dict, *, model: str, 
 
         try:
             text = run(prompt, review_turns)
+            verdicts = schema["properties"].get("verdict", {}).get("enum", [])
             original_verdict = None
             try:
                 result = json.loads(text)
-                if isinstance(result, dict) and "verdict" in schema["properties"]:
-                    if result.get("verdict") in schema["properties"]["verdict"]["enum"]:
-                        original_verdict = result["verdict"]
+                if isinstance(result, dict) and result.get("verdict") in verdicts:
+                    original_verdict = result["verdict"]
                 validate_output(result, schema)
                 return result
             except json.JSONDecodeError:
+                if verdicts:
+                    original_verdict = _embedded_verdict(text, verdicts)
                 problem = "The previous response was not valid JSON."
             except ValueError as exc:
                 problem = str(exc)

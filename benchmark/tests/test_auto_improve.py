@@ -255,6 +255,24 @@ for event in json.loads(events.read_text()):
     return stage
 
 
+def test_opencode_logs_cli_exit_before_reading_prompt(opencode, monkeypatch):
+    monkeypatch.setenv("AUTO_IMPROVE_OPENCODE", "/bin/false")
+    # Exceed the pipe capacity so the write cannot finish before the reader exits.
+    with pytest.raises(RuntimeError, match="complete answer"):
+        review.ask(opencode, "x" * (2 * 1024 * 1024), review.ISSUE_AUDIT, timeout=5)
+    assert "complete answer" in (opencode / "session-error.log").read_text()
+    assert not (opencode / "response.json").exists()
+
+
+def test_opencode_rejects_conflicting_verdicts_before_formatting(opencode):
+    text = 'First: {"verdict":"confirmed"} Final: {"verdict":"refuted"}'
+    events = [{"type": "text", "part": {"text": text}}, {"type": "step_finish", "part": {"reason": "stop"}}]
+    (opencode / "events.json").write_text(json.dumps(events))
+    with pytest.raises(ValueError, match="conflicting audit verdicts"):
+        review.ask(opencode, "audit", review.ISSUE_AUDIT)
+    assert not (opencode / "response.json").exists()
+
+
 def test_opencode_uses_only_the_completed_final_step(opencode):
     events = [{"type": "step_start"}, {"type": "text", "part": {"text": "Inspecting source"}},
               {"type": "step_finish", "part": {"reason": "tool-calls", "tokens": {"input": 12}}},
@@ -270,10 +288,15 @@ def test_opencode_uses_only_the_completed_final_step(opencode):
     ("Reached step limit. Summary follows.", json.dumps(AUDIT_OUTPUT), None),
     ('{"verdict":"confirmed"}', json.dumps(AUDIT_OUTPUT), None),
     ('{"verdict":"refuted"}', json.dumps(AUDIT_OUTPUT), "changed the audit verdict"),
+    ('Result: {"verdict":"refuted"} End.', json.dumps(AUDIT_OUTPUT), "changed the audit verdict"),
+    ('Result: {"verdict":"confirmed"} End.', json.dumps(AUDIT_OUTPUT), None),
+    ('Example: {"verdict":"unknown"} Result: {"verdict":"insufficient_evidence"}',
+     json.dumps(AUDIT_OUTPUT), "changed the audit verdict"),
     (json.dumps({**AUDIT_OUTPUT, "model_dependent": "yes"}), json.dumps(AUDIT_OUTPUT), None),
     ("Summary", "Still prose", "JSON"),
     ('{"verdict":"confirmed"}', "{}", "fields"),
-], ids=["prose", "missing-fields", "changed-verdict", "wrong-type", "still-prose", "still-incomplete"])
+], ids=["prose", "missing-fields", "changed-verdict", "wrapped-changed", "wrapped-preserved",
+        "wrapped-after-invalid", "wrong-type", "still-prose", "still-incomplete"])
 def test_opencode_reformats_invalid_output_without_tools(opencode, initial, answer, error):
     done = {"type": "step_finish", "part": {"reason": "stop"}}
     events = [{"type": "step_finish", "part": {"reason": "tool-calls"}}] * 5

@@ -193,6 +193,8 @@ same session with tools disabled. Only truncation or a tool call allows a
 second turn. An automatic continuation by the CLI counts as that turn.
 The manifest records the finish reason for each formatting attempt. The driver
 rejects incomplete answers, schema errors and changes to a valid audit verdict.
+This also protects verdicts in JSON objects surrounded by prose. If those
+objects contain conflicting verdicts, the audit fails before formatting.
 
 For gateways without native tool calls, select `chat-completions` to use the
 built-in JSON reviewer. It uses the same API root and requires JSON object mode.
