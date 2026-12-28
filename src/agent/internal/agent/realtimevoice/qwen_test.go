@@ -440,3 +440,33 @@ func TestDuplexFlushesPendingDelegationBeforeResponseDone(t *testing.T) {
 		}
 	})
 }
+
+func TestDuplexDisconnectDuringCaptionGraceKeepsUnfinishedDelegationPartial(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		events := make(chan Event)
+		output := make(chan Event, 32)
+		stop := make(chan struct{})
+		defer close(stop)
+		tl := &liveTranscript{}
+		go forwardDuplexTurns("test", tl, events, output, stop)
+		// Assistant audio starts a response while the user caption is still unfinished.
+		events <- Event{Kind: EventTranscriptDelta, Role: "user", Text: "打开微信", TextSource: "audio", AudioStartMS: 100, AudioEndMS: 300}
+		events <- Event{Kind: EventAudio, PCM: []byte{0, 0x20, 0, 0x20}}
+		events <- Event{Kind: EventDelegationCreated, AudioStartMS: 320, Delegation: &Delegation{ID: "d1", FromTranscript: true}}
+		synctest.Wait()
+		// Stream closes during caption grace before the user caption finishes.
+		events <- Event{Kind: EventClosed}
+		synctest.Wait()
+		var gotDelegation *Event
+		for len(output) > 0 {
+			ev := <-output
+			if ev.Kind == EventDelegationCreated {
+				copyEv := ev
+				gotDelegation = &copyEv
+			}
+		}
+		if gotDelegation == nil || gotDelegation.Delegation == nil || !gotDelegation.Delegation.CallerPartial {
+			t.Fatalf("disconnect during caption grace must keep unfinished delegation CallerPartial=true: %+v", gotDelegation)
+		}
+	})
+}

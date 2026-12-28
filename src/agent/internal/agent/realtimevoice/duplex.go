@@ -172,14 +172,18 @@ func forwardDuplexTurns(label string, timeline *liveTranscript, events <-chan Ev
 			inputConsumed = false
 		}
 	}
-	flushDelegations := func() {
+	flushDelegations := func(unfinishedTurn uint64) {
 		if len(delegations) == 0 {
 			return
 		}
 		for _, pending := range delegations {
 			pending.event.AudioTurn = timeline.bind(pending)
-			if pending.event.AudioTurn == inputTurn && input.Len() > 0 {
-				inputConsumed = true
+			unfinished := (input.Len() > 0 && pending.event.AudioTurn == inputTurn) ||
+				(unfinishedTurn != 0 && pending.event.AudioTurn == unfinishedTurn)
+			if unfinished {
+				if input.Len() > 0 && pending.event.AudioTurn == inputTurn {
+					inputConsumed = true
+				}
 				if pending.event.Delegation != nil {
 					pending.event.Delegation.CallerPartial = true
 				}
@@ -188,14 +192,14 @@ func forwardDuplexTurns(label string, timeline *liveTranscript, events <-chan Ev
 		}
 		delegations, captionGrace = nil, nil
 	}
-	finishOutput := func() {
+	finishOutput := func(unfinishedTurn uint64) {
 		if responseID == "" {
 			return
 		}
 		outputTimer.Stop()
 		// Emit any delegation buffered for caption grace before ResponseDone
 		// settles the foreground turn.
-		flushDelegations()
+		flushDelegations(unfinishedTurn)
 		if output.Len() != 0 {
 			emit(Event{Kind: EventTranscriptFinal, Role: "assistant", ResponseID: responseID, Text: output.String(), TextSource: outputSource, Final: true,
 				AudioStartMS: replyStart, AudioEndMS: outputEnd})
@@ -212,14 +216,18 @@ func forwardDuplexTurns(label string, timeline *liveTranscript, events <-chan Ev
 		case <-inputTimer.C:
 			finishInput()
 		case <-outputTimer.C:
-			finishOutput()
+			finishOutput(0)
 		case <-captionGrace:
-			flushDelegations()
+			flushDelegations(0)
 		case e, ok := <-events:
 			if !ok || e.Kind == EventClosed {
 				inputConsumed = true // A disconnected stream may end mid-command.
+				var unfinishedTurn uint64
+				if input.Len() > 0 {
+					unfinishedTurn = inputTurn
+				}
 				finishInput()
-				finishOutput()
+				finishOutput(unfinishedTurn)
 				return
 			}
 			if e.Role == "user" {
@@ -293,7 +301,7 @@ func forwardDuplexTurns(label string, timeline *liveTranscript, events <-chan Ev
 				// Use the audio timeline as well as wall time: the socket
 				// may deliver several seconds of captions together.
 				if e.Kind == EventTranscriptDelta && output.Len() != 0 && afterGap(e.AudioStartMS, outputEnd) {
-					finishOutput()
+					finishOutput(0)
 				}
 				firstCaption := e.Kind == EventTranscriptDelta && output.Len() == 0
 				if firstCaption && (e.AudioStartMS == 0 || inputStart <= e.AudioStartMS) {
