@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"aico-agent/internal/agent/tts"
+	"aico-agent/internal/agent/tts/adapters/internal/localpcm"
 )
 
 type testSink struct {
@@ -256,8 +257,8 @@ printf '\n' >> "$EKHO_TEST_LOG"
 			"English|There are 12 files!\nMandarin|共有3个。\nMandarin|456\n"},
 		{"reset language", []string{"There are 12 files!", "12345"}, true,
 			"English|There are 12 files!\nMandarin|12345\n"},
-		{"long numeric continuation", []string{"ID " + strings.Repeat("1", maxChunkRunes+10)}, false,
-			"English|ID\nEnglish|" + strings.Repeat("1", maxChunkRunes) + "\nEnglish|" + strings.Repeat("1", 10) + "\n"},
+		{"long numeric continuation", []string{"ID " + strings.Repeat("1", localpcm.MaxChunkRunes+10)}, false,
+			"English|ID\nEnglish|" + strings.Repeat("1", localpcm.MaxChunkRunes) + "\nEnglish|" + strings.Repeat("1", 10) + "\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if err := os.WriteFile(logPath, nil, 0o600); err != nil {
@@ -322,34 +323,34 @@ func TestEkhoChunkBoundaries(t *testing.T) {
 			// Byte-by-byte writes exercise punctuation and split UTF-8 sequences.
 			for i := 0; i < len(input); i++ {
 				buffer += input[i : i+1]
-				for n := nextBoundary(buffer, false); n > 0; n = nextBoundary(buffer, false) {
+				for n := localpcm.NextBoundary(buffer, false); n > 0; n = localpcm.NextBoundary(buffer, false) {
 					chunk := buffer[:n]
-					if !utf8.ValidString(chunk) || utf8.RuneCountInString(chunk) > maxChunkRunes {
+					if !utf8.ValidString(chunk) || utf8.RuneCountInString(chunk) > localpcm.MaxChunkRunes {
 						t.Fatalf("invalid/big chunk: %q", chunk)
 					}
 					restored += chunk
 					buffer = buffer[n:]
 				}
 			}
-			restored += buffer[:nextBoundary(buffer, true)]
+			restored += buffer[:localpcm.NextBoundary(buffer, true)]
 			if restored != input {
 				t.Fatalf("lost/duplicated text: %q", restored)
 			}
 		})
 	}
 	for _, input := range []string{"3.14", "Dr. Smith", "e.g. apples"} {
-		if n := nextBoundary(input, false); n != 0 {
+		if n := localpcm.NextBoundary(input, false); n != 0 {
 			t.Fatalf("split decimal/abbreviation %q at %d", input, n)
 		}
 	}
-	for _, prefixSize := range []int{maxChunkRunes - 2, maxChunkRunes - 1} {
+	for _, prefixSize := range []int{localpcm.MaxChunkRunes - 2, localpcm.MaxChunkRunes - 1} {
 		prefix := strings.Repeat("中", prefixSize)
 		for _, fragments := range [][]string{{prefix + "3.14元。"}, {prefix + "3.", "14元。"}, {prefix + "3", ".14元。"}} {
 			var buffer string
 			var chunks []string
 			for _, fragment := range fragments {
 				buffer += fragment
-				for n := nextBoundary(buffer, false); n > 0; n = nextBoundary(buffer, false) {
+				for n := localpcm.NextBoundary(buffer, false); n > 0; n = localpcm.NextBoundary(buffer, false) {
 					chunks = append(chunks, buffer[:n])
 					buffer = buffer[n:]
 				}
@@ -390,7 +391,7 @@ func TestEkhoPacingHonorsCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	target := &testSink{}
-	sink := &pacedSink{AudioSink: target, ctx: ctx}
+	sink := localpcm.Pace(ctx, target)
 	// The next write must wait for this audio's playback budget, and must be
 	// cancellable without sending it to the device or waiting for that budget.
 	first := make([]byte, sampleRate*2)
@@ -414,7 +415,7 @@ func TestEkhoPacingHonorsCancellation(t *testing.T) {
 }
 
 func TestEkhoPacingAfterIdleGap(t *testing.T) {
-	sink := &pacedSink{AudioSink: &testSink{}, ctx: context.Background(), next: time.Now().Add(-time.Minute)}
+	sink := localpcm.Pace(context.Background(), &testSink{})
 	start := time.Now()
 	for i := 0; i < 4; i++ {
 		if err := sink.WritePCM(make([]byte, sampleRate/10*2)); err != nil {

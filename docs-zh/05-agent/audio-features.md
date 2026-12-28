@@ -191,9 +191,32 @@ speed = 1.0
 
 ## TTS 提供商用法
 
-### 本地 Ekho（默认）
+### 本地 LtVox（默认）
 
-Ekho 是默认的 TTS 适配器。Debian 应用构建会交叉编译
+Classic 语音模板默认选择 `ltvox-local`。板端的 `/usr/lib/aico/ltvox` 内置中英文语音，可离线运行。
+Agent 也会在 `PATH` 中查找兼容程序。已有配置选用的 Ekho 或云端服务保持不变。
+未选择 TTS 的配置仍然关闭语音合成。Realtime 模式独立配置。
+
+```toml
+[voice_settings.classic.tts]
+provider = "ltvox-local"
+speed = 1.0
+
+[voice_settings.classic.tts.providers.ltvox-local]
+type = "ltvox"
+```
+
+Agent 按句将文本写入标准输入，每段最多 160 个字符。02 号音色和 1 号预设通过标准输出
+直接生成 16 kHz 单声道 PCM16，不额外衰减。合成过程中即可播放，打断时同时停止合成进程和缓存播放。
+全局语速会映射到 0.6 至 1.5 之间最接近的 LtVox 档位，超出范围时取最近的端点。
+正文中带方括号的引用标记不会改变音色或语速。
+
+中英文中的 Aico 都读作 /ˈaɪkoʊ/。查不到读音的汉字会读作“生僻字”，保留后续内容。
+构建方法与读音测试见 [LtVox](../../scripts/debian-apps/ltvox/README.md)。
+
+### 本地 Ekho
+
+选择 `ekho-local` 可切换到 Ekho。Debian 应用构建会交叉编译
 [Ekho](https://github.com/hgneng/ekho) 并准备其普通话语音数据；
 `aico-business` 将可执行文件安装到 `/usr/lib/aico/ekho`，数据安装到
 `/usr/share/aico/ekho-data`。Debian 提供 Flite SLT 运行时和音色，以及
@@ -202,7 +225,6 @@ libsndfile、Sonic 和 mpg123 依赖。参见
 和[软件包安装](../09-ota/debian-package.md)。
 Agent 优先使用 `/usr/lib/aico/ekho`，其次在 `PATH` 上查找 `ekho`，或检查
 `/usr/local/bin/ekho` 和 `/userdata/ekho/bin/ekho` 这两个手动安装位置。
-已显式选择云端提供商的现有配置会保留该选择；未声明 TTS 配置段时，语音仍需主动启用。
 
 ```toml
 [voice_settings.classic.tts]
@@ -335,7 +357,7 @@ voice_id = "zh_female_vv_uranus_bigtts"
 - 本地录音后端在 macOS 上使用 SoX `rec` 或 `ffmpeg`（AVFoundation），在 Linux 上使用 `pw-record`、`parec`、`arecord`、SoX `rec` 或 `ffmpeg`（PulseAudio）。播放在 macOS 上使用 `afplay`/`ffplay`，在 Linux 上使用 `pw-play`/`paplay`/`aplay`/`ffplay`，在 Windows 上使用 PowerShell。会选择第一个可用的命令。Windows 目前不支持本地录音；
 - `rknn_vad` / `cpu_vad` helper 必须可执行；当 `vad_backend="rknn"` 时，`vad_model_path` 指向转换后的 encoder RKNN；当 `vad_backend="cpu"` 时，helper 默认为 `/usr/lib/aico/cpu_vad`；
 - 启用 Classic Smart Turn 时，`smart_turn_helper` 必须可执行，并且至少设置 `turn_detection_model_path` 或 `turn_detection_helper_path` 之一；两者都留空则保持仅按静音判断端点的 Silero；
-- 云端 STT/TTS 需要外部 API key；本地 Ekho 需要其可执行文件和语音数据；
+- 云端 STT/TTS 需要外部 API key；LtVox 内置语音数据，Ekho 需要其可执行文件和语音数据；
 - 在 STT 模式下，双击设备按键即可启动持续语音会话。设置 `tap_wakeup_enabled = false` 只会忽略该按钮（Realtime 的 `/api/chat` 激活不受影响）。
 
 可以直接在开发板上验证 VAD 和 Smart Turn helper：

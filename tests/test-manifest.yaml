@@ -72,7 +72,8 @@ suites:
       go test -race -count=1 -timeout=2m ./internal/mcpclient
       go test -count=1 -timeout=2m -run '^TestMCPClient' ./internal/agent ./internal/configweb
       go test -race -count=1 -timeout=2m -run '^Test(RawConversation|ServerServesEmbeddedWebUIAssets|CoordinateDebug|ProviderScreenshotUsesReportedPhoneWidth)' ./internal/agent
-      go test -race -count=1 -timeout=2m ./internal/agent/tts/adapters/ekho
+      go test -race -count=1 -timeout=2m ./internal/agent/tts/adapters/ekho ./internal/agent/tts/adapters/ltvox
+      go test -count=1 -timeout=2m -run '^TestLocalTTS' ./internal/agent
       go test -count=1 -timeout=2m -run '^TestShared' ./internal/ota
       go test -count=1 -timeout=2m -run '^TestSourceLstat' ./internal/backup
       go test -count=1 -timeout=2m -run '^Test(NativeText|NativeSystemAction|QuickAction|EnterText|HandleProviderMNK|HTTPHandler|HTTPProvider|HIDProviderCoordinateMapping|GoEnvironmentBridge|EnvironmentBridge|IPhoneMirroring)' ./internal/agent ./internal/agent/mnk
