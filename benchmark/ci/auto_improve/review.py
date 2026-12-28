@@ -95,25 +95,30 @@ def stage_code(repo: Path, workspace: Path, scopes: tuple[str, ...] = ("agent",)
     (workspace / "source-files.json").write_text(json.dumps(sorted(staged), indent=2) + "\n")
 
 
-def validate_output(value, schema: dict) -> None:
+def validate_output(value, schema: dict, path: str = "$") -> None:
     """Validate the small schema subset above even when a provider ignores it."""
     kind = schema["type"]
     if kind == "object":
-        if not isinstance(value, dict) or set(value) != set(schema["properties"]):
-            raise ValueError("Review output fields do not match the contract")
+        if not isinstance(value, dict):
+            raise ValueError(f"Review output must contain an object at {path}")
+        expected = set(schema["properties"])
+        if set(value) != expected:
+            missing = ", ".join(sorted(expected - set(value))) or "none"
+            raise ValueError(f"Review output fields do not match the contract at {path} (missing: {missing}, "
+                             f"extra fields: {len(set(value) - expected)})")
         for key, child in schema["properties"].items():
-            validate_output(value[key], child)
+            validate_output(value[key], child, f"{path}.{key}")
     elif kind == "array":
         if not isinstance(value, list):
-            raise ValueError("Review output must contain an array")
-        for item in value:
-            validate_output(item, schema["items"])
+            raise ValueError(f"Review output must contain an array at {path}")
+        for index, item in enumerate(value):
+            validate_output(item, schema["items"], f"{path}[{index}]")
     elif kind == "boolean":
         if not isinstance(value, bool):
-            raise ValueError("Review approval must be a boolean")
+            raise ValueError(f"Review output must contain a boolean at {path}")
     elif kind == "string":
         if not isinstance(value, str) or ("enum" in schema and value not in schema["enum"]):
-            raise ValueError("Invalid review string or enum value")
+            raise ValueError(f"Invalid review string or enum value at {path}")
     else:
         raise ValueError(f"Unsupported review schema type: {kind}")
 

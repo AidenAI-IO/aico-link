@@ -262,15 +262,22 @@ def test_opencode_uses_only_the_completed_final_step(opencode):
     assert (usage["num_turns"], usage["input_tokens"], usage["output_tokens"]) == (2, 36, 8)
 
 
-@pytest.mark.parametrize("answer", [json.dumps(AUDIT_OUTPUT), "Still prose"])
-def test_opencode_reserves_one_tool_free_turn_for_non_json_summary(opencode, answer):
+@pytest.mark.parametrize("initial,answer,error", [
+    ("Reached step limit. Summary follows.", json.dumps(AUDIT_OUTPUT), None),
+    ('{"verdict":"confirmed"}', json.dumps(AUDIT_OUTPUT), None),
+    ('{"verdict":"refuted"}', json.dumps(AUDIT_OUTPUT), "changed the audit verdict"),
+    (json.dumps({**AUDIT_OUTPUT, "model_dependent": "yes"}), json.dumps(AUDIT_OUTPUT), None),
+    ("Summary", "Still prose", "JSON"),
+    ('{"verdict":"confirmed"}', "{}", "fields"),
+], ids=["prose", "missing-fields", "changed-verdict", "wrong-type", "still-prose", "still-incomplete"])
+def test_opencode_reserves_one_tool_free_turn_for_invalid_output(opencode, initial, answer, error):
     done = {"type": "step_finish", "part": {"reason": "stop"}}
     events = [{"type": "step_finish", "part": {"reason": "tool-calls"}}] * 6
-    events += [{"type": "text", "part": {"text": "Reached step limit. Summary follows."}}, done]
+    events += [{"type": "text", "part": {"text": initial}}, done]
     (opencode / "events.json").write_text(json.dumps(events))
     (opencode / "format.json").write_text(json.dumps([{"type": "text", "part": {"text": answer}}, done]))
-    if answer == "Still prose":
-        with pytest.raises(ValueError, match="JSON"):
+    if error:
+        with pytest.raises(ValueError, match=error):
             review.ask(opencode, "audit", review.ISSUE_AUDIT)
         assert not (opencode / "response.json").exists()
     else:
@@ -282,7 +289,6 @@ def test_opencode_reserves_one_tool_free_turn_for_non_json_summary(opencode, ans
     ([{"type": "error", "error": {"data": {"statusCode": 401, "message": "private provider response"}}}], "HTTP 401"),
     ([{"type": "text", "part": {"text": json.dumps(AUDIT_OUTPUT)}},
       {"type": "step_finish", "part": {"reason": "length"}}], "complete answer"),
-    ([{"type": "text", "part": {"text": "{}"}}, {"type": "step_finish", "part": {"reason": "stop"}}], "fields"),
     ([{"type": "step_finish", "part": {"reason": "tool-calls"}}] * 8 + ["wait"], "turn limit"),
     (["wait"], "timed out"),
 ])

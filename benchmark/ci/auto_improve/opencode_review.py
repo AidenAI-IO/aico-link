@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import time
 
+from ci.auto_improve.review import validate_output
 from runner.process import terminate_process_tree
 
 
@@ -86,9 +87,11 @@ def ask(workspace: Path, system: str, prompt: str, schema: dict, *, model: str, 
         raise ValueError("Install the pinned OpenCode CLI and configure AUTO_IMPROVE_REVIEW_BASE_URL")
     if any(path.is_symlink() for path in workspace.rglob("*")):
         raise ValueError("OpenCode review workspace must not contain symbolic links")
-    prompt += ("\nReserve the last turn for formatting. Use grep and glob early to locate the relevant implementation. Read the source "
-               "before attributing a defect. Cite paths relative to the workspace without line numbers "
-               "in source_paths. Respond with a single JSON object matching this schema:\n" + json.dumps(schema))
+    prompt += ("\nReserve the last turn for formatting. Use grep and glob early to locate the relevant "
+               "implementation. Read the source before attributing a defect. Cite workspace-relative paths "
+               "without line numbers in source_paths. "
+               "Return one JSON object with all required fields, even for an unconfirmed finding. "
+               "Use empty strings or arrays for inapplicable free-text or list fields. Schema:\n" + json.dumps(schema))
     started = time.monotonic()
     usage = {"agent": "opencode", "num_turns": 0, "total_cost_usd": None}
     # Keep config, session history and caches outside the files exposed to read/grep/glob.
@@ -122,25 +125,41 @@ def ask(workspace: Path, system: str, prompt: str, schema: dict, *, model: str, 
 
         try:
             text = run(prompt, max_turns - 1)
+            original_verdict = None
             try:
-                return json.loads(text)
+                result = json.loads(text)
+                if isinstance(result, dict) and "verdict" in schema["properties"]:
+                    if result.get("verdict") in schema["properties"]["verdict"]["enum"]:
+                        original_verdict = result["verdict"]
+                validate_output(result, schema)
+                return result
             except json.JSONDecodeError:
-                pass
-            # OpenCode can request a prose summary at its step limit. Reuse this
-            # review's private session once, with no tools and the original deadline.
+                problem = "The previous response was not valid JSON."
+            except ValueError as exc:
+                problem = str(exc)
+            # A completed step can contain prose or a partial object. Reuse this
+            # private session once, with no tools and the original deadline.
             usage["format_retry"] = True
             config["permission"] = {"*": "deny", "external_directory": "deny"}
             config["agent"]["reviewer"].pop("steps")
             config["provider"]["review"]["models"][model].setdefault("options", {})["response_format"] = {
                 "type": "json_object"}
             command.append("--continue")
-            text = run("Return only the final JSON object for the original review, without Markdown. "
+            if original_verdict is not None:
+                problem += f" Keep verdict={original_verdict}."
+            text = run(f"{problem} Return only the corrected JSON object for the original review. "
+                       "Preserve the verdict. Include every required field and no others. "
+                       "Use empty strings or arrays for inapplicable free-text or list fields. "
                        "Use only evidence already inspected. Do not invent citations or missing facts. "
                        "This is the required JSON schema:\n" + json.dumps(schema), usage["num_turns"] + 1)
             try:
-                return json.loads(text)
+                corrected = json.loads(text)
             except json.JSONDecodeError:
                 raise ValueError("OpenCode did not return valid JSON after formatting") from None
+            validate_output(corrected, schema)
+            if original_verdict is not None and corrected["verdict"] != original_verdict:
+                raise ValueError("OpenCode formatting changed the audit verdict")
+            return corrected
         finally:
             usage["duration_ms"] = round((time.monotonic() - started) * 1000)
             (workspace / "session-usage.json").write_text(json.dumps(usage) + "\n")
