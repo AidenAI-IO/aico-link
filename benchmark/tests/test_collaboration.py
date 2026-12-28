@@ -696,3 +696,112 @@ def test_fast_action_summary_retains_eligible_timeout_failures(tmp_path):
     none_timeout = evaluate_scenario(timeout_evidence, none_task, None, none_dir)
     assert none_timeout["fast_action"]["route_hit"] is False
     assert none_timeout["fast_action"]["inputs_correct"] is False
+
+
+@pytest.mark.parametrize("route,expected_inputs,want_pass", [
+    ("local", [{"tool": "open_app", "input_contains": {"app": "WeChat"}}], True),
+    ("none", [], False),
+])
+def test_execute_scenario_waits_for_late_delegation_after_turn_settled(tmp_path, monkeypatch, route, expected_inputs, want_pass):
+    import threading, time
+    from types import SimpleNamespace
+    from runner import scenario
+
+    monkeypatch.setattr(scenario, "DEVICE_INPUT_SETTLE_GRACE_SEC", 0.5)
+    monkeypatch.setattr(scenario, "prepare_task_isolation", lambda *a, **kw: {})
+
+    class LateDelegationClient:
+        def __init__(self):
+            self._lock = threading.Lock()
+            self._events = []
+            self._fixture_events = []
+
+        def _push(self, ev):
+            with self._lock:
+                self._events.append(ev)
+
+        def collaboration_status(self):
+            with self._lock:
+                seq = self._events[-1]["sequence"] if self._events else 0
+            return {
+                "contract_version": 1, "complete": True, "cursor": {"sequence": seq},
+                "execution_mode": "realtime-text", "handler_ready": True,
+            }
+
+        def collaboration_barrier(self):
+            return self.collaboration_status()
+
+        def collaboration_events(self, after_sequence=0, **_):
+            with self._lock:
+                return [e for e in self._events if e["sequence"] > after_sequence]
+
+        def submit_chat(self, text, timeout_sec=10):
+            turn = "user-1"
+            self._push(event(1, "turn.committed", task="", turn_id=turn))
+            self._push(event(2, "turn.settled", task="", turn_id=turn, payload={"status": "completed"}))
+
+            def emit_late():
+                time.sleep(0.08)
+                self._push(event(3, "delegation.received", task="", turn_id=turn, payload={"delegation_id": "d1"}))
+                time.sleep(0.05)
+                self._push(event(4, "task.updated", task="A", turn_id=turn, call_id="d1", payload={"phase": "created"}))
+                self._push(event(5, "delegation.routed", task="", turn_id=turn, payload={"delegation_id": "d1", "route": "local", "helper_calls": 0}))
+                self._push(event(6, "device.input", task="A", turn_id=turn, payload={"tool": "open_app", "call_id": "c1", "dispatch_id": "disp-1"}))
+                with self._lock:
+                    self._fixture_events.append({"kind": "fixture.device_input", "payload": {
+                        "tool": "open_app", "task_id": "A", "call_id": "c1", "dispatch_id": "disp-1", "ok": True,
+                        "input": {"app": "WeChat"},
+                    }})
+                self._push(event(7, "task.updated", task="A", turn_id="", payload={"phase": "terminal", "status": "completed"}))
+
+            threading.Thread(target=emit_late, daemon=True).start()
+            return turn
+
+        def fixture_state(self, environment_url, fixture_token, freeze=False):
+            with self._lock:
+                return {"events": list(self._fixture_events)}
+
+    class FakeCollector:
+        def __init__(self, client, log_path):
+            self.client = client
+            self.events = []
+
+        def start(self):
+            return self.client.collaboration_status()
+
+        def close(self):
+            pass
+
+        def snapshot(self):
+            self.events = self.client.collaboration_events(0)
+            return list(self.events)
+
+        def barrier(self):
+            self.snapshot()
+            return self.client.collaboration_status()
+
+        def wait_for(self, predicate, timeout):
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                events = self.snapshot()
+                for e in events:
+                    if predicate(e):
+                        return e
+                time.sleep(0.02)
+            raise TimeoutError("timed out waiting for event")
+
+    monkeypatch.setattr(scenario, "CollaborationEventCollector", FakeCollector)
+    task = TaskSpec(
+        id=f"late-{route}", category="fast_action", prompt="Open WeChat",
+        description_for_judge="Open WeChat", rubric=[], hard_assertions=HardAssertions(),
+        scenario=ScenarioSpec(version=1, steps=[], completion={"device_input": {"route": route, "inputs": expected_inputs}},
+                              assertions=[], policies=[], timeout_sec=5),
+    )
+    res = scenario.execute_scenario(
+        LateDelegationClient(), SimpleNamespace(name="suite", prompt_prefix=""), task, 1,
+        tmp_path / route, "run-1", "http://bridge", None, fixture_token="tok",
+    )
+    assert res.status == ("passed" if want_pass else "failed")
+    assert res.metrics["selected_route"] == "local"
+    assert res.metrics["route_hit"] is want_pass
+    assert res.metrics["inputs_correct"] is want_pass

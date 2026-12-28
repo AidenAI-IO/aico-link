@@ -171,3 +171,31 @@ def test_tool_layer_is_validated_per_agent():
         validate_agents([{"kind": "aiden", "tool_layer": "raw"}])
     with pytest.raises(ValueError, match="tool_layer must be one of"):
         validate_agents([{"kind": "pi", "provider": "p", "model": "m", "tool_layer": "hybrid"}])
+
+
+def test_raw_screenshot_advances_mock_screen_after_first_capture(tmp_path):
+    from PIL import Image
+    from runner.mock_environment import MockEnvironmentServer
+    from runner.suite import MockEnvironmentSpec
+
+    first = tmp_path / "first.png"
+    second = tmp_path / "second.png"
+    Image.new("RGB", (120, 240), (10, 20, 30)).save(first, format="PNG")
+    Image.new("RGB", (140, 280), (40, 50, 60)).save(second, format="PNG")
+    spec = MockEnvironmentSpec(
+        platform="android",
+        phone_bridge={"connected": True, "phone_id": "raw-test", "app_state": "active"},
+        tools={},
+        screen=first.name,
+        screen_after_first_capture=second.name,
+    )
+    server = MockEnvironmentServer(spec, tmp_path)
+    url = server.start()
+    try:
+        backend = RawToolBackend(url, "route-1", settle_ms=0)
+        p1, f1 = invoke(backend, "screenshot", {})
+        p2, f2 = invoke(backend, "screenshot", {})
+        assert p1["is_error"] is False and f1["width"] == 120
+        assert p2["is_error"] is False and f2["width"] == 140
+    finally:
+        server.stop()

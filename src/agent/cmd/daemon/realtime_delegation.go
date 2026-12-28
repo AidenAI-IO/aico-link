@@ -231,6 +231,8 @@ func (d *realtimeDelegations) takeInput(e *realtimevoice.Event) *agent.VoicePrev
 type transcriptStep struct {
 	command  string
 	turn     uint64
+	gen      uint64
+	item     string
 	at       time.Time
 	taskID   string // Empty when the delegation arrived first.
 	reported bool
@@ -245,6 +247,18 @@ func (s transcriptStep) matches(turn uint64, command string) bool {
 		return s.turn == turn
 	}
 	return time.Since(s.at) < realtimevoice.TranscriptPairWindow
+}
+
+func (s transcriptStep) matchesDelegation(turn uint64, command string, currentGen uint64) bool {
+	if !s.matches(turn, command) {
+		return false
+	}
+	if s.turn == 0 || turn == 0 {
+		if s.gen != 0 && currentGen != 0 && s.gen != currentGen {
+			return false
+		}
+	}
+	return true
 }
 
 func (d *realtimeDelegations) pruneSubmittedSteps() {
@@ -264,9 +278,22 @@ func (d *realtimeDelegations) startTranscriptStep(ctx context.Context, event rea
 	if event.ItemID != "" && event.ItemID == d.lastInputItem {
 		return
 	}
+	gen := d.inputGen
+	if d.input.item == event.ItemID && d.input.gen != 0 {
+		gen = d.input.gen
+	} else if event.ItemID != "" && event.ItemID == d.committedItem && d.committedGen != 0 {
+		gen = d.committedGen
+	} else if event.ItemID != "" || d.input.gen == 0 {
+		d.inputGen++
+		gen = d.inputGen
+		if event.ItemID != "" {
+			d.committedItem = event.ItemID
+			d.committedGen = gen
+		}
+	}
 	d.lastInputItem = event.ItemID
 	previous := d.voiceStep
-	d.voiceStep = transcriptStep{final: true, at: time.Now()}
+	d.voiceStep = transcriptStep{final: true, gen: gen, item: event.ItemID, at: time.Now()}
 	if event.HistoryOnly || event.SyntheticFinal || ctx.Err() != nil || d.executor.tasks == nil || d.executor.runtime == nil {
 		return
 	}
@@ -290,7 +317,7 @@ func (d *realtimeDelegations) startTranscriptStep(ctx context.Context, event rea
 	if err != nil {
 		return
 	}
-	submitted := transcriptStep{command: action.Step.Command, turn: event.AudioTurn, at: time.Now(), taskID: task.ID, final: true}
+	submitted := transcriptStep{command: action.Step.Command, turn: event.AudioTurn, gen: gen, item: event.ItemID, at: time.Now(), taskID: task.ID, final: true}
 	d.voiceStep = submitted
 	d.pruneSubmittedSteps()
 	d.submittedSteps = append(d.submittedSteps, submitted)
@@ -364,8 +391,8 @@ func (d *realtimeDelegations) matchTranscriptStep(event realtimevoice.Event) str
 	command := d.executor.runtime.VoiceCommandKey(request.Objective)
 	d.pruneSubmittedSteps()
 	matchedIdx := -1
-	for i, s := range d.submittedSteps {
-		if s.matches(event.AudioTurn, command) {
+	for i := len(d.submittedSteps) - 1; i >= 0; i-- {
+		if d.submittedSteps[i].matchesDelegation(event.AudioTurn, command, d.inputGen) {
 			matchedIdx = i
 			break
 		}

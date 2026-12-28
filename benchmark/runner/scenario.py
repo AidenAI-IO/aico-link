@@ -405,6 +405,9 @@ def submit_user_turn(client: Any, collector: Any, text: str,
                            and e["sequence"] > outcome["sequence"], remaining(60))
 
 
+DEVICE_INPUT_SETTLE_GRACE_SEC = 2.0
+
+
 def execute_scenario(client: AgentClient, suite: Suite, task: TaskSpec, attempt: int,
                      artifact_dir: Path, run_id: str, environment_url: str, judge_cfg: JudgeConfig | None,
                      benchmark_task_id: str | None = None, fixture_token: str = "",
@@ -546,9 +549,21 @@ def execute_scenario(client: AgentClient, suite: Suite, task: TaskSpec, attempt:
             wait({"kind": "turn.settled", "turn": alias, "status": "completed"}, scenario.timeout_sec)
         if "device_input" in scenario.completion:
             # Wait through verification to catch duplicate inputs, even when
-            # the foreground reply preceded the end of delegation routing.
+            # the foreground reply preceded the end of delegation routing or a
+            # provider emitted a late native delegation after turn.settled.
             collector.barrier()
-            collector.wait_for(lambda e: e is collector.events[-1] and inputs_settled(collector.events, turns["initial"]),
+            turn_id = turns["initial"]
+            has_delegation = lambda events: any(
+                e["kind"] == "delegation.received" and e.get("turn_id") == turn_id for e in events
+            )
+            if not has_delegation(collector.snapshot()):
+                grace_deadline = time.monotonic() + min(remaining(scenario.timeout_sec), DEVICE_INPUT_SETTLE_GRACE_SEC)
+                while time.monotonic() < grace_deadline:
+                    if has_delegation(collector.snapshot()):
+                        break
+                    time.sleep(.05)
+                collector.barrier()
+            collector.wait_for(lambda e: e is collector.events[-1] and inputs_settled(collector.events, turn_id),
                                remaining(scenario.timeout_sec))
         for target in scenario.completion.get("tasks", []):
             alias, task_id = target["task"], tasks[target["task"]]

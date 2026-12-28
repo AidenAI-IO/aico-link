@@ -166,7 +166,13 @@ func directDeviceResult(response ToolInvokeResponse) (string, error) {
 		err = devicecli.WriteResult(&out, response.Output)
 	}
 	if err != nil {
-		return "Error: exit status 1\nStderr:\n" + err.Error() + "\n", err
+		formatted := "Error: exit status 1\nStderr:\n" + err.Error() + "\n"
+		if response.IsError && response.ToolError != nil {
+			te := *response.ToolError
+			te.Message = formatted
+			return formatted, &te
+		}
+		return formatted, err
 	}
 	if out.Len() == 0 {
 		return "(no output)", nil
@@ -339,9 +345,19 @@ func (t *ShellTool) Call(ctx context.Context, input string) (string, error) {
 		if !strings.Contains(result, cliKeyError.Message) {
 			result += "\nDevice CLI key failed: " + cliKeyError.Message
 		}
-		return toolErrorResultString(ctx, cliKeyError.Code, result), nil
+		cloned := *cliKeyError
+		cloned.Message = result
+		SetToolError(ctx, &cloned)
+		return toolErrorString(&cloned), nil
 	}
 	if runErr != nil {
+		var te *ToolError
+		if errors.As(runErr, &te) && te != nil {
+			cloned := *te
+			cloned.Message = result
+			SetToolError(ctx, &cloned)
+			return toolErrorString(&cloned), nil
+		}
 		return toolErrorResultString(ctx, CodeToolExecutionFailed, result), nil
 	}
 	return result, nil

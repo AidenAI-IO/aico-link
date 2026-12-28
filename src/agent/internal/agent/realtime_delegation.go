@@ -268,7 +268,11 @@ The caller_caption is recent speech that may be partial or mistranscribed. Prese
 				a.Step = r.helperVoiceStep(a.Operation, frame, phrase, callerFinal)
 			}
 			if separateGoal {
-				a.Task = request.Objective + separateGoalRule
+				base := request.Objective
+				if caller != "" && r.independentPhoneGoal(voicePhrase(a.Task)) {
+					base = strings.TrimSpace(a.Task)
+				}
+				a.Task = base + separateGoalRule
 			}
 		}
 	}

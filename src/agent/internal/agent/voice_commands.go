@@ -506,10 +506,10 @@ func (r *Runtime) voiceLaunch(s string) (app string, more bool) {
 		}
 		return "", false
 	}
-	target = strings.TrimSpace(voiceDeviceSuffixEN.ReplaceAllString(target, ""))
 	if app = r.exactVoiceAppWithDeviceQualifier(target); app != "" {
 		return app, false
 	}
+	target = strings.TrimSpace(voiceDeviceSuffixEN.ReplaceAllString(target, ""))
 	if stripped := strings.TrimSpace(voiceDeviceQualifier.ReplaceAllString(target, "")); stripped != "" && stripped != target {
 		target = stripped
 	}
@@ -813,16 +813,17 @@ func (r *Runtime) voiceProviderAction(s string) string {
 }
 
 var (
-	voiceLocationPrefix    = regexp.MustCompile(`^(?:在[^\s，,。；;]{1,28}?(?:(?:设置|設定)?(?:页面|頁面|界面|列表|首页|首頁|屏幕|螢幕)(?:里|裡|中|上)?|(?:设置|設定)(?:里|裡|中|上)|里|裡|中|上)[，, ]*|(?:on|in) (?:the |this )?(?:current )?(?:[a-z0-9-]{1,20} ){0,2}(?:screen|page|view|list|settings|menu|dialog|popup)[ ,，:：]+)`)
-	voiceSummarySwipeDown  = regexp.MustCompile(`(向下|往下)(滑动|滑動|滑|滚动|滾動|滚|滾|翻页|翻頁|翻)|(^|[^往向])下滑|手指向上滑|\b(scroll down|page down|swipe up)\b`)
-	voiceSummarySwipeUp    = regexp.MustCompile(`(向上|往上)(滑动|滑動|滑|滚动|滾動|滚|滾|翻页|翻頁|翻)|(^|[^往向])上滑|手指向下滑|\b(scroll up|page up|swipe down)\b`)
-	voiceSummarySwipeLeft  = regexp.MustCompile(`(向左|往左)(滑动|滑動|滑|切一屏|切换一屏|切換一屏|翻一页|翻一頁)|(^|[^往向])左滑|\bswipe left\b`)
-	voiceSummarySwipeRight = regexp.MustCompile(`(向右|往右)(滑动|滑動|滑|切一屏|切换一屏|切換一屏|翻一页|翻一頁)|(^|[^往向])右滑|\bswipe right\b`)
-	voiceSummaryShort      = regexp.MustCompile(`一点|一點|\b(a little bit|a little|just a bit|a bit|slightly)\b`)
-	voiceSummaryBack       = regexp.MustCompile(`(返回|退回|回到)(上一页|上一頁|上一个页面|上一個頁面|上一页面|上一頁面|上一界面|上一屏|上一级|上一級)|\b(go back|previous screen|previous page)\b`)
-	voiceSummaryHome       = regexp.MustCompile(`(回|返回)(到)?.*(桌面|主屏|主螢幕|主画面|主畫面)|\b(home screen|go home)\b`)
-	voiceSummaryOpenVerb   = regexp.MustCompile(`打开|打開|启动|啟動|开启|開啟|进入|進入|\b(open|launch|start)\b`)
-	voiceSummaryNonAction  = regexp.MustCompile(`检查|檢查|核实|核實|判断|判斷|是否|有没有|有沒有|到底|最底|顶部|最顶|末尾|尽头|一直|直到|为止|為止|全部|所有|已经|已經|刚刚|剛剛|刚才|剛才|\b(check|verify|whether|already|until|bottom|top|all)\b`)
+	voiceLocationPrefix        = regexp.MustCompile(`^(?:在[^\s，,。；;]{1,28}?(?:(?:设置|設定)?(?:页面|頁面|界面|列表|首页|首頁|屏幕|螢幕)(?:里|裡|中|上)?|(?:设置|設定)(?:里|裡|中|上)|里|裡|中|上)[，, ]*|(?:on|in) (?:the |this )?(?:current )?(?:[a-z0-9-]{1,20} ){0,2}(?:screen|page|view|list|settings|menu|dialog|popup)[ ,，:：]+)`)
+	voiceSummarySwipeDown      = regexp.MustCompile(`(向下|往下)(滑动|滑動|滑|滚动|滾動|滚|滾|翻页|翻頁|翻)|(^|[^往向])下滑|手指向上滑|\b(scroll down|page down|swipe up)\b`)
+	voiceSummarySwipeUp        = regexp.MustCompile(`(向上|往上)(滑动|滑動|滑|滚动|滾動|滚|滾|翻页|翻頁|翻)|(^|[^往向])上滑|手指向下滑|\b(scroll up|page up|swipe down)\b`)
+	voiceSummarySwipeLeft      = regexp.MustCompile(`(向左|往左)(滑动|滑動|滑|切一屏|切换一屏|切換一屏|翻一页|翻一頁)|(^|[^往向])左滑|\bswipe left\b`)
+	voiceSummarySwipeRight     = regexp.MustCompile(`(向右|往右)(滑动|滑動|滑|切一屏|切换一屏|切換一屏|翻一页|翻一頁)|(^|[^往向])右滑|\bswipe right\b`)
+	voiceSummaryShort          = regexp.MustCompile(`一点|一點|\b(a little bit|a little|just a bit|a bit|slightly)\b`)
+	voiceSummarySwipeRemainder = regexp.MustCompile(`^(?:(?:(?:一下|一次|一屏|一页|一頁|半屏|一点点|一點點|一点|一點|屏幕|螢幕|页面|頁面|界面|列表|内容|內容)\s*)*|(?:(?:just a bit|a little bit|a little|a bit|slightly|once|(?:one|a) (?:page|screen)|(?:the |this )?(?:current )?(?:screen|page|view|list))(?:\s+(?:on|in) (?:the |this |my )?(?:current )?(?:screen|page|phone|device))?|(?:on|in) (?:the |this |my )?(?:current )?(?:screen|page|phone|device)))$`)
+	voiceSummaryBack           = regexp.MustCompile(`(返回|退回|回到)(上一页|上一頁|上一个页面|上一個頁面|上一页面|上一頁面|上一界面|上一屏|上一级|上一級)|\b(go back|previous screen|previous page)\b`)
+	voiceSummaryHome           = regexp.MustCompile(`(回|返回)(到)?.*(桌面|主屏|主螢幕|主画面|主畫面)|\b(home screen|go home)\b`)
+	voiceSummaryOpenVerb       = regexp.MustCompile(`打开|打開|启动|啟動|开启|開啟|进入|進入|\b(open|launch|start)\b`)
+	voiceSummaryNonAction      = regexp.MustCompile(`检查|檢查|核实|核實|判断|判斷|是否|有没有|有沒有|到底|最底|顶部|最顶|末尾|尽头|一直|直到|为止|為止|全部|所有|已经|已經|刚刚|剛剛|刚才|剛才|\b(check|verify|whether|already|until|bottom|top|all)\b`)
 )
 
 // Match paraphrased single-clause provider summaries (for example "在当前页面向下滑动"
@@ -863,6 +864,9 @@ func voiceSummaryCommand(s string) string {
 	if dir != "" {
 		if matchedLoc[0] > 0 {
 			return "" // Unrecognized prefix before the action verb.
+		}
+		if rest := strings.TrimSpace(s[matchedLoc[1]:]); rest != "" && !voiceSummarySwipeRemainder.MatchString(rest) {
+			return "" // Destination, count, duration, or extra goal after swipe verb.
 		}
 		if voiceSummaryBack.MatchString(s) || voiceSummaryHome.MatchString(s) {
 			return "" // Two actions joined without a connector.

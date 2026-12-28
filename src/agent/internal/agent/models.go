@@ -789,7 +789,7 @@ func fastRoutingEffortCandidates(cfg ModelConfig, runtimeSpec model.ModelSpec) [
 				return []string{"none"}
 			}
 		}
-		if spec.Reasoning.CanDisable {
+		if spec.Reasoning.CanDisable && (effectiveModelProviderType(cfg.Provider, cfg.BaseURL) == "anthropic" || len(spec.Reasoning.Efforts) == 0) {
 			return []string{""}
 		}
 		if len(spec.Reasoning.Efforts) > 0 {

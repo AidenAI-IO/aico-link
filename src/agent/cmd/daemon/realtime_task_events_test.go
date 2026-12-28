@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1895,4 +1896,144 @@ func TestStandbyDeliverySkipsWithdrawnResult(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.settle(newRealtimeTaskEvents(tasks), true)
+}
+
+type fnTaskRunner func(context.Context, agenttask.Task, string) (string, error)
+
+func (f fnTaskRunner) Run(ctx context.Context, task agenttask.Task, prompt string) (string, error) {
+	return f(ctx, task, prompt)
+}
+
+func TestRealtimeRepeatedZeroTurnStepDoesNotBindEarlierTask(t *testing.T) {
+	newVoiceRuntime := func(t *testing.T) *agent.Runtime {
+		t.Helper()
+		cfg := agent.DefaultConfig()
+		cfg.ConfigDir = t.TempDir()
+		model := delegationTestModel{answer: func(string) string { return `{"actions":[]}` }}
+		tools := agent.NewBuiltinToolSetFromConfig(cfg, agent.ProxyConfig{})
+		rt := agent.NewRuntimeWithDeps(cfg, model, nil, tools, agent.NewSkillIndex())
+		t.Cleanup(func() { _ = rt.Close() })
+		return rt
+	}
+
+	t.Run("unpaired_earlier_step_does_not_steal_later_delegation", func(t *testing.T) {
+		var runCount atomic.Int32
+		taskBGate := make(chan struct{})
+		tasks := agenttask.NewManager(fnTaskRunner(func(ctx context.Context, _ agenttask.Task, _ string) (string, error) {
+			if runCount.Add(1) == 1 {
+				return "A done", nil
+			}
+			select {
+			case <-taskBGate:
+				return "B done", nil
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+		}))
+		defer tasks.Close()
+		rt := newVoiceRuntime(t)
+		d := newRealtimeDelegations(nil, realtimeVoiceToolExecutor{runtime: rt, tasks: tasks})
+		var wg sync.WaitGroup
+		defer wg.Wait()
+
+		// Step A from utterance u1 completes, and its delegation is skipped (unpaired).
+		u1 := realtimevoice.Event{Kind: realtimevoice.EventTranscriptFinal, Role: "user", TextSource: "audio", Text: "返回", Final: true, ItemID: "u1"}
+		d.observeInput(t.Context(), &wg, u1)
+		d.startTranscriptStep(t.Context(), u1)
+		if len(d.submittedSteps) != 1 {
+			t.Fatalf("expected step A submitted, got %+v", d.submittedSteps)
+		}
+		taskAID := d.submittedSteps[0].taskID
+		if taskA, err := tasks.Wait(t.Context(), taskAID); err != nil || taskA.Result != "A done" {
+			t.Fatalf("task A wait failed: task=%+v err=%v", taskA, err)
+		}
+
+		// Step B from utterance u2 starts while task A's step is still within TranscriptPairWindow.
+		u2 := realtimevoice.Event{Kind: realtimevoice.EventTranscriptFinal, Role: "user", TextSource: "audio", Text: "返回", Final: true, ItemID: "u2"}
+		d.observeInput(t.Context(), &wg, u2)
+		d.startTranscriptStep(t.Context(), u2)
+		if len(d.submittedSteps) != 2 {
+			t.Fatalf("expected step B submitted alongside A, got %+v", d.submittedSteps)
+		}
+		taskBID := d.submittedSteps[1].taskID
+
+		// Utterance u2's delegation (AudioTurn==0, distinct CallID/ResponseID) must bind to B, not A.
+		del2 := realtimevoice.Event{
+			Kind: realtimevoice.EventToolCall, CallID: "call-b", ResponseID: "resp-b",
+			Delegation: &realtimevoice.Delegation{ID: "call-b", Objective: "返回"},
+		}
+		got := d.matchTranscriptStep(del2)
+		if got != taskBID {
+			t.Fatalf("second delegation matched task %q, want task B %q (task A was %q)", got, taskBID, taskAID)
+		}
+		close(taskBGate)
+		if taskB, err := tasks.Wait(t.Context(), got); err != nil || taskB.Result != "B done" {
+			t.Fatalf("matched task B did not return B done: task=%+v err=%v", taskB, err)
+		}
+	})
+
+	t.Run("single_transcript_followed_by_delayed_delegation_matches_A", func(t *testing.T) {
+		tasks := agenttask.NewManager(staticTaskRunner{result: "A done"})
+		defer tasks.Close()
+		rt := newVoiceRuntime(t)
+		d := newRealtimeDelegations(nil, realtimeVoiceToolExecutor{runtime: rt, tasks: tasks})
+		var wg sync.WaitGroup
+		defer wg.Wait()
+
+		u1 := realtimevoice.Event{Kind: realtimevoice.EventTranscriptFinal, Role: "user", TextSource: "audio", Text: "返回", Final: true, ItemID: "u1"}
+		d.observeInput(t.Context(), &wg, u1)
+		d.startTranscriptStep(t.Context(), u1)
+		taskAID := d.submittedSteps[0].taskID
+		// Even after a completed response clears d.input, the delayed delegation still matches A.
+		d.responseStarted()
+		d.finishResponseInput(true)
+
+		del1 := realtimevoice.Event{
+			Kind: realtimevoice.EventToolCall, CallID: "call-a", ResponseID: "resp-a",
+			Delegation: &realtimevoice.Delegation{ID: "call-a", Objective: "返回"},
+		}
+		if got := d.matchTranscriptStep(del1); got != taskAID {
+			t.Fatalf("delayed delegation matched %q, want task A %q", got, taskAID)
+		}
+	})
+
+	t.Run("first_delegation_before_transcript_does_not_block_second_utterance_match", func(t *testing.T) {
+		tasks := agenttask.NewManager(staticTaskRunner{result: "B done"})
+		defer tasks.Close()
+		rt := newVoiceRuntime(t)
+		d := newRealtimeDelegations(nil, realtimeVoiceToolExecutor{runtime: rt, tasks: tasks})
+		var wg sync.WaitGroup
+		defer wg.Wait()
+
+		// Order 2: first delegation arrives before u1's final transcript.
+		del1 := realtimevoice.Event{
+			Kind: realtimevoice.EventToolCall, CallID: "call-a", ResponseID: "resp-a",
+			Delegation: &realtimevoice.Delegation{ID: "call-a", Objective: "返回"},
+		}
+		if got := d.matchTranscriptStep(del1); got != "" {
+			t.Fatalf("first delegation should not match before any transcript step, got %q", got)
+		}
+		u1 := realtimevoice.Event{Kind: realtimevoice.EventTranscriptFinal, Role: "user", TextSource: "audio", Text: "返回", Final: true, ItemID: "u1"}
+		d.observeInput(t.Context(), &wg, u1)
+		d.startTranscriptStep(t.Context(), u1)
+		if len(d.submittedSteps) != 0 {
+			t.Fatalf("u1 transcript after del1 must not duplicate submission: %+v", d.submittedSteps)
+		}
+
+		// Second utterance u2 arrives transcript-first, then delegation.
+		u2 := realtimevoice.Event{Kind: realtimevoice.EventTranscriptFinal, Role: "user", TextSource: "audio", Text: "返回", Final: true, ItemID: "u2"}
+		d.observeInput(t.Context(), &wg, u2)
+		d.startTranscriptStep(t.Context(), u2)
+		if len(d.submittedSteps) != 1 {
+			t.Fatalf("u2 transcript should submit task B, got %+v", d.submittedSteps)
+		}
+		taskBID := d.submittedSteps[0].taskID
+		del2 := realtimevoice.Event{
+			Kind: realtimevoice.EventToolCall, CallID: "call-b", ResponseID: "resp-b",
+			Delegation: &realtimevoice.Delegation{ID: "call-b", Objective: "返回"},
+		}
+		if got := d.matchTranscriptStep(del2); got != taskBID {
+			t.Fatalf("second delegation matched %q, want task B %q", got, taskBID)
+		}
+	})
 }

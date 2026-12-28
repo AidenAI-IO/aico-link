@@ -172,11 +172,30 @@ func forwardDuplexTurns(label string, timeline *liveTranscript, events <-chan Ev
 			inputConsumed = false
 		}
 	}
+	flushDelegations := func() {
+		if len(delegations) == 0 {
+			return
+		}
+		for _, pending := range delegations {
+			pending.event.AudioTurn = timeline.bind(pending)
+			if pending.event.AudioTurn == inputTurn && input.Len() > 0 {
+				inputConsumed = true
+				if pending.event.Delegation != nil {
+					pending.event.Delegation.CallerPartial = true
+				}
+			}
+			emit(pending.event)
+		}
+		delegations, captionGrace = nil, nil
+	}
 	finishOutput := func() {
 		if responseID == "" {
 			return
 		}
 		outputTimer.Stop()
+		// Emit any delegation buffered for caption grace before ResponseDone
+		// settles the foreground turn.
+		flushDelegations()
 		if output.Len() != 0 {
 			emit(Event{Kind: EventTranscriptFinal, Role: "assistant", ResponseID: responseID, Text: output.String(), TextSource: outputSource, Final: true,
 				AudioStartMS: replyStart, AudioEndMS: outputEnd})
@@ -195,17 +214,7 @@ func forwardDuplexTurns(label string, timeline *liveTranscript, events <-chan Ev
 		case <-outputTimer.C:
 			finishOutput()
 		case <-captionGrace:
-			for _, pending := range delegations {
-				pending.event.AudioTurn = timeline.bind(pending)
-				if pending.event.AudioTurn == inputTurn && input.Len() > 0 {
-					inputConsumed = true
-					if pending.event.Delegation != nil {
-						pending.event.Delegation.CallerPartial = true
-					}
-				}
-				emit(pending.event)
-			}
-			delegations, captionGrace = nil, nil
+			flushDelegations()
 		case e, ok := <-events:
 			if !ok || e.Kind == EventClosed {
 				inputConsumed = true // A disconnected stream may end mid-command.

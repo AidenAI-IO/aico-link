@@ -405,3 +405,38 @@ func TestLiveTranscriptMetadataDelegationMarksUnfinishedCaptionPartial(t *testin
 		}
 	})
 }
+
+func TestDuplexFlushesPendingDelegationBeforeResponseDone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		events := make(chan Event)
+		output := make(chan Event, 32)
+		stop := make(chan struct{})
+		defer close(stop)
+		tl := &liveTranscript{}
+		go forwardDuplexTurns("test", tl, events, output, stop)
+		events <- Event{Kind: EventTranscriptDelta, Role: "user", Text: "打开微信", TextSource: "audio", AudioStartMS: 100, AudioEndMS: 300}
+		events <- Event{Kind: EventTranscriptDelta, Role: "assistant", Text: "好的", TextSource: "audio", AudioStartMS: 350, AudioEndMS: 450}
+		synctest.Wait()
+		// Delegation arrives right before the response finishes, while captionGrace (300ms) is active.
+		events <- Event{Kind: EventDelegationCreated, AudioStartMS: 350, Delegation: &Delegation{ID: "d1", FromTranscript: true}}
+		synctest.Wait()
+		// Close stream or let outputTimer fire: EventDelegationCreated must precede EventResponseDone.
+		events <- Event{Kind: EventClosed}
+		synctest.Wait()
+		delegationIdx, doneIdx := -1, -1
+		var kinds []EventKind
+		for len(output) > 0 {
+			ev := <-output
+			kinds = append(kinds, ev.Kind)
+			if ev.Kind == EventDelegationCreated && delegationIdx < 0 {
+				delegationIdx = len(kinds) - 1
+			}
+			if ev.Kind == EventResponseDone && doneIdx < 0 {
+				doneIdx = len(kinds) - 1
+			}
+		}
+		if delegationIdx < 0 || doneIdx < 0 || delegationIdx > doneIdx {
+			t.Fatalf("delegation must be emitted before ResponseDone: delegationIdx=%d doneIdx=%d kinds=%v", delegationIdx, doneIdx, kinds)
+		}
+	})
+}

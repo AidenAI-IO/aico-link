@@ -17,6 +17,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"aico-agent/internal/agent/model"
 	"aico-agent/internal/agent/realtimevoice"
 	"aico-agent/internal/agenttask"
 	"aico-agent/internal/devicecli"
@@ -1511,5 +1512,128 @@ func TestRealtimeDelegationCodexJSONMode(t *testing.T) {
 	actions, err := rt.DecideRealtimeDelegation(t.Context(), event, nil)
 	if err != nil || len(actions) != 1 || actions[0].Action != "create" {
 		t.Fatalf("delegation actions = %#v, err = %v", actions, err)
+	}
+}
+
+func TestDirectDeviceBackPreDispatchFailureAllowsRetry(t *testing.T) {
+	cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}})
+	var quickCalls int
+	quick := &stubTool{name: "quick_action", callFn: func(ctx context.Context, _ string) (string, error) {
+		quickCalls++
+		if quickCalls == 1 {
+			te := NewToolErrorWithDetails(CodeSubtoolFailed, "hid disconnected before send", map[string]any{
+				actionDispatchedDetail: false,
+			})
+			SetToolError(ctx, te)
+			return toolErrorString(te), nil
+		}
+		return `{"ok":true}`, nil
+	}}
+	shot := &stubTool{name: "screenshot", output: voiceTestFrame(t, image.Rectangle{})}
+	m := &scriptedModel{responses: []*llms.ContentResponse{
+		toolCallResponse("retry-back", "shell", `{"command":"device-cli back"}`),
+		contentResponse("Retried back and succeeded."),
+	}}
+	rt := NewRuntimeWithDeps(cfg, &testModelResolver{model: m}, NewMemoryManager(""), &ToolSet{tools: map[string]langtools.Tool{
+		"shell": &ShellTool{deviceCLI: true}, "quick_action": quick, "screenshot": shot,
+	}}, NewSkillIndex())
+	t.Cleanup(func() { _ = rt.Close() })
+	task := agenttask.Request{Kind: agenttask.KindGUI, Prompt: "Go back", FirstStep: &agenttask.DeviceStep{
+		Command: "device-cli back", Check: func(context.Context) bool { return true },
+	}}
+	res, err := rt.RunWorker(t.Context(), "task-back-retry", RunRequest{Input: task.Prompt, Worker: &task})
+	if err != nil {
+		t.Fatalf("RunWorker failed: %v", err)
+	}
+	_ = rt.Close()
+	if quickCalls != 2 {
+		t.Fatalf("expected retry after pre-dispatch failure (quickCalls=2), got %d; output=%q", quickCalls, res.Output)
+	}
+	for _, callMsgs := range m.messages {
+		for _, msg := range callMsgs {
+			for _, part := range msg.Parts {
+				if r, ok := part.(llms.ToolCallResponse); ok && strings.Contains(r.Content, "already sent") {
+					t.Fatalf("pre-dispatch failure must not lock loop to verifyOnly: %q", r.Content)
+				}
+			}
+		}
+	}
+}
+
+func TestFastRoutingEffortCandidatesOpenRouterClaudeUsesExplicitLowEffort(t *testing.T) {
+	openRouter := fastRoutingEffortCandidates(ModelConfig{Provider: "openrouter", Model: "anthropic/claude-opus-5"}, model.ModelSpec{})
+	if len(openRouter) != 1 || openRouter[0] != "low" {
+		t.Fatalf("openrouter claude-opus-5 candidates = %v, want [low]", openRouter)
+	}
+	native := fastRoutingEffortCandidates(ModelConfig{Provider: "anthropic", Model: "claude-opus-5"}, model.ModelSpec{})
+	if len(native) != 1 || native[0] != "" {
+		t.Fatalf("native anthropic claude-opus-5 candidates = %v, want [\"\"]", native)
+	}
+}
+
+func TestRealtimeSeparateGoalPreservesCallerCorrectedTarget(t *testing.T) {
+	m := &scriptedModel{responses: []*llms.ContentResponse{
+		contentResponse(`{"actions":[{"action":"create","kind":"gui","task":"切到微信首页"}]}`),
+	}}
+	rt := &Runtime{models: m, tools: &ToolSet{tools: map[string]langtools.Tool{
+		"shell": &ShellTool{deviceCLI: true}, "open_app": &stubTool{},
+	}}}
+	ev := realtimevoice.Event{
+		Kind: realtimevoice.EventDelegationCreated,
+		Delegation: &realtimevoice.Delegation{
+			Objective:  "切到支付宝首页",
+			CallerText: "切到微信首页",
+		},
+	}
+	actions, err := rt.DecideRealtimeDelegation(t.Context(), ev, []DelegationCandidate{
+		{ID: "bg-1", Kind: agenttask.KindBackground, Goal: "查询天气"},
+	})
+	if err != nil || len(actions) != 1 {
+		t.Fatalf("actions=%+v err=%v", actions, err)
+	}
+	if !strings.HasPrefix(actions[0].Task, "切到微信首页") || strings.Contains(actions[0].Task, "支付宝") || !strings.Contains(actions[0].Task, separateGoalRule) {
+		t.Fatalf("expected caller-grounded task with separateGoalRule, got %q", actions[0].Task)
+	}
+}
+
+func TestVoiceLaunchCompleteAppNameBeforeDeviceSuffixAndSummarySwipeRemainder(t *testing.T) {
+	env := &PhoneEnvironment{ThirdPartyApps: []AvailableAppInfo{
+		{Name: "Notes on my phone", Available: true},
+	}}
+	bridge := &PhoneBridge{connected: true, phoneID: "a", hidConnectionPhone: "a", environment: env}
+	rtWithApp := &Runtime{tools: &ToolSet{
+		phoneBridge: bridge,
+		tools: map[string]langtools.Tool{
+			"shell": &ShellTool{deviceCLI: true}, "open_app": &stubTool{}, "touch_gesture": &stubTool{}, "quick_action": &stubTool{},
+		},
+	}}
+	if got := rtWithApp.VoiceCommandKey("open Notes on my phone"); got != "device-cli "+voiceOpenCommand("Notes on my phone") {
+		t.Fatalf("inventory match before suffix strip: got %q, want %q", got, "device-cli "+voiceOpenCommand("Notes on my phone"))
+	}
+	if action, ok := rtWithApp.MatchVoiceTranscript("open Notes on my phone"); !ok || action.Step == nil || action.Step.Command != "device-cli "+voiceOpenCommand("Notes on my phone") {
+		t.Fatalf("MatchVoiceTranscript inventory match: action=%+v ok=%t", action, ok)
+	}
+	rtDefault := &Runtime{tools: &ToolSet{
+		tools: map[string]langtools.Tool{
+			"shell": &ShellTool{deviceCLI: true}, "open_app": &stubTool{}, "touch_gesture": &stubTool{}, "quick_action": &stubTool{},
+		},
+	}}
+	if got := rtDefault.VoiceCommandKey("open Notes on my phone"); got != "device-cli "+voiceOpenCommand("Notes") {
+		t.Fatalf("fallback built-in Notes match: got %q, want %q", got, "device-cli "+voiceOpenCommand("Notes"))
+	}
+	if action, ok := rtDefault.MatchVoiceTranscript("open Notes on my phone"); !ok || action.Step == nil || action.Step.Command != "device-cli "+voiceOpenCommand("Notes") {
+		t.Fatalf("MatchVoiceTranscript fallback Notes match: action=%+v ok=%t", action, ok)
+	}
+	for _, tc := range []struct{ summary, want string }{
+		{"在当前页面向下滑到第十条动态", ""},
+		{"在当前页面向下滑3秒", ""},
+		{"On the current page, scroll down to the tenth post", ""},
+		{"在当前页面向下滑一屏", swipeCommand("up", "")},
+		{"在当前页面向下滑一点", swipeCommand("up", "short")},
+		{"在当前页面向下滑动页面", swipeCommand("up", "")},
+	} {
+		if got := voiceSummaryCommand(tc.summary); got != tc.want {
+			t.Errorf("voiceSummaryCommand(%q) = %q, want %q", tc.summary, got, tc.want)
+		}
 	}
 }
