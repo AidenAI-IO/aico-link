@@ -37,6 +37,7 @@ import (
 	_ "aico-agent/internal/agent/tts/adapters/ekho"
 	_ "aico-agent/internal/agent/tts/adapters/fishaudio"
 	_ "aico-agent/internal/agent/tts/adapters/google_cloud"
+	_ "aico-agent/internal/agent/tts/adapters/ltvox"
 	_ "aico-agent/internal/agent/tts/adapters/minimax"
 	_ "aico-agent/internal/agent/tts/adapters/openrouter"
 	_ "aico-agent/internal/agent/tts/adapters/volcengine"
