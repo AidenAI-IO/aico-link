@@ -48,6 +48,23 @@ def decode_tool_input(request_body: dict[str, Any]) -> str:
     return trimmed
 
 
+def parse_tool_input(raw_input: str, tool_name: str) -> dict[str, Any]:
+    """Parse decoded tool input as a JSON object with the keyboard_text fallback."""
+    if raw_input.strip() in {"", "null", "{}"}:
+        return {}
+    try:
+        parsed = json.loads(raw_input)
+    except json.JSONDecodeError as exc:
+        if tool_name == "keyboard_text":
+            return {"text": raw_input.strip()}
+        raise ValueError(f"tool input must be valid JSON: {raw_input}") from exc
+    if isinstance(parsed, str) and tool_name == "keyboard_text":
+        return {"text": parsed}
+    if not isinstance(parsed, dict):
+        raise ValueError("tool input must be a JSON object")
+    return parsed
+
+
 def unknown_tool_fields(tool_name: str, tool_input: dict[str, Any]) -> list[str]:
     allowed = _ALLOWED_FIELDS.get(tool_name)
     return [] if allowed is None else sorted(set(tool_input) - allowed)

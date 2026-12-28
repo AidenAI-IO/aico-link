@@ -21,6 +21,7 @@ from mobile_tool_validation import (
     decode_tool_input,
     directional_swipe_end,
     normalized_point_arg as _normalized_point_arg,
+    parse_tool_input,
     swipe_timing_options,
     unknown_tool_fields,
 )
@@ -286,37 +287,12 @@ class ToolsAPIHandler:
         # Parse input as JSON (tools expect JSON object input). keyboard_text
         # intentionally mirrors the Go tool's plain-text compatibility fallback.
         try:
-            if raw_input.strip() in ("", "null", "{}"):
-                tool_input = {}
-            else:
-                parsed_input = json.loads(raw_input)
-                if tool_name == "keyboard_text" and isinstance(parsed_input, str):
-                    tool_input = {"text": parsed_input}
-                elif isinstance(parsed_input, dict):
-                    tool_input = parsed_input
-                else:
-                    self._send_json(
-                        handler,
-                        400,
-                        {"error": "invalid_input", "output": "tool input must be a JSON object", "is_error": True},
-                    )
-                    return
-        except json.JSONDecodeError:
-            if tool_name == "keyboard_text":
-                tool_input = {"text": raw_input.strip()}
-            else:
-                self._send_json(
-                    handler,
-                    400,
-                    {"error": "invalid_input", "output": f"tool input must be valid JSON: {raw_input}", "is_error": True},
-                )
-                return
-
-        if not isinstance(tool_input, dict):
+            tool_input = parse_tool_input(raw_input, tool_name)
+        except ValueError as exc:
             self._send_json(
                 handler,
                 400,
-                {"error": "invalid_input", "output": "tool input must be a JSON object", "is_error": True},
+                {"error": "invalid_input", "output": str(exc), "is_error": True},
             )
             return
 

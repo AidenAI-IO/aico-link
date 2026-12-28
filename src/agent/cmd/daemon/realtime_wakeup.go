@@ -2049,11 +2049,6 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 	// Direct synthesis has no assistant text stream. Keep the spoken report
 	// for local history, separately from the private task notice.
 	var spokenTaskText string
-	// unheardTaskUpdates marks updates sent before but not heard in full, and
-	// how to bring each one back. The model's earlier reply to them reads as
-	// complete in its own context, so without a mark it would treat them as
-	// told.
-	unheardTaskUpdates := make(map[string]realtimeRetelling)
 	// spokenTaskUpdatesAudible is set once the response telling
 	// spokenTaskUpdates has played any speech. Speech before that cuts off
 	// nothing the user heard.
@@ -2065,14 +2060,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 	// spokenTaskUpdatesAudioBytes is the speech of that response, so the wait
 	// for playback covers all of it, however long it is.
 	var spokenTaskUpdatesAudioBytes int64
-	// failedTellings counts tellings of each update that failed for a reason
-	// other than the user speaking or a mute.
-	failedTellings := make(map[string]int)
-	// interruptions counts how far each result has stepped down: one step for
-	// each time it was spoken over, and one more when the words did not
-	// clearly want it. Step 0 tells it again, step 1 only asks, and further
-	// steps drop it.
-	interruptions := make(map[string]int)
+	taskUpdatePolicy := newRealtimeTaskUpdatePolicy(delivery.queue == nil || !textOnly)
 	// taskDrainDone reports when the speech of a task-update response has
 	// finished playing. The provider ends a response once it has generated the
 	// audio, well before the user has heard it.
@@ -2180,29 +2168,11 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 		if len(spokenTaskUpdates) == 0 {
 			return
 		}
-		var requeued, givenUp []agenttask.Task
-		for _, task := range spokenTaskUpdates {
-			if why == realtimeRequeueFailed {
-				failedTellings[task.ID]++
-				if failedTellings[task.ID] >= realtimeTaskUpdateTellings && (delivery.queue == nil || !textOnly) {
-					givenUp = append(givenUp, task)
-					continue
-				}
-			}
-			// Nothing of an unplayed update was heard, so it is told as new.
-			if why != realtimeRequeueUnplayed {
-				unheardTaskUpdates[task.ID] = realtimeRetell
-			}
-			requeued = append(requeued, task)
-		}
+		givenUp, requeued := taskUpdatePolicy.requeueSpoken(spokenTaskUpdates, why)
 		resetSpokenTaskUpdates()
 		if len(givenUp) > 0 {
 			logging.Warnf("agent", "realtime", "Task update told %d times without playing out, counted as delivered: tasks=%d reason=%v", realtimeTaskUpdateTellings, len(givenUp), reason)
-			for _, task := range givenUp {
-				delete(unheardTaskUpdates, task.ID)
-				delete(failedTellings, task.ID)
-				delete(interruptions, task.ID)
-			}
+			taskUpdatePolicy.forget(givenUp)
 			delivery.delivered(givenUp)
 		}
 		if len(requeued) == 0 {
@@ -2245,33 +2215,10 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 	// does not want the rest, and otherwise queues them to be finished once
 	// the user's turn has been answered.
 	settleInterruptedTaskUpdates := func(batch []agenttask.Task, verdict agent.InterruptedReportVerdict, why string) {
-		var settled, dropped []agenttask.Task
-		for _, task := range batch {
-			// Clear words bring a result back in full; unclear ones only ask.
-			// Each interruption steps it down once more, from telling to
-			// asking to dropping, so a result the user keeps speaking over
-			// does not come back for the whole session.
-			if verdict != agent.InterruptedReportWanted {
-				interruptions[task.ID]++
-			}
-			step := interruptions[task.ID] - 1
-			switch {
-			case verdict == agent.InterruptedReportUnwanted || step > 1:
-				dropped = append(dropped, task)
-			case step == 1:
-				unheardTaskUpdates[task.ID] = realtimeAskToRetell
-				settled = append(settled, task)
-			default:
-				unheardTaskUpdates[task.ID] = realtimeRetell
-				settled = append(settled, task)
-			}
-		}
+		settled, dropped := taskUpdatePolicy.settleInterrupted(batch, verdict)
 		if len(dropped) > 0 {
 			logging.Infof("agent", "realtime", "Interrupted task update dropped: tasks=%d verdict=%s (%s)", len(dropped), verdict, why)
-			for _, task := range dropped {
-				delete(unheardTaskUpdates, task.ID)
-				delete(interruptions, task.ID)
-			}
+			taskUpdatePolicy.forgetInterrupted(dropped)
 			delivery.delivered(dropped)
 		}
 		if len(settled) == 0 {
@@ -2314,10 +2261,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 		stopTaskDrain()
 		newly := spokenTaskUpdates
 		resetSpokenTaskUpdates()
-		for _, task := range newly {
-			unheardTaskUpdates[task.ID] = realtimeRetell
-			interruptions[task.ID]++
-		}
+		taskUpdatePolicy.noteInterruption(newly)
 		interruptedTaskUpdates = append(interruptedTaskUpdates, newly...)
 		interruptedWordsDue = true
 		armInterruptedWordsTimer()
@@ -2438,13 +2382,13 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 			return nil
 		}
 		currentTurnID = ""
-		message := formatRealtimeTaskUpdates(tasks, delivering, unheardTaskUpdates)
+		message := formatRealtimeTaskUpdates(tasks, delivering, taskUpdatePolicy.unheardTaskUpdates)
 		if err := appendRealtimeNoticeMessage(userContext, message); err != nil {
 			return fmt.Errorf("persist task update in realtime context: %w", err)
 		}
 		var sendErr error
 		if directSpeech {
-			spokenTaskText = spokenRealtimeTaskUpdates(delivering, unheardTaskUpdates, cfg.LocaleOrDefault())
+			spokenTaskText = spokenRealtimeTaskUpdates(delivering, taskUpdatePolicy.unheardTaskUpdates, cfg.LocaleOrDefault())
 			sendErr = notificationSender.SendNotification(ctx, spokenTaskText)
 		} else {
 			sendErr = taskReporter.SendTaskUpdate(ctx, message)
@@ -2817,11 +2761,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 			} else if len(spokenTaskUpdates) > 0 {
 				logging.Infof("agent", "realtime", "Task update heard: tasks=%d playback_wait_ms=%d", len(spokenTaskUpdates), time.Since(taskDrainStarted).Milliseconds())
 				delivery.delivered(spokenTaskUpdates)
-				for _, task := range spokenTaskUpdates {
-					delete(unheardTaskUpdates, task.ID)
-					delete(failedTellings, task.ID)
-					delete(interruptions, task.ID)
-				}
+				taskUpdatePolicy.forget(spokenTaskUpdates)
 				resetSpokenTaskUpdates()
 			}
 			if err := tryStartQueuedChat(); err != nil {
@@ -4387,6 +4327,118 @@ const (
 	realtimeRetell      realtimeRetelling = "retell"
 	realtimeAskToRetell realtimeRetelling = "ask"
 )
+
+// realtimeTaskUpdatePolicy tracks updates sent to the provider before the user
+// has heard them in full: how each must be brought back, how often telling
+// them failed, and how far each result has stepped down after interruptions.
+// The delivery queue still owns which updates are pending; this policy only
+// decides what a later telling says and when an update is given up or dropped.
+type realtimeTaskUpdatePolicy struct {
+	// unheardTaskUpdates marks updates sent before but not heard in full, and
+	// how to bring each one back. The model's earlier reply to them reads as
+	// complete in its own context, so without a mark it would treat them as
+	// told.
+	unheardTaskUpdates map[string]realtimeRetelling
+	// failedTellings counts tellings of each update that failed for a reason
+	// other than the user speaking or a mute.
+	failedTellings map[string]int
+	// interruptions counts how far each result has stepped down: one step for
+	// each time it was spoken over, and one more when the words did not
+	// clearly want it. Step 0 tells it again, step 1 only asks, and further
+	// steps drop it.
+	interruptions map[string]int
+	// giveUpFailed bounds failed tellings at realtimeTaskUpdateTellings,
+	// counting the update as delivered. Text-only sessions with a delivery
+	// queue keep failed updates queued instead.
+	giveUpFailed bool
+}
+
+func newRealtimeTaskUpdatePolicy(giveUpFailed bool) *realtimeTaskUpdatePolicy {
+	return &realtimeTaskUpdatePolicy{
+		unheardTaskUpdates: make(map[string]realtimeRetelling),
+		failedTellings:     make(map[string]int),
+		interruptions:      make(map[string]int),
+		giveUpFailed:       giveUpFailed,
+	}
+}
+
+// noteInterruption records that the user spoke over updates after part of
+// them played: each is marked to be told again and steps down its
+// interruption count.
+func (p *realtimeTaskUpdatePolicy) noteInterruption(tasks []agenttask.Task) {
+	for _, task := range tasks {
+		p.unheardTaskUpdates[task.ID] = realtimeRetell
+		p.interruptions[task.ID]++
+	}
+}
+
+// requeueSpoken classifies updates that did not play in full for a reason
+// other than the user speaking over them. Updates that failed too often are
+// given up; the rest are marked to be told again, except an update that never
+// played, which is told as new.
+func (p *realtimeTaskUpdatePolicy) requeueSpoken(tasks []agenttask.Task, why realtimeRequeue) (givenUp, requeued []agenttask.Task) {
+	for _, task := range tasks {
+		if why == realtimeRequeueFailed {
+			p.failedTellings[task.ID]++
+			if p.giveUpFailed && p.failedTellings[task.ID] >= realtimeTaskUpdateTellings {
+				givenUp = append(givenUp, task)
+				continue
+			}
+		}
+		// Nothing of an unplayed update was heard, so it is told as new.
+		if why != realtimeRequeueUnplayed {
+			p.unheardTaskUpdates[task.ID] = realtimeRetell
+		}
+		requeued = append(requeued, task)
+	}
+	return givenUp, requeued
+}
+
+// settleInterrupted drops interrupted results when the user does not want the
+// rest, and otherwise marks them to be finished once the user's turn has been
+// answered.
+func (p *realtimeTaskUpdatePolicy) settleInterrupted(tasks []agenttask.Task, verdict agent.InterruptedReportVerdict) (settled, dropped []agenttask.Task) {
+	for _, task := range tasks {
+		// Clear words bring a result back in full; unclear ones only ask.
+		// Each interruption steps it down once more, from telling to
+		// asking to dropping, so a result the user keeps speaking over
+		// does not come back for the whole session.
+		if verdict != agent.InterruptedReportWanted {
+			p.interruptions[task.ID]++
+		}
+		step := p.interruptions[task.ID] - 1
+		switch {
+		case verdict == agent.InterruptedReportUnwanted || step > 1:
+			dropped = append(dropped, task)
+		case step == 1:
+			p.unheardTaskUpdates[task.ID] = realtimeAskToRetell
+			settled = append(settled, task)
+		default:
+			p.unheardTaskUpdates[task.ID] = realtimeRetell
+			settled = append(settled, task)
+		}
+	}
+	return settled, dropped
+}
+
+// forget clears all tracking of updates that are settled, whether counted as
+// delivered or given up.
+func (p *realtimeTaskUpdatePolicy) forget(tasks []agenttask.Task) {
+	for _, task := range tasks {
+		delete(p.unheardTaskUpdates, task.ID)
+		delete(p.failedTellings, task.ID)
+		delete(p.interruptions, task.ID)
+	}
+}
+
+// forgetInterrupted clears retelling and interruption state of dropped
+// interrupted results, keeping their failed-telling count.
+func (p *realtimeTaskUpdatePolicy) forgetInterrupted(tasks []agenttask.Task) {
+	for _, task := range tasks {
+		delete(p.unheardTaskUpdates, task.ID)
+		delete(p.interruptions, task.ID)
+	}
+}
 
 // formatInterruptedTaskUpdatesNote tells the model that the user spoke over
 // its report of these results. It joins the conversation without asking for
