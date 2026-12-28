@@ -1,6 +1,7 @@
 """Behavioral contracts for unattended improvements, using synthetic evidence only."""
 from __future__ import annotations
 
+import asyncio
 import base64
 from datetime import datetime, timedelta, timezone
 import io
@@ -11,6 +12,7 @@ import subprocess
 import time
 import zipfile
 
+import httpx
 import pytest
 
 from ci.auto_improve import control, driver, evidence, execution, github, issues, policy, review
@@ -156,11 +158,13 @@ def test_artifact_extraction_rejects_unsafe_entries(tmp_path, name, mode):
     assert not (tmp_path / "escape").exists()
 
 
-def test_review_has_no_mutating_tools_or_publication_credentials(tmp_path, monkeypatch):
+@pytest.mark.parametrize("suffix", ["", "/v1/"])
+def test_review_has_no_mutating_tools_or_publication_credentials(tmp_path, monkeypatch, suffix):
+    monkeypatch.setenv("AUTO_IMPROVE_REVIEW_AGENT", "claude-code")
     monkeypatch.setenv("AUTO_IMPROVE_REVIEW_MODEL", "review-model")
     monkeypatch.setenv("AUTO_IMPROVE_REVIEW_API_KEY", "review-key")
     monkeypatch.setenv("AUTO_IMPROVE_REVIEW_BUDGET_USD", "0.01")
-    monkeypatch.setenv("AUTO_IMPROVE_REVIEW_BASE_URL", "https://gateway.example/anthropic")
+    monkeypatch.setenv("AUTO_IMPROVE_REVIEW_BASE_URL", "https://gateway.example/anthropic" + suffix)
     monkeypatch.setenv("GH_TOKEN", "never-forward")
     monkeypatch.setenv("BENCHMARK_AGENT_API_KEY", "never-forward-either")
     monkeypatch.setattr(review.shutil, "which", lambda _: "/bin/claude")
@@ -189,6 +193,7 @@ def test_review_has_no_mutating_tools_or_publication_credentials(tmp_path, monke
     (0, {"is_error": True, "result": "Gateway rejected synthetic-key"}),
 ])
 def test_review_preserves_stdout_errors_without_leaking_secrets(tmp_path, monkeypatch, returncode, payload):
+    monkeypatch.setenv("AUTO_IMPROVE_REVIEW_AGENT", "claude-code")
     monkeypatch.setenv("AUTO_IMPROVE_REVIEW_MODEL", "review-model")
     monkeypatch.setenv("AUTO_IMPROVE_REVIEW_API_KEY", "synthetic-key")
     monkeypatch.setattr(review.shutil, "which", lambda _: "/bin/claude")
@@ -205,6 +210,96 @@ def test_review_preserves_stdout_errors_without_leaking_secrets(tmp_path, monkey
     assert "Gateway rejected" in saved
     assert "synthetic-key" not in saved
     assert "private-session" not in saved
+
+
+@pytest.fixture
+def chat_review(tmp_path, monkeypatch):
+    monkeypatch.delenv("AUTO_IMPROVE_REVIEW_AGENT", raising=False)
+    monkeypatch.setenv("AUTO_IMPROVE_REVIEW_MODEL", "review-model")
+    monkeypatch.setenv("AUTO_IMPROVE_REVIEW_API_KEY", "synthetic-review-key")
+    monkeypatch.setenv("AUTO_IMPROVE_REVIEW_BASE_URL", "https://gateway.example/v1/")
+    monkeypatch.setenv("BENCHMARK_JUDGE_API_KEY", "judge-only")
+    monkeypatch.setenv("AUTO_IMPROVE_REVIEW_MAX_TURNS", "8")
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    (stage / "input.json").write_text('{"task": "case-41"}')
+    (tmp_path / "private").write_text("outside-secret")
+    (stage / "link").symlink_to(tmp_path / "private")
+    replies, requests = [], []
+
+    async def send(self, request, **kwargs):
+        assert str(request.url) == "https://gateway.example/v1/chat/completions"
+        assert request.headers["authorization"] == "Bearer synthetic-review-key"
+        assert b"judge-only" not in request.content and b"outside-secret" not in request.content
+        requests.append(json.loads(request.content))
+        reply = replies.pop(0)
+        if reply is None:
+            await asyncio.sleep(5)
+        if isinstance(reply, int):
+            return httpx.Response(reply, request=request, text="synthetic-review-key")
+        return httpx.Response(200, request=request, json={
+            "choices": [{"message": {"content": json.dumps(reply)}, "finish_reason": "stop"}]})
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
+    return stage, replies, requests
+
+
+def test_chat_review_reads_only_staged_files_and_validates_result(chat_review):
+    stage, replies, requests = chat_review
+    (stage / "src").mkdir()
+    (stage / "src/example.go").write_text("func example() {}")
+    (stage / "screen.png").write_bytes(b"synthetic image")
+    replies.extend([{"requests": [{"read": "input.json"}, {"read": "../private"}, {"read": "link"},
+                                  {"glob": "src/*"}, {"grep": "example"}, {"read": "screen.png"}]},
+                    AUDIT_OUTPUT])
+    assert review.ask(stage, "audit", review.ISSUE_AUDIT) == AUDIT_OUTPUT
+    evidence = requests[1]["messages"][-1]["content"]
+    assert "case-41" in str(evidence) and "src/example.go" in str(evidence) and "func example()" in str(evidence)
+    assert any(part.get("image_url", {}).get("url", "").startswith("data:image/png;base64,") for part in evidence)
+    assert json.loads((stage / "session-usage.json").read_text())["num_turns"] == 2
+
+
+def test_chat_review_retains_task_when_older_evidence_expires(chat_review, monkeypatch):
+    from ci.auto_improve import chat_review as backend
+    monkeypatch.setattr(backend, "MAX_TEXT", 1800)
+    stage, replies, requests = chat_review
+    (stage / "trace").write_text("a" * 1000)
+    (stage / "details").write_text("b" * 1000)
+    result = {"summary": "no finding", "clusters": [], "evaluation_issues": []}
+    replies.extend([{"requests": [{"read": "trace"}]}, {"requests": [{"read": "details"}]}, result])
+    assert review.ask(stage, "diagnose", review.DIAGNOSIS) == result
+    last = requests[-1]["messages"]
+    assert [m["role"] for m in last] == ["system", "user", "assistant", "user"]
+    assert "case-41" in last[1]["content"]
+    assert "a" * 1000 not in str(last) and "b" * 1000 in str(last)
+
+
+def test_chat_review_retries_transient_gateway_failure_without_losing_evidence(chat_review):
+    stage, replies, requests = chat_review
+    replies.extend([{"requests": [{"read": "input.json"}]}, 503, AUDIT_OUTPUT])
+    assert review.ask(stage, "audit", review.ISSUE_AUDIT) == AUDIT_OUTPUT
+    assert requests[1] == requests[2]
+    assert json.loads((stage / "session-usage.json").read_text())["num_turns"] == 2
+
+
+def test_chat_review_deadline_cancels_pending_request(chat_review):
+    stage, replies, _ = chat_review
+    replies.append(None)
+    with pytest.raises(TimeoutError, match="timed out"):
+        review.ask(stage, "audit", review.ISSUE_AUDIT, timeout=0.1)
+    assert not (stage / "response.json").exists()
+
+
+@pytest.mark.parametrize("reply,error", [(401, "401"), ({"verdict": "confirmed"}, "fields"),
+                                          ({"requests": [{"read": "input.json"}]}, "turn")])
+def test_chat_review_fails_closed(chat_review, reply, error):
+    stage, replies, requests = chat_review
+    replies.extend([reply] * 8)
+    with pytest.raises((RuntimeError, ValueError), match=error):
+        review.ask(stage, "audit", review.ISSUE_AUDIT)
+    assert len(requests) == (8 if error == "turn" else 1)
+    assert not (stage / "response.json").exists()
+    assert "synthetic-review-key" not in (stage / "session-error.log").read_text()
 
 
 def test_failure_evidence_uses_source_rubric_and_keeps_unknown_tasks(tmp_path):

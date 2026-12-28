@@ -69,6 +69,30 @@ class MemoryBucket:
 
 
 class FeedbackReviewTest(unittest.TestCase):
+    @patch.dict(os.environ, {
+        "AUTO_IMPROVE_REVIEW_MODEL": "test-model", "AUTO_IMPROVE_REVIEW_API_KEY": "review-only",
+        "AUTO_IMPROVE_REVIEW_BASE_URL": "https://gateway.example/v1/", "GH_TOKEN": "github-only",
+    }, clear=True)
+    def test_chat_review_keeps_feedback_tool_free_and_rejects_truncated_output(self):
+        report = dict(overview=None, feedback=[], scenarios=[], opportunities=[], benchmark_candidates=[])
+        choice = {"message": {"content": json.dumps(report)}, "finish_reason": "stop"}
+        payload = {"issues": [{"title": "Public feedback"}]}
+
+        def respond(request, timeout):
+            self.assertEqual(request.full_url, "https://gateway.example/v1/chat/completions")
+            self.assertEqual(request.get_header("Authorization"), "Bearer review-only")
+            body = json.loads(request.data)
+            self.assertNotIn("tools", body)
+            self.assertEqual(json.loads(body["messages"][-1]["content"]), payload)
+            self.assertNotIn(b"github-only", request.data)
+            return io.BytesIO(json.dumps({"choices": [choice], "usage": {"prompt_tokens": 45}}).encode())
+
+        with patch.object(analysis, "urlopen", respond):
+            self.assertEqual(analysis.model_review(payload), (report, {"prompt_tokens": 45}))
+            choice["finish_reason"] = "length"
+            with self.assertRaisesRegex(ValueError, "incomplete"):
+                analysis.model_review(payload)
+
     def test_overlap_skips_processed_content_and_old_comment_edits_are_reviewed(self):
         github = Feedback()
         state = {}

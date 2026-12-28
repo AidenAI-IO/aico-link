@@ -478,21 +478,60 @@ OUTPUT_SCHEMA = object_schema({
 })
 
 
+def chat_review(payload, model, key, base_url):
+    if not base_url:
+        raise ValueError("Configure AUTO_IMPROVE_REVIEW_BASE_URL for Chat Completions")
+    request = Request(
+        f"{base_url}/chat/completions",
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+        data=json_text({
+            "model": model, "max_tokens": 16384, "response_format": {"type": "json_object"},
+            "messages": [
+                {"role": "system", "content": SYSTEM + "\nReturn JSON matching this schema:\n" + json_text(OUTPUT_SCHEMA)},
+                {"role": "user", "content": json_text(payload)},
+            ],
+        }).encode(),
+    )
+    try:
+        with urlopen(request, timeout=900) as response:
+            body = json.load(response)
+        choice = body["choices"][0]
+        if choice["finish_reason"] != "stop":
+            raise ValueError
+        result = json.loads(choice["message"]["content"])
+        if not isinstance(result, dict) or set(result) != set(OUTPUT_SCHEMA["required"]):
+            raise ValueError
+    except HTTPError as error:
+        raise ValueError(f"Chat Completions review returned HTTP {error.code}") from None
+    except (IndexError, KeyError, TypeError, ValueError):
+        raise ValueError("Invalid or incomplete Chat Completions review response") from None
+    usage = body.get("usage") or {}
+    return result, {k: v for k, v in usage.items() if k.endswith("_tokens") and type(v) is int}
+
+
 def model_review(payload):
-    """Run one tool-less Claude Code session, as Benchmark Auto-Improve does."""
+    """Use the Auto-Improve gateway and model without granting access to tools."""
+    agent = os.environ.get("AUTO_IMPROVE_REVIEW_AGENT", "chat-completions")
     model = os.environ.get("AUTO_IMPROVE_REVIEW_MODEL", "").strip()
     key = os.environ.get("AUTO_IMPROVE_REVIEW_API_KEY", "").strip()
+    base_url = os.environ.get("AUTO_IMPROVE_REVIEW_BASE_URL", "").strip().rstrip("/")
+    if not model or not key:
+        raise ValueError("Configure AUTO_IMPROVE_REVIEW_MODEL and AUTO_IMPROVE_REVIEW_API_KEY")
+    if agent == "chat-completions":
+        return chat_review(payload, model, key, base_url)
+    if agent != "claude-code":
+        raise ValueError("AUTO_IMPROVE_REVIEW_AGENT must be chat-completions or claude-code")
     executable = shutil.which("claude")
-    if not model or not key or not executable:
-        raise ValueError("Configure AUTO_IMPROVE_REVIEW_MODEL/API_KEY and install the pinned Claude Code CLI")
+    if not executable:
+        raise ValueError("Install the pinned Claude Code CLI")
     with tempfile.TemporaryDirectory() as workspace:
         # Bare mode skips hooks and settings. The session has no tools, so issue text cannot act.
         env = {name: os.environ[name] for name in ("PATH", "LANG", "SSL_CERT_FILE", "https_proxy", "no_proxy")
                if name in os.environ}
         env.update({"ANTHROPIC_API_KEY": key, "CLAUDE_CONFIG_DIR": str(Path(workspace) / ".session"),
                     "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"})
-        if os.environ.get("AUTO_IMPROVE_REVIEW_BASE_URL"):
-            env["ANTHROPIC_BASE_URL"] = os.environ["AUTO_IMPROVE_REVIEW_BASE_URL"]
+        if base_url:
+            env["ANTHROPIC_BASE_URL"] = base_url.removesuffix("/v1")
         command = [executable, "--restricted", "--bare", "-p", "--model", model, "--tools", "",
                    "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
                    "--no-session-persistence", "--permission-mode", "dontAsk",
