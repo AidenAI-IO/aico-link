@@ -57,7 +57,7 @@ func TestConfigMeta_Valid(t *testing.T) {
 		WidgetText: true, WidgetTextarea: true, WidgetNumber: true,
 		WidgetBoolean: true, WidgetSelect: true, WidgetList: true,
 	}
-	validOps := map[string]bool{"eq": true, "ne": true, "in": true, "notIn": true, "truthy": true, "providerType": true}
+	validOps := map[string]bool{"eq": true, "ne": true, "in": true, "notIn": true, "notPrefix": true, "truthy": true, "providerType": true}
 
 	idx := fieldIndex(t)
 	seenSections := map[string]bool{}
@@ -1047,6 +1047,7 @@ providerVisible:
 		{path: "voice_model_providers.model", provider: "gemini", value: "gemini-3.1-flash-live-preview"},
 		{path: "voice_model_providers.model", provider: "xai", value: "grok-voice-latest"},
 		{path: "voice_model_providers.model", provider: "stepfun", value: realtimevoice.DefaultStepFunRealtimeModel},
+		{path: "voice_model_providers.model", provider: "openrouter", value: realtimevoice.DefaultOpenRouterRealtimeModel},
 		{path: "voice_model_providers.voice", provider: "speko", value: "auto"},
 		{path: "voice_model_providers.voice", provider: "openai", value: realtimevoice.DefaultOpenAILiveVoice},
 		{path: "voice_model_providers.voice", provider: "gemini", value: "Puck"},
@@ -1062,6 +1063,45 @@ providerVisible:
 			}
 			t.Fatalf("%s missing %s placeholder %#v: %#v", tt.path, tt.provider, tt.value, field.PlaceholderWhen)
 		})
+	}
+}
+
+// Voices differ per OpenRouter model, and an unmatched placeholder falls back
+// to the field default, which is a Qwen voice.
+func TestConfigMeta_OpenRouterVoiceFollowsModel(t *testing.T) {
+	field := fieldIndex(t)["voice_model_providers.voice"]
+	matches := func(rule VisibleRule, model string) bool {
+		values := map[string]string{"voice_model_providers.type": "openrouter", "voice_model_providers.model": model}
+		for _, cond := range rule.All {
+			value := values[cond.Field]
+			if cond.Op == "eq" && value != cond.Value || cond.Op == "ne" && value == cond.Value ||
+				cond.Op == "notPrefix" && strings.HasPrefix(value, cond.Value) ||
+				cond.Op == "in" && !slices.Contains(cond.Values, value) {
+				return false
+			}
+		}
+		return true
+	}
+	for model, want := range map[string]string{
+		"":                             "marin",
+		"openai/gpt-realtime-2.1":      "marin",
+		"openai/gpt-realtime-2.1-mini": "marin",
+		"microsoft/azure-realtime":     "ava",
+		"microsoft/realtime-flash-1":   "en-US-AvaNeural",
+		"x-ai/grok-voice":              "",
+	} {
+		index := slices.IndexFunc(field.PlaceholderWhen, func(p ConditionalPlaceholder) bool { return matches(p.When, model) })
+		if index < 0 || field.PlaceholderWhen[index].Value != want {
+			t.Errorf("voice placeholder for %q: index=%d, want %q", model, index, want)
+		}
+		if !matches(*field.VisibleWhen, model) {
+			t.Errorf("voice hidden for %q", model)
+		}
+	}
+	for _, model := range []string{"openai/gpt-live-1", "openai/gpt-live-1.2", "openai/gpt-live-1.2:nitro"} {
+		if matches(*field.VisibleWhen, model) {
+			t.Errorf("voice offered for %q, which ignores it", model)
+		}
 	}
 }
 

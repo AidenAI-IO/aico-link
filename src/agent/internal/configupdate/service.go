@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"aico-agent/internal/agent"
+	"aico-agent/internal/agent/realtimevoice"
 	"aico-agent/internal/configdoc"
 	"github.com/BurntSushi/toml"
 )
@@ -172,6 +173,9 @@ func (s *Service) update(path string, patchJSON []byte, commit bool) (Result, er
 		return Result{}, invalidConfigUpdate(err)
 	}
 	if err := preserveProviderCredentials(patch, current); err != nil {
+		return Result{}, invalidConfigUpdate(err)
+	}
+	if err := resetVoicesOfChangedModels(patch, current); err != nil {
 		return Result{}, invalidConfigUpdate(err)
 	}
 	patch = filterNoopConfigPatch(patch, currentValues)
@@ -775,6 +779,62 @@ func preserveProviderCredentials(patch map[string]json.RawMessage, current agent
 		}
 		patch[section] = encoded
 	}
+	return nil
+}
+
+// resetVoicesOfChangedModels clears a realtime voice that belongs to the model
+// or provider being replaced, unless the patch also chooses a voice. An empty voice lets
+// the new model use its own default.
+func resetVoicesOfChangedModels(patch map[string]json.RawMessage, current agent.Config) error {
+	const section = "voice_model_providers"
+	rawSection, ok := patch[section]
+	if !ok {
+		return nil
+	}
+	var records map[string]json.RawMessage
+	if err := json.Unmarshal(rawSection, &records); err != nil {
+		return fmt.Errorf("%s provider patch must be an object: %w", section, err)
+	}
+	changed := false
+	for name, rawRecord := range records {
+		previous, exists := current.VoiceModelProviders[name]
+		if !exists || previous.Voice == "" {
+			continue
+		}
+		var record map[string]json.RawMessage
+		if json.Unmarshal(rawRecord, &record) != nil || record == nil {
+			continue // a deletion, or a value the schema check rejects
+		}
+		if _, voiceSubmitted := record["voice"]; voiceSubmitted {
+			continue
+		}
+		providerType, model := previous.Type, previous.Model
+		if raw, submitted := record["type"]; submitted && json.Unmarshal(raw, &providerType) != nil {
+			continue
+		}
+		if raw, submitted := record["model"]; submitted && json.Unmarshal(raw, &model) != nil {
+			continue
+		}
+		sameType := strings.EqualFold(strings.TrimSpace(providerType), strings.TrimSpace(previous.Type))
+		if sameType && realtimevoice.VoiceSurvivesModelChange(previous.Type, previous.Model, model) {
+			continue
+		}
+		record["voice"] = json.RawMessage("null")
+		encoded, err := json.Marshal(record)
+		if err != nil {
+			return err
+		}
+		records[name] = encoded
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	encoded, err := json.Marshal(records)
+	if err != nil {
+		return err
+	}
+	patch[section] = encoded
 	return nil
 }
 

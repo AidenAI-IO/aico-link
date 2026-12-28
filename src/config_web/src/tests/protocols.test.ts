@@ -11,7 +11,7 @@ import { connect } from '../api/wifi';
 import { wifiEndpoint } from '../pages/MCP';
 import { createRouter } from '../app/router';
 import { routeTransitionDirection } from '../app/App';
-import { displayDefault } from '../lib/schema';
+import { displayDefault, matches } from '../lib/schema';
 import {
   currentNetworks,
   otherNetworks,
@@ -30,6 +30,12 @@ import type { LogParser } from '../lib/logs';
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+it('hides a field for every model sharing a prefix', () => {
+  const rule = { all: [{ field: 'model', op: 'notPrefix', value: 'openai/gpt-live-' }] };
+  expect(matches(rule, { model: 'openai/gpt-live-1.2:nitro' })).toBe(false);
+  expect(matches(rule, { model: 'openai/gpt-realtime-2.1' })).toBe(true);
+  expect(matches(rule, {})).toBe(true);
 });
 it('produces HTTP-safe UUIDs and SHA-256 hashes at padding and chunk boundaries', async () => {
   for (let index = 0; index < 20; index++)

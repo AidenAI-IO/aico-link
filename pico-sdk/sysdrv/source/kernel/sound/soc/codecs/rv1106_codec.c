@@ -107,6 +107,7 @@ struct rv1106_codec_priv {
 	unsigned int init_mic_gain;
 	unsigned int init_alc_gain;
 	unsigned int init_lineout_gain;
+	unsigned int suspend_lineout_gain;
 
 	bool adc_enable;
 	bool dac_enable;
@@ -1722,6 +1723,17 @@ static struct snd_soc_dai_driver rv1106_dai[] = {
 static int rv1106_suspend(struct snd_soc_component *component)
 {
 	struct rv1106_codec_priv *rv1106 = snd_soc_component_get_drvdata(component);
+	int ret;
+
+	/* Deep sleep resets LINEOUT to -39 dB. The codec registers are
+	 * volatile, so regcache_sync() cannot restore the mixer setting.
+	 */
+	ret = regmap_read(rv1106->regmap, ACODEC_DAC_ANA_CTL2,
+			  &rv1106->suspend_lineout_gain);
+	if (ret) {
+		rv1106->suspend_lineout_gain = NOT_SPECIFIED;
+		dev_warn(rv1106->plat_dev, "Failed to save LINEOUT gain: %d\n", ret);
+	}
 
 	rv1106_codec_dlp_down(rv1106);
 	clk_disable_unprepare(rv1106->mclk_acodec);
@@ -1750,6 +1762,13 @@ static int rv1106_resume(struct snd_soc_component *component)
 	}
 
 	rv1106_codec_dlp_up(rv1106);
+	if (rv1106->suspend_lineout_gain != NOT_SPECIFIED) {
+		ret = regmap_update_bits(rv1106->regmap, ACODEC_DAC_ANA_CTL2,
+					 ACODEC_DAC_LINEOUT_GAIN_MSK,
+					 rv1106->suspend_lineout_gain);
+		if (ret)
+			dev_err(rv1106->plat_dev, "Failed to restore LINEOUT gain: %d\n", ret);
+	}
 out:
 	rv1106_set_bias_level(component, SND_SOC_BIAS_STANDBY);
 	return ret;

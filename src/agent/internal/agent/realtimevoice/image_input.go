@@ -17,6 +17,9 @@ var imageInputModelPrefixes = []string{
 // SupportsImageInput reports whether the realtime model selected for provider
 // accepts images in the conversation. An empty model is the provider default.
 func SupportsImageInput(provider, model string) bool {
+	if normalizeProviderName(provider) == ProviderOpenRouter {
+		return false
+	}
 	model = strings.ToLower(strings.TrimSpace(model))
 	if index := strings.LastIndex(model, "/"); index >= 0 {
 		model = model[index+1:]

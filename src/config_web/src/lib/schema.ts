@@ -51,6 +51,8 @@ export function matches(rule: Rule | undefined, ctx: Record<string, unknown>): b
         return (condition.values || []).includes(text);
       case 'notIn':
         return !(condition.values || []).includes(text);
+      case 'notPrefix':
+        return !text.startsWith(String(condition.value ?? ''));
       case 'truthy':
         return !!value;
       case 'providerType':

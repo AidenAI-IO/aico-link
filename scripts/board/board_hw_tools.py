@@ -760,6 +760,15 @@ def read_int(path: str) -> int | None:
         return None
 
 
+def lineout_gain() -> int | None:
+    output = run_text(["amixer", "-c", "rv1106acodec", "cget", "name=DAC LINEOUT Volume"], timeout=3)
+    for line in output.splitlines():
+        key, _, value = line.partition("=")
+        if key.strip() == ": values" and value.strip().isdigit():
+            return int(value)
+    return None
+
+
 def watch_suspend(stop: threading.Event, entry: dict, base: float) -> None:
     """Keep ENTRY at the last wall and monotonic time before the system suspends.
 
@@ -883,6 +892,7 @@ def cmd_sleep_cycle(args: argparse.Namespace) -> int:
             command = [sys.executable, args.fallback_power, "deep-sleep", "--execute"]
 
     fallback_s = args.hold_s if args.wake == "timer" else args.hold_s + args.timeout_s
+    lineout_before = lineout_gain()
     stats_before = read_int(SUSPEND_STATS)
     try:
         armed = mcu_write(sock, "set_wakeup_timer", delay_s=fallback_s)
@@ -956,6 +966,12 @@ def cmd_sleep_cycle(args: argparse.Namespace) -> int:
             report.info(line)
         return report.exit_code()
     report.pass_(f"{command_text} suspended and returned")
+    if lineout_before is None:
+        report.warn("DAC LINEOUT unavailable before suspend; cannot check gain retention")
+    else:
+        lineout_after = lineout_gain()
+        report.check(lineout_after == lineout_before,
+                     f"DAC LINEOUT gain: before suspend {lineout_before}, after resume {lineout_after}")
     stats_after = read_int(SUSPEND_STATS)
     irq_after = irq_count(args.irq_name)
     stats_delta = None if stats_before is None or stats_after is None else stats_after - stats_before
