@@ -737,33 +737,32 @@ bool WakeupListener::is_running() const {
 
 // Rockit's AMIX can report success for a rejected integer value. Write
 // the codec control directly and check what ALSA returns before capture.
-static bool set_mic_alc(int fd, const char* side, int gain) {
+static bool set_mic_control(int fd, const char* name, int gain, const char* legacy_name = nullptr) {
     snd_ctl_elem_value control{};
     control.id.iface = SNDRV_CTL_ELEM_IFACE_MIXER;
-    char* name = reinterpret_cast<char*>(control.id.name);
-    snprintf(name, sizeof(control.id.name), "ADC ALC %s Volume", side);
+    char* id = reinterpret_cast<char*>(control.id.name);
+    snprintf(id, sizeof(control.id.name), "%s", name);
     control.value.integer.value[0] = gain;
     int rc = xioctl(fd, SNDRV_CTL_IOCTL_ELEM_WRITE, &control);
-    if (rc < 0 && errno == ENOENT) {
-        // Older kernels omit the Volume suffix.
-        snprintf(name, sizeof(control.id.name), "ADC ALC %s", side);
+    if (rc < 0 && errno == ENOENT && legacy_name) {
+        snprintf(id, sizeof(control.id.name), "%s", legacy_name);
         rc = xioctl(fd, SNDRV_CTL_IOCTL_ELEM_WRITE, &control);
     }
     if (rc < 0 || xioctl(fd, SNDRV_CTL_IOCTL_ELEM_READ, &control) < 0) {
-        AICO_LOG_ERROR("recording", "mic_gain_failed", "side=%s requested=%d error=%s",
-                       side, gain, strerror(errno));
+        AICO_LOG_ERROR("recording", "mic_gain_failed", "control=%s requested=%d error=%s",
+                       id, gain, strerror(errno));
         return false;
     }
     const long actual = control.value.integer.value[0];
     if (actual != gain) {
-        AICO_LOG_ERROR("recording", "mic_gain_mismatch", "side=%s requested=%d actual=%ld",
-                       side, gain, actual);
+        AICO_LOG_ERROR("recording", "mic_gain_mismatch", "control=%s requested=%d actual=%ld",
+                       id, gain, actual);
         return false;
     }
     return true;
 }
 
-static bool set_mic_gain(int card, int gain) {
+static bool set_mic_gain(int card, int alc_gain) {
     const std::string path = "/dev/snd/controlC" + std::to_string(card);
     int fd = open(path.c_str(), O_RDWR | O_CLOEXEC);
     if (fd < 0) {
@@ -771,9 +770,16 @@ static bool set_mic_gain(int card, int gain) {
                        path.c_str(), strerror(errno));
         return false;
     }
-    const bool ok = set_mic_alc(fd, "Left", gain) && set_mic_alc(fd, "Right", gain);
+    // Deep sleep can clear the RV1106 mic preamp even when ALC reads back
+    // correctly. Restore the aico-audio-mixer boot setting on every open.
+    constexpr int mic_gain = 3;
+    const bool ok = set_mic_control(fd, "ADC MIC Left Gain", mic_gain) &&
+                    set_mic_control(fd, "ADC MIC Right Gain", mic_gain) &&
+                    set_mic_control(fd, "ADC ALC Left Volume", alc_gain, "ADC ALC Left") &&
+                    set_mic_control(fd, "ADC ALC Right Volume", alc_gain, "ADC ALC Right");
     close(fd);
-    if (ok) AICO_LOG_INFO("recording", "mic_gain_verified", "card=%d alc=%d", card, gain);
+    if (ok) AICO_LOG_INFO("recording", "mic_gain_verified", "card=%d alc=%d mic=%d",
+                          card, alc_gain, mic_gain);
     return ok;
 }
 
