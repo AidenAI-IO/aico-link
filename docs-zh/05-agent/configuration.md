@@ -893,10 +893,10 @@ Global 区域工作空间的 OpenRouter API Key。适配器连接到
 
 - **OpenAI Realtime GA 事件协议**（双向 24 kHz 单声道 PCM16，提供 `delegate` 函数工具）：支持对话式语音到语音模型，例如
   `openai/gpt-realtime-2.1`（默认，启用 `gpt-transcribe` 输入转写；若 Azure Voice Live 等上游端点拒绝输入转写则自动回退）、
-  `openai/gpt-realtime-2.1-mini`、`x-ai/grok-voice`、`elevenlabs/realtime-v1-mini` / `realtime-v1-max`、
-  `qwen/qwen3.8-omni-flash-realtime`、`qwen/qwen-audio-3.1-realtime-*`（文档未说明是否返回输入转写）、
-  `google/gemini-4-live` / `gemini-3.8-live` / `gemini-live-1`（输出音频和转写，alpha 期间不支持手动取消，回传工具结果后自动继续）、
-  `microsoft/realtime-flash-1` / `azure-realtime` 以及 `fish-audio/realtime-1-mini`。近期历史通过指令传入，因为部分上游会拒绝重放条目或对其限流。
+  `openai/gpt-realtime-2.1-mini`、`x-ai/grok-voice`、`elevenlabs/realtime-v1-mini`、`elevenlabs/realtime-v1-max`、
+  `qwen/qwen3.8-omni-flash-realtime`、`qwen/qwen-audio-3.1-realtime-*`、
+  `google/gemini-4-live`、`google/gemini-3.8-live`、`google/gemini-live-1`（输出音频和转写，alpha 期间不支持手动取消，回传工具结果后自动继续）、
+  `microsoft/realtime-flash-1`、`microsoft/azure-realtime` 以及 `fish-audio/realtime-1-mini`。近期历史通过指令传入，因为部分上游会拒绝重放条目或对其限流。
 - **GPT-Live 原生 WebSocket 协议**（`openai/gpt-live-1`、`openai/gpt-live-1.2`）：全双工 24 kHz PCM16 音频/文本，使用原生客户端委派
   （`session.delegation.created` / `session.commentary.append`，无前台工具），通过 `session.start` 指令注入启动历史，
   并协商 `openrouter-events` 接收会话元数据/费用事件。不支持 WebRTC 屏幕视频；如需使用 `gpt-live-1.2` 共享屏幕，请改用原生的 `openai` 提供商。

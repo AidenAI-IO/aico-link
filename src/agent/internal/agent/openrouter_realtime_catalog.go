@@ -94,14 +94,14 @@ var openRouterRealtimeRecommendations = []openRouterRealtimeModelRecommendation{
 	{
 		id:            "qwen/qwen-audio-3.1-realtime-plus",
 		recommended:   false,
-		descriptionEN: "Qwen Audio 3.1 Realtime Plus (no caller transcript during alpha)",
-		descriptionZH: "Qwen Audio 3.1 Realtime Plus（Alpha 期间无用户侧文字转录）",
+		descriptionEN: "Qwen Audio 3.1 Realtime Plus speech-to-speech with transcripts",
+		descriptionZH: "Qwen Audio 3.1 Realtime Plus 语音对话，支持双向转录",
 	},
 	{
 		id:            "qwen/qwen-audio-3.1-realtime-flash",
 		recommended:   false,
-		descriptionEN: "Qwen Audio 3.1 Realtime Flash (no caller transcript during alpha)",
-		descriptionZH: "Qwen Audio 3.1 Realtime Flash（Alpha 期间无用户侧文字转录）",
+		descriptionEN: "Qwen Audio 3.1 Realtime Flash speech-to-speech with transcripts",
+		descriptionZH: "Qwen Audio 3.1 Realtime Flash 语音对话，支持双向转录",
 	},
 	{
 		id:            "google/gemini-4-live",

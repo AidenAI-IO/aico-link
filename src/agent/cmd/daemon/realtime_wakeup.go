@@ -2171,7 +2171,9 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 			logging.Infof("agent", "realtime", "Tool result sent during another reply: response_id=%s failed=%t reply_due=%t", turnState.responseID, failed, toolReply.due)
 			return nil
 		}
-		toolReply.due = false
+		// Asking is not telling: a failure stays due until its reply finishes.
+		toolReply.due = toolReply.due || failed
+		toolReply.requestedEarlier = false
 		requestResponse()
 		requestOwner = chatOutput()
 		if err := responseContinuer.CreateResponse(ctx); err != nil {

@@ -1254,12 +1254,11 @@ an `endpoint` override) and dispatches protocols by `model`:
   `openai/gpt-realtime-2.1` (default; enables `gpt-transcribe` caller
   transcription with automatic fallback if an upstream endpoint such as Azure
   Voice Live rejects it), `openai/gpt-realtime-2.1-mini`, `x-ai/grok-voice`,
-  `elevenlabs/realtime-v1-mini` / `realtime-v1-max`,
-  `qwen/qwen3.8-omni-flash-realtime`, `qwen/qwen-audio-3.1-realtime-*` (caller
-  transcripts not documented), `google/gemini-4-live` / `gemini-3.8-live` /
-  `gemini-live-1` (audio output with transcripts, no manual cancellation
+  `elevenlabs/realtime-v1-mini`, `elevenlabs/realtime-v1-max`,
+  `qwen/qwen3.8-omni-flash-realtime`, `qwen/qwen-audio-3.1-realtime-*`,
+  `google/gemini-4-live`, `google/gemini-3.8-live`, `google/gemini-live-1` (audio output with transcripts, no manual cancellation
   during alpha; auto-continues after tool results),
-  `microsoft/realtime-flash-1` / `azure-realtime`, and
+  `microsoft/realtime-flash-1`, `microsoft/azure-realtime`, and
   `fish-audio/realtime-1-mini`. Recent history is supplied in the
   instructions, because some upstreams refuse or rate-limit replayed items.
 - **GPT-Live native WebSocket protocol** (`openai/gpt-live-1`,

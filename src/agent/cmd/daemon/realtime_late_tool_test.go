@@ -196,12 +196,47 @@ func TestRealtimeLateFailureSurvivesUndeliveredReply(t *testing.T) {
 			if name == "empty transcript during reply" {
 				s.events <- empty
 			}
-			s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseCancelled, ResponseID: "undelivered", Status: "cancelled"}
+			// Only the discard can keep the failure due when the provider
+			// reports the reply as completed.
+			terminal := realtimevoice.Event{Kind: realtimevoice.EventResponseDone, ResponseID: "undelivered", Status: "completed"}
+			if name == "cut off" {
+				terminal.Kind, terminal.Status = realtimevoice.EventResponseCancelled, "cancelled"
+			}
+			s.events <- terminal
 			requireCreate(t, s, done)
 			s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted, ResponseID: "failure"}
 			s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseDone, ResponseID: "failure", Status: "completed"}
 			requireNoCreate(t, s, done, "after the failure was reported")
 		})
+	}
+}
+
+// The reply that reports a failure can itself be cut off, whether it was
+// requested at once or after another reply. The failure is then still untold.
+func TestRealtimeCutOffFailureReplyIsRequestedAgain(t *testing.T) {
+	for _, late := range []bool{false, true} {
+		var interruptErr error
+		s, _, done, finish := lateToolSessionWithInterrupt(t, &interruptErr)
+		if late {
+			speak(s)
+			s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted, ResponseID: "other"}
+			time.Sleep(50 * time.Millisecond)
+		}
+		finish(true)
+		requireToolResult(t, s)
+		if late {
+			s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseDone, ResponseID: "other", Status: "completed"}
+		}
+		requireCreate(t, s, done)
+		s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted, ResponseID: "failure"}
+		s.events <- realtimevoice.Event{Kind: realtimevoice.EventSpeechStarted}
+		s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseCancelled, ResponseID: "failure", Status: "cancelled"}
+		requireNoCreate(t, s, done, "over the user's speech")
+		s.events <- realtimevoice.Event{Kind: realtimevoice.EventSpeechStopped, Status: "turn_invalid"}
+		requireCreate(t, s, done)
+		s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted, ResponseID: "again"}
+		s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseDone, ResponseID: "again", Status: "completed"}
+		requireNoCreate(t, s, done, "after the failure was reported")
 	}
 }
 
