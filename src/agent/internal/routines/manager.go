@@ -75,6 +75,9 @@ type Manager struct {
 	activeID   string
 	activeStop context.CancelFunc
 	lastEnd    time.Time
+	// runStopped marks the active run as stopped by StopRun, so a repeating
+	// routine keeps its schedule instead of failing.
+	runStopped bool
 	systemMu   sync.Mutex
 	handlers   map[string]func(Routine)
 }
@@ -413,6 +416,90 @@ func (m *Manager) Cancel(ctx context.Context, id string) (Routine, error) {
 	return m.state.Routines[i], nil
 }
 
+// Pause keeps a routine without running it until Resume. A running occurrence
+// has to finish or be stopped first.
+func (m *Manager) Pause(ctx context.Context, id string) (Routine, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.ctx.Err(); err != nil {
+		return Routine{}, err
+	}
+	next := m.snapshot()
+	i := userIndex(next.Routines, id)
+	if i < 0 {
+		return Routine{}, errors.New("routine not found")
+	}
+	switch next.Routines[i].Status {
+	case "paused":
+		return next.Routines[i], nil
+	case "scheduled", "queued":
+	case "running":
+		return Routine{}, errors.New("wait for the running routine to stop before pausing it")
+	default:
+		return Routine{}, errors.New("only a scheduled routine can be paused")
+	}
+	next.Routines[i].Status = "paused"
+	if err := m.commit(next); err != nil {
+		return Routine{}, err
+	}
+	m.reconcileLocked(ctx)
+	m.signal(m.changed)
+	return m.state.Routines[i], nil
+}
+
+// Resume arms a paused routine again. A repeating routine continues at its
+// next occurrence, skipping those missed while paused. A one-off routine whose
+// time has passed is refused: running it late needs a new time.
+func (m *Manager) Resume(ctx context.Context, id string) (Routine, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.ctx.Err(); err != nil {
+		return Routine{}, err
+	}
+	i := userIndex(m.state.Routines, id)
+	if i < 0 {
+		return Routine{}, errors.New("routine not found")
+	}
+	r := m.state.Routines[i]
+	if r.Status != "paused" {
+		return Routine{}, errors.New("only a paused routine can be resumed")
+	}
+	if !r.RunAt.After(m.now()) {
+		if r.IntervalS == 0 {
+			return Routine{}, errors.New("the routine's time passed while it was paused; update it with a new time")
+		}
+		r.RunAt = nextOccurrence(r, m.now())
+	}
+	return m.saveLocked(ctx, r, i)
+}
+
+// StopRun cancels the running occurrence only. A repeating routine stays
+// scheduled for its next occurrence; a one-off routine ends as cancelled.
+func (m *Manager) StopRun(id string) (Routine, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.ctx.Err(); err != nil {
+		return Routine{}, err
+	}
+	i := userIndex(m.state.Routines, id)
+	if i < 0 {
+		return Routine{}, errors.New("routine not found")
+	}
+	if m.activeID != id || m.activeStop == nil || m.state.Routines[i].Status != "running" {
+		return Routine{}, errors.New("the routine is not running")
+	}
+	m.runStopped = true
+	m.activeStop()
+	return m.state.Routines[i], nil
+}
+
+// nextOccurrence is the first repetition after now, on the original cadence.
+func nextOccurrence(r Routine, now time.Time) time.Time {
+	interval := time.Duration(r.IntervalS) * time.Second
+	steps := now.Sub(r.RunAt)/interval + 1
+	return r.RunAt.Add(max(steps, 1) * interval)
+}
+
 // Clear removes every routine, releases the MCU wakeup timer when owned, and
 // persists an empty routine list. Cursor and generation are kept so wake-event
 // reconciliation does not replay old MCU events after a handoff reset.
@@ -742,7 +829,7 @@ func (m *Manager) worker() {
 			}
 			r := next.Routines[i]
 			ctx, stop := context.WithCancel(m.ctx)
-			m.activeID, m.activeStop = r.ID, stop
+			m.activeID, m.activeStop, m.runStopped = r.ID, stop, false
 			m.mu.Unlock()
 			result, err := m.run(ctx, r)
 			shutdown := m.ctx.Err() != nil
@@ -786,12 +873,12 @@ func (m *Manager) finish(id string, result string, runErr error, shutdown bool) 
 	current.Result, current.Error, current.Status = limitText(result), "", "completed"
 	if shutdown {
 		current.Error, current.Status = "Agent stopped during execution; inspect the session before rescheduling", "interrupted"
-	} else if runErr != nil {
+	} else if m.runStopped && current.IntervalS == 0 {
+		current.Status = "cancelled"
+	} else if runErr != nil && !m.runStopped {
 		current.Error, current.Status = runErr.Error(), "failed"
 	} else if current.IntervalS > 0 {
-		interval := time.Duration(current.IntervalS) * time.Second
-		steps := m.now().Sub(current.RunAt)/interval + 1
-		current.RunAt = current.RunAt.Add(max(steps, 1) * interval)
+		current.RunAt = nextOccurrence(*current, m.now())
 		current.Status = "scheduled"
 		next.OwnsTimer = true
 	}

@@ -319,6 +319,9 @@ reorder, and inspect them through these endpoints:
 | `GET /api/agent-tasks` | `{"enabled": bool, "tasks": [...]}`: unfinished tasks, started work first, then waiting work in run order. `enabled` indicates whether the server has a task controller. `takeovers` lists finished tasks [waiting for the user](human-handoff.md#how-it-works). |
 | `GET /api/agent-tasks/{id}` | `{"task": ..., "timeline": {"steps": [...], "omitted": n}}` for one task. |
 | `DELETE /api/agent-tasks/{id}` | Cancels the task, with the same rules as `cancel_agent_task`. |
+| `GET /api/agent-tasks/history` | Finished tasks, newest first, 20 per page. Pass `next_cursor` as `before` for the next page. |
+| `GET /api/agent-tasks/history/{id}` | One finished task with its result and steps. |
+| `DELETE /api/agent-tasks/history/{id}` | Deletes a finished task's record and answers `204`. An execution that an active memory cites as evidence is hidden instead, until retention removes it. |
 | `PUT /api/agent-tasks/order` | `{"task_ids": [...]}` sets the order of queued tasks. The list must name exactly the tasks queued now; otherwise the request answers `409` and nothing changes. |
 | `POST /api/agent-tasks/{id}/takeover` | `{"option_id": "..."}` answers a finished task that waits for the user and, unless declined, queues the follow-up task. |
 

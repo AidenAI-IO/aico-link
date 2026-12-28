@@ -32,9 +32,12 @@ type taskEpisodeIndexCache struct {
 }
 
 type TaskEpisode struct {
-	ID                  string                 `yaml:"id" json:"id"`
-	TaskID              string                 `yaml:"task_id,omitempty" json:"task_id,omitempty"`
-	TaskCreatedAt       string                 `yaml:"task_created_at,omitempty" json:"task_created_at,omitempty"`
+	ID            string `yaml:"id" json:"id"`
+	TaskID        string `yaml:"task_id,omitempty" json:"task_id,omitempty"`
+	TaskCreatedAt string `yaml:"task_created_at,omitempty" json:"task_created_at,omitempty"`
+	// HistoryHidden is set when the user deleted the task from the history but
+	// an active memory still cites this episode as evidence.
+	HistoryHidden       bool                   `yaml:"history_hidden,omitempty" json:"history_hidden,omitempty"`
 	Status              string                 `yaml:"status" json:"status"`
 	StartedAt           string                 `yaml:"started_at" json:"started_at"`
 	EndedAt             string                 `yaml:"ended_at" json:"ended_at"`
@@ -106,6 +109,7 @@ type episodeIndex struct {
 type episodeIndexEntry struct {
 	ID             string   `yaml:"id" json:"id"`
 	TaskID         string   `yaml:"task_id,omitempty" json:"task_id,omitempty"`
+	HistoryHidden  bool     `yaml:"history_hidden,omitempty" json:"history_hidden,omitempty"`
 	File           string   `yaml:"file" json:"file"`
 	EventsFile     string   `yaml:"events_file" json:"events_file"`
 	Status         string   `yaml:"status" json:"status"`
@@ -1323,6 +1327,7 @@ func (s *TaskEpisodeStore) indexEntryForEpisode(episode TaskEpisode, dir string,
 	return episodeIndexEntry{
 		ID:             episode.ID,
 		TaskID:         episode.TaskID,
+		HistoryHidden:  episode.HistoryHidden,
 		File:           filepath.ToSlash(relMeta),
 		EventsFile:     relEvents,
 		Status:         episode.Status,

@@ -74,14 +74,23 @@ type taskHistoryGroup struct {
 	entries []episodeIndexEntry // Newest execution first.
 }
 
+// handleTaskHistory serves finished background tasks:
+//
+//	GET    /api/agent-tasks/history       finished tasks, newest first
+//	GET    /api/agent-tasks/history/{id}  one finished task with its steps
+//	DELETE /api/agent-tasks/history/{id}  deletes a finished task's record
 func (s *Server) handleTaskHistory(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	if r.Method != http.MethodGet {
-		w.Header().Set("Allow", http.MethodGet)
+	id := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/agent-tasks/history"), "/")
+	if r.Method != http.MethodGet && (r.Method != http.MethodDelete || id == "") {
+		allow := http.MethodGet
+		if id != "" {
+			allow = "GET, DELETE"
+		}
+		w.Header().Set("Allow", allow)
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	id := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/agent-tasks/history"), "/")
 	if strings.Contains(id, "/") {
 		http.NotFound(w, r)
 		return
@@ -96,14 +105,25 @@ func (s *Server) handleTaskHistory(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	var active map[string]bool
+	if tasks := s.agentTaskController(); tasks != nil {
+		active = taskHistoryActiveIDs(tasks.Active())
+	}
+	if r.Method == http.MethodDelete {
+		switch err := store.deleteTaskHistory(s.userFilesMemoryDir, id, active); {
+		case errors.Is(err, os.ErrNotExist):
+			http.NotFound(w, r)
+		case err != nil:
+			http.Error(w, "Could not delete the task", http.StatusInternalServerError)
+		default:
+			w.WriteHeader(http.StatusNoContent)
+		}
+		return
+	}
 	index, err := store.loadIndex()
 	if err != nil {
 		http.Error(w, "Task history is unavailable", http.StatusInternalServerError)
 		return
-	}
-	var active map[string]bool
-	if tasks := s.agentTaskController(); tasks != nil {
-		active = taskHistoryActiveIDs(tasks.Active())
 	}
 	groups := groupTaskHistory(index, active)
 	var catalog map[string]modelsDevProvider
@@ -181,7 +201,7 @@ func taskHistoryEntries(index episodeIndex, active map[string]bool) iter.Seq2[st
 			// Only manager tasks own task_ IDs. Foreground episodes have no
 			// task ID and benchmark executions have a separate namespace.
 			id := entry.TaskID
-			if !strings.HasPrefix(id, "task_") || active[id] {
+			if !strings.HasPrefix(id, "task_") || active[id] || entry.HistoryHidden {
 				continue
 			}
 			visible, known := eligible[id]
@@ -208,6 +228,77 @@ func groupTaskHistory(index episodeIndex, active map[string]bool) []taskHistoryG
 		groups = append(groups, taskHistoryGroup{id: id, entries: []episodeIndexEntry{entry}})
 	}
 	return groups
+}
+
+// deleteTaskHistory removes every execution of a finished task. An episode
+// that an active memory cites is evidence the memory still needs: it stays on
+// disk, hidden from the history, until retention can delete it. Index entries
+// go first, so a directory that fails to delete is an orphan that retention
+// removes, never an entry pointing at nothing.
+func (s *TaskEpisodeStore) deleteTaskHistory(memoryDir, id string, active map[string]bool) error {
+	defer s.lock()()
+	index, err := s.loadIndex()
+	if err != nil {
+		return err
+	}
+	remove := map[string]bool{}
+	for taskID, entry := range taskHistoryEntries(index, active) {
+		if taskID == id {
+			remove[entry.ID] = true
+		}
+	}
+	if len(remove) == 0 {
+		return os.ErrNotExist
+	}
+	referenced := map[string]bool{}
+	if memoryDir != "" {
+		referenced, err = activeEpisodeRefs(
+			NewLongTermMemoryStore(filepath.Join(memoryDir, "long_term")),
+			NewDeviceMemoryStore(filepath.Join(memoryDir, "device")),
+			time.Now().UTC(),
+		)
+		if err != nil {
+			return err
+		}
+	}
+	var dirs []string
+	kept := make([]episodeIndexEntry, 0, len(index.Episodes))
+	for _, entry := range index.Episodes {
+		if !remove[entry.ID] {
+			kept = append(kept, entry)
+			continue
+		}
+		dir, inside := s.entryDir(entry)
+		if inside && !referenced[entry.ID] {
+			dirs = append(dirs, dir)
+			continue
+		}
+		if inside {
+			// Recorded with the episode too, so rebuilding the index keeps it.
+			episode, err := s.readEpisodeMetadata(entry)
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+			if err == nil {
+				episode.HistoryHidden = true
+				if err := writeYAMLAtomic(filepath.Join(dir, "episode.yaml"), episode); err != nil {
+					return err
+				}
+			}
+		}
+		entry.HistoryHidden = true
+		kept = append(kept, entry)
+	}
+	index.Episodes = kept
+	index.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	if err := s.writeIndex(index); err != nil {
+		return err
+	}
+	var failed error
+	for _, dir := range dirs {
+		failed = errors.Join(failed, os.RemoveAll(dir))
+	}
+	return failed
 }
 
 func (s *TaskEpisodeStore) readTaskHistory(group taskHistoryGroup, withSteps bool, catalog map[string]modelsDevProvider) (taskHistoryDetail, error) {

@@ -18,6 +18,9 @@ tool accepts these actions:
 | `create` | `kind`, `task`, either `delay_s` or `run_at`, optional `interval_s` | Save a task in the current backend conversation. |
 | `list` | None | Return schedules, statuses, latest results/errors, and the MCU timer error, if any. |
 | `update` | `id`, complete replacement `task`, either `delay_s` or `run_at`, optional `kind` and `interval_s` | Replace a stopped or pending schedule, keeping its originating session. |
+| `pause` | `id` | Keep a scheduled task without running it. Pausing a running task is refused. |
+| `resume` | `id` | Schedule a paused task again. A repeating routine continues at its next occurrence and skips those missed while paused. A one-off task whose time has passed is refused; update it with a new time. |
+| `stop` | `id` | Cancel only the running occurrence. A repeating routine stays scheduled; a one-off task becomes `cancelled`. |
 | `cancel` | `id` | Cancel future execution and request cancellation if this task is running. |
 
 Creating a schedule requires an explicit `kind` for the work to perform
@@ -136,9 +139,15 @@ The normal lifecycle is:
 scheduled -> queued -> running -> completed
                               -> scheduled (next repetition)
                               -> failed
-scheduled / queued / running -> cancelled
+running -> scheduled (stopped repetition)
+scheduled / queued -> paused -> scheduled
+scheduled / queued / running / paused -> cancelled
 running at shutdown/restart  -> interrupted
 ```
+
+A paused routine is persisted with status `paused` and does not hold the MCU
+timer. `update` also reschedules it. Firmware without `pause` leaves such a
+routine stopped, because it only arms `scheduled` ones.
 
 The MCU wake event (`rtc_timer`, source code 4) makes due work eligible for
 execution. ASR and other wake sources do not run schedules. Cursor advancement
