@@ -106,3 +106,56 @@ func TestMaintenanceSessionAdmitsSignedInLANClient(t *testing.T) {
 		t.Fatalf("signed-in LAN client: status=%d body=%s", response.Code, response.Body.String())
 	}
 }
+
+func TestBackupArchiveMaintenanceConflict(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		ota  bool
+		want string
+	}{
+		{"external maintenance", false, "maintenance_in_progress"},
+		{"firmware update", true, "ota_in_progress"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := newRestoreTestServer(t, t.TempDir())
+			if err := os.WriteFile(server.options.HardwareIDPath, []byte("board-test"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			token, csrf := createRestoreTestSession(t, server)
+			created := serveRestoreTestRequest(server, http.MethodPost, "/api/backup/jobs", []byte(`{"format_version":1}`), token, csrf, true)
+			if created.Code != http.StatusAccepted {
+				t.Fatal(created.Body.String())
+			}
+			job := decodeJSON(t, created)
+			if tc.ota {
+				lock, err := server.acquireOTALock()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer lock.Close()
+			}
+			other := newMaintenanceController(server.options.MaintenanceLockPath)
+			lease, err := other.begin("external", "other", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer lease.Release()
+
+			req := httptest.NewRequest(http.MethodGet, job["archive_url"].(string), nil)
+			req.RemoteAddr = "127.0.0.2:1234"
+			req.Header.Set("Authorization", "Bearer "+job["transfer_token"].(string))
+			resp := httptest.NewRecorder()
+			server.ServeHTTP(resp, req)
+			body := decodeJSON(t, resp)
+			if resp.Code != http.StatusLocked || body["error"] != tc.want || body["retryable"] != true {
+				t.Fatalf("archive status=%d body=%v", resp.Code, body)
+			}
+			status := serveRestoreTestRequest(server, http.MethodGet, "/api/backup/jobs/"+job["job_id"].(string), nil, token, csrf, true)
+			payload := decodeJSON(t, status)
+			detail, _ := payload["error"].(map[string]any)
+			if payload["state"] != "failed" || detail["code"] != tc.want {
+				t.Fatalf("job status=%v", payload)
+			}
+		})
+	}
+}

@@ -476,7 +476,17 @@ func (s *Server) handleBackupArchive(w http.ResponseWriter, r *http.Request, id 
 	defer cancel()
 	lease, err := s.maintenance.begin("backup", id, true)
 	if err != nil {
-		s.finishBackupJob(job, backupJobFailed, "maintenance_in_progress", err.Error())
+		code := "maintenance_in_progress"
+		// The hybrid updater holds the maintenance lock outside Config Web.
+		var busy *maintenanceBusyError
+		if errors.As(err, &busy) && busy.Snapshot.Operation == "" && s.otaUpdateRunning() {
+			code = "ota_in_progress"
+			err = &backupAPIError{
+				Code: code, Status: http.StatusLocked, Retryable: true,
+				Message: "Firmware update in progress. Try creating the backup again after the update finishes.",
+			}
+		}
+		s.finishBackupJob(job, backupJobFailed, code, err.Error())
 		s.writeBackupError(w, err)
 		return
 	}
