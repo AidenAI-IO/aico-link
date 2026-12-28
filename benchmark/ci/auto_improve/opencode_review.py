@@ -15,6 +15,10 @@ from ci.auto_improve.review import validate_output
 from runner.process import terminate_process_tree
 
 
+class _InterruptedFormat(RuntimeError):
+    """The tool-free turn ended without a complete response."""
+
+
 def _config(model: str, base_url: str, system: str, max_turns: int) -> dict:
     spec = {"name": model, "tool_call": True, "attachment": True,
             "modalities": {"input": ["text", "image"], "output": ["text"]},
@@ -70,10 +74,21 @@ def _collect(proc: subprocess.Popen, prompt: str, max_turns: int, usage: dict) -
                     if type(tokens.get(name)) is int:
                         field = name + "_tokens"
                         usage[field] = usage.get(field, 0) + tokens[name]
+            if usage.get("format_retry"):
+                known = ("stop", "length", "tool-calls", "content-filter", "error", "other")
+                finish = reason if reason in known else "unknown"
+                usage.setdefault("format_finish_reasons", []).append(finish)
+                # OpenCode may continue a denied tool call itself. Count that step
+                # against the same budget instead of racing it with a new process.
+                if finish != "stop" and (finish not in ("length", "tool-calls") or usage["num_turns"] >= max_turns):
+                    raise RuntimeError(f"OpenCode formatting failed ({finish})")
             # OpenCode's steps setting prompts the model to stop. Enforce the limit here too.
             if usage["num_turns"] > max_turns or (usage["num_turns"] == max_turns and reason != "stop"):
                 raise RuntimeError("OpenCode review exhausted its turn limit")
-    if proc.wait() or reason != "stop" or not final:
+    status = proc.wait()
+    if not status and usage.get("format_retry") and reason in ("length", "tool-calls"):
+        raise _InterruptedFormat(f"OpenCode formatting interrupted ({reason})")
+    if status or reason != "stop" or not final:
         raise RuntimeError("OpenCode review did not finish with a complete answer")
     text = "".join(final).strip()
     fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", text, re.DOTALL | re.IGNORECASE)
@@ -87,7 +102,9 @@ def ask(workspace: Path, system: str, prompt: str, schema: dict, *, model: str, 
         raise ValueError("Install the pinned OpenCode CLI and configure AUTO_IMPROVE_REVIEW_BASE_URL")
     if any(path.is_symlink() for path in workspace.rglob("*")):
         raise ValueError("OpenCode review workspace must not contain symbolic links")
-    prompt += ("\nReserve the last turn for formatting. Use grep and glob early to locate the relevant "
+    review_turns = max_turns - 2
+    prompt += (f"\nComplete the review in {review_turns} turns, leaving two for format recovery. "
+               "Use grep and glob early to locate the relevant "
                "implementation. Read the source before attributing a defect. Cite workspace-relative paths "
                "without line numbers in source_paths. "
                "Return one JSON object with all required fields, even for an unconfirmed finding. "
@@ -104,7 +121,7 @@ def ask(workspace: Path, system: str, prompt: str, schema: dict, *, model: str, 
                    OPENCODE_DISABLE_MODELS_FETCH="1", OPENCODE_DISABLE_AUTOUPDATE="1")
         command = [executable, "run", "--pure", "--format", "json", "--agent", "reviewer",
                    "--model", f"review/{model}", "--title", "Benchmark review"]
-        config = _config(model, base_url, system, max_turns - 1)
+        config = _config(model, base_url, system, review_turns)
 
         def run(message: str, limit: int) -> str:
             remaining = timeout - (time.monotonic() - started)
@@ -124,7 +141,7 @@ def ask(workspace: Path, system: str, prompt: str, schema: dict, *, model: str, 
                     raise
 
         try:
-            text = run(prompt, max_turns - 1)
+            text = run(prompt, review_turns)
             original_verdict = None
             try:
                 result = json.loads(text)
@@ -138,7 +155,7 @@ def ask(workspace: Path, system: str, prompt: str, schema: dict, *, model: str, 
             except ValueError as exc:
                 problem = str(exc)
             # A completed step can contain prose or a partial object. Reuse this
-            # private session once, with no tools and the original deadline.
+            # private session with no tools and the original deadline.
             usage["format_retry"] = True
             config["permission"] = {"*": "deny", "external_directory": "deny"}
             config["agent"]["reviewer"].pop("steps")
@@ -147,11 +164,18 @@ def ask(workspace: Path, system: str, prompt: str, schema: dict, *, model: str, 
             command.append("--continue")
             if original_verdict is not None:
                 problem += f" Keep verdict={original_verdict}."
-            text = run(f"{problem} Return only the corrected JSON object for the original review. "
-                       "Preserve the verdict. Include every required field and no others. "
-                       "Use empty strings or arrays for inapplicable free-text or list fields. "
-                       "Use only evidence already inspected. Do not invent citations or missing facts. "
-                       "This is the required JSON schema:\n" + json.dumps(schema), usage["num_turns"] + 1)
+            correction = (f"{problem} Return only the corrected JSON object for the original review. "
+                          "Preserve the verdict. Include every required field and no others. "
+                          "Use empty strings or arrays for inapplicable free-text or list fields. "
+                          "Be concise. Tools are disabled. Use only evidence already inspected. Do not invent citations "
+                          "or missing facts. This is the required JSON schema:\n" + json.dumps(schema))
+            format_limit = usage["num_turns"] + 2
+            try:
+                text = run(correction, format_limit)
+            except _InterruptedFormat:
+                text = run("Start over with one compact JSON object. Do not continue the previous output "
+                           "or call tools. Keep explanations brief and cite paths without excerpts. "
+                           + correction, format_limit)
             try:
                 corrected = json.loads(text)
             except json.JSONDecodeError:

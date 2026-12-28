@@ -233,13 +233,17 @@ formatting = "--continue" in sys.argv
 allowed = {name for name, action in cfg["permission"].items() if action == "allow"}
 assert allowed == (set() if formatting else {"read", "grep", "glob"})
 if not formatting:
-    assert cfg["agent"]["reviewer"]["steps"] == 7
     (Path.home() / "session").touch()
 else:
     assert (Path.home() / "session").exists()
 assert Path.cwd() not in Path.home().parents and Path.cwd() != Path.home()
 assert "verdict" in sys.stdin.read()
-for event in json.loads(Path("format.json" if formatting else "events.json").read_text()):
+events = Path("format.json" if formatting else "events.json")
+if formatting and (Path.home() / "formatted").exists():
+    events = Path("retry.json")
+if formatting:
+    (Path.home() / "formatted").touch()
+for event in json.loads(events.read_text()):
     if event == "wait":
         time.sleep(30)
     print(json.dumps(event), flush=True)
@@ -270,9 +274,9 @@ def test_opencode_uses_only_the_completed_final_step(opencode):
     ("Summary", "Still prose", "JSON"),
     ('{"verdict":"confirmed"}', "{}", "fields"),
 ], ids=["prose", "missing-fields", "changed-verdict", "wrong-type", "still-prose", "still-incomplete"])
-def test_opencode_reserves_one_tool_free_turn_for_invalid_output(opencode, initial, answer, error):
+def test_opencode_reformats_invalid_output_without_tools(opencode, initial, answer, error):
     done = {"type": "step_finish", "part": {"reason": "stop"}}
-    events = [{"type": "step_finish", "part": {"reason": "tool-calls"}}] * 6
+    events = [{"type": "step_finish", "part": {"reason": "tool-calls"}}] * 5
     events += [{"type": "text", "part": {"text": initial}}, done]
     (opencode / "events.json").write_text(json.dumps(events))
     (opencode / "format.json").write_text(json.dumps([{"type": "text", "part": {"text": answer}}, done]))
@@ -282,7 +286,38 @@ def test_opencode_reserves_one_tool_free_turn_for_invalid_output(opencode, initi
         assert not (opencode / "response.json").exists()
     else:
         assert review.ask(opencode, "audit", review.ISSUE_AUDIT) == AUDIT_OUTPUT
-    assert json.loads((opencode / "session-usage.json").read_text())["num_turns"] == 8
+    assert json.loads((opencode / "session-usage.json").read_text())["num_turns"] == 7
+
+
+@pytest.mark.parametrize("reason,final_reason", [
+    ("length", "stop"), ("tool-calls", "stop"), ("length", "length"), ("tool-calls", "tool-calls"),
+])
+def test_opencode_recovers_interrupted_formatting_within_budget(opencode, reason, final_reason):
+    def step(text, finish):
+        return [{"type": "step_start"}, {"type": "text", "part": {"text": text}},
+                {"type": "step_finish", "part": {"reason": finish}}]
+
+    events = [{"type": "step_finish", "part": {"reason": "tool-calls"}}] * 5
+    events += step('{"verdict":"confirmed"}', "stop")
+    (opencode / "events.json").write_text(json.dumps(events))
+    interrupted = step(json.dumps({**AUDIT_OUTPUT, "verdict": "refuted"}), reason)
+    final = step(json.dumps(AUDIT_OUTPUT), final_reason)
+    if final_reason != "stop":
+        final.append("wait")
+    if reason == "tool-calls":
+        interrupted += final  # The CLI automatically continues after a denied tool call.
+    else:
+        (opencode / "retry.json").write_text(json.dumps(final))
+    (opencode / "format.json").write_text(json.dumps(interrupted))
+    if final_reason == "stop":
+        assert review.ask(opencode, "audit", review.ISSUE_AUDIT, timeout=5) == AUDIT_OUTPUT
+    else:
+        with pytest.raises(RuntimeError, match=final_reason):
+            review.ask(opencode, "audit", review.ISSUE_AUDIT, timeout=5)
+        assert not (opencode / "response.json").exists()
+    usage = json.loads((opencode / "session-usage.json").read_text())
+    assert usage["num_turns"] == 8
+    assert usage["format_finish_reasons"] == [reason, final_reason]
 
 
 @pytest.mark.parametrize("events,error", [
