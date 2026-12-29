@@ -1,6 +1,6 @@
 ---
 name: pdf
-description: "Read, search, summarize, translate or compare PDFs; extract text and tables, inspect scans, diagrams and datasheets, and cite pages."
+description: "Read, search, summarize, translate or compare PDFs stored on Aico Link (e.g. /share), not on the phone; extract tables, inspect scans, cite pages."
 metadata:
   preferred_model: primary
   allowed_tools: [shell, read_image]
@@ -8,7 +8,14 @@ metadata:
 
 # Read PDFs on Aico Link
 
-Use foreground `shell` on the controller. Use `read_image` for visual evidence. Leave the phone UI and source PDF untouched.
+## First check where the file is
+
+This skill only covers files already on Aico Link. If the PDF is open or saved on the phone, stop here: `shell` cannot reach it. Run none of the commands below, do not search the board for it, and do not open another shared PDF in its place, even if it is the only one. Choose by need instead:
+
+- For a short look, read it on the phone screen, if the user allows operating the phone and the screen is available.
+- For a long document, exact tables or an unavailable screen, say the file has not been read and ask the user to upload it to Aico Link.
+
+For a file on Aico Link, use foreground `shell` on the controller and `read_image` for visual evidence. Leave the phone UI and source PDF untouched.
 
 ## Start with the file
 
