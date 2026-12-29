@@ -43,7 +43,10 @@ func DownloadFileWithToken(ctx context.Context, url string, dst string, expected
 }
 
 func DownloadFileWithOptions(ctx context.Context, url string, dst string, expectedSize int64, options DownloadOptions) error {
-	part := dst + ".part"
+	return downloadFileWithPartial(ctx, url, dst, dst+".part", expectedSize, options)
+}
+
+func downloadFileWithPartial(ctx context.Context, url, dst, part string, expectedSize int64, options DownloadOptions) error {
 	resumeAt := int64(0)
 	if info, err := os.Stat(part); err == nil {
 		resumeAt = info.Size()
