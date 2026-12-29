@@ -92,8 +92,9 @@ was given.
 ## Installing and Using Packages
 
 The Agent prompt tells the model to prefer the standard library and installed
-packages. When installation is necessary, it should use one exact top-level
-version, require a wheel, and verify the resulting environment:
+packages, and to read the bundled `python` skill before installing anything. The
+skill holds the installation procedure: use one exact top-level version, require
+a wheel, and verify the resulting environment:
 
 ```bash
 /usr/bin/python3 -m pip install --only-binary=:all: 'packaging==24.2'

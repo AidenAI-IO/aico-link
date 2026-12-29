@@ -62,7 +62,7 @@ AICO_SCREENSHOT_HEIGHT=<height>
 
 ## 安装和使用软件包
 
-Agent 提示词会告诉模型优先使用标准库和已安装的软件包。必须安装时，应使用一个精确的顶层版本，要求使用 wheel，并验证安装后的环境：
+Agent 提示词会告诉模型优先使用标准库和已安装的软件包，并在安装任何软件包之前先读取内置的 `python` Skill。安装流程由该 Skill 提供：使用一个精确的顶层版本，要求使用 wheel，并验证安装后的环境：
 
 ```bash
 /usr/bin/python3 -m pip install --only-binary=:all: 'packaging==24.2'
