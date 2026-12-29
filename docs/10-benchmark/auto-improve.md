@@ -47,7 +47,7 @@ flowchart TD
    Other attempts of the same task stay in the window. A tool reporting a
    judge error during a failed task still counts as a failure. Each task's
    failure ratio uses only days with at least one retained attempt.
-2. **Diagnosis.** One read-only session scans the task index in `input.json`
+2. **Diagnosis.** A read-only session scans the task index in `input.json`
    before investigating likely causes. It compares outcomes across days,
    failed assertions, rubric verdicts, judge notes, replies and ordered tool
    calls. Fields listed in `detail_only` are available in full in the linked
@@ -68,10 +68,16 @@ flowchart TD
    diagnosis did not itself attribute to the evaluator or environment. Benchmark
    findings need a valid symptom. Every indexed task needs a screened finding,
    an evaluation or environment explanation citing its detail file, or a reason
-   for insufficient evidence tied to that file. The driver records coverage
-   in `manifest.json`. Missing or unexpected task keys block the run before
-   reproduction, publication or marking the window processed. A complete
-   review can still produce zero issues.
+   for insufficient evidence tied to that file. Unexpected keys in the initial
+   diagnosis block the run. For missing tasks the driver starts one follow-up
+   session if usage records show at least eight turns and 30 seconds remain. It stages only
+   the missing tasks, with their own detail file numbers. The driver discards
+   a follow-up that refers to tasks outside this set.
+
+   Screened findings continue even if the follow-up fails or leaves gaps.
+   `manifest.json` records coverage and the job summary lists any missing tasks.
+   The artifact keeps the two responses in `diagnosis.json` and
+   `diagnosis-followup.json`. A complete review can still produce zero issues.
 4. **Reproduction.** Findings whose tasks this runner can execute (`isolated` and
    `mobilegym`) run each target task once on current `main`, in a fresh daemon. An agent finding reproduces
    when the attempt fails and is evaluable; a judge error or environment failure
@@ -79,18 +85,23 @@ flowchart TD
    attempts are not rejudged, so a judge failure stays visible. At least one
    target must reproduce. Findings the runner cannot execute must instead have
    failed in at least two daily runs of the window.
-5. **Audit.** A second read-only session receives the fresh attempt's evidence and
-   the historical observations, and tries to refute the finding: evaluator
-   scoping, setup, environment and model flakiness are checked before the claimed
-   cause. Only `confirmed` findings continue. One issue covers one root cause
-   with one fix: the auditor lists the targets that share it, including at least
-   one that reproduced, and the finding is narrowed to those before deduplication.
+5. **Audit.** An independent read-only session for each finding receives the
+   historical observations and evidence from any fresh attempt. The auditor
+   tries to refute the finding by checking evaluator scope, setup, environment
+   and model flakiness before assessing the proposed cause. Only `confirmed`
+   findings continue. One issue covers one root cause
+   with one fix. The auditor lists the targets that share it, and the driver
+   rechecks that subset before deduplication. Fresh attempts must include at
+   least one reproduction. For device tasks this runner cannot execute, the
+   audited targets must show the failure in at least two distinct daily runs.
+   Benchmark defects must match the stated symptom in those runs.
    Targets the diagnosis grouped but whose cause differs are left for a later
    finding. The auditor writes the issue content, keeping observations, root
    cause and the optional fix direction apart, and only proposes a direction it
    has checked against legitimate uses such as neighboring tasks. Trusted code
    then checks that the issue cites at least one existing repository file and
-   states acceptance criteria.
+   states acceptance criteria. If one audit fails, the driver keeps the other
+   confirmed drafts and leaves the window open.
 6. **Deduplication and limit.** Findings are identified by domain and target
    tasks, not by model wording. Against issues the pipeline filed earlier:
    - an open issue sharing a target receives one comment per window instead of a
@@ -107,7 +118,8 @@ flowchart TD
 7. **Publication.** A separate job with only `issues: write` files the drafts
    from `issues.json`. It rechecks every draft against the repository's current
    issues first, so retries are idempotent and issues filed or closed since
-   discovery are respected.
+   discovery are respected. When publication is enabled, confirmed drafts can
+   be filed even if other tasks still need review.
 
 Issue metadata is a hidden comment in the body. Only issues authored by the
 workflow's bot (`github-actions[bot]`, or the login in
@@ -170,6 +182,12 @@ The workflow runs only on `main`; other branches and pull requests never trigger
 - **Schedule.** Set `AUTO_IMPROVE_ENABLED=true`. Scheduled runs on `main` file
   issues.
 
+If missing tasks are the only remaining problem, a run with drafts reports
+`partial` and a run without drafts reports `blocked`. A failed reproduction
+or audit session also reports `blocked`. Neither status marks the window processed. The next scheduled
+run can pick up those daily runs again. Publication rechecks existing issues
+and skips observations already filed for the same window.
+
 Each run uploads its evidence as `auto-improve-<run>-<attempt>`. A separate
 `auto-improve-source-<identity>` marker excludes the window's daily runs from
 later discovery, and it is uploaded only once nothing is left to file: by the
@@ -188,7 +206,7 @@ next run analyzes the same window again.
 | `AUTO_IMPROVE_REVIEW_MODEL` | Variable | Model ID accepted by the selected gateway |
 | `AUTO_IMPROVE_REVIEW_BASE_URL` | Variable | Required API base for OpenCode and Chat Completions, optional Anthropic Messages base for Claude Code |
 | `AUTO_IMPROVE_REVIEW_API_KEY` | Secret | Review-model credential; supplied only to review sessions |
-| `AUTO_IMPROVE_REVIEW_MAX_TURNS` | Variable | Turns per review session, default 48, range 8-100 |
+| `AUTO_IMPROVE_REVIEW_MAX_TURNS` | Variable | Turns for diagnosis including follow-up, and separately for each audit. Default 48, range 8–100 |
 | `AUTO_IMPROVE_MAX_ISSUES` | Variable | New issues per run, default 3; comments on existing issues are not counted |
 | `AUTO_IMPROVE_ISSUE_TOKEN` | Optional secret | Bot token for publication when organization policy requires it; otherwise the job's `GITHUB_TOKEN` is used |
 | `AUTO_IMPROVE_ISSUE_AUTHOR` | Variable | Login of that bot token, so its issues are trusted for deduplication |
@@ -231,7 +249,8 @@ All reviewers can read only staged evidence and source. They must return the
 same validated result. Reproduction uses separate `BENCHMARK_AGENT_*` and
 `BENCHMARK_JUDGE_*` credentials. Only the publisher can write issues.
 
-Each review has 48 turns by default and a 15-minute deadline. The driver has
+The initial diagnosis and its optional follow-up share 48 turns by default
+and one 15-minute deadline. Each audit gets its own budget. The driver has
 two hours and the job has 150 minutes. There is no model-cost cap. The manifest
 records token counts when available. Missing cost estimates appear as unavailable.
 

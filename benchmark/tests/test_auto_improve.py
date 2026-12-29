@@ -724,13 +724,18 @@ def observation(source, success=False, eligible=True):
 
 
 def analyze(tmp_path, monkeypatch, clusters, *, outcome="failed", audit=None, feedback=(), evaluation_issues=(),
-            failing_runs=2, eligible=True, run_error=None, max_issues=None, insufficient=None, daily_statuses=None):
+            failing_runs=2, eligible=True, run_error=None, max_issues=None, insufficient=None, daily_statuses=None,
+            diagnosis_turns=None, followup=None, extra_tasks=(), environment="isolated"):
     """Run the driver on a synthetic two-day window with mocked model sessions and task runs."""
     for kind in ("AGENT", "JUDGE"):
         for field in ("MODEL", "PROVIDER", "BASE_URL", "API_KEY"):
             monkeypatch.setenv(f"BENCHMARK_{kind}_{field}", "synthetic")
     monkeypatch.setenv("GITHUB_REF", "refs/heads/main")
     monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
+    monkeypatch.setenv("AUTO_IMPROVE_REVIEW_AGENT", "opencode")
+    monkeypatch.setenv("AUTO_IMPROVE_REVIEW_MODEL", "test-model")
+    monkeypatch.setenv("AUTO_IMPROVE_REVIEW_API_KEY", "synthetic-review-key")
+    monkeypatch.setenv("AUTO_IMPROVE_REVIEW_MAX_TURNS", "48")
     if max_issues is not None:
         monkeypatch.setenv("AUTO_IMPROVE_MAX_ISSUES", str(max_issues))
     repo, source, out = tmp_path / "repo", tmp_path / "source", tmp_path / "out"
@@ -739,8 +744,8 @@ def analyze(tmp_path, monkeypatch, clusters, *, outcome="failed", audit=None, fe
         {"run": {"id": i, "run_attempt": 1, "head_sha": "s", "head_branch": "main",
                  "created_at": f"2026-11-{i - 31:02d}T18:00:00Z"}} for i in (40, 41, 42)]}))
     (source / "feedback.json").write_text(json.dumps(list(feedback)))
-    keys = sorted({"a:one", *(t for c in clusters for t in c["targets"] if not t.startswith("z:"))})
-    tasks = {k: {"case_id": k.split(":")[0], "environment": "isolated", "runnable": True,
+    keys = sorted({"a:one", *extra_tasks, *(t for c in clusters for t in c["targets"] if not t.startswith("z:"))})
+    tasks = {k: {"case_id": k.split(":")[0], "environment": environment, "runnable": True,
                  "suite": "suites/memory_v1.json", "task": {"id": k.split(":")[1]}} for k in keys}
     failures = [{"key": k, "run_count": 2,
                  "observations": [observation(s, eligible=eligible) for s in ("41-1", "42-1")[:failing_runs]]
@@ -757,8 +762,16 @@ def analyze(tmp_path, monkeypatch, clusters, *, outcome="failed", audit=None, fe
         trace.write_text(json.dumps({"tool_results": []}))
         status = {"failed": row(1, False), "passed": row(1), "judge_error": {"status": "judge_error", "metrics": {}}}[outcome]
         return {**status, "task_id": key.split(":")[1], "evidence": str(directory / "evidence")}
-    def ask(_out, name, _repo, payload, *args, **kwargs):
-        if name == "diagnosis":
+    def ask(stage, *args, max_turns, **kwargs):
+        payload = json.loads((stage / "input.json").read_text())
+        if stage.name == "diagnosis-followup":
+            assert followup is not None
+            (stage / "session-usage.json").write_text(json.dumps({"num_turns": 5}))
+            return followup(payload, max_turns)
+        assert max_turns == 48
+        if stage.name == "diagnosis":
+            if diagnosis_turns is not None:
+                (stage / "session-usage.json").write_text(json.dumps({"num_turns": diagnosis_turns}))
             accounted = {t for c in clusters for t in c["targets"]} | set(evaluation_issues)
             rest = [{"task": t, "reason": "No common cause", "detail_file": f"details/failure-{i:03d}.json"}
                     for i, t in enumerate(keys, 1) if t not in accounted]
@@ -772,7 +785,7 @@ def analyze(tmp_path, monkeypatch, clusters, *, outcome="failed", audit=None, fe
         staged = next((r["evidence"] for r in payload["reproduction"].values() if r["evidence"]), None)
         assert all(set(r) == {"reproduced", "reason", "symptom_excerpts", "result", "evidence"}
                    for r in payload["reproduction"].values())
-        cited = ([f"attempts/{policy.digest(staged)[:20]}/tasks/one/trace.json: saved once"] if staged else [])
+        cited = ([f"{staged}/tasks/one/trace.json: saved once"] if staged else [])
         return {**AUDIT_OUTPUT, "targets": payload["targets"],
                 "evidence": cited + ["details/failure-001.json: 2/2 failures"], **(audit or {})}
     monkeypatch.setattr(driver, "git", lambda *a: "0123456789abcdef")
@@ -786,7 +799,8 @@ def analyze(tmp_path, monkeypatch, clusters, *, outcome="failed", audit=None, fe
             run.mkdir(parents=True)
             (run / "manifest.json").write_text("{}")
             (run / "results.jsonl").write_text(json.dumps({"task_id": "one", "status": status}) + "\n")
-    monkeypatch.setattr(driver, "ask", ask)
+    monkeypatch.setattr(review, "stage_code", lambda *a, **k: None)
+    monkeypatch.setattr("ci.auto_improve.opencode_review.ask", ask)
     monkeypatch.setattr(driver.execution, "prepare", lambda *a, **k: None)
     monkeypatch.setattr(driver.execution, "remove_images", lambda images: None)
     monkeypatch.setattr(driver.execution, "run_task", run_task)
@@ -810,17 +824,100 @@ def test_only_retained_daily_runs_appear_in_issues(tmp_path, monkeypatch, other)
 
 @pytest.mark.parametrize("clusters,insufficient", [
     ([], []),
-    ([cluster(targets=["a:two"])], []),
     ([], [{"task": "a:one", "reason": "Unclear", "detail_file": "details/failure-002.json"}]),
     ([cluster()], [{"task": "z:invented", "reason": "Unclear", "detail_file": "details/failure-001.json"}]),
     ([cluster(source_paths=[])], []),
 ])
-def test_incomplete_diagnosis_cannot_publish_or_settle(tmp_path, monkeypatch, clusters, insufficient):
+def test_unusable_diagnosis_cannot_publish_or_settle(tmp_path, monkeypatch, clusters, insufficient):
     state, drafts, runs, _ = analyze(tmp_path, monkeypatch, clusters, insufficient=insufficient)
     assert state["status"] == "blocked" and not runs and not drafts
     coverage = state["diagnosis_coverage"]
     assert coverage["missing"] == ["a:one"] or coverage["unexpected"] == ["z:invented"]
     assert not policy.processed_marker("refs/heads/main", "41-1", state["status"], publish=True)
+
+
+@pytest.mark.parametrize("turns", [None, 0, 41, 48])
+def test_partial_diagnosis_retains_confirmed_drafts_without_extra_budget(tmp_path, monkeypatch, turns):
+    state, drafts, runs, out = analyze(tmp_path, monkeypatch, [cluster(targets=["a:two"])],
+                                       insufficient=[], diagnosis_turns=turns)
+    assert state["status"] == "partial" and runs == ["a:two"]
+    assert [d["key"]["targets"] for d in drafts] == [["a:two"]]
+    assert state["diagnosis_coverage"]["missing"] == ["a:one"]
+    assert "a:one" in (out / "summary.md").read_text()
+    assert not policy.processed_marker("refs/heads/main", state["source"], state["status"], publish=True)
+
+
+def test_followup_reviews_only_missing_tasks_and_uses_its_own_detail_index(tmp_path, monkeypatch):
+    def followup(payload, max_turns):
+        assert max_turns == 14
+        assert [f["key"] for f in payload["failures"]] == ["a:three", "a:two"]
+        assert [i["number"] for i in payload["existing_issues"]] == [8]
+        task = payload["failures"][0]
+        return {"summary": "Checked missing tasks", "clusters": [cluster(targets=["a:two"])],
+                "evaluation_issues": [], "insufficient_evidence": [
+                    {"task": task["key"], "detail_file": task["detail_file"], "reason": "No shared cause"}]}
+
+    state, drafts, runs, out = analyze(tmp_path, monkeypatch, [cluster()], extra_tasks=["a:two", "a:three"],
+                                       insufficient=[], diagnosis_turns=34, followup=followup,
+                                       feedback=[issue(7, ["a:one"]), issue(8, ["a:two"])])
+    assert state["status"] == "completed" and runs == ["a:one", "a:two"]
+    assert {d["number"] for d in drafts} == {7, 8}
+    assert state["diagnosis_coverage"]["reviewed"] == 3 and not state["diagnosis_coverage"]["missing"]
+    assert sum(u.get("num_turns", 0) for u in state["review_usage"]) == 39
+    assert (out / "diagnosis-followup.json").is_file()
+    assert policy.processed_marker("refs/heads/main", state["source"], state["status"], publish=True)
+
+
+def test_followup_cannot_override_an_evaluator_attribution(tmp_path, monkeypatch):
+    def followup(payload, max_turns):
+        return {"summary": "Agent defect", "clusters": [cluster(targets=["a:two"])],
+                "evaluation_issues": [], "insufficient_evidence": []}
+    # The first evaluation cites the wrong detail file. It needs review but still excludes agent attribution.
+    state, drafts, runs, _ = analyze(tmp_path, monkeypatch, [cluster()], extra_tasks=["a:two"],
+                                      evaluation_issues=["a:two"], diagnosis_turns=34, followup=followup)
+    assert runs == ["a:one"] and [d["key"]["targets"] for d in drafts] == [["a:one"]]
+    assert state["diagnosis_coverage"]["missing"] == ["a:two"]
+
+
+@pytest.mark.parametrize("result", ["timeout", "malformed", "empty", "out-of-scope", "invalid-citation"])
+def test_unsuccessful_followup_cannot_discard_or_duplicate_valid_drafts(tmp_path, monkeypatch, result):
+    def followup(payload, max_turns):
+        if result == "timeout":
+            raise TimeoutError("Timed out with synthetic-review-key")
+        if result == "malformed":
+            return {}
+        return {"summary": "No further evidence", "evaluation_issues": [],
+                "clusters": [cluster(targets=["a:one", "a:two"])] if result == "out-of-scope" else [],
+                "insufficient_evidence": [{"task": "a:two", "detail_file": "details/failure-002.json",
+                                           "reason": "Unclear"}] if result == "invalid-citation" else []}
+
+    state, drafts, runs, out = analyze(tmp_path, monkeypatch, [cluster()], insufficient=[], extra_tasks=["a:two"],
+                                       diagnosis_turns=34, followup=followup)
+    assert state["status"] == "partial" and runs == ["a:one"]
+    assert [d["key"]["targets"] for d in drafts] == [["a:one"]]
+    assert state["diagnosis_coverage"]["missing"] == ["a:two"]
+    assert "synthetic-review-key" not in (out / "summary.md").read_text()
+
+
+def test_failed_audit_keeps_other_confirmed_drafts(tmp_path, monkeypatch):
+    def audit(payload):
+        if payload["targets"] == ["a:two"]:
+            raise RuntimeError("Review interrupted by gateway")
+        return AUDIT_OUTPUT
+    state, drafts, _, _ = analyze(tmp_path, monkeypatch, [cluster(), cluster(targets=["a:two"])], audit=audit)
+    assert state["status"] == "blocked"
+    assert [f["status"] for f in state["findings"]] == ["issue_ready", "audit_error"]
+    assert [d["key"]["targets"] for d in drafts] == [["a:one"]]
+
+
+@pytest.mark.parametrize("stage", ["followup", "audit"])
+def test_review_cancellation_stops_the_run(tmp_path, monkeypatch, stage):
+    def cancel(*args):
+        raise InterruptedError("Cancelled by workflow")
+    with pytest.raises(InterruptedError):
+        analyze(tmp_path, monkeypatch, [cluster()], insufficient=[], diagnosis_turns=34,
+                extra_tasks=["a:two"] if stage == "followup" else [], **{stage: cancel})
+    assert not (tmp_path / "out/issues.json").exists()
 
 
 @pytest.mark.parametrize("evaluation", [[], ["a:one"]])
@@ -901,14 +998,31 @@ def test_benchmark_findings_reproduce_their_symptom_without_rejudging(tmp_path, 
     assert analyze.rejudge == [False]
 
 
+@pytest.mark.parametrize("target,environment", [("external_code", "isolated"), ("go_code", "adb")])
 @pytest.mark.parametrize("failing_runs,status", [(2, "issue_ready"), (1, "not_persistent")])
-def test_findings_the_runner_cannot_execute_need_repeated_daily_failures(tmp_path, monkeypatch, failing_runs, status):
-    state, drafts, runs, _ = analyze(tmp_path, monkeypatch, [cluster(fix_target="external_code")],
-                                     failing_runs=failing_runs)
+def test_findings_the_runner_cannot_execute_need_repeated_daily_failures(tmp_path, monkeypatch, failing_runs, status,
+                                                                        target, environment):
+    state, drafts, runs, _ = analyze(tmp_path, monkeypatch, [cluster(fix_target=target)],
+                                     failing_runs=failing_runs, environment=environment)
     assert runs == [] and [f["status"] for f in state["findings"]] == [status]
     assert len(drafts) == (status == "issue_ready")
     # The day that passed used another model; only the failing model is named.
     assert state["findings"][0]["agent_models"] == ["m1"]
+
+
+@pytest.mark.parametrize("scope,second_match,accepted", [
+    (["a:one"], True, True), (["a:one"], False, False), (["a:two"], True, False),
+    (["a:one", "a:two"], True, False),
+])
+def test_device_benchmark_needs_matching_symptoms_on_audited_targets(scope, second_match, accepted):
+    finding = {"key": {"domain": "benchmark"}, "tasks": {"a:one": {"environment": "adb"},
+               "a:two": {"environment": "isolated"}},
+               "cluster": {"symptom": {"kind": "hard_assertion", "pattern": "forbidden_tools"}}}
+    def attempt(source, match):
+        return {**observation(source), "hard_assertion_failures": [{"id": "forbidden_tools" if match else "other"}]}
+    observed = {"a:one": {"observations": [attempt("41-1", True), attempt("42-1", second_match)]},
+                "a:two": {"observations": [attempt("41-1", True), attempt("42-1", True)]}}
+    assert driver.audit_scope_supported(finding, scope, observed) is accepted
 
 
 def test_new_issues_are_ranked_capped_and_deduplicated_within_a_run(tmp_path, monkeypatch):
@@ -970,8 +1084,9 @@ def test_model_text_cannot_notify_people_or_forge_issue_metadata(tmp_path, monke
     assert policy.issue_metadata({"user": {"login": "b"}, "body": body}, {"b"})["targets"] == ["a:one"]
 
 
-def test_publisher_rechecks_current_issues_and_retries_idempotently(tmp_path, monkeypatch):
-    _, drafts, _, out = analyze(tmp_path, monkeypatch, [cluster()])
+@pytest.mark.parametrize("missing", [[], ["a:two"]])
+def test_publisher_rechecks_current_issues_and_retries_idempotently(tmp_path, monkeypatch, missing):
+    _, drafts, _, out = analyze(tmp_path, monkeypatch, [cluster()], extra_tasks=missing, insufficient=[])
     current = []
     calls = []
     class API:

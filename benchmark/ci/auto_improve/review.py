@@ -12,6 +12,7 @@ from runner.process import terminate_process_tree
 
 STRING = {"type": "string"}
 STRINGS = {"type": "array", "items": STRING}
+MIN_TURNS = 8
 
 
 def object_schema(properties: dict) -> dict:
@@ -125,16 +126,25 @@ def validate_output(value, schema: dict, path: str = "$") -> None:
         raise ValueError(f"Unsupported review schema type: {kind}")
 
 
-def ask(workspace: Path, prompt: str, schema: dict, *, timeout: float = 900) -> dict:
+def turn_limit() -> int:
+    limit = int(os.environ.get("AUTO_IMPROVE_REVIEW_MAX_TURNS", "48"))
+    if not MIN_TURNS <= limit <= 100:
+        raise ValueError(f"AUTO_IMPROVE_REVIEW_MAX_TURNS must be between {MIN_TURNS} and 100")
+    return limit
+
+
+def ask(workspace: Path, prompt: str, schema: dict, *, timeout: float = 900, max_turns: int | None = None) -> dict:
     agent = os.environ.get("AUTO_IMPROVE_REVIEW_AGENT", "opencode")
     model = os.environ.get("AUTO_IMPROVE_REVIEW_MODEL", "").strip()
     key = os.environ.get("AUTO_IMPROVE_REVIEW_API_KEY", "").strip()
     base_url = os.environ.get("AUTO_IMPROVE_REVIEW_BASE_URL", "").strip().rstrip("/")
     if not model or not key:
         raise ValueError("Configure AUTO_IMPROVE_REVIEW_MODEL and AUTO_IMPROVE_REVIEW_API_KEY")
-    max_turns = int(os.environ.get("AUTO_IMPROVE_REVIEW_MAX_TURNS", "48"))
-    if not 8 <= max_turns <= 100:
-        raise ValueError("AUTO_IMPROVE_REVIEW_MAX_TURNS must be between 8 and 100")
+    limit = turn_limit()
+    if max_turns is None:
+        max_turns = limit
+    elif not MIN_TURNS <= max_turns <= limit:
+        raise ValueError("Review turn budget outside configured limits")
     prompt += (f"\nYou have at most {max_turns} turns including tool calls and final output. "
                "Batch independent reads where possible. Finish with the requested structured output "
                "before exhausting this budget. Distinguish cases examined with insufficient evidence "
