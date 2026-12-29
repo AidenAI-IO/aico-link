@@ -302,19 +302,21 @@ def test_opencode_rejects_conflicting_verdicts_before_formatting(opencode):
 @pytest.mark.parametrize("swap", [False, True])
 def test_opencode_batch_formatting_preserves_each_verdict_by_id(opencode, swap):
     first = {"finding_id": "finding-1", **AUDIT_OUTPUT}
-    second = {**first, "finding_id": "finding-2", "verdict": "refuted"}
+    second = {**first, "finding_id": "finding-3", "targets": ["a:two"], "verdict": "refuted"}
+    schema = review.AuditBatchSchema([first, second])
+    original = {"audits": [{**first, "finding_id": "a:one"}, second]}
     corrected = {"audits": [second, first]}
     if swap:
         corrected = {"audits": [{**second, "verdict": "confirmed"}, {**first, "verdict": "refuted"}]}
-    for filename, text in [("events", "Result: " + json.dumps({"audits": [first, second]})),
+    for filename, text in [("events", "Result: " + json.dumps(original)),
                            ("format", json.dumps(corrected))]:
         (opencode / f"{filename}.json").write_text(json.dumps([
             {"type": "text", "part": {"text": text}}, {"type": "step_finish", "part": {"reason": "stop"}}]))
     if swap:
         with pytest.raises(ValueError, match="changed the audit verdict"):
-            review.ask(opencode, "audit", review.AUDIT_BATCH)
+            review.ask(opencode, "audit", schema)
     else:
-        assert review.ask(opencode, "audit", review.AUDIT_BATCH) == corrected
+        assert review.ask(opencode, "audit", schema) == corrected
 
 
 def test_opencode_uses_only_the_completed_final_step(opencode):
@@ -962,15 +964,70 @@ def test_daily_findings_share_one_audit_without_a_daemon_or_benchmark_keys(tmp_p
         assert "/actions/runs/41/attempts/1" in draft["body"] and "/actions/runs/40/" not in draft["body"]
 
 
-@pytest.mark.parametrize("problem", ["omitted", "duplicate", "unknown", "malformed", "mixed-id"])
+def test_audit_schema_allows_only_the_current_batch_ids():
+    def schema(*numbers):
+        candidates = [{"finding_id": f"finding-{n}", "targets": [f"a:{n}"]} for n in numbers]
+        return review.AuditBatchSchema(candidates)
+    first, second = schema(1, 3), schema(4)
+    verdict = {"audits": [{**AUDIT_OUTPUT, "finding_id": "finding-3"}]}
+    review.validate_output(verdict, first)
+    with pytest.raises(ValueError, match="finding_id"):
+        review.validate_output(verdict, second)
+    with pytest.raises(ValueError, match="finding_id"):
+        review.validate_output({"audits": [{**AUDIT_OUTPUT, "finding_id": "a:1"}]}, first)
+
+
+@pytest.mark.parametrize("extra_citation", [True, False])
+def test_audit_recovers_unique_task_keys_but_checks_the_exact_citations(tmp_path, monkeypatch, extra_citation):
+    def audit(entries):
+        first, second = entries
+        first.update(finding_id="a:one", targets=["a:one"])
+        if not extra_citation:
+            first["evidence"] = first["evidence"][:1]
+        second.update(finding_id="a:two", verdict="insufficient_evidence")
+        return [second, first]
+    state, drafts, _, out = analyze(tmp_path, monkeypatch, [
+        cluster(targets=["a:one", "a:three"]), cluster(targets=["a:two"])], audit=audit)
+    assert state["status"] == "completed"
+    first, second = state["findings"]
+    assert first["audit_task_key"] == "a:one" and second["status"] == "insufficient_evidence"
+    assert json.loads((out / "audit-batch-1.json").read_text())["audits"][1]["finding_id"] == "a:one"
+    if extra_citation:
+        assert not drafts and first["status"] == "insufficient_evidence"
+    else:
+        assert first["issue"]["finding_id"] == "finding-1"
+        assert [d["key"]["targets"] for d in drafts] == [["a:one"]]
+
+
+def test_audit_never_infers_an_owner_for_a_shared_task_key(tmp_path, monkeypatch):
+    def audit(entries):
+        first, second = entries
+        return [{**first, "finding_id": "a:one"}, second]
+    state, drafts, _, _ = analyze(tmp_path, monkeypatch, [
+        cluster(targets=["a:one", "a:three"]), cluster()], audit=audit)
+    assert state["status"] == "blocked" and state["findings"][0]["status"] == "audit_error"
+    assert [d["finding"] for d in drafts] == [2]
+
+
+@pytest.mark.parametrize("problem", ["omitted", "duplicate", "unknown", "malformed", "mixed-id",
+                                     "duplicate-task", "two-task-keys", "malformed-task", "foreign-target",
+                                     "missing-task", "excluded-task"])
 def test_audit_batch_isolates_missing_or_invalid_verdicts(tmp_path, monkeypatch, problem):
     def audit(entries):
         one, two = entries
+        task = {**two, "finding_id": "a:two"}
         return {"omitted": [one], "duplicate": [one, two, two],
                 "unknown": [one, {**two, "finding_id": "finding-99"}],
                 "malformed": [one, {**two, "model_dependent": "true"}],
+                "duplicate-task": [one, two, task],
+                "two-task-keys": [one, task, {**two, "finding_id": "a:three"}],
+                "malformed-task": [one, two, {"finding_id": "a:two", "verdict": "refuted"}],
+                "foreign-target": [one, {**task, "targets": ["a:one", "a:two"]}],
+                "missing-task": [one, {**task, "targets": []}],
+                "excluded-task": [one, {**task, "targets": ["a:three"], "evidence": two["evidence"][:1]}],
                 "mixed-id": [one, two, {"finding_id": two["finding_id"], "verdict": "refuted"}]}[problem]
-    state, drafts, _, _ = analyze(tmp_path, monkeypatch, [cluster(), cluster(targets=["a:two"])], audit=audit)
+    state, drafts, _, _ = analyze(tmp_path, monkeypatch, [cluster(), cluster(targets=["a:two", "a:three"])],
+                                  audit=audit)
     assert state["status"] == "blocked"
     assert [d["key"]["targets"] for d in drafts] == [["a:one"]]
     assert state["findings"][1]["status"] == "audit_error"

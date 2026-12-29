@@ -106,11 +106,15 @@ flowchart TD
    together. It shares a task index and source files across the batch. For
    each finding it checks the original evidence, current implementation, any
    requested rerun, and alternatives such as evaluator scope or setup errors.
-   Each verdict identifies one finding and the targets that share its root
-   cause. Only `confirmed` findings can become drafts.
+   The response schema lists the allowed `finding_id` values for that batch.
+   If the reviewer returns an exact task key instead, the driver can recover
+   the ID only when the key belongs to one finding in the batch, appears in
+   the verdict's targets, and all those targets belong to that finding.
+   The original key remains in `audit-batch-N.json` and is recorded as
+   `audit_task_key` in `manifest.json`. Only `confirmed` findings can become drafts.
 
-   The driver validates the final target subset, its detail file citations
-   and any fresh trace citation. A requested rerun must remain in the subset.
+   Detail file citations must cover exactly the final target subset.
+   A requested rerun must remain in the subset and have a valid trace citation.
    Each draft needs a tracked code location and acceptance criteria. For
    citations with line ranges the link points to the first cited line.
    Missing or duplicate verdicts leave the window open. Other valid verdicts

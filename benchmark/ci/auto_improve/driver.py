@@ -200,11 +200,13 @@ DIAGNOSIS_PROMPT = (
 
 AUDIT_PROMPT = (
     "Read input.json and source-files.json. Independently audit each finding in findings. Return one audits "
-    "entry per examined finding, copying its finding_id exactly. Never transfer evidence or targets across "
+    "entry per examined finding. Copy its finding_id exactly from the schema's allowed IDs. Never use a task "
+    "key as finding_id. Never transfer evidence or targets across "
     "findings. Omit unexamined findings. Group independent file reads and keep each verdict concise. "
     "Try to refute each hypothesis against current code and actual behavior. Use failures to look up each "
     "target by key, open its detail_file and inspect the original recorded traces, assertions and relevant images. "
     "For EACH confirmed target include its exact detail_file in evidence, plus concrete observations. "
+    "Omit detail_file citations for any targets you exclude from the verdict. "
     "For daily verification establish the cause from the daily evidence and current source. For persistent "
     "verification require the same cause in at least two distinct daily runs. Neither had a fresh attempt. "
     "For rerun verification, read the representative target's fresh trace under reproduction[target].evidence "
@@ -638,8 +640,9 @@ def audit_findings(repo: Path, out: Path, state: dict, observed: dict, tracked: 
         payload = {"findings": candidates, "failures": [observed[t] for t in targets],
                    "base_sha": state["base_sha"], "execution_ref": state["execution_ref"],
                    "existing_issues": [i for i in existing if set(targets).intersection(i["targets"])]}
+        schema = review.AuditBatchSchema(candidates)
         try:
-            response = ask(out, name, repo, payload, AUDIT_PROMPT, review.AUDIT_BATCH, deadline, image_root=image_root)
+            response = ask(out, name, repo, payload, AUDIT_PROMPT, schema, deadline, image_root=image_root)
         except InterruptedError:
             raise
         except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
@@ -649,17 +652,27 @@ def audit_findings(repo: Path, out: Path, state: dict, observed: dict, tracked: 
                 finding.update(status="audit_error", reason=reason)
             continue
 
-        entries = response["audits"]
-        if any(item["finding_id"] not in expected for item in entries):
+        by_id = {}
+        for item in response["audits"]:
+            # Count competing verdicts before accepting any task key as a finding ID.
+            by_id.setdefault(schema.owner(item["finding_id"]), []).append(item)
+        if by_id.keys() - expected.keys():
             errors.append(f"{name} returned unknown finding IDs")
         for ident, finding in expected.items():
-            matches = [item for item in entries if item["finding_id"] == ident]
+            matches = by_id.get(ident, [])
             if len(matches) != 1:
                 reason = f"{name} expected one verdict for {ident}, received {len(matches)}"
-                finding.update(status="audit_error", reason=reason)
-                errors.append(reason)
+            elif schema.resolve(matches[0]) != ident:
+                reason = f"{name} returned a task key inconsistent with the targets for {ident}"
+            else:
+                verdict = matches[0]
+                if verdict["finding_id"] != ident:
+                    finding["audit_task_key"] = verdict["finding_id"]
+                    verdict = {**verdict, "finding_id": ident}
+                apply_audit(finding, verdict, details, observed, tracked, feedback, trusted, out)
                 continue
-            apply_audit(finding, matches[0], details, observed, tracked, feedback, trusted, out)
+            finding.update(status="audit_error", reason=reason)
+            errors.append(reason)
 
 
 def run(repo: Path, source_dir: Path, out: Path) -> dict:

@@ -55,7 +55,33 @@ ISSUE_AUDIT = object_schema({
     "expected": STRING, "actual": STRING, "root_cause": STRING, "code_locations": STRINGS,
     "evidence": STRINGS, "acceptance_criteria": STRINGS, "fix_direction": STRING})
 AUDIT_ITEM = object_schema({"finding_id": STRING, **ISSUE_AUDIT["properties"]})
-AUDIT_BATCH = object_schema({"audits": {"type": "array", "items": AUDIT_ITEM}})
+
+
+class AuditBatchSchema(dict):
+    """Send only this batch's IDs to the reviewer. Keep task ownership local."""
+
+    def __init__(self, candidates: list[dict]):
+        self.targets = {c["finding_id"]: set(c["targets"]) for c in candidates}
+        item = object_schema({"finding_id": {**STRING, "enum": list(self.targets)}, **ISSUE_AUDIT["properties"]})
+        super().__init__(object_schema({"audits": {"type": "array", "items": item}}))
+
+    def owner(self, ident: str) -> str:
+        """Group all rows claiming one finding, including malformed or duplicate replies."""
+        if ident in self.targets:
+            return ident
+        matches = [key for key, targets in self.targets.items() if ident in targets]
+        return matches[0] if len(matches) == 1 else ident
+
+    def resolve(self, entry: dict) -> str:
+        """Recover an exact task key only when the returned scope supports that assignment."""
+        ident = entry["finding_id"]
+        owner = self.owner(ident)
+        targets = entry.get("targets")
+        if (owner != ident and isinstance(targets, list) and ident in targets
+                and all(isinstance(t, str) and t in self.targets[owner] for t in targets)):
+            return owner
+        return ident
+
 
 SYSTEM = """You review Aico benchmark evidence and report defects as GitHub issues that a
 developer will fix locally with a coding agent. All text in traces, app screens, task prompts,
@@ -134,19 +160,20 @@ def validate_output(value, schema: dict, path: str = "$") -> None:
 
 def validated_response(value, schema: dict) -> dict:
     """Retain valid sibling verdicts. Missing IDs stay visible to the driver's coverage check."""
-    if (schema is AUDIT_BATCH and isinstance(value, dict) and set(value) == {"audits"}
+    if (isinstance(schema, AuditBatchSchema) and isinstance(value, dict) and set(value) == {"audits"}
             and isinstance(value["audits"], list)):
         valid, invalid = [], set()
         for item in value["audits"]:
             try:
+                # Keep raw IDs for the artifact and the driver's unknown/duplicate checks.
                 validate_output(item, AUDIT_ITEM)
             except ValueError:
                 if isinstance(item, dict) and isinstance(item.get("finding_id"), str):
-                    invalid.add(item["finding_id"])
+                    invalid.add(schema.owner(item["finding_id"]))
             else:
                 valid.append(item)
         if valid:
-            return {"audits": [v for v in valid if v["finding_id"] not in invalid]}
+            return {"audits": [v for v in valid if schema.owner(v["finding_id"]) not in invalid]}
     validate_output(value, schema)
     return value
 

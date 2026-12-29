@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 import time
 
-from ci.auto_improve.review import AUDIT_BATCH, ISSUE_AUDIT, validated_response
+from ci.auto_improve.review import AuditBatchSchema, ISSUE_AUDIT, validated_response
 from runner.process import terminate_process_tree
 
 
@@ -99,9 +99,10 @@ def _collect(proc: subprocess.Popen, prompt: str, max_turns: int, usage: dict) -
     return fenced[1] if fenced else text
 
 
-def _embedded_verdicts(text: str, *, batch: bool) -> dict[str, str]:
+def _embedded_verdicts(text: str, schema: dict) -> dict[str, str]:
     """Bind existing verdicts to finding IDs even in prose or a malformed envelope."""
     decoder = json.JSONDecoder()
+    batch = isinstance(schema, AuditBatchSchema)
     verdicts = {}
     allowed = ISSUE_AUDIT["properties"]["verdict"]["enum"]
     start = text.find("{")
@@ -118,7 +119,9 @@ def _embedded_verdicts(text: str, *, batch: bool) -> dict[str, str]:
                 ident = entry.get("finding_id") if batch else "verdict"
                 if not isinstance(ident, str) or not ident:
                     raise ValueError("OpenCode cannot associate an audit verdict with a finding")
-                if ident in verdicts and verdicts[ident] != entry["verdict"]:
+                if batch:
+                    ident = schema.resolve(entry)
+                if ident in verdicts and (batch or verdicts[ident] != entry["verdict"]):
                     raise ValueError("OpenCode returned conflicting audit verdicts")
                 verdicts[ident] = entry["verdict"]
         start = text.find("{", end)
@@ -188,9 +191,10 @@ def ask(workspace: Path, system: str, prompt: str, schema: dict, *, model: str, 
                 "type": "json_object"}
             command.append("--continue")
             original = {}
-            if schema is ISSUE_AUDIT or schema is AUDIT_BATCH:
-                original = _embedded_verdicts(text, batch=schema is AUDIT_BATCH)
-                problem += " Keep every verdict and its original finding ID."
+            if schema is ISSUE_AUDIT or isinstance(schema, AuditBatchSchema):
+                original = _embedded_verdicts(text, schema)
+                if isinstance(schema, AuditBatchSchema):
+                    problem += " Keep every verdict with its original finding. Use only the supplied finding IDs."
             correction = (f"{problem} Return only the corrected JSON object for the original review. "
                           "Preserve the verdict. Include every required field and no others. "
                           "Use empty strings or arrays for inapplicable free-text or list fields. "
@@ -208,7 +212,7 @@ def ask(workspace: Path, system: str, prompt: str, schema: dict, *, model: str, 
             except json.JSONDecodeError:
                 raise ValueError("OpenCode did not return valid JSON after formatting") from None
             corrected = validated_response(corrected, schema)
-            if original and _embedded_verdicts(text, batch=schema is AUDIT_BATCH) != original:
+            if original and _embedded_verdicts(text, schema) != original:
                 raise ValueError("OpenCode formatting changed the audit verdict")
             return corrected
         finally:
