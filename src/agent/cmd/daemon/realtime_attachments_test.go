@@ -121,7 +121,7 @@ func TestRealtimeDelegationKeepsItsAttachmentsWhileQueued(t *testing.T) {
 	}
 	d := newRealtimeDelegations(nil, realtimeVoiceToolExecutor{})
 	waiting := realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated, Delegation: &realtimevoice.Delegation{ID: "earlier"}}
-	d.pending = []pendingDelegation{{waiting, t.Context()}} // Its decision is still running.
+	d.pending = []pendingDelegation{{Event: waiting, ctx: t.Context()}} // Its decision is still running.
 	d.attachments, d.attachmentTurn = file("/share/report.csv"), "first"
 	queued := &realtimevoice.Delegation{ID: "queued", TurnID: "first", Objective: "summarize"}
 	d.enqueue(t.Context(), nil, realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated, Delegation: queued})

@@ -31,6 +31,7 @@ type ToolResult struct {
 	deviceZoom       deviceCLIZoom
 	deviceCalls      []deviceCLIToolEvidence
 	deviceProgress   deviceCLIProgress
+	unconfirmed      bool
 
 	liveActivityHandled bool
 }
@@ -187,6 +188,7 @@ func executeToolCall(ctx context.Context, execution ToolCallExecution) ToolCallE
 		deviceZoom:     capture.zoomFrame,
 		deviceCalls:    capture.calls,
 		deviceProgress: capture.progress,
+		unconfirmed:    capture.unconfirmed,
 
 		Error:    toolErr,
 		Duration: time.Since(call.StartedAt),

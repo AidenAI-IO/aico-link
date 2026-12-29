@@ -1,5 +1,5 @@
 import type { DeviceState } from '../state/device';
-import type { LANData } from '../types';
+import type { LANData, TextSpec } from '../types';
 import { useState } from 'react';
 import { apiError } from '../api/client';
 import { FieldInput } from '../components/fields';
@@ -8,6 +8,12 @@ import { msg, resolve, t } from '../lib/i18n';
 import { Modal, toast } from '../components/overlays';
 import { Button, Text, Group, InlineStatus, Row, Switch } from '../components/ui';
 import { isInitialLoading } from '../state/resource';
+
+function interfaceLabel(name: string): TextSpec {
+  if (/^wl/.test(name)) return 'Wi-Fi';
+  if (/^e(th|n)/.test(name)) return msg('lan.interface_wired', '有线网络');
+  return name;
+}
 
 export function SecurityPage({
   model,
@@ -72,6 +78,29 @@ export function SecurityPage({
           </Row>
           {resource.error && <InlineStatus error message={resource.error} />}
         </Group>
+        {data?.enabled && !stale && data.addresses && (
+          <Group
+            caption={msg('lan.addresses', '访问地址')}
+            note={
+              data.addresses.length
+                ? msg('lan.addresses_help', '在同一局域网的设备上，用浏览器打开这些地址。')
+                : null
+            }
+          >
+            {data.addresses.length ? (
+              data.addresses.map(({ interface: name, ip }) => (
+                <Row
+                  key={`${name}-${ip}`}
+                  label={interfaceLabel(name)}
+                  value={`http://${ip}`}
+                  className="ds-row--selectable"
+                />
+              ))
+            ) : (
+              <Row label={msg('lan.addresses_none', '未连接到局域网')} />
+            )}
+          </Group>
+        )}
       </div>
     );
   const askPassword = () => setSheet('set');

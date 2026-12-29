@@ -62,11 +62,11 @@ AICO_SCREENSHOT_HEIGHT=<height>
 
 ## 安装和使用软件包
 
-Agent 提示词会告诉模型优先使用标准库和已安装的软件包。必须安装时，应使用一个精确的顶层版本，要求使用 wheel，并验证安装后的环境：
+软件包相关的指引都在内置的 `python` Skill 中。系统提示词里没有单独的 Python 规则，由 Skill 目录中的描述提示模型在安装任何软件包之前先读取它。该 Skill 要求优先使用标准库和已安装的软件包。必须安装时，应使用一个精确的顶层版本，要求使用 wheel，并验证安装后的环境：
 
 ```bash
-/usr/bin/python3 -m pip install --only-binary=:all: 'packaging==24.2'
-/usr/bin/python3 -m pip check
+python3 -m pip install --only-binary=:all: 'packaging==24.2'
+python3 -m pip check
 ```
 
 `pip check` 应使用至少 120 秒的有界 Shell 超时。当 `/run/agent/storage_level` 不是 `normal`，或 `/userdata` 明显空间不足时，Agent 应避免安装。
@@ -74,7 +74,7 @@ Agent 提示词会告诉模型优先使用标准库和已安装的软件包。�
 Python 导入会自动使用受管的 user site：
 
 ```bash
-/usr/bin/python3 script.py
+python3 script.py
 ```
 
 软件包的命令行工具不会被添加到全局 `PATH`。只在需要的那次调用中添加 user base 的 `bin` 目录：
@@ -129,13 +129,13 @@ StorageMonitor 注册了 `python_userbase` 清理器。
 
 ## 验证
 
-主机测试覆盖了环境继承、目录权限、Shell TMPDIR 传递、清理级别、符号链接安全以及提示词指引。
+主机测试覆盖了环境继承、目录权限、Shell TMPDIR 传递、清理级别以及符号链接安全。
 
 在开发板上，用以下步骤验证完整路径：
 
-1. `/usr/bin/python3 -m pip --version`。
+1. `python3 -m pip --version`。
 2. 通过 Agent Shell 安装一个精确版本的 wheel，并运行 `pip check`。
-3. 用 `/usr/bin/python3` 导入该软件包，并在限定范围的 `PATH` 下调用其命令行工具。
+3. 用 `python3` 导入该软件包，并在限定范围的 `PATH` 下调用其命令行工具。
 4. 重启 Agent，确认该软件包仍然可用。
 5. 确认普通/强制清理会保留软件包，而紧急清理会清除它们，并留下一个空的 user base 目录以便重新安装。
 

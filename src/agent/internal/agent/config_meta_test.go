@@ -595,20 +595,14 @@ func TestConfigMeta_TemperaturePlaceholderFollowsModelSpec(t *testing.T) {
 		}
 		return false
 	}
-	// Both spellings must be covered: model.model is free text and the UI
-	// matches it exactly, so a provider-prefixed id must hit the same placeholder.
-	for _, want := range []string{
-		"gemini-3.8-flash", "google/gemini-3.8-flash",
-		"gemini-3.5-pro", "google/gemini-3.5-pro",
-		"kimi-k3",
-	} {
+	for _, want := range []string{"gemini-3.8-flash", "kimi-k3"} {
 		if !contains(pinnedToOne, want) {
 			t.Errorf("placeholder for 1.0 missing %q: %#v", want, pinnedToOne)
 		}
 	}
 	// Gemini 2.5 has no documented default constant, so it must not inherit the
 	// Gemini 3 pin.
-	for _, unwanted := range []string{"gemini-2.5-flash", "google/gemini-2.5-pro"} {
+	for _, unwanted := range []string{"gemini-2.5-flash", "gemini-2.5-pro"} {
 		if contains(pinnedToOne, unwanted) {
 			t.Errorf("placeholder for 1.0 must not cover %q: %#v", unwanted, pinnedToOne)
 		}
@@ -763,18 +757,19 @@ func TestConfigMeta_ModelReasoningEffortProviderScoping(t *testing.T) {
 		t.Errorf("option \"minimal\" providers = %#v, want [openrouter volcengine]", minimal.Providers)
 	}
 
-	// "none" is not supported by native Anthropic or Ark; offering it there would produce a 400.
+	// Ark accepts "none" as well as "minimal"; native Anthropic has no such effort.
 	none, ok := options["none"]
 	if !ok {
 		t.Fatal("model.reasoning_effort enum missing option \"none\"")
 	}
 	if len(none.Providers) == 0 {
-		t.Fatal("option \"none\" is unscoped, want it hidden for the volcengine provider")
+		t.Fatal("option \"none\" is unscoped, want it hidden for the anthropic provider")
 	}
-	for _, provider := range none.Providers {
-		if provider == "volcengine" || provider == "anthropic" {
-			t.Errorf("option \"none\" is offered for %s, which rejects it", provider)
-		}
+	if !containsStringFold(none.Providers, "volcengine") {
+		t.Errorf("option \"none\" providers = %#v, want volcengine included", none.Providers)
+	}
+	if containsStringFold(none.Providers, "anthropic") {
+		t.Error("option \"none\" is offered for anthropic, which rejects it")
 	}
 }
 

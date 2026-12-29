@@ -23,6 +23,7 @@ type routedOpenAppArgs struct {
 // the model does not need to choose between the bridge and visible app search.
 type OpenAppTool struct {
 	bridge     *PhoneBridge
+	restorer   *PhoneBridgeRestorer
 	bridgeOpen langtools.Tool
 	searchOpen langtools.Tool
 	logf       func(string, ...any)
@@ -31,6 +32,7 @@ type OpenAppTool struct {
 func NewOpenAppTool(bridge *PhoneBridge, restorer *PhoneBridgeRestorer, searchOpen langtools.Tool) *OpenAppTool {
 	tool := &OpenAppTool{
 		bridge:     bridge,
+		restorer:   restorer,
 		bridgeOpen: NewBridgeOpenAppTool(bridge, restorer),
 		searchOpen: searchOpen,
 	}
@@ -146,11 +148,13 @@ func (t *OpenAppTool) Call(ctx context.Context, input string) (string, error) {
 	if t != nil && t.bridge != nil {
 		status = t.bridge.getStatus()
 	}
-	if t != nil && t.bridge != nil && phoneBridgeCanUseDirectOpenApp(status) {
-		t.logRoute("selected=bridge_open_app app=%q connected=%t bridge_platform=%q app_state=%q pip=%t fgs=%t",
+	if t != nil && t.bridge != nil && t.canUseBridgeOpenApp(status) {
+		t.logRoute("selected=bridge_open_app app=%q connected=%t bridge_platform=%q app_state=%q pip=%t fgs=%t return_entry=%q return_entry_available=%t",
 			args.App, status.Connected, status.Platform, status.AppState,
 			status.PipBridgeEnabled != nil && *status.PipBridgeEnabled,
-			status.FgsBridgeEnabled != nil && *status.FgsBridgeEnabled)
+			status.FgsBridgeEnabled != nil && *status.FgsBridgeEnabled,
+			status.ReturnEntry,
+			status.ReturnEntryAvailable != nil && *status.ReturnEntryAvailable)
 		bridgeInput, _ := json.Marshal(map[string]string{"app": args.App})
 		bridgeOut, bridgeTE, bridgeErr := callNestedTool(ctx, t.bridgeOpen, string(bridgeInput))
 		if bridgeErr == nil && bridgeTE == nil {
@@ -175,6 +179,11 @@ func (t *OpenAppTool) Call(ctx context.Context, input string) (string, error) {
 
 func phoneBridgeCanUseDirectOpenApp(status PhoneBridgeStatus) bool {
 	return !phoneBridgeAppNeedsForeground(status) && phoneBridgeReadyForCommand(status, "open_app")
+}
+
+func (t *OpenAppTool) canUseBridgeOpenApp(status PhoneBridgeStatus) bool {
+	return phoneBridgeCanUseDirectOpenApp(status) ||
+		(t != nil && t.restorer != nil && phoneBridgeCanRestoreFromReturnEntry(status))
 }
 
 // BridgeOpenAppTool is the internal Phone Bridge implementation used by

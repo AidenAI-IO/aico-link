@@ -165,6 +165,24 @@ def write_summary(path: Path, suite_name: str, manifest: dict[str, Any],
             f"Classified-stage coverage: {coverage.get('classified', 0)}/{coverage.get('eligible_failures', 0)} eligible failures",
             "",
         ]
+    if agg.get("fast_action"):
+        lines += [
+            "## First device input",
+            "",
+            "Latency starts when the daemon receives the delegation. Model calls exclude foreground and verification.",
+            "",
+            "| Expected route | Attempts | Route hit | First correct | Sequence correct | Extra inputs | Timed | p50 ms | p95 ms | Mean model calls |",
+            "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        ]
+        for route, group in sorted(agg["fast_action"].items()):
+            timing = group["first_input_ms"]
+            lines.append(
+                f"| {route} | {group['attempts']} | {group['route_hit_rate']:.1%} | "
+                f"{_format_rate({'value': group['first_input_accuracy']})} | {group['input_sequence_accuracy']:.1%} | "
+                f"{group['extra_inputs']} | {timing['count']} | {_format_number(timing['p50'])} | "
+                f"{_format_number(timing['p95'])} | {_format_number(group['pre_input_model_calls']['mean'])} |"
+            )
+        lines.append("")
     trace_observations = agg.get("trace_observations") or {}
     if trace_observations:
         lines += [

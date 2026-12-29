@@ -456,6 +456,55 @@ def test_mock_environment_missing_screen_falls_back_to_placeholder(tmp_path):
     assert payload["description"] == "Fallback screen"
 
 
+def test_realtime_mock_transitions_require_matching_inputs_and_reset(tmp_path):
+    Image.new("RGB", (120, 240), "red").save(tmp_path / "initial.png")
+    Image.new("RGB", (140, 280), "green").save(tmp_path / "after_first.png")
+    Image.new("RGB", (150, 300), "blue").save(tmp_path / "list.png")
+    spec = MockEnvironmentSpec(
+        platform="android", phone_bridge={}, collaboration_fixture={"name": "phone_data_v1"},
+        screen="initial.png", screen_after_first_capture="after_first.png",
+        tools={
+            "open_app": [
+                MockToolResponseSpec(input_contains={"app": "Files"}, screen="list.png", output={"ok": True}),
+                MockToolResponseSpec(input_contains={"app": "Broken"}, output='{"ok": false}'),
+                MockToolResponseSpec(input_contains={"app": "Plain"}, output="opened"),
+            ],
+        },
+    )
+    server = MockEnvironmentServer(spec, tmp_path)
+    url = server.start()
+    try:
+        # Harness observer pre-run capture does not consume screen_after_first_capture.
+        obs_req = urllib.request.Request(
+            f"{url}/api/providers/screenshot",
+            data=json.dumps({"format": "jpeg", "quality": 80}).encode("utf-8"),
+            headers={"Content-Type": "application/json", "X-Aico-Benchmark-Observer": "1"},
+            method="POST",
+        )
+        with urllib.request.urlopen(obs_req, timeout=5) as resp:
+            assert json.loads(resp.read().decode("utf-8"))["data"]["meta"]["width"] == 120
+        # Agent captures see A, then B, then B; a later tool screen C is not overwritten by B.
+        assert server.screenshot_payload()["width"] == 120
+        assert server.screenshot_payload()["width"] == 140
+        assert server.screenshot_payload()["width"] == 140
+        _json_request(f"{url}/api/tools/open_app", "POST", {"input": {"app": "Maps"}})
+        assert server.screenshot_payload()["width"] == 140
+        _json_request(f"{url}/api/tools/open_app", "POST", {"input": {"app": "Files"}})
+        assert server.screenshot_payload()["width"] == 150
+        _json_request(f"{url}/api/tools/open_app", "POST", {"input": {"app": "Broken"}})
+        _json_request(f"{url}/api/tools/open_app", "POST", {"input": {"app": "Plain"}})
+        _json_request(f"{url}/api/tools/enter_text", "POST", {"input": {"text": "private"}})
+        events = server.collaboration_fixture.snapshot()["events"]
+        assert [e["payload"]["ok"] for e in events] == [False, True, False, True, False]
+        assert "private" not in json.dumps(events)
+        server.reset()
+        assert server.screenshot_payload()["width"] == 120
+        assert server.screenshot_payload()["width"] == 140
+        assert not server.collaboration_fixture.snapshot()["events"]
+    finally:
+        server.stop()
+
+
 def test_mock_environment_normalizes_fixture_screen_metadata(tmp_path):
     fixture = tmp_path / "screen.png"
     image = Image.new("RGBA", (320, 640), (12, 34, 56, 128))

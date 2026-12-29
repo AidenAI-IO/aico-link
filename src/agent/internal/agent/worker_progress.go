@@ -165,7 +165,7 @@ func (r *Runtime) SummarizeWorkerProgress(ctx context.Context, task agenttask.Ta
 		fmt.Fprintf(&prompt, "Recorded error: %q\n", task.Error)
 	}
 	ctx = context.WithValue(ctx, singleModelAttemptKey{}, true)
-	response, err := executor.GenerateContentFromSnapshot(ctx, workflowModel(turn.model), turn.fork(prompt.String()), turn.options...)
+	response, err := executor.GenerateContentFromSnapshot(ctx, fastHelperModel(turn.model), turn.fork(prompt.String()), turn.options...)
 	if err != nil {
 		return "", true, err
 	}

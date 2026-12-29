@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"time"
 
 	"aico-agent/internal/agent/tts"
@@ -182,6 +183,24 @@ func promptSoundPCM(kind promptSoundKind) []byte {
 	default:
 		return wakeupPromptPCM
 	}
+}
+
+// WriteAgentSendCue queues the Classic submission sound on the open Realtime
+// speaker. Leave the stream open for the provider's response.
+func WriteAgentSendCue(audio tts.AudioServiceBackend, sessionID uint64, format AudioFormat) error {
+	if format.SampleRate == 0 || format.Channels != promptSoundChannels || format.BitWidth != promptSoundBitWidth {
+		return errors.New("unsupported agent cue playback format")
+	}
+	pcm := promptSoundPCM(promptSoundAgentSend)
+	if format.SampleRate != promptSoundSampleRate {
+		pcm = tts.NewPCM16MonoResampler(promptSoundSampleRate, int(format.SampleRate)).Write(pcm)
+	}
+	for chunk := range slices.Chunk(pcm, playbackChunkBytes) {
+		if err := audio.WritePlayChunk(sessionID, chunk, false); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func promptSoundDurationMS(kind promptSoundKind) int64 {

@@ -572,6 +572,25 @@ def aggregate_rows(rows: list[Mapping[str, Any]], k: int = 1) -> dict[str, Any]:
             "p50": _percentile([float(value) for value in first_success_attempts], 50) if first_success_attempts else None,
         },
     }
+    groups: dict[str, list[Mapping[str, Any]]] = {}
+    for row in eligible_attempts_rows:
+        route = (row.get("metrics") or {}).get("expected_route")
+        if route:
+            groups.setdefault(route, []).append(row)
+    if groups:
+        out["fast_action"] = {}
+        for route, group in groups.items():
+            samples = [row["metrics"] for row in group]
+            first = [s["first_input_correct"] for s in samples if s["first_input_correct"] is not None]
+            out["fast_action"][route] = {
+                "attempts": len(group),
+                "route_hit_rate": statistics.mean(s["route_hit"] for s in samples),
+                "first_input_accuracy": statistics.mean(first) if first else None,
+                "input_sequence_accuracy": statistics.mean(s["inputs_correct"] for s in samples),
+                "extra_inputs": sum(s["extra_inputs"] for s in samples),
+                **{field: _task_metric(group, field) for field in
+                   ("first_input_ms", "pre_input_model_calls", "pre_input_worker_calls")},
+            }
     cost_to_first_success: dict[str, dict[str, float | int | None]] = {}
     for field in ("total_tokens", "cost_usd", "task_wall_ms"):
         values: list[float] = []
