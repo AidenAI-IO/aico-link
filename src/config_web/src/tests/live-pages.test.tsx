@@ -1,4 +1,12 @@
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  within,
+} from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { Provider } from 'jotai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -12,6 +20,7 @@ import { RequireConfig } from '../pages/Settings';
 import { ValueField } from '../components/fields';
 import { App } from '../app/App';
 import { applyLocale } from '../lib/data';
+import { APIError } from '../api/client';
 import { AgentLogsPage } from '../pages/Advanced';
 import { VoicePage } from '../pages/Voice';
 import { SecurityPage } from '../pages/Security';
@@ -20,6 +29,7 @@ import { ApplicationStatus } from '../components/ApplicationStatus';
 import { SwipeRow } from '../components/SwipeRow';
 import { OverlayHost } from '../components/overlays';
 import * as apply from '../lib/apply';
+import { clearExpectedRestart, useExpectedRestart } from '../lib/expectedRestart';
 import * as wifiAPI from '../api/wifi';
 
 vi.mock('../api/wifi', async (original) => ({
@@ -68,8 +78,32 @@ it.each([
     act(() =>
       value.resources.application.publish({ ...applied, state: 'failed', error: 'Rejected' }),
     );
-    expect(screen.getByText('配置尚未生效，请检查 Agent 日志')).toBeTruthy();
+    // A failed apply reads as an error, with the Agent's reason under it.
+    expect(screen.getByRole('alert').textContent).toBe('配置尚未生效，请检查 Agent 日志');
+    expect(screen.getByText('Rejected').className).toBe('ds-inline-status__detail');
     expect(screen.getByRole('button', { name: '重试应用' })).toBeTruthy();
+    act(() =>
+      value.resources.application.publish({
+        ...applied,
+        state: 'failed',
+        error:
+          'agent config reload request failed: Post "http://127.0.0.1:8080/api/internal/config/reload": dial tcp 127.0.0.1:8080: connect: connection refused',
+      }),
+    );
+    expect(screen.getByText('Agent 未运行或正在重启，暂时无法读取，请稍后重试。')).toBeTruthy();
+    expect(screen.queryByText(/dial tcp/)).toBe(null);
+    // A failed apply that still needs a reboot offers the reboot as well.
+    act(() =>
+      value.resources.application.publish({
+        ...applied,
+        state: 'failed',
+        reboot_required: true,
+        error: 'Rejected',
+      }),
+    );
+    expect(screen.getByRole('button', { name: '重试应用' })).toBeTruthy();
+    if (local || container) expect(screen.queryByRole('button', { name: '重启设备' })).toBe(null);
+    else expect(screen.getByRole('button', { name: '重启设备' })).toBeTruthy();
     act(() => value.resources.application.publish(applied));
     expect(screen.queryByRole('status')).toBe(null);
     await act(() => value.resources.application.refresh());
@@ -227,7 +261,7 @@ describe('live React views', () => {
     const send = vi
       .fn()
       .mockResolvedValueOnce({ ota_update_running: false })
-      .mockRejectedValueOnce(new Error('Update in progress'))
+      .mockRejectedValueOnce(Object.assign(new APIError('Update in progress'), { status: 409 }))
       .mockResolvedValue({});
     const value = model(send);
     mount(
@@ -255,15 +289,53 @@ describe('live React views', () => {
       fireEvent.click(dialog.getByRole('button', { name: 'Reboot into recovery' }));
       await act(flush);
     }
+    const expected = renderHook(() => useExpectedRestart());
     await confirmRecovery();
     expect(screen.getByText('Update in progress')).toBeTruthy();
+    expect(expected.result.current).toBeNull();
     await confirmRecovery();
+    expect(expected.result.current).toBe('recovery');
+    act(() => clearExpectedRestart());
     expect(restart).toHaveBeenCalledTimes(1);
     expect(send).toHaveBeenCalledTimes(2);
     expect(send).toHaveBeenLastCalledWith('/api/device/reboot-recovery', { method: 'POST' });
     expect(reboot.getAttribute('aria-disabled')).toBe('true');
     expect(recovery.getAttribute('aria-disabled')).toBe('true');
     expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it.each([
+    { name: 'accepted', error: null, expected: 'reset' },
+    { name: 'without a reply', error: new Error('Failed to fetch'), expected: 'reset' },
+    {
+      name: 'already pending',
+      error: Object.assign(new APIError('queued'), { status: 409, reset_pending: true }),
+      expected: 'reset',
+    },
+    {
+      name: 'refused',
+      error: Object.assign(new APIError('busy'), { status: 409 }),
+      expected: null,
+    },
+  ])('expects a restart after a factory reset unless it is refused: $name', async (test) => {
+    applyLocale('en-US', false);
+    const value = model(async (path) => {
+      if (path === '/api/config/reset' && test.error) throw test.error;
+      return {};
+    });
+    mount(
+      value,
+      <>
+        <AdvancedPage {...props(value, '/advanced')} />
+        <OverlayHost />
+      </>,
+    );
+    const expected = renderHook(() => useExpectedRestart());
+    fireEvent.click(document.querySelector('[data-action="reset-config"]')!);
+    fireEvent.click(within(screen.getByRole('dialog')).getAllByRole('button')[0]);
+    await act(flush);
+    expect(expected.result.current).toBe(test.expected);
+    act(() => clearExpectedRestart());
   });
 
   it('only opens the terminal while a device password is confirmed', () => {
