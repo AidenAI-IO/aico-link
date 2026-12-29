@@ -62,7 +62,7 @@ AICO_SCREENSHOT_HEIGHT=<height>
 
 ## 安装和使用软件包
 
-Agent 提示词会告诉模型优先使用标准库和已安装的软件包，并在安装任何软件包之前先读取内置的 `python` Skill。安装流程由该 Skill 提供：使用一个精确的顶层版本，要求使用 wheel，并验证安装后的环境：
+软件包相关的指引都在内置的 `python` Skill 中。系统提示词里没有单独的 Python 规则，由 Skill 目录中的描述提示模型在安装任何软件包之前先读取它。该 Skill 要求优先使用标准库和已安装的软件包。必须安装时，应使用一个精确的顶层版本，要求使用 wheel，并验证安装后的环境：
 
 ```bash
 python3 -m pip install --only-binary=:all: 'packaging==24.2'
@@ -129,7 +129,7 @@ StorageMonitor 注册了 `python_userbase` 清理器。
 
 ## 验证
 
-主机测试覆盖了环境继承、目录权限、Shell TMPDIR 传递、清理级别、符号链接安全以及提示词指引。
+主机测试覆盖了环境继承、目录权限、Shell TMPDIR 传递、清理级别以及符号链接安全。
 
 在开发板上，用以下步骤验证完整路径：
 

@@ -91,10 +91,11 @@ was given.
 
 ## Installing and Using Packages
 
-The Agent prompt tells the model to prefer the standard library and installed
-packages, and to read the bundled `python` skill before installing anything. The
-skill holds the installation procedure: use one exact top-level version, require
-a wheel, and verify the resulting environment:
+The bundled `python` skill holds the package guidance. The system prompt has no
+separate Python rule; the skill's catalog description tells the model to read it
+before installing anything. The skill prefers the standard library and installed
+packages. When installation is necessary, it requires one exact top-level
+version, a wheel, and a check of the resulting environment:
 
 ```bash
 python3 -m pip install --only-binary=:all: 'packaging==24.2'
@@ -177,7 +178,7 @@ incompatible after OTA, reinstall that package before using the CLI.
 ## Verification
 
 Host coverage verifies environment inheritance, directory permissions, Shell
-TMPDIR propagation, cleanup levels, symlink safety, and prompt guidance.
+TMPDIR propagation, cleanup levels, and symlink safety.
 
 On a board, verify the complete path with:
 
