@@ -344,6 +344,26 @@ describe('live React views', () => {
     },
   );
 
+  it('lists the LAN addresses only while LAN access is on', () => {
+    const value = model();
+    const lan = { enabled: false, password_set: true, via_usb: true };
+    const addresses = [
+      { interface: 'wlan0', ip: '192.168.1.23' },
+      { interface: 'eth0', ip: '10.0.0.5' },
+    ];
+    value.resources.lan.publish({ ...lan, addresses });
+    mount(value, <SecurityPage model={value} />);
+    expect(screen.queryByText('http://192.168.1.23')).toBeNull();
+    act(() => value.resources.lan.publish({ ...lan, enabled: true, addresses }));
+    expect(screen.getByText('http://192.168.1.23')).toBeTruthy();
+    expect(screen.getByText('http://10.0.0.5')).toBeTruthy();
+    expect(screen.getByText('有线网络')).toBeTruthy();
+    act(() => value.resources.lan.publish({ ...lan, enabled: true, addresses: [] }));
+    expect(screen.getByText('未连接到局域网')).toBeTruthy();
+    act(() => value.resources.lan.publish({ ...lan, enabled: true }));
+    expect(screen.queryByText('访问地址')).toBeNull();
+  });
+
   it('keeps delete reachable by keyboard while retaining swipe presentation', () => {
     const remove = vi.fn();
     const open = vi.fn();
