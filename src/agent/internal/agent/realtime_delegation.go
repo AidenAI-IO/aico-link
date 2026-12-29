@@ -278,7 +278,7 @@ The caller_caption is recent speech that may be partial or mistranscribed. Prese
 	}
 	for i := range actions {
 		actions[i].Operation = nil
-		if actions[i].Action == "create" {
+		if actions[i].Action == "create" || actions[i].Action == "update" {
 			actions[i].HelperCalls = helperCalls
 		}
 	}

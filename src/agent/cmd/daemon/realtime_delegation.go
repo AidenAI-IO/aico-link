@@ -72,7 +72,7 @@ type realtimeDelegations struct {
 	session          realtimevoice.CommentarySender
 	executor         realtimeVoiceToolExecutor
 	pending          []pendingDelegation
-	results          chan delegationResult
+	results          chan *delegationResult
 	seen             map[string]bool
 	closed           map[string]bool
 	byTask           map[string]string
@@ -480,7 +480,7 @@ func (r delegationResult) log(event realtimevoice.Event, outcome, reason string)
 
 func newRealtimeDelegations(session realtimevoice.CommentarySender, executor realtimeVoiceToolExecutor) realtimeDelegations {
 	return realtimeDelegations{
-		session: session, executor: executor, results: make(chan delegationResult, 1),
+		session: session, executor: executor, results: make(chan *delegationResult, 1),
 		seen: make(map[string]bool), closed: make(map[string]bool), byTask: make(map[string]string),
 	}
 }
@@ -630,18 +630,18 @@ func (d *realtimeDelegations) start(wg *sync.WaitGroup) {
 		defer cancel()
 		start := time.Now()
 		actions, err := d.executor.runtime.DecideRealtimeDelegationWithPreview(runCtx, event, candidates, preview)
-		d.results <- delegationResult{actions: actions, candidates: candidates, err: err, helperTime: time.Since(start), revision: rev}
+		d.results <- &delegationResult{actions: actions, candidates: candidates, err: err, helperTime: time.Since(start), revision: rev}
 	})
 }
 
-func (d *realtimeDelegations) apply(wg *sync.WaitGroup, result delegationResult) (endConversation bool, receipt *realtimeToolResult, err error) {
+func (d *realtimeDelegations) apply(wg *sync.WaitGroup, result *delegationResult) (endConversation bool, receipt *realtimeToolResult, err error) {
 	p := &d.pending[0]
 	if result.revision != p.revision {
 		if p.settledResult != nil {
 			settled := *p.settledResult
 			settled.helperTime = result.helperTime
 			p.settledResult = nil
-			result = settled
+			*result = settled
 		} else if p.revisedCaption != "" && p.ctx.Err() == nil &&
 			!(p.Kind == realtimevoice.EventDelegationCreated && (d.closed[p.Delegation.ID] || d.cancelling(p.Delegation.ID))) {
 			req := *p.Delegation
@@ -811,7 +811,7 @@ func (d *realtimeDelegations) retire(ctx context.Context, id string) error {
 
 var errInvalidDelegationPlan = errors.New("invalid delegation target or action")
 
-func (d *realtimeDelegations) dispatch(ctx context.Context, event realtimevoice.Event, result delegationResult) (agenttask.Task, error) {
+func (d *realtimeDelegations) dispatch(ctx context.Context, event realtimevoice.Event, result *delegationResult) (agenttask.Task, error) {
 	if result.err != nil || len(result.actions) == 0 || d.executor.tasks == nil || ctx.Err() != nil {
 		return agenttask.Task{}, errInvalidDelegationPlan
 	}
@@ -893,7 +893,42 @@ func (d *realtimeDelegations) dispatch(ctx context.Context, event realtimevoice.
 		task, _, err := d.executor.tasks.Cancel(stops[0])
 		return task, err
 	}
-	return d.executor.tasks.ApplyDelegation(stops, updateID, next, settled...)
+	task, err := d.executor.tasks.ApplyDelegation(stops, updateID, next, settled...)
+	if !errors.Is(err, agenttask.ErrTaskFinished) || updateID == "" || len(result.actions) != 1 ||
+		request.Supplement || request.ID != d.latestRequest || ctx.Err() != nil {
+		return task, err
+	}
+
+	// The phone may have become idle while the helper was deciding. Only
+	// submit the caller's own shortcut, never the helper's revised old goal.
+	old, ok := d.executor.tasks.Query(updateID)
+	if !ok || old.Kind != agenttask.KindGUI || old.Status != agenttask.StatusCompleted || old.Takeover != nil ||
+		request.CallerPartial || request.CallerTooLong {
+		return task, err
+	}
+	text := request.Objective
+	if request.CallerText != "" {
+		text = request.CallerText
+	}
+	action, ok := d.executor.runtime.MatchVoiceTranscript(text)
+	if !ok || request.CallerText != "" && d.executor.runtime.VoiceCommandKey(request.Objective) != action.Step.Command {
+		return task, err
+	}
+	handoffs := d.waitingCandidates()
+	if action.MayAnswerHandoff(handoffs) {
+		return task, err
+	}
+	task, err = d.executor.tasks.SubmitIfIdle(agenttask.Request{
+		Kind: agenttask.KindGUI, Prompt: action.Task, FirstStep: action.Step, Cause: next.Cause,
+	})
+	if err == nil {
+		// SubmitIfIdle ruled out another GUI owner. Use the new action and
+		// free phone state for the receipt and the step completion wait.
+		action.HelperCalls = last.HelperCalls
+		result.actions[0], result.candidates = action, handoffs
+		logging.Infof("agent", "realtime", "delegation_guard reason=completed_gui_step delegation_id=%s", request.ID)
+	}
+	return task, err
 }
 
 // Only the active delegation can receive a milestone. Unlike a result,

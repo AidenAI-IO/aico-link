@@ -150,7 +150,7 @@ func TestDelegationSettlesWaitingTakeover(t *testing.T) {
 				_, _, err = d.apply(&wg, result)
 				wg.Wait()
 			} else {
-				dispatched, err = d.dispatch(t.Context(), event, delegationResult{
+				dispatched, err = d.dispatch(t.Context(), event, &delegationResult{
 					actions:    []agent.DelegationAction{tc.plan(first.ID)},
 					candidates: []agent.DelegationCandidate{{ID: first.ID, Status: agent.DelegationWaiting, Kind: agenttask.KindGUI}},
 				})

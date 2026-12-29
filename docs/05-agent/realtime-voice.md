@@ -283,6 +283,13 @@ An unknown, duplicate or finished target rejects
 the batch. Only the surviving goal owns the delegation's progress and result
 channel. Independent new goals require separate delegations.
 
+If the helper returns a single update after its GUI target completed normally,
+the daemon checks the latest independent command against the local rules.
+For example, “go back” can run once if the phone is now idle. The daemon
+uses the original request, skips a second helper call and logs
+`delegation_guard reason=completed_gui_step`. This recovery excludes
+supplements, handoffs and conflicting or partial transcripts.
+
 For each new or revised goal, the helper specifies the stopping condition
 and reporting requirements in `task`. Explicit counts take precedence.
 The Worker can reuse recorded findings to avoid repeating observations.

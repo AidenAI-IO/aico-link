@@ -54,6 +54,9 @@ var ErrTaskReplaced = errors.New("agent task replaced during recovery")
 // ErrTaskNotFound means the requested ID is unknown to the operation.
 var ErrTaskNotFound = errors.New("agent task not found")
 
+// ErrTaskFinished rejects an update after the target reached a terminal state.
+var ErrTaskFinished = errors.New("agent task is already finished")
+
 // ErrTaskTimeout is the context cause attached when a task's execution timeout
 // expires after dispatch. Waiting in the queue while suspended or behind
 // another task does not consume that budget.
@@ -1159,7 +1162,7 @@ func validateUpdate(item *entry, prompt string) error {
 	case StatusCancelling:
 		return errors.New("agent task is cancelling")
 	case StatusCancelled, StatusFailed, StatusCompleted:
-		return errors.New("agent task is already finished")
+		return ErrTaskFinished
 	default:
 		return fmt.Errorf("agent task cannot be updated from status %q", item.task.Status)
 	}

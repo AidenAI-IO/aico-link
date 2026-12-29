@@ -1000,7 +1000,7 @@ func TestRealtimeLateTranscriptSettlesRouting(t *testing.T) {
 				unblock()
 			}
 			for len(d.pending) > 0 {
-				var result delegationResult
+				var result *delegationResult
 				select {
 				case result = <-d.results:
 				case <-time.After(3 * time.Second):
@@ -1088,7 +1088,7 @@ func TestRealtimeLateTranscriptRevisionTimingAndIsolation(t *testing.T) {
 			d.startTranscriptStep(t.Context(), e)
 			unblock()
 			for len(d.pending) > 0 {
-				var result delegationResult
+				var result *delegationResult
 				select {
 				case result = <-d.results:
 				case <-time.After(3 * time.Second):
@@ -1197,6 +1197,103 @@ func TestRealtimePhoneStepDuringBackgroundLookup(t *testing.T) {
 			}
 			if active := tasks.Updatable(); len(active) != 2 || d.boundTaskID("launch") != gui.ID || gui.Kind != agenttask.KindGUI {
 				t.Fatalf("launch displaced the lookup: %+v", active)
+			}
+		})
+	}
+}
+
+func TestRealtimeDelegationUpdateAfterGUICompletion(t *testing.T) {
+	for _, tc := range []struct {
+		name, objective, caption    string
+		supplement, partial, cancel bool
+		busy, wantStep              bool
+	}{
+		{name: "back", objective: "返回上一页", wantStep: true},
+		{name: "confirmed back", objective: "go back", caption: "返回上一页。", wantStep: true},
+		{name: "correction", objective: "改成第二个"},
+		{name: "conflicting caption", objective: "返回上一页", caption: "不要返回上一页"},
+		{name: "partial caption", objective: "返回上一页", caption: "返回", partial: true},
+		{name: "supplement", objective: "返回上一页", supplement: true},
+		{name: "cancelled target", objective: "返回上一页", cancel: true},
+		{name: "another GUI started", objective: "返回上一页", busy: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			release := make(chan struct{})
+			tasks := agenttask.NewManager(fnTaskRunner(func(ctx context.Context, _ agenttask.Task, _ string) (string, error) {
+				select {
+				case <-release:
+					return "opened", nil
+				case <-ctx.Done():
+					return "", ctx.Err()
+				}
+			}))
+			defer tasks.Close()
+			old, err := tasks.Create("open Control Center")
+			if err != nil {
+				t.Fatal(err)
+			}
+			calls := 0
+			model := delegationTestModel{answer: func(string) string {
+				calls++
+				return `{"actions":[{"action":"update","task_id":"` + old.ID + `","task":"revised old goal"}]}`
+			}}
+			cfg := agent.DefaultConfig()
+			cfg.ConfigDir = t.TempDir()
+			tools := agent.NewBuiltinToolSetFromConfig(cfg, agent.ProxyConfig{})
+			tools.RegisterEnterTextTool(model, cfg.DeviceTypeOrDefault)
+			rt := agent.NewRuntimeWithDeps(cfg, model, nil, tools, agent.NewSkillIndex())
+			defer rt.Close()
+			d := newRealtimeDelegations(&delegationTestSession{}, realtimeVoiceToolExecutor{runtime: rt, tasks: tasks})
+			var wg sync.WaitGroup
+			defer wg.Wait()
+			d.enqueue(ctx, &wg, realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated, CallID: "next",
+				Delegation: &realtimevoice.Delegation{ID: "next", Objective: tc.objective, CallerText: tc.caption, CallerPartial: tc.partial, Supplement: tc.supplement}})
+			result := <-d.results
+			// Finish the target between routing and dispatch, then hold new work for inspection.
+			status := agenttask.StatusCompleted
+			if tc.cancel {
+				if _, _, err := tasks.Cancel(old.ID); err != nil {
+					t.Fatal(err)
+				}
+				status = agenttask.StatusCancelled
+			}
+			close(release)
+			if done, err := tasks.Wait(ctx, old.ID); err != nil || done.Status != status {
+				t.Fatalf("previous task: %+v, %v", done, err)
+			}
+			tasks.Suspend()
+			if tc.busy {
+				if _, err := tasks.Create("other work"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, receipt, err := d.apply(&wg, result)
+			if err != nil || receipt == nil || calls != 1 {
+				t.Fatalf("receipt=%+v err=%v helper calls=%d", receipt, err, calls)
+			}
+			active := tasks.Active()
+			if !tc.wantStep {
+				if !receipt.isError {
+					t.Fatalf("unexpected recovery: %+v", receipt)
+				}
+				if tc.busy {
+					if len(active) != 1 || active[0].Prompt != "other work" || active[0].GoalRevision != 1 {
+						t.Fatalf("changed concurrent work: %+v", active)
+					}
+				} else if len(active) != 0 {
+					t.Fatalf("unexpected work: %+v", active)
+				}
+				return
+			}
+			if result.route() != "local" || result.actions[0].HelperCalls != 1 || !result.actions[0].EndsSoon(result.candidates) {
+				t.Fatalf("lost single-step receipt or helper count: %+v", result)
+			}
+			if receipt.isError || receipt.created == nil || len(active) != 1 || active[0].ID != receipt.created.ID ||
+				active[0].FirstStep == nil || active[0].FirstStep.Command != "device-cli back" ||
+				active[0].Cause.CallID != "next" || strings.Contains(active[0].Prompt, "revised old goal") {
+				t.Fatalf("expected a new local back step: %+v, %+v", receipt, active)
 			}
 		})
 	}
@@ -1483,7 +1580,7 @@ func TestOpenAILiveStopRequestTargetsOnlyKnownUnfinishedWork(t *testing.T) {
 	event := realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated, Delegation: &realtimevoice.Delegation{
 		ID: "stop", Objective: "cancel the report", FromTranscript: true,
 	}}
-	result := delegationResult{actions: []agent.DelegationAction{{Action: "cancel", TaskID: task.ID}}}
+	result := &delegationResult{actions: []agent.DelegationAction{{Action: "cancel", TaskID: task.ID}}}
 	if _, err := d.dispatch(t.Context(), event, result); err == nil {
 		t.Fatal("cancel accepted an ID outside the router's candidate list")
 	}
