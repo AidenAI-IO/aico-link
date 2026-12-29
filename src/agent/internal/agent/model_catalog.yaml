@@ -2,6 +2,7 @@
 # Keep only recommendations and each provider's default model.
 # Only recommended entries appear in the fallback list.
 # The API returns the default ID separately.
+# Do not list a model when a better one costs no more.
 
 providers:
   openai:

@@ -118,7 +118,7 @@ api_key = "$OPENAI_API_KEY"
 # base_url = "https://api.anthropic.com/v1"
 # Then edit the [model_settings.model] section below to select it:
 # provider = "claude-main"
-# model = "claude-sonnet-4-6"
+# model = "claude-sonnet-5-6"
 
 # For Moonshot Kimi K3, use the "kimi" (global) or "kimi-cn" (mainland China)
 # provider. Each uses its built-in Moonshot endpoint, so only model + api_key
