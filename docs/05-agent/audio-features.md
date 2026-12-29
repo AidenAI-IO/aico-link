@@ -66,6 +66,27 @@ Runs the Classic continuous voice session alongside the HTTP server and Web UI
 5. TTS synthesizes the reply while the mic stays open for barge-in;
 6. Session ends on listen timeout, max turns, an idle listen-button press, a successful `wait_for_wakeup` after goodbye/standby intent, or process stop. A spoken farewell without that tool call does not end the session.
 
+Classic plays the same rising ready tone as Realtime when recording starts,
+without a connecting pulse.
+
+In Realtime voice mode, connections that take less than 500 ms play only the
+rising ready tone. If Wi-Fi recovery or provider setup takes longer, a soft
+pulse starts after 500 ms and repeats every 1.33 seconds on the selected
+speaker. It stops when the session is ready or 15 seconds after wakeup,
+whichever comes first. This limit silences only the pulse: a later successful
+connection still plays the ready tone.
+
+The device starts microphone capture after the ready tone.
+A browser can buffer microphone audio while connecting. If the capture
+formats match, the session keeps up to the most recent 10 seconds of audio.
+
+Cancelling or failing to connect stops the pulse without a ready tone.
+Provider reconnections within the same conversation do not replay either cue.
+The pulse is adapted
+from [FunnyDude's 5 Blip UI](https://opengameart.org/content/5-blip-ui-sound-effects)
+and the ready tone from [Kenney's Interface Sounds](https://opengameart.org/content/interface-sounds).
+Both sources are [CC0](https://creativecommons.org/publicdomain/zero/1.0/).
+
 Continuous Classic and Realtime voice conversations play a short falling tone
 on the session speaker when they return to standby normally. Speaker mute
 silences the cue. Individual turns, interruptions, provider reconnections and

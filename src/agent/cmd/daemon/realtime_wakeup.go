@@ -760,6 +760,7 @@ func runRealtimeWakeupModeWithServer(cfg agent.Config, sigChan chan os.Signal, s
 			endCapture = nil
 		}
 		if voice != nil {
+			voice.StopWakeupPrompt()
 			if server != nil {
 				server.EndRealtimeVoiceSession(voice, reason)
 			} else {
@@ -849,6 +850,7 @@ func runRealtimeWakeupModeWithServer(cfg agent.Config, sigChan chan os.Signal, s
 					activations.SetTextSession(voice.RequestStop)
 				} else {
 					activations.SetRunning(true)
+					voice.StartWakeupPrompt()
 				}
 			}
 			// Keep the claimed device session connecting while aico-power
@@ -1778,11 +1780,14 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 		playbackAudio.backend = audioIO.Playback()
 		// Finish the cue before starting provider audio, so its VAD does not
 		// hear our own speaker and its playback does not cut the cue short.
-		if err := voice.PlayWakeupPrompt(ctx); err != nil {
+		if err := voice.PlaySessionReadyPrompt(ctx); err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			logging.Warnf("agent", "audio", "Wakeup prompt failed: %v", err)
+			logging.Warnf("agent", "audio", "Session ready prompt failed: %v", err)
+		}
+		if voice.Stopped() {
+			return nil
 		}
 		inputFormat := realtimeAgentAudioFormat(info.InputFormatOrDefault(16000))
 		recording, err := recordingAudio.StartRecording(inputFormat)
