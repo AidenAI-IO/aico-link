@@ -181,6 +181,12 @@ func (h *loopHarness) startBrowser() (withdraw func()) {
 	if err != nil {
 		h.t.Fatal(err)
 	}
+	// The server first asks for the microphone. Take that frame before anyone
+	// closes the socket: the websocket library stalls the close handshake for
+	// five seconds when it races with a server write.
+	if _, _, err := conn.Read(ctx); err != nil {
+		h.t.Fatal(err)
+	}
 	return func() { _ = conn.Close(websocket.StatusNormalClosure, "") }
 }
 
@@ -327,6 +333,7 @@ func TestWakeupLoopWithdrawnBrowserStartKeepsTaskUpdate(t *testing.T) {
 	// The loop can reach the hook before startBrowser returns, so hand the
 	// withdraw function over through a channel.
 	withdrawReady := make(chan func(), 1)
+	taskFinished := make(chan struct{})
 	first := true
 	oldClaim := realtimeBeforeClaim
 	realtimeBeforeClaim = func() {
@@ -341,9 +348,15 @@ func TestWakeupLoopWithdrawnBrowserStartKeepsTaskUpdate(t *testing.T) {
 			time.Sleep(time.Millisecond)
 		}
 		finishTask()
+		close(taskFinished)
 	}
 	t.Cleanup(func() { realtimeBeforeClaim = oldClaim })
 	withdrawReady <- h.startBrowser()
+	select {
+	case <-taskFinished:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the withdrawn wakeup was not processed")
+	}
 
 	h.noSession("a task update after the browser activation was withdrawn")
 }
