@@ -77,13 +77,6 @@ jobs:
             --event "$GITHUB_EVENT_NAME" \
             --ref "$GITHUB_REF" \
             --publish-requested "$PUBLISH_REQUESTED"
-      - name: Validate reproduction prerequisites
-        run: |
-          set -euo pipefail
-          command -v git
-          command -v docker
-          docker info >/dev/null
-          docker compose version
       - id: discover
         name: Collect the unprocessed main daily benchmark window
         working-directory: benchmark
@@ -114,7 +107,7 @@ jobs:
               ;;
             *) echo "::error::Unsupported review agent"; exit 1 ;;
           esac
-      - name: Diagnose, reproduce and audit findings
+      - name: Diagnose daily evidence, rerun selected tasks and audit findings together
         id: driver
         if: steps.discover.outputs.found == 'true'
         working-directory: benchmark

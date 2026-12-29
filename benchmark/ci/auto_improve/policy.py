@@ -12,7 +12,7 @@ from runner.metrics import status_fields
 from runner.trace import tool_result_failed
 
 BASE_BRANCH = "main"
-# Findings that the runner can reproduce on current main. External code is not executed here.
+# Findings eligible for a targeted rerun in this checkout.
 REPRODUCIBLE_DOMAINS = ("agent", "benchmark")
 DOMAINS = (*REPRODUCIBLE_DOMAINS, "external")
 # Characters of each evidence text searched for a symptom pattern.
@@ -65,7 +65,7 @@ def digest(value: Any) -> str:
 
 
 def domain_of(cluster: dict) -> str:
-    """agent and benchmark findings are reproduced; external code is only evidenced; unknown is dropped."""
+    """Agent and benchmark findings can be rerun. External code relies on daily evidence."""
     target = cluster.get("fix_target", "go_code")
     if target in AGENT_TARGETS:
         return "agent"
@@ -84,11 +84,17 @@ def source_path(path: str) -> bool:
 
 
 def code_location(value: str) -> tuple[str, int | None] | None:
-    """Parse `path` or `path:line`; anything else is not a code citation."""
-    match = re.fullmatch(r"([^\s:]+)(?::(\d{1,6}))?", value.strip()) if isinstance(value, str) else None
+    """Link a file or the first line of one or more cited line ranges."""
+    span = r"[1-9]\d{0,5}(?:-[1-9]\d{0,5})?"
+    match = re.fullmatch(rf"([^\s:]+)(?::({span}(?:,{span})*))?", value.strip()) if isinstance(value, str) else None
     if not match or not source_path(match.group(1)):
         return None
-    return match.group(1), int(match.group(2)) if match.group(2) else None
+    if not match[2]:
+        return match[1], None
+    ranges = [part.split("-") for part in match[2].split(",")]
+    if any(int(part[0]) > int(part[-1]) for part in ranges):
+        return None
+    return match[1], int(ranges[0][0])
 
 
 def validate_symptom(symptom: dict) -> None:
@@ -138,18 +144,18 @@ def symptom_matches(symptom: dict, row: dict, traces: list[dict]) -> list[str]:
 
 
 def reproduction(domain: str, row: dict, symptom: dict | None, traces: list[dict]) -> dict:
-    """Classify one fresh attempt on main. Only an evaluable failure (or the symptom) reproduces."""
+    """Classify a rerun in the checked-out revision."""
     success, failure_class, eligible = status_fields(row)
     if domain == "benchmark":
         matches = symptom_matches(symptom or {}, row, traces)
         return {"reproduced": bool(matches), "symptom_excerpts": matches,
-                "reason": "symptom observed" if matches else "symptom not observed on main"}
+                "reason": "symptom observed" if matches else "symptom not observed"}
     if success is True:
-        return {"reproduced": False, "symptom_excerpts": [], "reason": "passed on main"}
+        return {"reproduced": False, "symptom_excerpts": [], "reason": "passed"}
     if success is None or not eligible:
         return {"reproduced": False, "symptom_excerpts": [],
-                "reason": f"unevaluable on main ({row.get('status')}, {failure_class})"}
-    return {"reproduced": True, "symptom_excerpts": [], "reason": "failed on main"}
+                "reason": f"unevaluable ({row.get('status')}, {failure_class})"}
+    return {"reproduced": True, "symptom_excerpts": [], "reason": "evaluable failure"}
 
 
 def failing_runs(failures: list[dict], targets: list[str]) -> int:

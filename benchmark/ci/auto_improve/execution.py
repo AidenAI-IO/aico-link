@@ -56,6 +56,14 @@ def benchmark_environment() -> dict[str, str]:
     return env
 
 
+def require_configuration() -> None:
+    required = ["BENCHMARK_AGENT_MODEL", "BENCHMARK_AGENT_PROVIDER", "BENCHMARK_AGENT_BASE_URL",
+                "BENCHMARK_AGENT_API_KEY", "BENCHMARK_JUDGE_MODEL", "BENCHMARK_JUDGE_BASE_URL", "BENCHMARK_JUDGE_API_KEY"]
+    missing = [name for name in required if not os.environ.get(name)]
+    if missing:
+        raise ValueError("Missing benchmark configuration: " + ", ".join(missing))
+
+
 def prepare(root: Path, image: str, environments: set[str], out: Path, timeout: float) -> None:
     benchmark = root / "benchmark"
     parser = benchmark / "ci/prepare_images.py"

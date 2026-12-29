@@ -13,21 +13,22 @@ can support with evidence as GitHub issues. A developer fixes each issue locally
 typically with a coding agent; the issue is written to be that agent's starting
 point. Nothing is changed in the repository automatically.
 
-A wrong issue costs more than a missed one. Every finding therefore passes
-mechanical evidence checks, a fresh run on current `main` (or, for tasks this
-runner cannot execute, failures in at least two daily runs), and an independent
-audit before it is filed, and each run files at most three new issues.
+Auto-improve uses recorded daily evidence and current source code first.
+It reruns a task only to resolve a specific question. Every published finding
+passes mechanical checks and an independent audit. By default, each run files
+at most three new issues.
 
 ```mermaid
 flowchart TD
     A["Odd-day trigger"] --> B["Collect pending daily runs"]
     B --> C["Diagnosis (read-only model)"]
     C --> D["Evidence checks"]
-    D --> E{"Runnable on this runner?"}
-    E -->|"yes"| F["One fresh attempt per task on main"]
-    E -->|"no"| G["Failed in at least 2 daily runs"]
-    F --> H["Independent audit (read-only model)"]
-    G --> H
+    D --> E{"What evidence is needed?"}
+    E -->|"daily evidence sufficient"| H["Independent batch audit"]
+    E -->|"specific question"| F["Rerun one representative task"]
+    E -->|"cannot verify"| G["Record insufficient evidence"]
+    F -->|"usable evidence"| H
+    F -->|"inconclusive"| G
     H --> I["Deduplicate against issues; cap new issues"]
     I --> J["Publisher rechecks and files or comments"]
 ```
@@ -61,7 +62,7 @@ flowchart TD
 
    The session sees earlier issues and is told not to re-propose findings people
    rejected. A cause that an open issue already tracks is proposed again with that
-   issue's targets, so it is reproduced and the issue gets a follow-up comment.
+   issue's targets, so a confirmed finding can update that issue.
 3. **Evidence checks.** Trusted code drops a finding that cites a task not
    observed failing in the window, cites no existing repository source file, or
    has no evidence. Agent findings must target agent-eligible failures that the
@@ -78,30 +79,44 @@ flowchart TD
    `manifest.json` records coverage and the job summary lists any missing tasks.
    The artifact keeps the two responses in `diagnosis.json` and
    `diagnosis-followup.json`. A complete review can still produce zero issues.
-4. **Reproduction.** Findings whose tasks this runner can execute (`isolated` and
-   `mobilegym`) run each target task once on current `main`, in a fresh daemon. An agent finding reproduces
-   when the attempt fails and is evaluable; a judge error or environment failure
-   does not count. A benchmark finding reproduces when its symptom recurs; those
-   attempts are not rejudged, so a judge failure stays visible. At least one
-   target must reproduce. Findings the runner cannot execute must instead have
-   failed in at least two daily runs of the window.
-5. **Audit.** An independent read-only session for each finding receives the
-   historical observations and evidence from any fresh attempt. The auditor
-   tries to refute the finding by checking evaluator scope, setup, environment
-   and model flakiness before assessing the proposed cause. Only `confirmed`
-   findings continue. One issue covers one root cause
-   with one fix. The auditor lists the targets that share it, and the driver
-   rechecks that subset before deduplication. Fresh attempts must include at
-   least one reproduction. For device tasks this runner cannot execute, the
-   audited targets must show the failure in at least two distinct daily runs.
-   Benchmark defects must match the stated symptom in those runs.
-   Targets the diagnosis grouped but whose cause differs are left for a later
-   finding. The auditor writes the issue content, keeping observations, root
-   cause and the optional fix direction apart, and only proposes a direction it
-   has checked against legitimate uses such as neighboring tasks. Trusted code
-   then checks that the issue cites at least one existing repository file and
-   states acceptance criteria. If one audit fails, the driver keeps the other
-   confirmed drafts and leaves the window open.
+4. **Deciding whether to rerun.** The default is `recheck.kind=none`.
+   The reviewer looks for the first deviation in the original trace, compares
+   successful and failed attempts, and checks the relevant source and task
+   definition. A task status by itself cannot establish the cause. Benchmark
+   findings need the stated symptom in the records. External code and device
+   tasks that this runner cannot execute need evidence from at least two
+   distinct daily runs.
+
+   When a new attempt can answer a specific question, diagnosis supplies one
+   representative target and the reason in `recheck`. Valid reasons are a gap
+   in a trace (`incomplete_trace`), a relevant change (`changed_code`), possible
+   intermittent behavior (`flakiness`) or competing explanations
+   (`competing_causes`). The driver checks the target against the screened
+   finding and the current task catalog. Only runnable `isolated` and
+   `mobilegym` tasks qualify. If the evidence is inadequate and no useful
+   check is available, the reviewer records `insufficient_evidence`.
+
+   Only a requested rerun needs the benchmark credentials and a Docker image.
+   The driver runs each selected task once per judging mode in a fresh daemon
+   using the checked-out revision. Agent findings need an evaluable failure.
+   Benchmark findings need the specified symptom and skip rejudging. A passing
+   rerun can go to audit only for suspected flakiness with matching failures
+   on that task in at least two daily runs. The issue discloses the pass.
+5. **Independent audit.** A fresh read-only session reviews up to eight findings
+   together. It shares a task index and source files across the batch. For
+   each finding it checks the original evidence, current implementation, any
+   requested rerun, and alternatives such as evaluator scope or setup errors.
+   Each verdict identifies one finding and the targets that share its root
+   cause. Only `confirmed` findings can become drafts.
+
+   The driver validates the final target subset, its detail file citations
+   and any fresh trace citation. A requested rerun must remain in the subset.
+   Each draft needs a tracked code location and acceptance criteria. For
+   citations with line ranges the link points to the first cited line.
+   Missing or duplicate verdicts leave the window open. Other valid verdicts
+   still proceed. The artifact records the decisions in `audit-batch-N.json`,
+   and `manifest.json` identifies each finding's verification method, audit
+   batch and requested reruns.
 6. **Deduplication and limit.** Findings are identified by domain and target
    tasks, not by model wording. Against issues the pipeline filed earlier:
    - an open issue sharing a target receives one comment per window instead of a
@@ -145,9 +160,9 @@ Each issue is labeled `auto-improve`, its title starts with `[auto-improve][<dom
 - expected and actual behavior, and the root cause;
 - code locations as permalinks at the analyzed commit, so later edits do not
   shift the cited lines;
-- evidence citations and a link to the run's artifacts (14-day retention); each
-  finding's `daily-observations.json` there holds every daily run's outcome for
-  its tasks, so the failure history can be checked;
+- evidence citations, links to the original daily runs and a link to the
+  analysis artifacts (14-day retention). Each finding's `daily-observations.json`
+  records the outcomes of its tasks across the window.
 - acceptance criteria a fix must meet, and an optional, non-binding fix direction.
 
 Model-written text is treated as untrusted: mentions are broken so they notify no
@@ -206,7 +221,7 @@ next run analyzes the same window again.
 | `AUTO_IMPROVE_REVIEW_MODEL` | Variable | Model ID accepted by the selected gateway |
 | `AUTO_IMPROVE_REVIEW_BASE_URL` | Variable | Required API base for OpenCode and Chat Completions, optional Anthropic Messages base for Claude Code |
 | `AUTO_IMPROVE_REVIEW_API_KEY` | Secret | Review-model credential; supplied only to review sessions |
-| `AUTO_IMPROVE_REVIEW_MAX_TURNS` | Variable | Turns for diagnosis including follow-up, and separately for each audit. Default 48, range 8–100 |
+| `AUTO_IMPROVE_REVIEW_MAX_TURNS` | Variable | Turns for diagnosis including follow-up, and separately for each audit batch. Default 48, range 8–100 |
 | `AUTO_IMPROVE_MAX_ISSUES` | Variable | New issues per run, default 3; comments on existing issues are not counted |
 | `AUTO_IMPROVE_ISSUE_TOKEN` | Optional secret | Bot token for publication when organization policy requires it; otherwise the job's `GITHUB_TOKEN` is used |
 | `AUTO_IMPROVE_ISSUE_AUTHOR` | Variable | Login of that bot token, so its issues are trusted for deduplication |
@@ -216,7 +231,7 @@ The workflow installs a pinned OpenCode CLI by default. Set the base to the
 OpenAI-compatible API root (for example, `https://gateway.example/v1`). The
 gateway must support streaming Chat Completions, native tool calls and image
 input for screenshots. OpenCode uses the configured model ID unchanged and
-the review key as a Bearer token. Each diagnosis and independent audit runs
+the review key as a Bearer token. Each diagnosis and independent audit batch runs
 in a fresh session with only `read`, `grep` and `glob` allowed inside the staged
 workspace. OpenCode reserves two turns within the session budget. If an answer
 fails JSON parsing or schema validation, it requests a corrected object in the
@@ -225,7 +240,7 @@ second turn. An automatic continuation by the CLI counts as that turn.
 The manifest records the finish reason for each formatting attempt. The driver
 rejects incomplete answers, schema errors and changes to a valid audit verdict.
 This also protects verdicts in JSON objects surrounded by prose. If those
-objects contain conflicting verdicts, the audit fails before formatting.
+objects contain conflicting verdicts for the same finding, the audit fails before formatting.
 
 For gateways without native tool calls, select `chat-completions` to use the
 built-in JSON reviewer. It uses the same API root and requires JSON object mode.
@@ -250,16 +265,14 @@ same validated result. Reproduction uses separate `BENCHMARK_AGENT_*` and
 `BENCHMARK_JUDGE_*` credentials. Only the publisher can write issues.
 
 The initial diagnosis and its optional follow-up share 48 turns by default
-and one 15-minute deadline. Each audit gets its own budget. The driver has
+and one 15-minute deadline. Each audit batch gets its own budget. The driver has
 two hours and the job has 150 minutes. There is no model-cost cap. The manifest
 records token counts when available. Missing cost estimates appear as unavailable.
 
 ## Boundaries
 
 - The pipeline reports defects; it does not fix them, open pull requests, or merge.
-- One attempt on `main` confirms that a failure still happens, not that it is
-  deterministic; the audit and the daily window history provide the rest.
-- ADB emulator, physical phone and external-device tasks are not executed; their
-  findings rely on repeated daily failures and audit.
+- One passing attempt cannot establish that an intermittent failure is fixed.
+- Findings about ADB and external devices rely on repeated daily failures and audit.
 - Findings outside the agent, the benchmark, and external device or service code
   are not filed.

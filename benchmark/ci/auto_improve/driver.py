@@ -1,4 +1,4 @@
-"""Daily results -> diagnosis -> evidence checks -> reproduction on main -> independent audit -> issue drafts.
+"""Daily evidence -> diagnosis -> optional targeted reruns -> independent audit -> issue drafts.
 
 Nothing here edits code or publishes. The separate publisher files the drafts in
 issues.json after rechecking them against the repository's current issues.
@@ -9,6 +9,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import subprocess
@@ -22,6 +23,8 @@ from runner.metrics import status_fields
 PUBLISHABLE = {"issue_ready", "update_ready"}
 REVIEW_SECONDS = 900
 MIN_REVIEW_SECONDS = 30
+# Bound the number of full issue bodies a reviewer must return in one structured response.
+AUDIT_BATCH_SIZE = 8
 
 
 def progress(stage: str) -> None:
@@ -99,7 +102,8 @@ def workspace(out: Path, name: str, repo: Path, payload: dict, *, include_code: 
         indexed = []
         for number, failure in enumerate(staged["failures"], 1):
             write(path / detail_file(number), failure)
-            summary = {k: failure[k] for k in ("key", "failure_count", "run_count", "agent_eligible") if k in failure}
+            summary = {k: failure[k] for k in ("key", "failure_count", "run_count", "agent_eligible", "can_rerun")
+                       if k in failure}
             summary["observations"] = [evidence.index_observation(o) for o in failure["observations"]]
             summary["detail_file"] = detail_file(number)
             indexed.append(summary)
@@ -158,7 +162,17 @@ DIAGNOSIS_PROMPT = (
     "assertions, rubric verdicts, actual answers and ordered tool calls in observations. A field in detail_only "
     "is available in detail_file. For promising groups and ambiguous cases, inspect the relevant original "
     "traces, judge evidence and screenshots there. Check source-files.json for exact paths as needed. "
-    "Account for every task. Use clusters only for supported findings with valid source paths and evidence. "
+    "Compare failed and successful attempts. Find the first deviation from expected behavior in the trace, "
+    "separating timeouts, environment failures and grading defects from agent behavior. Verify the cause against "
+    "current code, task definitions and successful neighboring cases. Account for every task. "
+    "Use clusters only for evidence-backed findings with valid source paths. "
+    "Default to recheck.kind=none with empty target and reason when daily evidence and source suffice. "
+    "Only request a rerun when it can resolve a specific doubt about a supported hypothesis: incomplete_trace, "
+    "changed_code (the relevant implementation or task changed), flakiness, or competing_causes. "
+    "For a rerun, copy ONE representative runnable target from that cluster and explain in reason which "
+    "observable result would resolve the doubt. Only tasks with can_rerun=true can be selected. "
+    "Never request a rerun just because the commit differs or for external_code. If there is no concrete "
+    "hypothesis or a necessary check cannot run, record insufficient_evidence. "
     "For grading or setup problems include the exact detail_file as an entry in evaluation_issues.evidence. "
     "For other examined tasks use insufficient_evidence with the exact task key, its detail_file and a "
     "concrete reason tied to the evidence. "
@@ -179,29 +193,33 @@ DIAGNOSIS_PROMPT = (
     "execute is external_code. existing_issues lists earlier findings and how people resolved them: do not "
     "propose a finding a person closed as not planned or false positive unless new evidence contradicts that "
     "outcome. If an OPEN issue already tracks a cause that still fails in this window, still propose it as a "
-    "cluster with exactly that issue's targets (those still failing): the pipeline reproduces it and adds a "
+    "cluster with exactly that issue's targets (those still failing): the pipeline audits it and adds a "
     "follow-up to the issue instead of filing a duplicate. Never propose new targets for an open issue's cause "
     "in the same cluster; a different cause is its own cluster. Each failure detail contains observations from all selected daily runs; prefer persistent causes "
-    "and mark a cluster supported only when the evidence establishes its cause. Do not propose code edits.")
+    "and mark a cluster supported only when evidence supports its cause. Do not propose code edits.")
 
 AUDIT_PROMPT = (
-    "Read input.json and source-files.json for exact paths. You are the independent auditor deciding "
-    "whether this finding becomes a GitHub issue. A wrong issue "
-    "costs more than a missed one, so try to refute it first. When available, reproduction holds ONE fresh attempt per target "
-    "on current main: its classification, a result summary, and `evidence`, the attempt's directory under "
-    "attempts/ (evidence-index.json lists every file; tasks/<task_id>/trace.json and history.json hold the tool "
-    "calls, results and final reply). failures lists the daily-window observations; each detail_file holds a "
-    "target's full history. Diagnosis file numbers belong to an earlier workspace. Look up each target by key "
-    "in failures and cite its current detail_file. Open each detail_file and every available fresh trace. "
-    "If reproduction is empty, the runner cannot execute this finding. Check the original evidence for the same "
-    "cause in at least two distinct daily runs among the targets you confirm. State that no fresh attempt ran. "
-    "A verdict that cites only summaries is incomplete. Check, citing evidence: does the failure recur for the stated "
+    "Read input.json and source-files.json. Independently audit each finding in findings. Return one audits "
+    "entry per examined finding, copying its finding_id exactly. Never transfer evidence or targets across "
+    "findings. Omit unexamined findings. Group independent file reads and keep each verdict concise. "
+    "Try to refute each hypothesis against current code and actual behavior. Use failures to look up each "
+    "target by key, open its detail_file and inspect the original recorded traces, assertions and relevant images. "
+    "For EACH confirmed target include its exact detail_file in evidence, plus concrete observations. "
+    "For daily verification establish the cause from the daily evidence and current source. For persistent "
+    "verification require the same cause in at least two distinct daily runs. Neither had a fresh attempt. "
+    "For rerun verification, read the representative target's fresh trace under reproduction[target].evidence "
+    "(evidence-index.json lists the files), cite its exact attempts/.../trace.json path in evidence "
+    "(or attempts/.../results.jsonl if no trace was recorded) and explain whether it resolves "
+    "the recheck question. An unrelated failure does not confirm the hypothesis. Never imply other targets "
+    "were rerun. A single pass does not establish a fix. For a suspected intermittent issue a pass can coexist "
+    "with repeated, independently verified historical failures. Explain any contrary evidence. "
+    "A verdict that cites only summaries is incomplete. Check, citing evidence: does the failure occur for the stated "
     "reason; is it an agent, benchmark or external defect as claimed, or actually evaluator scoping, setup, "
     "environment or model flakiness; do the cited code locations really implement the failing behavior? "
     "Return verdict=confirmed only if the evidence establishes both the failure and its cause; refuted if the "
     "evidence contradicts the finding; otherwise insufficient_evidence. One issue must describe one root cause "
-    "with one fix: in targets, list only the confirmed targets that share it (including at least one that "
-    "reproduced when fresh attempts ran), and "
+    "with one fix: in targets, list only the confirmed targets that share it (including the selected target "
+    "if a rerun was required), and "
     "leave out targets whose cause or fix differs, even if the diagnosis grouped them; they can be reported "
     "separately. Write the issue about those targets only. For a confirmed finding, write the issue "
     "for a developer who will fix it locally with a coding agent: a specific title (no prefix), a summary, "
@@ -267,27 +285,82 @@ def audit_attempt(record: dict) -> dict:
             "symptom_excerpts": record["symptom_excerpts"], "result": result, "evidence": row.get("evidence")}
 
 
-def audit_scope_supported(finding: dict, targets: list[str], observed: dict) -> bool:
-    """Recheck evidence after the auditor narrows the targets to one cause."""
-    if "reproduction" in finding:
-        return bool(set(targets).intersection(finding["reproduced_targets"]))
+def historical_sources(finding: dict, target: str, observed: dict) -> set[str]:
+    """Require actual recorded failures, with the cited symptom for a benchmark defect."""
     domain = finding["key"]["domain"]
-    if domain == "external":
-        return policy.failing_runs(list(observed.values()), targets) >= policy.PERSISTENT_RUNS
-    # A missing task definition or a mixed cluster must never bypass a runnable task's fresh attempt.
+    sources = set()
+    for row in observed[target]["observations"]:
+        success, failure_class, eligible = status_fields(row)
+        if success is not False or not row.get("source") or row.get("status") == "judge_error":
+            continue
+        if domain == "benchmark":
+            trace = row.get("trace")
+            if not policy.symptom_matches(finding["cluster"]["symptom"], row, [trace] if isinstance(trace, dict) else []):
+                continue
+        else:
+            if domain == "agent" and (not eligible or failure_class in ("environment", "evaluation", "skipped")):
+                continue
+            if not any(row.get(k) for k in ("trace", "history", "hard_assertion_failures", "final_response",
+                                            "environment_state")):
+                continue
+        sources.add(row["source"])
+    return sources
+
+
+def audit_scope_supported(finding: dict, targets: list[str], observed: dict) -> bool:
+    """Recheck the evidence for the exact subset the auditor kept."""
+    verification = finding["verification"]
+    if verification == "rerun":
+        recheck = finding["cluster"]["recheck"]
+        if recheck["target"] not in targets:
+            return False
     sources = set()
     for target in targets:
-        if finding["tasks"].get(target, {}).get("environment") not in HARDWARE_ENVIRONMENTS:
+        if (verification == "persistent" and finding["key"]["domain"] != "external"
+                and finding["tasks"].get(target, {}).get("environment") not in HARDWARE_ENVIRONMENTS):
             return False
-        matches = {o["source"] for o in observed[target]["observations"] if status_fields(o)[0] is not True
-                   and policy.reproduction(domain, o, finding["cluster"]["symptom"], [o.get("trace") or {}])["reproduced"]}
+        if target in finding.get("reproduced_targets", []):
+            continue
+        matches = historical_sources(finding, target, observed)
         if not matches:
             return False
         sources.update(matches)
-    return len(sources) >= policy.PERSISTENT_RUNS
+    if verification == "rerun" and not finding["reproduced_targets"]:
+        # Only a flakiness check may yield a passing rerun. Require repeated evidence on that same task.
+        return (recheck["kind"] == "flakiness"
+                and len(historical_sources(finding, recheck["target"], observed)) >= policy.PERSISTENT_RUNS)
+    return verification != "persistent" or len(sources) >= policy.PERSISTENT_RUNS
 
 
-def cite_artifacts(verdict: dict, finding: dict, out: Path) -> dict:
+def plan_verification(finding: dict, observed: dict, tasks: dict) -> None:
+    """Use existing records unless diagnosis specifies a testable question and an eligible target."""
+    targets = finding["key"]["targets"]
+    check = finding["cluster"]["recheck"]
+    external = finding["key"]["domain"] == "external"
+    if check["kind"] != "none":
+        if external or not all(observed[t]["can_rerun"] for t in targets):
+            finding.update(status="insufficient_evidence", reason="The requested check cannot run in this environment")
+            return
+        finding.update(verification="rerun", status="reproduce")
+        return
+
+    if external or all(tasks.get(t, {}).get("environment") in HARDWARE_ENVIRONMENTS for t in targets):
+        finding["verification"] = "persistent"
+        if finding["failing_runs"] < policy.PERSISTENT_RUNS:
+            finding.update(status="not_persistent", reason="Fewer than two failing daily runs")
+            return
+    elif all(observed[t]["can_rerun"] for t in targets):
+        finding["verification"] = "daily"
+    else:
+        finding.update(status="insufficient_evidence", reason="Missing task definition or mixed execution requirements")
+        return
+    if not audit_scope_supported(finding, targets, observed):
+        finding.update(status="insufficient_evidence", reason="Daily evidence does not establish the reported failure")
+        return
+    finding["status"] = "audit"
+
+
+def cite_artifacts(verdict: dict, finding: dict, out: Path, details: dict[str, str]) -> dict:
     """Rewrite paths from the audit's temporary workspace into ones a developer can find.
 
     Fresh attempts are staged as attempts/<digest>; in the uploaded artifact they live
@@ -299,8 +372,8 @@ def cite_artifacts(verdict: dict, finding: dict, out: Path) -> dict:
         directory = (record.get("row") or {}).get("evidence")
         if directory:
             replacements["attempts/" + policy.digest(directory)[:20]] = Path(directory).relative_to(out).as_posix()
-    for index, target in enumerate(finding["key"]["targets"], 1):
-        replacements[detail_file(index)] = f"daily-run observations of {target}"
+    for target in finding["key"]["targets"]:
+        replacements[details[target]] = f"daily-run observations of {target}"
     def rewrite(value):
         if isinstance(value, str):
             for staged, cited in replacements.items():
@@ -326,6 +399,12 @@ def screen(cluster: dict, failures: list[dict], evaluation_issues: set[str], tra
             raise policy.InvalidFinding("Agent findings need agent-eligible failures")
     if domain == "benchmark":
         policy.validate_symptom(cluster.get("symptom"))
+    check = cluster["recheck"]
+    if check["kind"] == "none":
+        if check["target"] or check["reason"].strip():
+            raise policy.InvalidFinding("A daily-evidence finding must leave the recheck target and reason empty")
+    elif check["target"] not in targets or not check["reason"].strip():
+        raise policy.InvalidFinding("A rerun needs a screened target and a specific reason")
     paths = [p for p in dict.fromkeys(cluster["source_paths"]) if policy.source_path(p) and p in tracked]
     if not paths:
         raise policy.InvalidFinding("Finding cites no existing repository source file")
@@ -401,7 +480,7 @@ def diagnose(out: Path, repo: Path, payload: dict, tracked: set[str], deadline: 
         return findings, coverage
 
     followup["max_turns"] = remaining
-    retry = {"failures": subset, "configuration": payload["configuration"],
+    retry = {"failures": subset, "configuration": payload["configuration"], "base_sha": payload["base_sha"],
              "existing_issues": [i for i in payload["existing_issues"] if missing.intersection(i["targets"])]}
     try:
         result = ask(out, "diagnosis-followup", repo, retry, DIAGNOSIS_PROMPT, review.DIAGNOSIS, deadline,
@@ -424,6 +503,165 @@ def diagnose(out: Path, repo: Path, payload: dict, tracked: set[str], deadline: 
     return findings + extra, coverage
 
 
+def rerun_findings(repo: Path, out: Path, state: dict, observed: dict, deadline: float,
+                   errors: list[str]) -> None:
+    pending = [f for f in state["findings"] if f["status"] == "reproduce"]
+    state["reruns"] = []
+    if not pending:
+        return
+    image = f"aico-auto-improve:{policy.digest(state['source'])[:20]}"
+    environments = {f["tasks"][f["cluster"]["recheck"]["target"]]["environment"] for f in pending}
+    attempts = {}
+    build_started = False
+    try:
+        try:
+            execution.require_configuration()
+            progress("build daemon image for selected reruns")
+            build_started = True
+            execution.prepare(repo, image, environments, out / "build", deadline - time.monotonic())
+        except InterruptedError:
+            raise
+        except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
+            reason = evidence.sanitize(f"Rerun preparation failed: {exc}")
+            errors.append(reason)
+            for finding in pending:
+                finding.update(status="execution_error", reason=reason)
+            return
+        for finding in pending:
+            check = finding["cluster"]["recheck"]
+            target = check["target"]
+            domain = finding["key"]["domain"]
+            cache = (target, domain)
+            if cache not in attempts:
+                # Benchmark symptoms must remain visible. Only agent findings retry failed judge calls.
+                progress(f"finding {finding['number']}: rerun {target} ({check['kind']})")
+                directory = out / f"finding-{finding['number']}" / "reproduction-runs" / policy.digest(target)[:12] / "1"
+                state["reruns"].append({"target": target, "domain": domain, "kind": check["kind"]})
+                try:
+                    row = execution.run_task(repo, target, 1, image, directory, deadline=deadline,
+                                             rejudge=domain == "agent")
+                    traces = [evidence.read_json(p) for p in sorted(Path(row["evidence"]).glob("tasks/**/trace.json"))]
+                    attempts[cache] = {"row": row, "traces": traces}
+                except InterruptedError:
+                    raise
+                except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
+                    reason = evidence.sanitize(f"{target}: {exc}")
+                    errors.append(reason)
+                    attempts[cache] = {"error": reason}
+            attempt = attempts[cache]
+            if "error" in attempt:
+                finding.update(status="execution_error", reason=attempt["error"])
+                continue
+            row = attempt["row"]
+            result = policy.reproduction(domain, row, finding["cluster"]["symptom"], attempt["traces"])
+            finding["reproduction"] = {target: {**result, "row": row}}
+            finding["reproduced_targets"] = [target] if result["reproduced"] else []
+            if (result["reproduced"] or (check["kind"] == "flakiness" and status_fields(row)[0] is True
+                    and len(historical_sources(finding, target, observed)) >= policy.PERSISTENT_RUNS)):
+                finding["status"] = "audit"
+            else:
+                finding.update(status="not_reproduced", reason=f"Targeted check was inconclusive: {result['reason']}")
+    finally:
+        if build_started:
+            warning = execution.remove_images([image])
+            if warning:
+                state["warnings"].append(warning)
+
+
+def citations_match(verdict: dict, finding: dict, details: dict[str, str]) -> bool:
+    """A batch must never let a different finding's evidence support this verdict."""
+    refs = "\n".join(verdict["evidence"])
+    cited = set(re.findall(r"details/failure-\d+\.json\b", refs))
+    if cited != {details[t] for t in verdict["targets"]}:
+        return False
+    attempts = finding.get("reproduction", {})
+    cited_attempts = set(re.findall(r"attempts/([^/\s]+)/", refs))
+    if not attempts:
+        return not cited_attempts
+    [attempt] = attempts.values()
+    directory = attempt["row"]["evidence"]
+    digest = policy.digest(directory)[:20]
+    root = Path(directory)
+    traces = list(root.glob("tasks/**/trace.json"))
+    files = traces or [root / "results.jsonl"]
+    return cited_attempts == {digest} and any(
+        p.is_file() and f"attempts/{digest}/{p.relative_to(root).as_posix()}" in refs for p in files)
+
+
+def apply_audit(finding: dict, verdict: dict, details: dict[str, str], observed: dict, tracked: set[str],
+                feedback: list[dict], trusted: set[str], out: Path) -> None:
+    scoped = list(dict.fromkeys(verdict["targets"]))
+    finding["audit"] = {"verdict": verdict["verdict"], "reason": verdict["reason"]}
+    if verdict["verdict"] != "confirmed":
+        finding.update(status=verdict["verdict"], reason=verdict["reason"])
+        return
+
+    locations = []
+    for value in verdict["code_locations"]:
+        parsed = policy.code_location(value)
+        if parsed and parsed[0] in tracked:
+            locations.append(f"{parsed[0]}:{parsed[1]}" if parsed[1] else parsed[0])
+    required = ("title", "summary", "impact", "expected", "actual", "root_cause", "reason")
+    if (not locations or not any(c.strip() for c in verdict["acceptance_criteria"])
+            or not all(verdict[k].strip() for k in required)):
+        finding.update(status="insufficient_evidence", reason="Audit lacks existing code locations or issue content")
+    elif not scoped or not set(scoped) <= set(finding["key"]["targets"]):
+        finding.update(status="insufficient_evidence", reason="Audit confirmed missing or unrelated targets")
+    elif not citations_match(verdict, finding, details) or not audit_scope_supported(finding, scoped, observed):
+        finding.update(status="insufficient_evidence", reason="Audit evidence does not match the confirmed targets")
+    else:
+        issue = cite_artifacts(verdict, finding, out, details)
+        rescope(finding, scoped, list(observed.values()), feedback, trusted, out)
+        finding.update(status="confirmed", issue=issue, code_locations=list(dict.fromkeys(locations)))
+
+
+def audit_findings(repo: Path, out: Path, state: dict, observed: dict, tracked: set[str], feedback: list[dict],
+                   trusted: set[str], image_root: Path, deadline: float, errors: list[str]) -> None:
+    """Audit multiple hypotheses independently of diagnosis, sharing evidence and source reads."""
+    pending = [f for f in state["findings"] if f["status"] == "audit"]
+    existing = compact_issues(feedback, trusted)
+    for offset in range(0, len(pending), AUDIT_BATCH_SIZE):
+        batch = pending[offset:offset + AUDIT_BATCH_SIZE]
+        name = f"audit-batch-{offset // AUDIT_BATCH_SIZE + 1}"
+        expected = {f"finding-{f['number']}": f for f in batch}
+        targets = sorted({t for f in batch for t in f["key"]["targets"]})
+        details = {t: detail_file(i) for i, t in enumerate(targets, 1)}
+        candidates = []
+        for ident, finding in expected.items():
+            finding["audit_batch"] = name
+            # Drop diagnosis-local citations. The auditor gets its own shared index of original records.
+            candidates.append({"finding_id": ident, "targets": finding["key"]["targets"],
+                               "domain": finding["key"]["domain"], "verification": finding["verification"],
+                               "source_paths": finding["source_paths"], "tasks": finding["tasks"],
+                               **{k: finding["cluster"][k] for k in ("title", "cause", "fix_target", "symptom", "recheck")},
+                               "reproduction": {t: audit_attempt(r) for t, r in finding.get("reproduction", {}).items()}})
+        payload = {"findings": candidates, "failures": [observed[t] for t in targets],
+                   "base_sha": state["base_sha"], "execution_ref": state["execution_ref"],
+                   "existing_issues": [i for i in existing if set(targets).intersection(i["targets"])]}
+        try:
+            response = ask(out, name, repo, payload, AUDIT_PROMPT, review.AUDIT_BATCH, deadline, image_root=image_root)
+        except InterruptedError:
+            raise
+        except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
+            reason = evidence.sanitize(f"{name} failed: {exc}")
+            errors.append(reason)
+            for finding in batch:
+                finding.update(status="audit_error", reason=reason)
+            continue
+
+        entries = response["audits"]
+        if any(item["finding_id"] not in expected for item in entries):
+            errors.append(f"{name} returned unknown finding IDs")
+        for ident, finding in expected.items():
+            matches = [item for item in entries if item["finding_id"] == ident]
+            if len(matches) != 1:
+                reason = f"{name} expected one verdict for {ident}, received {len(matches)}"
+                finding.update(status="audit_error", reason=reason)
+                errors.append(reason)
+                continue
+            apply_audit(finding, matches[0], details, observed, tracked, feedback, trusted, out)
+
+
 def run(repo: Path, source_dir: Path, out: Path) -> dict:
     source = evidence.read_json(source_dir / "source.json")
     sources = source.get("sources", [source])
@@ -436,11 +674,6 @@ def run(repo: Path, source_dir: Path, out: Path) -> dict:
     execution_ref = os.environ.get("GITHUB_REF", "local")
     if execution_ref != "local" and not execution_ref.startswith("refs/heads/"):
         raise ValueError("Auto-improve execution requires a repository branch")
-    required = ["BENCHMARK_AGENT_MODEL", "BENCHMARK_AGENT_PROVIDER", "BENCHMARK_AGENT_BASE_URL",
-                "BENCHMARK_AGENT_API_KEY", "BENCHMARK_JUDGE_MODEL", "BENCHMARK_JUDGE_BASE_URL", "BENCHMARK_JUDGE_API_KEY"]
-    missing = [name for name in required if not os.environ.get(name)]
-    if missing:
-        raise ValueError("Missing benchmark configuration: " + ", ".join(missing))
     deadline = time.monotonic() + int(os.environ.get("AUTO_IMPROVE_TIMEOUT_SECONDS", "7200"))
     tasks = evidence.catalog_tasks(repo)
     excluded_judge_errors = {}
@@ -451,6 +684,8 @@ def run(repo: Path, source_dir: Path, out: Path) -> dict:
     # Agent eligibility comes from failed observations only: a passing day says nothing
     # about whether the failing ones were the agent's fault.
     for failure in failures:
+        task = tasks.get(failure["key"], {})
+        failure["can_rerun"] = bool(task.get("runnable") and task.get("environment") in ("isolated", "mobilegym"))
         failure["agent_eligible"] = any(o["agent_eligible"] for o in failure["observations"]
                                         if status_fields(o)[0] is not True)
     warnings += [f"Missing artifact for source {s}" for s in source.get("missing_artifacts", [])]
@@ -474,18 +709,14 @@ def run(repo: Path, source_dir: Path, out: Path) -> dict:
     out.mkdir(parents=True, exist_ok=False)
     write(out / "manifest.json", state)
     write(out / "source-window.json", source)
-    images: list[str] = []
     try:
         if not failures:
             state["status"] = "no_failures" if not warnings else "insufficient_evidence"
             return state
-        # ADB and device environments need hardware or a provisioned emulator; their findings
-        # rest on repeated daily failures instead of a fresh attempt.
-        executable = {"isolated", "mobilegym"}
         tracked = tracked_files(repo)
         observed = {f["key"]: f for f in failures}
         existing_issues = compact_issues(feedback, trusted)
-        payload = {"failures": failures, "history": history, "existing_issues": existing_issues,
+        payload = {"failures": failures, "history": history, "existing_issues": existing_issues, "base_sha": base,
                    "configuration": state["configuration"]}
         findings, coverage = diagnose(out, repo, payload, tracked, deadline, source_dir / "benchmark/runs")
         state.update({"findings": findings, "diagnosis_coverage": coverage})
@@ -507,102 +738,17 @@ def run(repo: Path, source_dir: Path, out: Path) -> dict:
             if plan["action"] == "suppress":
                 finding.update({"status": "suppressed", "reason": f"Rejected earlier in #{plan['number']}"})
                 continue
-            runnable = (key["domain"] in policy.REPRODUCIBLE_DOMAINS and
-                        all(t in tasks and tasks[t]["runnable"] and tasks[t]["environment"] in executable
-                            for t in key["targets"]))
-            finding["status"] = "reproduce" if runnable else "persistence"
-            if not runnable and finding["failing_runs"] < policy.PERSISTENT_RUNS:
-                finding.update({"status": "not_persistent",
-                                "reason": f"Cannot run on main and failed in only {finding['failing_runs']} daily run(s)"})
+            plan_verification(finding, observed, tasks)
         if coverage["unexpected"]:
             state["status"] = "blocked"
             state["error"] = "Unexpected diagnosis targets. Check diagnosis_coverage in manifest.json."
             return state
         if coverage["missing"]:
             warnings.append(f"Diagnosis missed {len(coverage['missing'])} tasks. The window remains eligible for retry.")
-        # One fresh attempt per target on current main, sharing one image build.
-        pending = [f for f in findings if f["status"] == "reproduce"]
-        attempts: dict[tuple[str, bool], dict] = {}
         execution_errors = []
-        if pending:
-            environments = {f["tasks"][t]["environment"] for f in pending for t in f["key"]["targets"]}
-            image = f"aico-auto-improve:{policy.digest(identity)[:20]}"
-            images = [image]
-            progress("build daemon image for reproduction")
-            execution.prepare(repo, image, environments, out / "build", deadline - time.monotonic())
-            for finding in pending:
-                symptom = finding["cluster"].get("symptom")
-                benchmark = finding["key"]["domain"] == "benchmark"
-                finding["reproduction"] = {}
-                for target in finding["key"]["targets"]:
-                    # One run per task and rejudge mode; each finding classifies it against its own symptom.
-                    cache = (target, benchmark)
-                    if cache not in attempts:
-                        progress(f"finding {finding['number']}: reproduce {target}")
-                        directory = out / f"finding-{finding['number']}" / "reproduction-runs" / policy.digest(target)[:12] / "1"
-                        try:
-                            # Benchmark findings must observe judge failures, never hide them by rejudging.
-                            row = execution.run_task(repo, target, 1, image, directory, deadline=deadline,
-                                                     rejudge=not benchmark)
-                        except InterruptedError:
-                            # Cancellation must stop the run and clean up, not count as an execution error.
-                            raise
-                        except (ValueError, RuntimeError, OSError, subprocess.SubprocessError, TimeoutError) as exc:
-                            execution_errors.append(f"{target}: {exc}")
-                            attempts[cache] = {"error": str(exc)}
-                        else:
-                            traces = [evidence.read_json(p) for p in sorted(Path(row["evidence"]).glob("tasks/**/trace.json"))]
-                            attempts[cache] = {"row": row, "traces": traces}
-                    run = attempts[cache]
-                    if "error" in run:
-                        finding["reproduction"][target] = {"reproduced": False, "symptom_excerpts": [],
-                                                           "reason": f"execution failed: {run['error']}"}
-                    else:
-                        finding["reproduction"][target] = {
-                            **policy.reproduction(finding["key"]["domain"], run["row"], symptom, run["traces"]),
-                            "row": run["row"]}
-                finding["reproduced_targets"] = [t for t, r in finding["reproduction"].items() if r["reproduced"]]
-                if finding["reproduced_targets"]:
-                    finding["status"] = "persistence"
-                else:
-                    finding.update({"status": "not_reproduced", "reason": "No target failed for the stated reason on main"})
-        for finding in [f for f in findings if f["status"] == "persistence"]:
-            payload = {"finding": finding["cluster"], "domain": finding["key"]["domain"],
-                       "targets": finding["key"]["targets"], "tasks": {t: tasks.get(t) for t in finding["key"]["targets"]},
-                       "failures": [observed[t] for t in finding["key"]["targets"]],
-                       "reproduction": {t: audit_attempt(r) for t, r in finding.get("reproduction", {}).items()},
-                       "existing_issues": [row for row in existing_issues
-                                           if set(row["targets"]) & set(finding["key"]["targets"])]}
-            try:
-                verdict = ask(out, f"audit-{finding['number']}", repo, payload, AUDIT_PROMPT, review.ISSUE_AUDIT,
-                              deadline, image_root=source_dir / "benchmark/runs")
-            except InterruptedError:
-                raise
-            except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
-                reason = evidence.sanitize(f"Audit failed: {exc}")
-                finding.update({"status": "audit_error", "reason": reason})
-                execution_errors.append(f"Finding {finding['number']}: {reason}")
-                continue
-            verdict = cite_artifacts(verdict, finding, out)
-            finding["audit"] = {"verdict": verdict["verdict"], "reason": verdict["reason"]}
-            locations = []
-            for value in verdict["code_locations"]:
-                parsed = policy.code_location(value)
-                if parsed and parsed[0] in tracked:
-                    locations.append(f"{parsed[0]}:{parsed[1]}" if parsed[1] else parsed[0])
-            required_text = ("title", "summary", "impact", "expected", "actual", "root_cause")
-            scoped = list(dict.fromkeys(t for t in verdict["targets"] if t in finding["key"]["targets"]))
-            if verdict["verdict"] != "confirmed":
-                finding.update({"status": verdict["verdict"], "reason": verdict["reason"]})
-            elif not locations or not verdict["acceptance_criteria"] or not all(verdict[k].strip() for k in required_text):
-                finding.update({"status": "insufficient_evidence",
-                                "reason": "Audit confirmed without existing code locations or complete issue content"})
-            elif not scoped or not audit_scope_supported(finding, scoped, observed):
-                finding.update({"status": "insufficient_evidence",
-                                "reason": "Audited targets lack a fresh reproduction or the required daily evidence"})
-            else:
-                rescope(finding, scoped, failures, feedback, trusted, out)
-                finding.update({"status": "confirmed", "issue": verdict, "code_locations": list(dict.fromkeys(locations))})
+        rerun_findings(repo, out, state, observed, deadline, execution_errors)
+        audit_findings(repo, out, state, observed, tracked, feedback, trusted, source_dir / "benchmark/runs",
+                       deadline, execution_errors)
         drafts = decide(findings, max_new, state, out)
         write(out / "issues.json", drafts)
         if execution_errors:
@@ -619,10 +765,6 @@ def run(repo: Path, source_dir: Path, out: Path) -> dict:
                       "error": str(exc)})
         raise
     finally:
-        if images:
-            warning = execution.remove_images(images)
-            if warning:
-                state.setdefault("warnings", []).append(warning)
         for finding in state["findings"]:
             for record in finding.get("reproduction", {}).values():
                 record.pop("row", None)
@@ -679,6 +821,8 @@ def summarize(state: dict, out: Path) -> None:
              f"{sum(f['status'] == 'update_ready' for f in state['findings'])}.", ""]
     excluded = sum(state.get("excluded_judge_errors", {}).values())
     lines.append(f"Excluded benchmark judge errors: {excluded} attempts.")
+    batches = {f["audit_batch"] for f in state["findings"] if "audit_batch" in f}
+    lines.append(f"Targeted reruns: {len(state.get('reruns', []))}. Independent audit batches: {len(batches)}.")
     coverage = state.get("diagnosis_coverage", {})
     followup = coverage.get("followup")
     if coverage:
@@ -701,6 +845,9 @@ def summarize(state: dict, out: Path) -> None:
         lines += ["**Follow-up**", "", evidence.read_json(out / "diagnosis-followup.json")["summary"], ""]
     for finding in state["findings"]:
         lines.append(f"- {finding['title']}: **{finding['status']}**")
+        if finding.get("verification") == "rerun":
+            check = finding["cluster"]["recheck"]
+            lines.append(f"  Requested check of `{check['target']}` ({check['kind']}): {check['reason']}")
         if finding.get("reason"):
             lines.append(f"  {finding['reason']}")
     if state.get("error"):

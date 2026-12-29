@@ -11,20 +11,20 @@ sidebar_position: 5
 开发者在本地修复每个 issue，通常借助编码 Agent；issue 的写法就是为了作为该 Agent 的起点。
 仓库中不会有任何内容被自动修改。
 
-错误的 issue 比遗漏的 issue 代价更高。因此每个发现在提交前都要通过机械化的证据检查、在当前 `main`
-上的一次全新运行（对于本 runner 无法执行的任务，则要求至少在两次每日运行中失败），以及一次独立审计；
-并且每次运行最多提交三个新 issue。
+自动改进优先分析日测证据和当前源码，只有需要解答具体疑问时才重跑任务。
+每项发布的发现都要通过程序校验和独立审计。默认每次运行最多提交三个新 issue。
 
 ```mermaid
 flowchart TD
     A["Odd-day trigger"] --> B["Collect pending daily runs"]
     B --> C["Diagnosis (read-only model)"]
     C --> D["Evidence checks"]
-    D --> E{"Runnable on this runner?"}
-    E -->|"yes"| F["One fresh attempt per task on main"]
-    E -->|"no"| G["Failed in at least 2 daily runs"]
-    F --> H["Independent audit (read-only model)"]
-    G --> H
+    D --> E{"What evidence is needed?"}
+    E -->|"daily evidence sufficient"| H["Independent batch audit"]
+    E -->|"specific question"| F["Rerun one representative task"]
+    E -->|"cannot verify"| G["Record insufficient evidence"]
+    F -->|"usable evidence"| H
+    F -->|"inconclusive"| G
     H --> I["Deduplicate against issues; cap new issues"]
     I --> J["Publisher rechecks and files or comments"]
 ```
@@ -49,7 +49,7 @@ flowchart TD
    - `external`：runner 无法执行的硬件、固件、App 或服务代码。
 
    该会话能看到之前的 issue，并被告知不要重新提出已被人们拒绝的发现。已有打开 issue 跟踪的原因，
-   会带着该 issue 的目标再次提出，从而被复现，并让该 issue 收到一条跟进评论。
+   会带着该 issue 的目标再次提出，经确认后可在该 issue 下追加评论。
 3. **证据检查。** 受信任的代码会丢弃以下发现：引用了在窗口内未观察到失败的任务、没有引用任何仓库中现存的源文件，
    或没有证据。Agent 发现必须针对计入 Agent 的失败，并且诊断本身没有将其归因于评估器或环境。
    Benchmark 发现需要有有效的症状。索引中的每个任务都要有通过检查的发现，或引用对应的详情文件，
@@ -60,21 +60,30 @@ flowchart TD
    即使补查失败或仍有遗漏，已通过检查的发现也会继续处理。`manifest.json` 记录覆盖情况，
    作业摘要列出剩余的遗漏任务。产物中的 `diagnosis.json` 和 `diagnosis-followup.json`
    分别保留首轮和补查的回复。完整审阅后可以没有任何 issue。
-4. **复现。** 对于其任务可由本 runner 执行（`isolated` 和 `mobilegym`）的发现，会在当前 `main`
-   上、在一个全新的守护进程中将每个目标任务运行一次。当该次尝试失败且可评估时，Agent 发现即被复现；
-   Judge 错误或环境故障不算。当症状再次出现时，Benchmark 发现即被复现；这些尝试不会重新评判，
-   因此 Judge 失败会保持可见。至少要有一个目标被复现。runner 无法执行的发现则必须在窗口内的
-   至少两次每日运行中失败过。
-5. **审计。** 每项发现都由独立的只读会话审计。会话接收历史记录和可用的复现证据，并尝试驳倒该发现。
-   审计者先检查评估器的范围、setup、环境和模型的不稳定性，再判断提出的根因是否成立。
-   只有 `confirmed` 的发现才会继续。
-   一个 issue 对应一个根因和一个修复。审计者列出共享该根因的目标，驱动程序在去重前重新检查这些目标。
-   执行了复现的任务中至少要有一个目标复现成功。对于本 runner 无法执行的设备任务，
-   审计确认的目标必须在至少两次不同的每日运行中出现该失败。Benchmark 缺陷还需在这些运行中匹配指定的症状。
-   诊断归为一组但原因不同的目标留给以后的发现。
-   审计者撰写 issue 内容，将观察、根因和可选的修复方向分开，并且只提出已对照合理用途
-   （例如相邻任务）检查过的方向。随后受信任的代码会检查该 issue 是否至少引用了一个仓库中现存的文件，
-   并写明了验收标准。如果某项审计失败，驱动程序会保留其他已确认的草稿，窗口仍待处理。
+4. **判断是否需要重跑。** 默认使用 `recheck.kind=none`。审阅器在原始执行记录中找到首次偏离预期的位置，
+   对比成功与失败的尝试，并核对相关源码和任务定义。仅凭任务状态无法确定根因。
+   Benchmark 缺陷需在记录中匹配指定症状。对于外部代码和本 runner 无法执行的设备任务，
+   至少需要两次不同日测的证据。
+
+   如果重跑能回答具体问题，诊断会在 `recheck` 中指定一个代表任务并说明原因。
+   可选原因包括执行记录缺失（`incomplete_trace`）、相关实现或任务发生变化（`changed_code`）、
+   疑似偶发问题（`flakiness`）或存在多个可能的原因（`competing_causes`）。
+   驱动程序会核对该任务是否属于通过证据检查的发现，且在当前任务目录中可执行。
+   仅支持可运行的 `isolated` 和 `mobilegym` 任务。证据不足且无法有效验证时，审阅器记录
+   `insufficient_evidence`。
+
+   只有需要重跑时才要求提供 benchmark 凭据并构建 Docker 镜像。驱动程序使用当前签出的版本，
+   为每个选定任务启动全新的守护进程，相同评分方式下每个任务只运行一次。Agent 缺陷需出现可评估的失败。
+   Benchmark 缺陷需再次出现指定症状，且不重新评分。重跑通过后，仅当怀疑是偶发问题且该任务在至少
+   两次日测中出现相应失败时，才会送审。Issue 会注明本次重跑通过。
+5. **独立审计。** 每个新建的只读会话集中审计最多八项发现，共用任务索引和源码。
+   审计者逐项核查原始证据、当前实现、按需重跑的结果，并检查评估器范围或环境准备等其他可能原因。
+   每条结论都标明对应的发现和具有相同根因的目标。只有 `confirmed` 的发现才能生成草稿。
+
+   驱动程序校验审计确认的目标子集、引用的详情文件以及重跑的执行记录。若请求了重跑，代表任务必须保留在子集中。
+   每个草稿都需要有效的仓库代码位置和验收标准。行号范围的链接会指向首个引用行。
+   缺少结论或结论重复时，窗口仍待处理，其他有效结论继续处理。
+   产物中的 `audit-batch-N.json` 保存审计结论，`manifest.json` 记录各项发现的验证方式、审计批次和重跑请求。
 6. **去重与限额。** 发现按领域和目标任务识别，而不是按模型的措辞。与流水线之前提交的 issue 对比：
    - 与某个打开的 issue 共享目标时，该 issue 每个窗口收到一条评论，而不是提交重复 issue；
    - 以“不计划处理”关闭，或带有 `invalid`、`wontfix`、`duplicate` 或
@@ -106,8 +115,8 @@ issue 元数据是正文中的一段隐藏注释。只有由工作流机器人�
   以及任务需要环境桥接时的说明；
 - 预期行为、实际行为和根因；
 - 以分析时所用提交为基准的代码位置永久链接，这样后续修改不会让引用的行发生偏移；
-- 证据引用以及指向本次运行产物的链接（保留 14 天）；其中每个发现的 `daily-observations.json`
-  保存了其任务在每次每日运行中的结果，便于核查失败历史；
+- 证据引用、原始日测链接和本次分析的产物链接（保留 14 天）。每项发现的 `daily-observations.json`
+  保存了对应任务在整个窗口内的执行结果。
 - 修复必须满足的验收标准，以及一个可选的、非约束性的修复方向。
 
 模型撰写的文本被视为不可信：其中的提及会被破坏以免通知任何人，HTML 注释会被转义以免伪造元数据，
@@ -156,7 +165,7 @@ issue 元数据是正文中的一段隐藏注释。只有由工作流机器人�
 | `AUTO_IMPROVE_REVIEW_MODEL` | Variable | 所选网关接受的模型 ID |
 | `AUTO_IMPROVE_REVIEW_BASE_URL` | Variable | OpenCode 和 Chat Completions 必填的 API 基础地址，或 Claude Code 可选的 Anthropic Messages 基础地址 |
 | `AUTO_IMPROVE_REVIEW_API_KEY` | Secret | 审阅模型凭据；只提供给审阅会话 |
-| `AUTO_IMPROVE_REVIEW_MAX_TURNS` | Variable | 首轮诊断与补查共用的轮数上限，每项审计单独使用相同上限。默认 48，范围 8–100 |
+| `AUTO_IMPROVE_REVIEW_MAX_TURNS` | Variable | 首轮诊断与补查共用的轮数上限，每批审计单独使用相同上限。默认 48，范围 8–100 |
 | `AUTO_IMPROVE_MAX_ISSUES` | Variable | 每次运行的新 issue 数，默认 3；在已有 issue 上的评论不计入 |
 | `AUTO_IMPROVE_ISSUE_TOKEN` | 可选 Secret | 组织策略要求时用于发布的机器人 token；否则使用作业的 `GITHUB_TOKEN` |
 | `AUTO_IMPROVE_ISSUE_AUTHOR` | Variable | 该机器人 token 的登录名，使其创建的 issue 在去重时被信任 |
@@ -164,12 +173,12 @@ issue 元数据是正文中的一段隐藏注释。只有由工作流机器人�
 
 工作流默认安装固定版本的 OpenCode CLI。基础地址填写兼容 OpenAI 的 API 根地址
 （例如 `https://gateway.example/v1`）。网关需要支持流式 Chat Completions、原生工具调用和截图输入。
-OpenCode 原样使用配置的模型 ID，并将审阅密钥作为 Bearer token。诊断和独立审计各自使用全新的会话，
+OpenCode 原样使用配置的模型 ID，并将审阅密钥作为 Bearer token。诊断和每批独立审计各自使用全新的会话，
 仅允许在暂存工作区内使用 `read`、`grep` 和 `glob`。OpenCode 在会话预算内预留两轮。
 当 JSON 解析或字段校验失败时，它会在同一会话中关闭工具并请求修正结果。只有这次请求的输出
 被截断或仍请求调用工具时，才使用第二轮。CLI 自动续跑也算一轮。运行清单会记录每次格式修正的
 结束原因。驱动程序会拒绝未完成、未通过字段校验或修改了已有有效审计结论的结果。
-即使 JSON 对象前后有说明文字，格式修正也必须保留原有结论。如果其中多个对象的有效结论
+即使 JSON 对象前后有说明文字，格式修正也必须保留原有结论。如果其中多个对象对同一项发现的有效结论
 互相冲突，审计会在格式修正前失败。
 
 如果网关不支持原生工具调用，可以选择 `chat-completions`，使用内置的 JSON 审阅器。
@@ -189,13 +198,13 @@ OpenCode 和内置审阅器都会请求 DeepSeek 模型关闭思考模式。如�
 所有审阅器都只能读取暂存的证据和源代码，输出都必须通过同一套校验。复现使用独立的
 `BENCHMARK_AGENT_*` 和 `BENCHMARK_JUDGE_*` 凭据。只有发布作业可以写入 issue。
 
-首轮诊断与可选的补查共用默认 48 轮和 15 分钟的预算。每项审计单独计算预算。
+首轮诊断与可选的补查共用默认 48 轮和 15 分钟的预算。每批审计单独计算预算。
 驱动程序总预算两小时，作业上限 150 分钟。
 没有模型费用上限。manifest 会记录可用的 token 用量，缺失的费用估算会显示为不可用。
 
 ## 边界
 
 - 流水线只报告缺陷；它不会修复缺陷、打开 pull request 或合并。
-- 在 `main` 上的一次尝试只能确认失败仍然发生，不能证明它是确定性的；其余由审计和每日窗口历史提供。
-- ADB 模拟器、物理手机和外部设备的任务不会被执行；它们的发现依赖反复的每日失败和审计。
+- 一次重跑通过无法证明偶发问题已经修复。
+- ADB 和外部设备任务依赖多次日测的失败证据和审计。
 - 超出 Agent、benchmark 以及外部设备或服务代码范围的发现不会被提交。

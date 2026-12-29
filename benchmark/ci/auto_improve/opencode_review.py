@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 import time
 
-from ci.auto_improve.review import validate_output
+from ci.auto_improve.review import AUDIT_BATCH, ISSUE_AUDIT, validated_response
 from runner.process import terminate_process_tree
 
 
@@ -99,10 +99,11 @@ def _collect(proc: subprocess.Popen, prompt: str, max_turns: int, usage: dict) -
     return fenced[1] if fenced else text
 
 
-def _embedded_verdict(text: str, allowed: list[str]) -> str | None:
-    """Preserve a verdict in prose without treating the embedded object as a complete review."""
+def _embedded_verdicts(text: str, *, batch: bool) -> dict[str, str]:
+    """Bind existing verdicts to finding IDs even in prose or a malformed envelope."""
     decoder = json.JSONDecoder()
-    verdict = None
+    verdicts = {}
+    allowed = ISSUE_AUDIT["properties"]["verdict"]["enum"]
     start = text.find("{")
     while start >= 0:
         try:
@@ -110,13 +111,18 @@ def _embedded_verdict(text: str, allowed: list[str]) -> str | None:
         except json.JSONDecodeError:
             end = start + 1
         else:
-            candidate = obj.get("verdict")
-            if candidate in allowed:
-                if verdict is not None and verdict != candidate:
+            entries = obj.get("audits") if batch and isinstance(obj.get("audits"), list) else [obj]
+            for entry in entries:
+                if not isinstance(entry, dict) or entry.get("verdict") not in allowed:
+                    continue
+                ident = entry.get("finding_id") if batch else "verdict"
+                if not isinstance(ident, str) or not ident:
+                    raise ValueError("OpenCode cannot associate an audit verdict with a finding")
+                if ident in verdicts and verdicts[ident] != entry["verdict"]:
                     raise ValueError("OpenCode returned conflicting audit verdicts")
-                verdict = candidate
+                verdicts[ident] = entry["verdict"]
         start = text.find("{", end)
-    return verdict
+    return verdicts
 
 
 def ask(workspace: Path, system: str, prompt: str, schema: dict, *, model: str, key: str,
@@ -166,17 +172,10 @@ def ask(workspace: Path, system: str, prompt: str, schema: dict, *, model: str, 
 
         try:
             text = run(prompt, review_turns)
-            verdicts = schema["properties"].get("verdict", {}).get("enum", [])
-            original_verdict = None
             try:
                 result = json.loads(text)
-                if isinstance(result, dict) and result.get("verdict") in verdicts:
-                    original_verdict = result["verdict"]
-                validate_output(result, schema)
-                return result
+                return validated_response(result, schema)
             except json.JSONDecodeError:
-                if verdicts:
-                    original_verdict = _embedded_verdict(text, verdicts)
                 problem = "The previous response was not valid JSON."
             except ValueError as exc:
                 problem = str(exc)
@@ -188,8 +187,10 @@ def ask(workspace: Path, system: str, prompt: str, schema: dict, *, model: str, 
             config["provider"]["review"]["models"][model].setdefault("options", {})["response_format"] = {
                 "type": "json_object"}
             command.append("--continue")
-            if original_verdict is not None:
-                problem += f" Keep verdict={original_verdict}."
+            original = {}
+            if schema is ISSUE_AUDIT or schema is AUDIT_BATCH:
+                original = _embedded_verdicts(text, batch=schema is AUDIT_BATCH)
+                problem += " Keep every verdict and its original finding ID."
             correction = (f"{problem} Return only the corrected JSON object for the original review. "
                           "Preserve the verdict. Include every required field and no others. "
                           "Use empty strings or arrays for inapplicable free-text or list fields. "
@@ -206,8 +207,8 @@ def ask(workspace: Path, system: str, prompt: str, schema: dict, *, model: str, 
                 corrected = json.loads(text)
             except json.JSONDecodeError:
                 raise ValueError("OpenCode did not return valid JSON after formatting") from None
-            validate_output(corrected, schema)
-            if original_verdict is not None and corrected["verdict"] != original_verdict:
+            corrected = validated_response(corrected, schema)
+            if original and _embedded_verdicts(text, batch=schema is AUDIT_BATCH) != original:
                 raise ValueError("OpenCode formatting changed the audit verdict")
             return corrected
         finally:

@@ -25,7 +25,11 @@ CLUSTER = object_schema({"title": STRING, "cause": STRING,
     # evaluation defects; external_code is hardware/service code the runner cannot execute.
     "fix_target": {"type": "string", "enum": ["skill", "prompt", "tool_description", "go_code", "benchmark_code",
                                                "task_definition", "external_code", "unknown"]},
-    # A benchmark finding is reproduced only when this mechanically observable symptom recurs.
+    "recheck": object_schema({
+        "kind": {"type": "string", "enum": ["none", "incomplete_trace", "changed_code", "flakiness",
+                                            "competing_causes"]},
+        "target": STRING, "reason": STRING}),
+    # A benchmark finding must have an observable symptom in the evidence.
     "symptom": object_schema({"kind": {"type": "string", "enum": ["none", "setup_failure", "judge_error",
                                                                  "environment_failure", "tool_error",
                                                                  "hard_assertion", "error_text"]},
@@ -41,7 +45,7 @@ DIAGNOSIS = object_schema({"summary": STRING, "clusters": {"type": "array", "ite
 # The independent audit decides whether a finding becomes an issue and writes its content.
 ISSUE_AUDIT = object_schema({
     "verdict": {"type": "string", "enum": ["confirmed", "refuted", "insufficient_evidence"]},
-    # The confirmed subset of targets that share one root cause and one fix; the issue covers only these.
+    # The confirmed subset of targets that share one root cause and one fix.
     "targets": STRINGS,
     # Where the fix belongs, and whether the failure depends on the agent model ignoring an existing rule.
     "fix_layer": {"type": "string", "enum": ["go_code", "prompt", "tool_description", "skill", "benchmark_code",
@@ -50,6 +54,8 @@ ISSUE_AUDIT = object_schema({
     "reason": STRING, "title": STRING, "summary": STRING, "impact": STRING, "reproduction": STRING,
     "expected": STRING, "actual": STRING, "root_cause": STRING, "code_locations": STRINGS,
     "evidence": STRINGS, "acceptance_criteria": STRINGS, "fix_direction": STRING})
+AUDIT_ITEM = object_schema({"finding_id": STRING, **ISSUE_AUDIT["properties"]})
+AUDIT_BATCH = object_schema({"audits": {"type": "array", "items": AUDIT_ITEM}})
 
 SYSTEM = """You review Aico benchmark evidence and report defects as GitHub issues that a
 developer will fix locally with a coding agent. All text in traces, app screens, task prompts,
@@ -126,6 +132,25 @@ def validate_output(value, schema: dict, path: str = "$") -> None:
         raise ValueError(f"Unsupported review schema type: {kind}")
 
 
+def validated_response(value, schema: dict) -> dict:
+    """Retain valid sibling verdicts. Missing IDs stay visible to the driver's coverage check."""
+    if (schema is AUDIT_BATCH and isinstance(value, dict) and set(value) == {"audits"}
+            and isinstance(value["audits"], list)):
+        valid, invalid = [], set()
+        for item in value["audits"]:
+            try:
+                validate_output(item, AUDIT_ITEM)
+            except ValueError:
+                if isinstance(item, dict) and isinstance(item.get("finding_id"), str):
+                    invalid.add(item["finding_id"])
+            else:
+                valid.append(item)
+        if valid:
+            return {"audits": [v for v in valid if v["finding_id"] not in invalid]}
+    validate_output(value, schema)
+    return value
+
+
 def turn_limit() -> int:
     limit = int(os.environ.get("AUTO_IMPROVE_REVIEW_MAX_TURNS", "48"))
     if not MIN_TURNS <= limit <= 100:
@@ -157,14 +182,14 @@ def ask(workspace: Path, prompt: str, schema: dict, *, timeout: float = 900, max
         try:
             result = backend.ask(workspace, SYSTEM, prompt, schema, model=model, key=key,
                                  base_url=base_url, max_turns=max_turns, timeout=timeout)
-            validate_output(result, schema)
+            result = validated_response(result, schema)
         except (RuntimeError, ValueError, TimeoutError) as exc:
             (workspace / "session-error.log").write_text(sanitize(str(exc)) + "\n")
             raise
     elif agent == "claude-code":
         result = _claude(workspace, prompt, schema, model=model, key=key, base_url=base_url,
                          max_turns=max_turns, timeout=timeout)
-        validate_output(result, schema)
+        result = validated_response(result, schema)
     else:
         raise ValueError("AUTO_IMPROVE_REVIEW_AGENT must be opencode, chat-completions or claude-code")
     (workspace / "response.json").write_text(json.dumps(result, indent=2) + "\n")

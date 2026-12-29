@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 import io
 import json
 from pathlib import Path
+import re
 import stat
 import subprocess
 import time
@@ -296,6 +297,24 @@ def test_opencode_rejects_conflicting_verdicts_before_formatting(opencode):
     with pytest.raises(ValueError, match="conflicting audit verdicts"):
         review.ask(opencode, "audit", review.ISSUE_AUDIT)
     assert not (opencode / "response.json").exists()
+
+
+@pytest.mark.parametrize("swap", [False, True])
+def test_opencode_batch_formatting_preserves_each_verdict_by_id(opencode, swap):
+    first = {"finding_id": "finding-1", **AUDIT_OUTPUT}
+    second = {**first, "finding_id": "finding-2", "verdict": "refuted"}
+    corrected = {"audits": [second, first]}
+    if swap:
+        corrected = {"audits": [{**second, "verdict": "confirmed"}, {**first, "verdict": "refuted"}]}
+    for filename, text in [("events", "Result: " + json.dumps({"audits": [first, second]})),
+                           ("format", json.dumps(corrected))]:
+        (opencode / f"{filename}.json").write_text(json.dumps([
+            {"type": "text", "part": {"text": text}}, {"type": "step_finish", "part": {"reason": "stop"}}]))
+    if swap:
+        with pytest.raises(ValueError, match="changed the audit verdict"):
+            review.ask(opencode, "audit", review.AUDIT_BATCH)
+    else:
+        assert review.ask(opencode, "audit", review.AUDIT_BATCH) == corrected
 
 
 def test_opencode_uses_only_the_completed_final_step(opencode):
@@ -712,24 +731,34 @@ def test_discovery_normalizes_artifact_root(tmp_path, monkeypatch, nested):
 
 def cluster(**overrides):
     base = {"title": "Saves one-off plans", "cause": "Admission accepts dated plans",
+            "recheck": {"kind": "none", "target": "", "reason": ""},
             "judge_review": "supported", "fix_target": "go_code", "symptom": {"kind": "none", "pattern": ""},
             "targets": ["a:one"], "source_paths": ["src/agent/memory.go"], "evidence": ["trace step 2"]}
     return {**base, **overrides}
 
 
+def rerun_cluster(kind="competing_causes", target="a:one", **overrides):
+    return cluster(recheck={"kind": kind, "target": target, "reason": "Check whether admission rejects the plan"},
+                   **overrides)
+
+
 def observation(source, success=False, eligible=True):
     return {"source": source, "status": "passed" if success else "failed", "agent_eligible": eligible,
             "metrics": {"success": success, "agent_eligible": eligible},
+            "trace": {"tool_calls": [{"name": "save_memory"}]},
             "manifest": {"agent_model": "m2" if success else "m1"}}
 
 
 def analyze(tmp_path, monkeypatch, clusters, *, outcome="failed", audit=None, feedback=(), evaluation_issues=(),
             failing_runs=2, eligible=True, run_error=None, max_issues=None, insufficient=None, daily_statuses=None,
-            diagnosis_turns=None, followup=None, extra_tasks=(), environment="isolated"):
+            diagnosis_turns=None, followup=None, extra_tasks=(), environment="isolated", configured=True):
     """Run the driver on a synthetic two-day window with mocked model sessions and task runs."""
     for kind in ("AGENT", "JUDGE"):
         for field in ("MODEL", "PROVIDER", "BASE_URL", "API_KEY"):
-            monkeypatch.setenv(f"BENCHMARK_{kind}_{field}", "synthetic")
+            if configured:
+                monkeypatch.setenv(f"BENCHMARK_{kind}_{field}", "synthetic")
+            else:
+                monkeypatch.delenv(f"BENCHMARK_{kind}_{field}", raising=False)
     monkeypatch.setenv("GITHUB_REF", "refs/heads/main")
     monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
     monkeypatch.setenv("AUTO_IMPROVE_REVIEW_AGENT", "opencode")
@@ -779,15 +808,20 @@ def analyze(tmp_path, monkeypatch, clusters, *, outcome="failed", audit=None, fe
                     "insufficient_evidence": rest if insufficient is None else insufficient,
                     "evaluation_issues": [{"task": t, "kind": "evaluator", "reason": "r",
                                            "evidence": ["details/failure-001.json"]} for t in evaluation_issues]}
-        if callable(audit):
-            return audit(payload)
-        # Like a real auditor, cite the staged fresh attempt and a historical detail file.
-        staged = next((r["evidence"] for r in payload["reproduction"].values() if r["evidence"]), None)
-        assert all(set(r) == {"reproduced", "reason", "symptom_excerpts", "result", "evidence"}
-                   for r in payload["reproduction"].values())
-        cited = ([f"{staged}/tasks/one/trace.json: saved once"] if staged else [])
-        return {**AUDIT_OUTPUT, "targets": payload["targets"],
-                "evidence": cited + ["details/failure-001.json: 2/2 failures"], **(audit or {})}
+        details = {f["key"]: f["detail_file"] for f in payload["failures"]}
+        entries = []
+        for item in payload["findings"]:
+            # Like a real auditor, cite the staged fresh attempt and the batch's historical detail files.
+            targets = (audit or {}).get("targets", item["targets"]) if not callable(audit) else item["targets"]
+            cited = [f"{details[t]}: 2/2 failures" for t in targets if t in details]
+            for key, attempt in item["reproduction"].items():
+                if attempt["evidence"]:
+                    path = f"{attempt['evidence']}/tasks/{key.split(':')[1]}/trace.json"
+                    assert (stage / path).is_file()
+                    cited.append(f"{path}: saved once")
+            entry = {**AUDIT_OUTPUT, "finding_id": item["finding_id"], "targets": targets, "evidence": cited}
+            entries.append(entry if callable(audit) else {**entry, **(audit or {})})
+        return {"audits": audit(entries) if callable(audit) else entries}
     monkeypatch.setattr(driver, "git", lambda *a: "0123456789abcdef")
     monkeypatch.setattr(driver, "tracked_files", lambda _repo: {"src/agent/memory.go", "benchmark/runner/judge.py"})
     monkeypatch.setattr(driver.evidence, "catalog_tasks", lambda _repo: tasks)
@@ -811,7 +845,7 @@ def analyze(tmp_path, monkeypatch, clusters, *, outcome="failed", audit=None, fe
 
 @pytest.mark.parametrize("other", ["judge_error", "passed", "failed"])
 def test_only_retained_daily_runs_appear_in_issues(tmp_path, monkeypatch, other):
-    state, drafts, runs, out = analyze(tmp_path, monkeypatch, [cluster()], daily_statuses=["judge_error", other])
+    state, drafts, runs, out = analyze(tmp_path, monkeypatch, [rerun_cluster()], daily_statuses=["judge_error", other])
     assert sum(state["excluded_judge_errors"].values()) == (2 if other == "judge_error" else 1)
     if other == "failed":
         [draft] = drafts
@@ -840,7 +874,7 @@ def test_unusable_diagnosis_cannot_publish_or_settle(tmp_path, monkeypatch, clus
 def test_partial_diagnosis_retains_confirmed_drafts_without_extra_budget(tmp_path, monkeypatch, turns):
     state, drafts, runs, out = analyze(tmp_path, monkeypatch, [cluster(targets=["a:two"])],
                                        insufficient=[], diagnosis_turns=turns)
-    assert state["status"] == "partial" and runs == ["a:two"]
+    assert state["status"] == "partial" and not runs
     assert [d["key"]["targets"] for d in drafts] == [["a:two"]]
     assert state["diagnosis_coverage"]["missing"] == ["a:one"]
     assert "a:one" in (out / "summary.md").read_text()
@@ -860,7 +894,7 @@ def test_followup_reviews_only_missing_tasks_and_uses_its_own_detail_index(tmp_p
     state, drafts, runs, out = analyze(tmp_path, monkeypatch, [cluster()], extra_tasks=["a:two", "a:three"],
                                        insufficient=[], diagnosis_turns=34, followup=followup,
                                        feedback=[issue(7, ["a:one"]), issue(8, ["a:two"])])
-    assert state["status"] == "completed" and runs == ["a:one", "a:two"]
+    assert state["status"] == "completed" and not runs
     assert {d["number"] for d in drafts} == {7, 8}
     assert state["diagnosis_coverage"]["reviewed"] == 3 and not state["diagnosis_coverage"]["missing"]
     assert sum(u.get("num_turns", 0) for u in state["review_usage"]) == 39
@@ -875,7 +909,7 @@ def test_followup_cannot_override_an_evaluator_attribution(tmp_path, monkeypatch
     # The first evaluation cites the wrong detail file. It needs review but still excludes agent attribution.
     state, drafts, runs, _ = analyze(tmp_path, monkeypatch, [cluster()], extra_tasks=["a:two"],
                                       evaluation_issues=["a:two"], diagnosis_turns=34, followup=followup)
-    assert runs == ["a:one"] and [d["key"]["targets"] for d in drafts] == [["a:one"]]
+    assert not runs and [d["key"]["targets"] for d in drafts] == [["a:one"]]
     assert state["diagnosis_coverage"]["missing"] == ["a:two"]
 
 
@@ -893,21 +927,118 @@ def test_unsuccessful_followup_cannot_discard_or_duplicate_valid_drafts(tmp_path
 
     state, drafts, runs, out = analyze(tmp_path, monkeypatch, [cluster()], insufficient=[], extra_tasks=["a:two"],
                                        diagnosis_turns=34, followup=followup)
-    assert state["status"] == "partial" and runs == ["a:one"]
+    assert state["status"] == "partial" and not runs
     assert [d["key"]["targets"] for d in drafts] == [["a:one"]]
     assert state["diagnosis_coverage"]["missing"] == ["a:two"]
     assert "synthetic-review-key" not in (out / "summary.md").read_text()
 
 
 def test_failed_audit_keeps_other_confirmed_drafts(tmp_path, monkeypatch):
-    def audit(payload):
-        if payload["targets"] == ["a:two"]:
+    monkeypatch.setattr(driver, "AUDIT_BATCH_SIZE", 1)
+    def audit(entries):
+        if entries[0]["targets"] == ["a:two"]:
             raise RuntimeError("Review interrupted by gateway")
-        return AUDIT_OUTPUT
+        return entries
     state, drafts, _, _ = analyze(tmp_path, monkeypatch, [cluster(), cluster(targets=["a:two"])], audit=audit)
     assert state["status"] == "blocked"
     assert [f["status"] for f in state["findings"]] == ["issue_ready", "audit_error"]
     assert [d["key"]["targets"] for d in drafts] == [["a:one"]]
+
+
+def test_daily_findings_share_one_audit_without_a_daemon_or_benchmark_keys(tmp_path, monkeypatch):
+    def audit(entries):
+        assert {r["finding_id"] for r in entries} == {"finding-1", "finding-2"}
+        return list(reversed(entries))
+    state, drafts, runs, out = analyze(tmp_path, monkeypatch, [cluster(), cluster(targets=["a:two"])],
+                                       configured=False, audit=audit, failing_runs=1)
+    assert state["status"] == "completed" and not runs
+    assert len({f["audit_batch"] for f in state["findings"]}) == 1
+    assert len(drafts) == 2 and not (out / "build").exists()
+    for draft in drafts:
+        [target] = draft["key"]["targets"]
+        assert f"daily-run observations of {target}" in draft["body"]
+        assert "not run" in draft["body"] and "not rerun" in draft["observation"]
+        assert "this runner cannot execute" not in draft["body"]
+        assert "/actions/runs/41/attempts/1" in draft["body"] and "/actions/runs/40/" not in draft["body"]
+
+
+@pytest.mark.parametrize("problem", ["omitted", "duplicate", "unknown", "malformed", "mixed-id"])
+def test_audit_batch_isolates_missing_or_invalid_verdicts(tmp_path, monkeypatch, problem):
+    def audit(entries):
+        one, two = entries
+        return {"omitted": [one], "duplicate": [one, two, two],
+                "unknown": [one, {**two, "finding_id": "finding-99"}],
+                "malformed": [one, {**two, "model_dependent": "true"}],
+                "mixed-id": [one, two, {"finding_id": two["finding_id"], "verdict": "refuted"}]}[problem]
+    state, drafts, _, _ = analyze(tmp_path, monkeypatch, [cluster(), cluster(targets=["a:two"])], audit=audit)
+    assert state["status"] == "blocked"
+    assert [d["key"]["targets"] for d in drafts] == [["a:one"]]
+    assert state["findings"][1]["status"] == "audit_error"
+
+
+@pytest.mark.parametrize("swapped", ["targets", "evidence"])
+def test_audit_cannot_borrow_other_tasks_or_evidence(tmp_path, monkeypatch, swapped):
+    def audit(entries):
+        first, second = entries
+        return [{**first, swapped: second[swapped]}, second]
+    state, drafts, _, _ = analyze(tmp_path, monkeypatch, [cluster(), cluster(targets=["a:two"])], audit=audit)
+    assert state["findings"][0]["status"] == "insufficient_evidence"
+    assert [d["key"]["targets"] for d in drafts] == [["a:two"]]
+
+
+@pytest.mark.parametrize("configured,expected", [(True, "completed"), (False, "blocked")])
+def test_only_selected_target_runs_and_unrelated_daily_drafts_survive(tmp_path, monkeypatch, configured, expected):
+    candidates = [cluster(), rerun_cluster("changed_code", "a:three", targets=["a:two", "a:three"])]
+    state, drafts, runs, _ = analyze(tmp_path, monkeypatch, candidates, configured=configured)
+    assert state["status"] == expected
+    assert runs == (["a:three"] if configured else [])
+    assert any(d["key"]["targets"] == ["a:one"] for d in drafts)
+    if configured:
+        assert len({f["audit_batch"] for f in state["findings"]}) == 1
+        [rerun] = [d for d in drafts if d["finding"] == 2]
+        assert "| `a:two` | isolated | 2/2 | not run |" in rerun["body"]
+        assert "| `a:three` | isolated | 2/2 | yes |" in rerun["body"]
+    else:
+        assert len(drafts) == 1 and state["findings"][1]["status"] == "execution_error"
+
+
+@pytest.mark.parametrize("days,outcome,ready", [(1, "passed", False), (2, "passed", True), (2, "judge_error", False)])
+def test_passing_flakiness_probe_needs_independent_repeated_evidence(tmp_path, monkeypatch, days, outcome, ready):
+    _, drafts, runs, _ = analyze(tmp_path, monkeypatch, [rerun_cluster("flakiness")],
+                                 failing_runs=days, outcome=outcome)
+    assert runs == ["a:one"] and bool(drafts) is ready
+    if ready:
+        assert "rerun passed" in drafts[0]["body"] and "rerun passed" in drafts[0]["observation"]
+
+
+def test_audit_cannot_drop_the_only_requested_rerun(tmp_path, monkeypatch):
+    candidate = rerun_cluster(targets=["a:one", "a:two"])
+    state, drafts, runs, _ = analyze(tmp_path, monkeypatch, [candidate], audit={"targets": ["a:two"]})
+    assert not drafts and runs == ["a:one"] and state["findings"][0]["status"] == "insufficient_evidence"
+
+
+def test_rerun_citation_must_point_to_the_actual_trace(tmp_path, monkeypatch):
+    def wrong_trace(entries):
+        entry = entries[0]
+        entry["evidence"] = [ref.replace("tasks/one/", "tasks/other/") for ref in entry["evidence"]]
+        return entries
+    state, drafts, _, _ = analyze(tmp_path, monkeypatch, [rerun_cluster()], audit=wrong_trace)
+    assert not drafts and state["findings"][0]["status"] == "insufficient_evidence"
+
+
+def test_status_only_cannot_support_a_daily_finding(tmp_path, monkeypatch):
+    state, drafts, runs, _ = analyze(tmp_path, monkeypatch, [cluster()], daily_statuses=["failed", "failed"])
+    assert not runs and not drafts and state["findings"][0]["status"] == "insufficient_evidence"
+
+
+@pytest.mark.parametrize("location,ready", [("src/agent/memory.go:12-15,20-21", True),
+                                             ("src/agent/memory.go:15-12", False),
+                                             ("src/agent/memory.go:12-15,other.go", False)])
+def test_audit_code_ranges_must_reference_one_tracked_file(tmp_path, monkeypatch, location, ready):
+    _, drafts, _, _ = analyze(tmp_path, monkeypatch, [cluster()], audit={"code_locations": [location]})
+    assert bool(drafts) is ready
+    if ready:
+        assert "memory.go#L12)" in drafts[0]["body"]
 
 
 @pytest.mark.parametrize("stage", ["followup", "audit"])
@@ -928,7 +1059,7 @@ def test_fully_reviewed_window_can_have_zero_findings(tmp_path, monkeypatch, eva
 
 
 def test_reproduced_and_audited_finding_becomes_one_issue_for_a_coding_agent(tmp_path, monkeypatch):
-    state, drafts, runs, out = analyze(tmp_path, monkeypatch, [cluster()])
+    state, drafts, runs, out = analyze(tmp_path, monkeypatch, [rerun_cluster()])
     assert state["status"] == "completed" and runs == ["a:one"] and analyze.rejudge == [True]
     assert [f["status"] for f in state["findings"]] == ["issue_ready"]
     [draft] = drafts
@@ -952,7 +1083,7 @@ def test_reproduced_and_audited_finding_becomes_one_issue_for_a_coding_agent(tmp
     assert body.split("## Summary")[0].count("**Fix in**: Go code · **Agent model**: `m1` · **Tasks**: 1 (1 reproduced)") == 1
     assert "**Model-dependent**" in body
     # Evidence points at files in the uploaded artifact, not the audit's temporary workspace.
-    assert "attempts/" not in body and "details/failure" not in body
+    assert not re.search(r"attempts/[0-9a-f]{20}/", body) and "details/failure" not in body
     assert "finding-1/reproduction-runs/" in body and "daily-run observations of a:one: 2/2 failures" in body
     assert "from 3 daily runs (2026-11-09 to 2026-11-11; 1 ran no tasks)" in body
     assert (out / "issues/01-create.md").is_file()
@@ -962,6 +1093,9 @@ def test_reproduced_and_audited_finding_becomes_one_issue_for_a_coding_agent(tmp
     ({"cluster": {"targets": ["z:unobserved"]}}, "invalid"),
     ({"cluster": {"source_paths": ["src/agent/missing.go", "details/failure-001.json"]}}, "invalid"),
     ({"cluster": {"evidence": []}}, "invalid"),
+    ({"cluster": {"recheck": {"kind": "changed_code", "target": "a:one", "reason": ""}}}, "invalid"),
+    ({"cluster": {"recheck": {"kind": "flakiness", "target": "a:other", "reason": "Check variability"}}}, "invalid"),
+    ({"audit": {"evidence": []}}, "insufficient_evidence"),
     ({"cluster": {"judge_review": "disputed"}}, "report_only"),
     ({"cluster": {"fix_target": "unknown"}}, "report_only"),
     ({"cluster": {"fix_target": "benchmark_code"}}, "invalid"),
@@ -978,7 +1112,8 @@ def test_reproduced_and_audited_finding_becomes_one_issue_for_a_coding_agent(tmp
 ])
 def test_unsupported_findings_are_never_filed(tmp_path, monkeypatch, change, status):
     options = {k: v for k, v in change.items() if k != "cluster"}
-    state, drafts, _, _ = analyze(tmp_path, monkeypatch, [cluster(**change.get("cluster", {}))], **options)
+    candidate = rerun_cluster() if "outcome" in change else cluster(**change.get("cluster", {}))
+    state, drafts, _, _ = analyze(tmp_path, monkeypatch, [candidate], **options)
     assert [f["status"] for f in state["findings"]] == [status] and drafts == []
     assert state["findings"][0].get("reason")
 
@@ -991,7 +1126,7 @@ def test_benchmark_findings_reproduce_their_symptom_without_rejudging(tmp_path, 
     seen = []
     monkeypatch.setattr(policy, "reproduction", lambda domain, row, s, traces: seen.append((domain, s)) or
                         {"reproduced": True, "symptom_excerpts": ["judge_error"], "reason": "symptom observed"})
-    state, drafts, _, _ = analyze(tmp_path, monkeypatch, [cluster(fix_target="benchmark_code", symptom=symptom,
+    state, drafts, _, _ = analyze(tmp_path, monkeypatch, [rerun_cluster(fix_target="benchmark_code", symptom=symptom,
                                                                   source_paths=["benchmark/runner/judge.py"])])
     assert seen == [("benchmark", symptom)] and drafts[0]["title"].startswith("[auto-improve][benchmark]")
     # Rejudging would hide the judge failure the finding is about.
@@ -1015,7 +1150,7 @@ def test_findings_the_runner_cannot_execute_need_repeated_daily_failures(tmp_pat
     (["a:one", "a:two"], True, False),
 ])
 def test_device_benchmark_needs_matching_symptoms_on_audited_targets(scope, second_match, accepted):
-    finding = {"key": {"domain": "benchmark"}, "tasks": {"a:one": {"environment": "adb"},
+    finding = {"key": {"domain": "benchmark"}, "verification": "persistent", "tasks": {"a:one": {"environment": "adb"},
                "a:two": {"environment": "isolated"}},
                "cluster": {"symptom": {"kind": "hard_assertion", "pattern": "forbidden_tools"}}}
     def attempt(source, match):
@@ -1030,7 +1165,7 @@ def test_new_issues_are_ranked_capped_and_deduplicated_within_a_run(tmp_path, mo
     clusters.append(cluster(title="Same tasks again", targets=["a:t0", "a:t1"]))
     state, drafts, _, _ = analyze(tmp_path, monkeypatch, clusters, max_issues=2)
     statuses = {f["title"]: f["status"] for f in state["findings"]}
-    # The broadest reproduced finding ranks first; overlapping later findings are not duplicates.
+    # With equal daily support, the broadest finding ranks first.
     assert statuses["Same tasks again"] == "issue_ready"
     assert sorted(statuses.values()) == ["duplicate", "duplicate", "issue_ready", "issue_ready", "over_limit"]
     assert [d["action"] for d in drafts] == ["create", "create"]
@@ -1052,7 +1187,7 @@ def issue(number, targets, *, state="open", state_reason=None, author="github-ac
 ])
 def test_existing_issues_are_updated_and_rejected_findings_are_not_refiled(tmp_path, monkeypatch, existing, action,
                                                                            reproduced):
-    state, drafts, runs, _ = analyze(tmp_path, monkeypatch, [cluster()], feedback=[existing])
+    state, drafts, runs, _ = analyze(tmp_path, monkeypatch, [rerun_cluster()], feedback=[existing])
     assert [d["action"] for d in drafts] == ([action] if action else [])
     assert (runs == ["a:one"]) is reproduced
     if action == "comment":
@@ -1066,7 +1201,7 @@ def test_existing_issues_are_updated_and_rejected_findings_are_not_refiled(tmp_p
 
 
 def test_reproduction_failures_keep_the_window_unsettled(tmp_path, monkeypatch):
-    state, drafts, _, _ = analyze(tmp_path, monkeypatch, [cluster()], run_error=RuntimeError("docker unavailable"))
+    state, drafts, _, _ = analyze(tmp_path, monkeypatch, [rerun_cluster()], run_error=RuntimeError("docker unavailable"))
     assert state["status"] == "blocked" and drafts == []
     assert policy.processed_marker("refs/heads/main", "41-1", state["status"], publish=True) == ""
 
@@ -1117,13 +1252,13 @@ def test_publisher_rechecks_current_issues_and_retries_idempotently(tmp_path, mo
 
 def test_reproduction_reraises_cancellation(tmp_path, monkeypatch):
     with pytest.raises(InterruptedError):
-        analyze(tmp_path, monkeypatch, [cluster()], run_error=InterruptedError("Workflow interrupted by signal 15"))
+        analyze(tmp_path, monkeypatch, [rerun_cluster()], run_error=InterruptedError("Workflow interrupted by signal 15"))
 
 
 def test_findings_sharing_a_task_are_classified_against_their_own_symptom(tmp_path, monkeypatch):
     shared = dict(fix_target="benchmark_code", source_paths=["benchmark/runner/judge.py"])
-    clusters = [cluster(title="Judge fails", symptom={"kind": "judge_error", "pattern": ""}, **shared),
-                cluster(title="Setup fails", symptom={"kind": "setup_failure", "pattern": "boot"}, **shared)]
+    clusters = [rerun_cluster(title="Judge fails", symptom={"kind": "judge_error", "pattern": ""}, **shared),
+                rerun_cluster(title="Setup fails", symptom={"kind": "setup_failure", "pattern": "boot"}, **shared)]
     state, _, runs, _ = analyze(tmp_path, monkeypatch, clusters, outcome="judge_error")
     assert runs == ["a:one"]
     reproduced = {f["title"]: f["reproduction"]["a:one"]["reproduced"] for f in state["findings"]}

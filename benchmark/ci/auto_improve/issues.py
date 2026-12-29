@@ -72,8 +72,11 @@ def at_a_glance(finding: dict) -> list[str]:
              "model may pass, so decide whether to harden the code or accept it."
              if issue.get("model_dependent") else "Not model-dependent: the defect is in the code or rules themselves.")
     reproduced = len(finding.get("reproduced_targets", []))
+    check = "rerun passed" if finding.get("reproduction") else "daily evidence"
+    if reproduced:
+        check = f"{reproduced} reproduced"
     return [f"**Fix in**: {layer} · **Agent model**: {models} · **Tasks**: {len(finding['key']['targets'])} "
-            f"({reproduced} reproduced)", "", model, ""]
+            f"({check})", "", model, ""]
 
 
 def window(manifest: dict) -> str:
@@ -127,13 +130,28 @@ def body(finding: dict, manifest: dict, run_url: str) -> str:
               "## Code locations", *[f"- {code_link(loc, manifest)}" for loc in finding["code_locations"]], "",
               "## Evidence", "Paths under `finding-*/` are in the run's evidence artifact linked below. "
               f"`finding-{finding['number']}/daily-observations.json` holds each daily run's outcome for these tasks.", "",
-              *bullets(issue["evidence"]), "", "## Acceptance criteria", *bullets(issue["acceptance_criteria"])]
+              *bullets(issue["evidence"])]
+    if manifest.get("repository_url"):
+        links = []
+        for source in manifest["sources"]:
+            identity = source["identity"]
+            if identity in manifest.get("empty_sources", []):
+                continue
+            run_id, attempt = identity.split("-")
+            links.append(f"[`{identity}`]({manifest['repository_url']}/actions/runs/{run_id}/attempts/{attempt})")
+        if links:
+            lines += ["", "Original daily evidence from " + ", ".join(links) + "."]
+    lines += ["", "## Acceptance criteria", *bullets(issue["acceptance_criteria"])]
     if issue.get("fix_direction"):
         lines += ["", "## Suggested direction", "Non-binding; verify against the code before following it.", "",
                   clean(issue["fix_direction"])]
-    basis = ("the fresh reproduction and retained traces" if finding.get("reproduced_targets") else
-             "the daily-run history and retained traces; this runner cannot execute these tasks, so they were "
-             "not reproduced")
+    basis = "the daily evidence and current source. No fresh run was requested"
+    if finding.get("reproduced_targets"):
+        basis = "the fresh reproduction and retained traces"
+    elif finding.get("reproduction"):
+        basis = "repeated daily failures and current source. The targeted rerun passed"
+    elif finding["verification"] == "persistent":
+        basis = "repeated daily failures and current source. These tasks were not reproduced on this runner"
     lines += ["", "---", f"Filed by benchmark auto-improve from {window(manifest)}, analyzed on {revision(manifest)}. "
               f"An independent read-only audit confirmed this finding against {basis}.",
               f"Evidence artifacts (14-day retention): {run_url}" if run_url else "",
@@ -145,12 +163,13 @@ def body(finding: dict, manifest: dict, run_url: str) -> str:
 
 def observation(finding: dict, manifest: dict, run_url: str) -> str:
     """A follow-up on an existing open issue; the marker keeps it to one comment per window."""
-    reproduced = [t for t, r in finding.get("reproduction", {}).items() if r["reproduced"]]
     lines = [f"<!-- auto-improve-observation:{manifest['source']} -->",
              f"Still observed in {window(manifest)}, analyzed on {revision(manifest)}.", ""]
     for target in finding["key"]["targets"]:
+        attempt = finding.get("reproduction", {}).get(target)
+        result = ("reproduced" if attempt["reproduced"] else "rerun passed") if attempt else "not rerun"
         lines.append(f"- `{target}`: failed in {finding['failures_by_target'][target]}/{finding['runs_by_target'][target]} "
-                     f"daily runs" + ("; reproduced" if target in reproduced else "; not reproduced"))
+                     f"daily runs ({result})")
     lines += ["", f"Daily outcomes: `finding-{finding['number']}/daily-observations.json` in the evidence artifact."]
     if run_url:
         lines += [f"Evidence artifacts (14-day retention): {run_url}"]
