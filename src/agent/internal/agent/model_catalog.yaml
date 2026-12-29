@@ -12,6 +12,16 @@ providers:
         descriptions:
           en-US: "GPT-6.1 Terra"
           zh-CN: "GPT-6.1 Terra"
+      - id: gpt-6.2-sol
+        recommended: true
+        descriptions:
+          en-US: "GPT-6.2 Sol"
+          zh-CN: "GPT-6.2 Sol"
+      - id: gpt-6-luna
+        recommended: true
+        descriptions:
+          en-US: "GPT-6 Luna"
+          zh-CN: "GPT-6 Luna"
 
   openai-codex:
     default: gpt-6.2-sol
@@ -28,13 +38,23 @@ providers:
           zh-CN: "GPT-6.1 Terra"
 
   anthropic:
-    default: claude-sonnet-5-5
+    default: claude-sonnet-5-6
     models:
-      - id: claude-sonnet-5-5
+      - id: claude-sonnet-5-6
         recommended: true
         descriptions:
-          en-US: "Claude Sonnet 5.5"
-          zh-CN: "Claude Sonnet 5.5"
+          en-US: "Claude Sonnet 5.6"
+          zh-CN: "Claude Sonnet 5.6"
+      - id: claude-haiku-5-5
+        recommended: true
+        descriptions:
+          en-US: "Claude Haiku 5.5"
+          zh-CN: "Claude Haiku 5.5"
+      - id: claude-opus-5-6
+        recommended: true
+        descriptions:
+          en-US: "Claude Opus 5.6"
+          zh-CN: "Claude Opus 5.6"
 
   kimi:
     default: kimi-k3
@@ -44,6 +64,16 @@ providers:
         descriptions:
           en-US: "Deep reasoning with 1M+ context"
           zh-CN: "深度推理，100万+ 上下文"
+      - id: kimi-k3.2-flash
+        recommended: true
+        descriptions:
+          en-US: "Kimi K3.2 Flash"
+          zh-CN: "Kimi K3.2 Flash"
+      - id: kimi-k3.1-pro
+        recommended: true
+        descriptions:
+          en-US: "Kimi K3.1 Pro"
+          zh-CN: "Kimi K3.1 Pro"
 
   kimi-cn:
     default: kimi-k3
@@ -53,6 +83,16 @@ providers:
         descriptions:
           en-US: "Deep reasoning with 1M+ context"
           zh-CN: "深度推理，100万+ 上下文"
+      - id: kimi-k3.2-flash
+        recommended: true
+        descriptions:
+          en-US: "Kimi K3.2 Flash"
+          zh-CN: "Kimi K3.2 Flash"
+      - id: kimi-k3.1-pro
+        recommended: true
+        descriptions:
+          en-US: "Kimi K3.1 Pro"
+          zh-CN: "Kimi K3.1 Pro"
 
   volcengine:
     default: doubao-seed-2-1-pro-260628
@@ -62,6 +102,16 @@ providers:
         descriptions:
           en-US: "Doubao Seed 2.1 Pro"
           zh-CN: "豆包 Seed 2.1 Pro"
+      - id: doubao-seed-2-2-turbo-261215
+        recommended: true
+        descriptions:
+          en-US: "Doubao Seed 2.2 Turbo"
+          zh-CN: "豆包 Seed 2.2 Turbo"
+      - id: doubao-seed-2-1-pro-260915
+        recommended: true
+        descriptions:
+          en-US: "Doubao Seed 2.1 Pro (260915)"
+          zh-CN: "豆包 Seed 2.1 Pro（260915）"
 
   deepseek:
     default: deepseek-flash
@@ -85,6 +135,11 @@ providers:
         descriptions:
           en-US: "Gemini 4 Hydrogen"
           zh-CN: "Gemini 4 Hydrogen"
+      - id: gemini-helium
+        recommended: true
+        descriptions:
+          en-US: "Gemini Helium"
+          zh-CN: "Gemini Helium"
 
   openrouter:
     default: bytedance-seed/seed-2.0-lite
@@ -94,11 +149,16 @@ providers:
         descriptions:
           en-US: "ByteDance Seed 2.0 Lite (factory default)"
           zh-CN: "字节 Seed 2.0 Lite（出厂默认）"
-      - id: anthropic/claude-sonnet-5.5
+      - id: anthropic/claude-sonnet-5.6
         recommended: true
         descriptions:
-          en-US: "claude-sonnet-5.5"
-          zh-CN: "claude-sonnet-5.5"
+          en-US: "claude-sonnet-5.6"
+          zh-CN: "claude-sonnet-5.6"
+      - id: anthropic/claude-haiku-5.5
+        recommended: true
+        descriptions:
+          en-US: "claude-haiku-5.5"
+          zh-CN: "claude-haiku-5.5"
       - id: google/gemini-3.8-flash
         recommended: true
         descriptions:
@@ -109,16 +169,31 @@ providers:
         descriptions:
           en-US: "gemini-4-hydrogen"
           zh-CN: "gemini-4-hydrogen"
+      - id: google/gemini-helium
+        recommended: true
+        descriptions:
+          en-US: "gemini-helium"
+          zh-CN: "gemini-helium"
       - id: openai/gpt-6.1-terra
         recommended: true
         descriptions:
           en-US: "gpt-6.1-terra"
           zh-CN: "gpt-6.1-terra"
-      - id: deepseek/deepseek-v4.1-flash
+      - id: openai/gpt-6-luna
         recommended: true
         descriptions:
-          en-US: "deepseek-v4.1-flash"
-          zh-CN: "deepseek-v4.1-flash"
+          en-US: "gpt-6-luna"
+          zh-CN: "gpt-6-luna"
+      - id: deepseek/deepseek-v4.1-flash-1214
+        recommended: true
+        descriptions:
+          en-US: "deepseek-v4.1-flash-1214"
+          zh-CN: "deepseek-v4.1-flash-1214"
+      - id: moonshotai/kimi-k3.2-flash
+        recommended: true
+        descriptions:
+          en-US: "kimi-k3.2-flash"
+          zh-CN: "kimi-k3.2-flash"
       - id: qwen/qwen3.8-flash
         recommended: true
         descriptions:

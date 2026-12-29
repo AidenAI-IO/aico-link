@@ -41,6 +41,25 @@ func TestModelCatalogLoadsAndHasInvariants(t *testing.T) {
 	}
 }
 
+// Config Web derives the reasoning choices from the spec, so a recommended model
+// without one would offer generic efforts that its endpoint may reject.
+func TestRecommendedModelsHaveReasoningSpecs(t *testing.T) {
+	catalog, err := loadModelCatalog()
+	if err != nil {
+		t.Fatalf("loadModelCatalog: %v", err)
+	}
+	for provider, entry := range catalog {
+		for _, item := range entry.Models {
+			if !item.Recommended {
+				continue
+			}
+			if spec, ok := LookupModelSpec(provider, item.ID); !ok || spec.Reasoning == nil {
+				t.Errorf("recommended model %s/%s has no registered reasoning spec", provider, item.ID)
+			}
+		}
+	}
+}
+
 func TestGetDisplayModelsOrdersDefaultFirst(t *testing.T) {
 	models := GetDisplayModelsForProvider("openrouter")
 	if len(models) == 0 {
