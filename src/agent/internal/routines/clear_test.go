@@ -29,7 +29,7 @@ func TestManagerClearReleasesMCUTimerAndEmptiesState(t *testing.T) {
 		t.Fatal("expected MCU timer cancel")
 	}
 	if _, err := m.Save(context.Background(), Routine{
-		Task: "fresh after clear", SessionID: "s1", RunAt: m.now().Add(time.Minute),
+		Kind: "background", Task: "fresh after clear", SessionID: "s1", RunAt: m.now().Add(time.Minute),
 	}); err != nil {
 		t.Fatalf("save after clear: %v", err)
 	}
@@ -96,7 +96,7 @@ func TestPendingResetCancelsOldTimerBeforeSavingRoutine(t *testing.T) {
 	fake.until = m.now().Add(time.Hour)
 	m.mcu = unconfirmedCancelMCU{fake}
 	ctx := context.Background()
-	routine := Routine{Task: "after reset", SessionID: "new", RunAt: m.now().Add(time.Minute)}
+	routine := Routine{Kind: "background", Task: "after reset", SessionID: "new", RunAt: m.now().Add(time.Minute)}
 	if _, err := m.Save(ctx, routine); err == nil || !m.OwnsTimer() || len(fake.sets) != 0 {
 		t.Fatalf("new schedule accepted before old timer was confirmed inactive: %v", err)
 	}

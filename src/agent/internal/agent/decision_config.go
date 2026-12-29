@@ -29,7 +29,7 @@ const (
 	defaultOpenAIModel       = "gpt-6-luna"
 	defaultGeminiBaseURL     = "https://generativelanguage.googleapis.com/v1beta"
 	defaultGeminiModel       = "gemini-decision-1"
-	defaultOpenRouterBaseURL = "https://openrouter.ai/api/alpha"
+	defaultOpenRouterBaseURL = "https://openrouter.ai/api/v1"
 	defaultOpenRouterModel   = "~typesafe/jev-latest"
 
 	defaultDecisionMinConfidence = 0.8
@@ -86,10 +86,15 @@ func (c DecisionModelConfig) ProviderOrDefault() string {
 }
 
 func (c DecisionModelConfig) BaseURLOrDefault() string {
+	provider := c.ProviderOrDefault()
 	if baseURL := strings.TrimSpace(c.BaseURL); baseURL != "" {
+		// Older configurations may have saved the former official default.
+		if provider == DecisionProviderOpenRouter && strings.TrimRight(baseURL, "/") == "https://openrouter.ai/api/alpha" {
+			return defaultOpenRouterBaseURL
+		}
 		return baseURL
 	}
-	switch c.ProviderOrDefault() {
+	switch provider {
 	case DecisionProviderOpenAI:
 		return defaultOpenAIBaseURL
 	case DecisionProviderGemini:

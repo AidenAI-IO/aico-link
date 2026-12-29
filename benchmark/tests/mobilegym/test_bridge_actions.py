@@ -1,45 +1,9 @@
-import sys
-import types
-from enum import Enum
-
 import pytest
 
 from mobilegym.bridge.actions import Action, ActionType, action_to_dict, build_action
 
 
-class FakeMobileGymActionType(str, Enum):
-    CLICK = "CLICK"
-    DOUBLE_TAP = "DOUBLE_TAP"
-    LONG_PRESS = "LONG_PRESS"
-    SWIPE = "SWIPE"
-    DRAG = "DRAG"
-    TYPE = "TYPE"
-    ENTER = "ENTER"
-    BACK = "BACK"
-    HOME = "HOME"
-    WAIT = "WAIT"
-
-
-class FakeMobileGymAction:
-    def __init__(self, action_type, data):
-        self.action_type = action_type
-        self.data = data
-
-
-def install_mobilegym_action_classes(monkeypatch):
-    bench_env = types.ModuleType("bench_env")
-    env = types.ModuleType("bench_env.env")
-    base = types.ModuleType("bench_env.env.base")
-    base.Action = FakeMobileGymAction
-    base.ActionType = FakeMobileGymActionType
-    bench_env.env = env
-    env.base = base
-    monkeypatch.setitem(sys.modules, "bench_env", bench_env)
-    monkeypatch.setitem(sys.modules, "bench_env.env", env)
-    monkeypatch.setitem(sys.modules, "bench_env.env.base", base)
-
-
-def test_fallback_action_objects_do_not_require_mobilegym_submodule():
+def test_tap_serialization():
     action = build_action("tap", {"x": 250, "y": 750})
 
     assert isinstance(action, Action)
@@ -49,10 +13,6 @@ def test_fallback_action_objects_do_not_require_mobilegym_submodule():
         "action_type": "CLICK",
         "data": {"point": [250.0, 750.0]},
     }
-
-
-def test_fallback_action_type_does_not_expose_generic_key():
-    assert not hasattr(ActionType, "KEY")
 
 
 @pytest.mark.parametrize(
@@ -122,13 +82,3 @@ def test_type_action_includes_optional_point_and_clear():
 def test_key_action_rejects_unsupported_keys():
     with pytest.raises(ValueError, match="unsupported key: volume_up"):
         build_action("key", {"key": "volume_up"})
-
-
-def test_mobilegym_action_type_without_key_still_supports_enter_alias(monkeypatch):
-    install_mobilegym_action_classes(monkeypatch)
-
-    action = build_action("key", {"key": "enter"})
-
-    assert isinstance(action, FakeMobileGymAction)
-    assert action.action_type == FakeMobileGymActionType.ENTER
-    assert action.data == {}

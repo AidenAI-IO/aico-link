@@ -80,6 +80,21 @@ func realtimeProviderPlaceholders(field string) []ConditionalPlaceholder {
 	return placeholders
 }
 
+// realtimeVoicePlaceholders puts OpenRouter's per-model voices first. Its last
+// entry is empty on purpose: without a match the form shows the field default,
+// which is a Qwen voice.
+func realtimeVoicePlaceholders() []ConditionalPlaceholder {
+	openRouter := eq("voice_model_providers.type", realtimevoice.ProviderOpenRouter)
+	const model = "voice_model_providers.model"
+	return append([]ConditionalPlaceholder{
+		placeholderWhen(realtimevoice.DefaultOpenRouterRealtimeVoice, openRouter,
+			in(model, "", realtimevoice.DefaultOpenRouterRealtimeModel, "openai/gpt-realtime-2.1-mini")),
+		placeholderWhen("ava", openRouter, eq(model, "microsoft/azure-realtime")),
+		placeholderWhen("en-US-AvaNeural", openRouter, eq(model, "microsoft/realtime-flash-1")),
+		placeholderWhen("", openRouter),
+	}, realtimeProviderPlaceholders("voice")...)
+}
+
 // modelTemperaturePlaceholders derives the temperature placeholder from the
 // model spec registry so the editor advertises the value the runtime will
 // actually resolve for the selected model. Without it the field shows the global
@@ -140,8 +155,8 @@ type Range struct {
 // Field is a dotted path like "model.provider" or "agent.input_mode".
 type Condition struct {
 	Field  string   `json:"field"`
-	Op     string   `json:"op"`               // eq | ne | in | notIn | truthy | providerType
-	Value  string   `json:"value,omitempty"`  // for eq / ne
+	Op     string   `json:"op"`               // eq | ne | in | notIn | notPrefix | truthy | providerType
+	Value  string   `json:"value,omitempty"`  // for eq / ne / notPrefix
 	Values []string `json:"values,omitempty"` // for in / notIn
 }
 
@@ -211,7 +226,10 @@ func enumOptions(values ...string) []EnumOption {
 // eq/ne/in/notIn/truthy are small helpers for building conditions.
 func eq(field, value string) Condition { return Condition{Field: field, Op: "eq", Value: value} }
 func ne(field, value string) Condition { return Condition{Field: field, Op: "ne", Value: value} }
-func truthy(field string) Condition    { return Condition{Field: field, Op: "truthy"} }
+func notPrefix(field, value string) Condition {
+	return Condition{Field: field, Op: "notPrefix", Value: value}
+}
+func truthy(field string) Condition { return Condition{Field: field, Op: "truthy"} }
 func providerTypeIs(field, value string) Condition {
 	return Condition{Field: field, Op: "providerType", Value: value}
 }
@@ -253,7 +271,7 @@ func ConfigMeta() ConfigMetadata {
 				Name: "device",
 				Fields: []FieldMeta{
 					{Key: "device_type", Widget: WidgetSelect,
-						Help:    "iOS uses HID touchpad mode (turn on Zoom and turn off AssistiveTouch on the iPhone). Android uses HID touchscreen mode. macOS, windows, and linux use absolute pointer mode.",
+						Help:    "iOS uses HID touchpad mode (enable Zoom on the iPhone). Android uses HID touchscreen mode. macOS, windows, and linux use absolute pointer mode.",
 						Enum:    enumOptions("iOS", "Android", "macOS", "windows", "linux"),
 						Default: defaults.Device.DeviceTypeOrDefault()},
 				},
@@ -276,7 +294,7 @@ func ConfigMeta() ConfigMetadata {
 						Help: "Choose the conversation wire protocol and who manages context. Local modes submit the transcript; provider modes continue from provider state.",
 						Enum: []EnumOption{
 							{Value: "", Label: "Chat Completions (compatible)", ExcludeProviders: chatCompletionsUnsupportedProviderTypes()},
-							{Value: "responses", Label: "Responses (local context)", Providers: []string{"openai", "openrouter", "volcengine", "deepseek"}},
+							{Value: "responses", Label: "Responses (local context)", Providers: []string{"openai", CodexProvider, "openrouter", "volcengine", "deepseek"}},
 							{Value: "responses_stateful", Label: "Responses (provider context)", Providers: []string{"openai", "volcengine"}},
 							{Value: "interactions", Label: "Interactions (local context)", Providers: []string{"gemini"}},
 							{Value: "interactions_stateful", Label: "Interactions (provider context)", Providers: []string{"gemini"}},
@@ -346,11 +364,11 @@ func ConfigMeta() ConfigMetadata {
 						Enum: []EnumOption{
 							{Value: "", Label: "auto (default)"},
 							{Value: "minimal", Label: "minimal (no reasoning)", Providers: []string{"openrouter", "volcengine"}},
-							{Value: "none", Label: "none", Providers: []string{"openrouter", "openai", "kimi", "kimi-cn", "deepseek", "ollama", "fake"}},
+							{Value: "none", Label: "none", Providers: []string{"openrouter", "openai", CodexProvider, "kimi", "kimi-cn", "deepseek", "ollama", "fake"}},
 							{Value: "low", Label: "low"},
 							{Value: "medium", Label: "medium"},
 							{Value: "high", Label: "high"},
-							{Value: "xhigh", Label: "xhigh", Providers: []string{"anthropic", "openrouter", "openai", "kimi", "kimi-cn", "volcengine"}},
+							{Value: "xhigh", Label: "xhigh", Providers: []string{"anthropic", "openrouter", "openai", CodexProvider, "kimi", "kimi-cn", "volcengine"}},
 							{Value: "max", Label: "max", Providers: []string{"anthropic", "openrouter", "openai", "kimi", "kimi-cn", "volcengine", "deepseek"}},
 						},
 						Default: defaults.Model.ReasoningEffort},
@@ -378,7 +396,8 @@ func ConfigMeta() ConfigMetadata {
 				Fields: []FieldMeta{
 					{Key: "type", Widget: WidgetSelect,
 						Enum: enumOptions(modelProviderTypesForConfigUI()...)},
-					{Key: "api_key", Widget: WidgetText, Secret: true},
+					{Key: "api_key", Widget: WidgetText, Secret: true,
+						VisibleWhen: all(ne("model_providers.type", CodexProvider))},
 					{Key: "base_url", Widget: WidgetText,
 						VisibleWhen: all(in("model_providers.type", modelProviderTypesAllowingCustomBaseURLForConfigUI()...))},
 				},
@@ -576,7 +595,7 @@ func ConfigMeta() ConfigMetadata {
 					{Key: "endpoint", Label: "WebSocket Endpoint", Widget: WidgetText, Layout: "wide",
 						Help:        "Optional provider WebSocket endpoint override. Leave empty to use the provider default.",
 						Advanced:    true,
-						VisibleWhen: all(in("voice_model_providers.type", "qwen", "openai", "gemini", "xai", "moss", "volcengine"))},
+						VisibleWhen: all(in("voice_model_providers.type", "qwen", "openai", "gemini", "xai", "moss", "volcengine", "stepfun", "openrouter"))},
 					{Key: "screen_video", Label: "Share connected screen", Widget: WidgetBoolean, Default: false,
 						Help:        "Send the connected device's entire screen to the provider during voice sessions, including notifications. Microphone mute does not stop video.",
 						VisibleWhen: all(eq("voice_model_providers.type", realtimevoice.ProviderOpenAI), eq("voice_model_providers.model", realtimevoice.OpenAILiveVideoModel))},
@@ -602,9 +621,12 @@ func ConfigMeta() ConfigMetadata {
 						Default: defaults.VoiceModel.Region, Advanced: true,
 						VisibleWhen: all(eq("voice_model_providers.type", "qwen"))},
 					{Key: "voice", Label: "Voice", Widget: WidgetText, Default: defaults.VoiceModel.Voice,
-						Help:            "Realtime system voice name or voice-clone ID (provider-specific). Moss Live ignores this field and uses its default persona.",
-						PlaceholderWhen: realtimeProviderPlaceholders("voice"),
-						VisibleWhen:     all(ne("voice_model_providers.type", "moss"))},
+						Help:            "Realtime system voice name or voice-clone ID (provider-specific). Moss Live ignores this field and uses its default persona. On OpenRouter each model has its own voices: changing the model clears this field, and GPT-Live does not offer a choice.",
+						PlaceholderWhen: realtimeVoicePlaceholders(),
+						// The openai/ prefix only occurs on OpenRouter; the native provider uses bare
+						// IDs and does take a voice. A prefix also covers variants such as ":nitro".
+						VisibleWhen: all(ne("voice_model_providers.type", "moss"),
+							notPrefix("voice_model_providers.model", "openai/gpt-live-"))},
 				},
 			},
 			{
@@ -634,6 +656,31 @@ func ConfigMeta() ConfigMetadata {
 					{Key: "screen_memory_ttl", Label: "Screen Memory TTL", Widget: WidgetText,
 						Default: defaults.QuickCapture.ScreenMemoryTTLOrDefault(),
 						Help:    "Retention period for captured Screen Memory entries, such as 90d, or forever."},
+				},
+			},
+			{
+				Name: "proactive_feed",
+				Fields: []FieldMeta{
+					{Key: "enabled", Label: "Proactive feed", Widget: WidgetBoolean,
+						Default: defaults.ProactiveFeed.EnabledOrDefault(),
+						Help:    "Review memory and recent conversations every few hours and publish feed items worth the user's attention."},
+					{Key: "notification_frequency", Label: "Notification frequency", Widget: WidgetSelect,
+						Enum:        enumOptions("high", "medium", "low"),
+						Default:     string(defaults.ProactiveFeed.FrequencyOrDefault()),
+						Help:        "high: at most one notification every 30 minutes. medium: every 2 hours, up to 4 a day. low: one daily digest. A recommendation may add one a day.",
+						VisibleWhen: all(truthy("proactive_feed.enabled"))},
+					{Key: "sources.calendar", Label: "Calendar", Widget: WidgetBoolean,
+						Default:     defaults.ProactiveFeed.Sources.CalendarOrDefault(),
+						Help:        "Use the next 48 hours of calendar events. Offered only when the user connected the calendar in the companion App.",
+						VisibleWhen: all(truthy("proactive_feed.enabled"))},
+					{Key: "sources.location", Label: "Location", Widget: WidgetBoolean,
+						Default:     defaults.ProactiveFeed.Sources.LocationOrDefault(),
+						Help:        "Use the current city and district. Offered only when the user connected location in the companion App.",
+						VisibleWhen: all(truthy("proactive_feed.enabled"))},
+					{Key: "sources.health", Label: "Health", Widget: WidgetBoolean,
+						Default:     defaults.ProactiveFeed.Sources.HealthOrDefault(),
+						Help:        "Use a daily summary of sleep, steps, workouts, resting heart rate and weight. Offered only when the user connected health data in the companion App.",
+						VisibleWhen: all(truthy("proactive_feed.enabled"))},
 				},
 			},
 			{
@@ -767,13 +814,17 @@ func ConfigMeta() ConfigMetadata {
 						Enum:    enumOptions(SupportedTimezones()...),
 						Default: defaults.TimezoneOrDefault()},
 					{Key: "input_mode", Widget: WidgetSelect,
-						Enum:    enumOptions("realtime", "stt"),
+						Enum:    enumOptions("realtime", "stt", "skydive"),
 						Default: defaultInputMode},
 					{Key: "tap_wakeup_enabled", Label: "Double-tap wakeup", Widget: WidgetBoolean,
 						Help:    "Double-tap the button to wake Aico.",
 						Default: defaults.TapWakeupEnabledOrDefault()},
 					{Key: "keyword_wakeup_enabled", Label: "Keyword wakeup", Widget: WidgetBoolean,
 						Help: "Say the wake word to wake Aico.", Default: defaults.KeywordWakeupEnabledOrDefault()},
+					{Key: "keep_wakeup", Label: "Keep wakeup", Widget: WidgetBoolean,
+						Help: "Prevent automatic deep sleep while Aico is idle.", Default: defaults.KeepWakeup},
+					{Key: "sleep_idle_minutes", Label: "Idle time (minutes)", Widget: WidgetNumber,
+						Help: "How long Aico must be idle before automatic deep sleep.", Default: defaults.SleepIdleMinutesOrDefault()},
 					{Key: "mcp_enabled", Label: "MCP", Widget: WidgetBoolean,
 						Help:    "When on, Agent tools can be used over MCP.",
 						Default: defaults.MCPEnabledOrDefault()},
@@ -873,7 +924,7 @@ func ConfigMeta() ConfigMetadata {
 					{Key: "voice_progress_speech_enabled", Widget: WidgetBoolean, Default: defaults.VoiceProgressSpeechEnabledOrDefault(),
 						VisibleWhen: all(eq("agent.input_mode", "stt"))},
 					{Key: "max_iterations", Label: "Maximum tool-call iterations", Widget: WidgetNumber,
-						Help:    "Maximum number of model and tool loops for one task. -1 allows unlimited iterations.",
+						Help:    "With -1 or 0, direct runs have no iteration limit and Workers default to 120 iterations. A task can set its own limit.",
 						Default: defaults.MaxIterations},
 					{Key: "context_prune_threshold", Label: "Context prune threshold (fraction)", Widget: WidgetNumber,
 						Help:    "Fraction of the usable model input budget that triggers cleanup of stale state and older tool exchanges, including during one long-running tool loop, cleaning down to 6/7 of the trigger. Must be 0 or greater than 0 and less than 1; 0 uses 0.5. Capped at context_compaction_threshold so this cheap pass runs before the conversation summary.",

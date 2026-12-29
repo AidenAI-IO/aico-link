@@ -14,31 +14,47 @@ static const uint32_t kSocketPaddingMs = 3000;
 AudioServiceClient::AudioServiceClient(const char* socket_path)
     : socket_path_(socket_path ? socket_path : "") {}
 
+static std::string session_id_field(uint64_t session_id) {
+    return "\"session_id\":\"" + std::to_string(session_id) + "\"";
+}
+
+static AicoServiceStatus start_session(const std::string& socket_path, const char* op,
+                                       const AudioFormat& fmt, uint64_t* session_id) {
+    std::string req = audio_request_json(op, audio_format_to_json(fmt));
+
+    UdsMessage resp;
+    AicoServiceStatus transport = uds_request_once(socket_path, req, {}, &resp);
+    if (transport != AicoServiceStatus::OK) return transport;
+
+    AicoServiceStatus status = audio_response_status(resp.header_json.c_str());
+    if (status == AicoServiceStatus::OK && session_id) {
+        *session_id = audio_json_u64(resp.header_json.c_str(), "session_id");
+    }
+    return status;
+}
+
+static AicoServiceStatus stop_session(const std::string& socket_path, const char* op,
+                                      uint64_t session_id) {
+    std::string req = audio_request_json(op, session_id_field(session_id));
+    UdsMessage resp;
+    AicoServiceStatus transport = uds_request_once(socket_path, req, {}, &resp);
+    if (transport != AicoServiceStatus::OK) return transport;
+    return audio_response_status(resp.header_json.c_str());
+}
+
 // -----------------------------------------------------------------------
 // Recording
 // -----------------------------------------------------------------------
 
 AicoServiceStatus AudioServiceClient::start_recording(const AudioFormat& fmt,
-                                                        RecordStartResult* out) {
-    std::string extra = audio_format_to_json(fmt);
-    std::string req   = audio_request_json("start_recording", extra);
-
-    UdsMessage resp;
-    AicoServiceStatus transport = uds_request_once(socket_path_, req, {}, &resp);
-    if (transport != AicoServiceStatus::OK) return transport;
-
-    AicoServiceStatus status = audio_response_status(resp.header_json.c_str());
-    if (status == AicoServiceStatus::OK && out) {
-        out->session_id = audio_json_u64(resp.header_json.c_str(), "session_id");
-    }
-    return status;
+                                                     RecordStartResult* out) {
+    return start_session(socket_path_, "start_recording", fmt, out ? &out->session_id : nullptr);
 }
 
 AicoServiceStatus AudioServiceClient::read_record_chunk(uint64_t session_id,
                                                           uint32_t timeout_ms,
                                                           AudioChunkResult* out) {
-    std::string extra = "\"session_id\":\"" + std::to_string(session_id) + "\"" +
-                        ",\"timeout_ms\":"  + std::to_string(timeout_ms);
+    std::string extra = session_id_field(session_id) + ",\"timeout_ms\":" + std::to_string(timeout_ms);
     std::string req   = audio_request_json("read_record_chunk", extra);
 
     // Socket timeout must exceed the server-side long-poll timeout.
@@ -63,13 +79,7 @@ AicoServiceStatus AudioServiceClient::read_record_chunk(uint64_t session_id,
 }
 
 AicoServiceStatus AudioServiceClient::stop_recording(uint64_t session_id) {
-    std::string extra = "\"session_id\":\"" + std::to_string(session_id) + "\"";
-    std::string req   = audio_request_json("stop_recording", extra);
-
-    UdsMessage resp;
-    AicoServiceStatus transport = uds_request_once(socket_path_, req, {}, &resp);
-    if (transport != AicoServiceStatus::OK) return transport;
-    return audio_response_status(resp.header_json.c_str());
+    return stop_session(socket_path_, "stop_recording", session_id);
 }
 
 // -----------------------------------------------------------------------
@@ -77,19 +87,8 @@ AicoServiceStatus AudioServiceClient::stop_recording(uint64_t session_id) {
 // -----------------------------------------------------------------------
 
 AicoServiceStatus AudioServiceClient::start_playback(const AudioFormat& fmt,
-                                                       PlaybackStartResult* out) {
-    std::string extra = audio_format_to_json(fmt);
-    std::string req   = audio_request_json("start_playback", extra);
-
-    UdsMessage resp;
-    AicoServiceStatus transport = uds_request_once(socket_path_, req, {}, &resp);
-    if (transport != AicoServiceStatus::OK) return transport;
-
-    AicoServiceStatus status = audio_response_status(resp.header_json.c_str());
-    if (status == AicoServiceStatus::OK && out) {
-        out->session_id = audio_json_u64(resp.header_json.c_str(), "session_id");
-    }
-    return status;
+                                                    PlaybackStartResult* out) {
+    return start_session(socket_path_, "start_playback", fmt, out ? &out->session_id : nullptr);
 }
 
 AicoServiceStatus AudioServiceClient::write_play_chunk(uint64_t session_id,
@@ -102,8 +101,7 @@ AicoServiceStatus AudioServiceClient::write_play_chunk(uint64_t session_id,
         return AicoServiceStatus::INTERNAL_ERROR;
     }
 
-    std::string extra = "\"session_id\":\"" + std::to_string(session_id) + "\"" +
-                        ",\"is_final\":"    + (is_final ? "true" : "false");
+    std::string extra = session_id_field(session_id) + ",\"is_final\":" + (is_final ? "true" : "false");
     std::string req   = audio_request_json("write_play_chunk", extra);
 
     std::vector<uint8_t> payload;
@@ -116,13 +114,7 @@ AicoServiceStatus AudioServiceClient::write_play_chunk(uint64_t session_id,
 }
 
 AicoServiceStatus AudioServiceClient::stop_playback(uint64_t session_id) {
-    std::string extra = "\"session_id\":\"" + std::to_string(session_id) + "\"";
-    std::string req   = audio_request_json("stop_playback", extra);
-
-    UdsMessage resp;
-    AicoServiceStatus transport = uds_request_once(socket_path_, req, {}, &resp);
-    if (transport != AicoServiceStatus::OK) return transport;
-    return audio_response_status(resp.header_json.c_str());
+    return stop_session(socket_path_, "stop_playback", session_id);
 }
 
 AicoServiceStatus AudioServiceClient::set_playback_volume(uint32_t volume) {

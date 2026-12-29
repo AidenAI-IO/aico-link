@@ -92,10 +92,15 @@ In voice mode, the Agent uses the audio service to:
 3. Detect speech boundaries with RKNN Silero VAD;
 4. Start a playback session and write PCM when playback is needed.
 
-Each time capture opens or reinitializes, the service writes both RV1106 ADC ALC
-controls through ALSA and reads them back before enabling capture. A failed write
-or readback stops initialization rather than silently using the boot gain (`26`).
-The service uses `10` for all three levels. Higher analog gain can clip the
+Each time capture opens or reinitializes, the service sets and verifies two
+RV1106 ALSA controls on each channel before enabling capture: `ADC MIC` gain
+`3` (+12 dB) and `ADC ALC` gain `10`. Deep sleep can reset the microphone
+preamp to `0` even when ALC reads back correctly. Capture then returns PCM
+with a large DC offset instead of speech. A failed write or readback stops
+initialization.
+
+All three sensitivity levels use ALC `10` rather than the boot setting `26`.
+Higher analog gain can clip the
 onboard speaker's echo before VQE, distorting it relative to the digital
 reference and causing the echo canceller to reset. Playback can start at any
 time, so the ADC setting stays fixed even between replies.
@@ -105,10 +110,13 @@ After VQE, Low (also the default), Medium and High multiply PCM16 samples by
 nominal gain of the previous `22`/`26`/`30` ADC settings (1.5 dB per step).
 This is not a distance filter: quiet nearby speech also gets quieter.
 
-To verify the analog setting, look for `mic_gain_verified` in
-`/var/log/audio_service/audio_service.log` and check both controls during recording:
+To verify recovery, double-tap to wake the board from deep sleep and check
+the controls during the first recording. Look for `mic_gain_verified` with
+`alc=10 mic=3` in `/var/log/audio_service/audio_service.log`:
 
 ```bash
+amixer -c rv1106acodec sget 'ADC MIC Left Gain'
+amixer -c rv1106acodec sget 'ADC MIC Right Gain'
 amixer -c rv1106acodec sget 'ADC ALC Left'
 amixer -c rv1106acodec sget 'ADC ALC Right'
 ```
@@ -125,7 +133,7 @@ use the browser microphone, send audio to STT, or save the clips on the board.
   microphone sensitivity.
 - **Raw** copies the ADC microphone channel without mixing in the digital
   playback reference. It skips VQE/AEC and digital gain, so it may sound
-  much quieter. The hardware gain stays at `10` in both modes.
+  much quieter. Both modes use the same preamp and ALC settings.
 
 Update the Agent and `audio_service` together. The `start_debug_recording`
 socket operation takes `mode` (`processed` or `raw`) and refuses to replace an

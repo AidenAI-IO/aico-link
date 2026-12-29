@@ -160,6 +160,10 @@ func TestHelperUIGrounderProtocol(t *testing.T) {
 		t.Fatalf("legacy helper must not receive JPEG requests: %v", err)
 	}
 	rgb := make([]byte, 4*2*3)
+	custom := context.WithValue(context.Background(), groundingConfidenceKey{}, float32(0.5))
+	if _, err := grounder.Detect(custom, rgb, 4, 2); err == nil || !strings.Contains(err.Error(), "updated") {
+		t.Fatalf("legacy helper silently ignored custom confidence: %v", err)
+	}
 	for request := 1; request <= 2; request++ {
 		boxes, err := grounder.Detect(context.Background(), rgb, 4, 2)
 		if err != nil {
@@ -289,6 +293,28 @@ func TestGroundingNativeAndLocalRenderUseSameCapture(t *testing.T) {
 	if err != nil || bytes.Equal(out, plain) || len(local) != 1 || local[0] != elements[0] {
 		t.Fatalf("local fallback: %v, %+v", err, local)
 	}
+	// A custom threshold must bypass the default-only combined capture,
+	// including when the helper is warm. The next request uses the default.
+	client := &inlineScreenshotClient{fakeScreenshotFrameClient: &fakeScreenshotFrameClient{
+		meta: frameMetadata{Width: width, Height: height, PixelFormat: "jpeg"}, data: plain,
+	}}
+	tool := &ScreenshotTool{client: client, grounder: grounder, deviceTypeFn: func() string { return "macos" }}
+	for _, tc := range []struct {
+		confidence float64
+		want       int
+	}{{1, 0}, {0, 2}, {0.75, 1}} {
+		opts := coordinateDebugScreenshotOptions{Grounding: true, Confidence: &tc.confidence}
+		raw, err := tool.Call(opts.groundingContext(context.Background()), `{"grounding":true}`)
+		var result screenshotResult
+		if err != nil || json.Unmarshal([]byte(raw), &result) != nil || result.Grounding == nil ||
+			result.Grounding.Error != "" || len(result.Grounding.Elements) != tc.want || client.requests != 0 {
+			t.Fatalf("confidence %v: grounding=%+v inline=%d err=%v", tc.confidence, result.Grounding, client.requests, err)
+		}
+	}
+	_, local, err = groundScreenshot(context.Background(), grounder, nil, plain)
+	if err != nil || len(local) != 1 {
+		t.Fatalf("default after overrides: %v, %+v", err, local)
+	}
 }
 
 // TestUIGroundingHelperProcess is the fake helper started by TestHelperUIGrounderProtocol.
@@ -299,7 +325,7 @@ func TestUIGroundingHelperProcess(t *testing.T) {
 	in := bufio.NewReader(os.Stdin)
 	jpegMode := os.Getenv("AICO_TEST_JPEG") == "1"
 	if jpegMode {
-		fmt.Println("READY 960 960 JPEG")
+		fmt.Println("READY 960 960 CONFIDENCE SHARED JPEG")
 	} else {
 		fmt.Println("READY 960 960")
 	}
@@ -310,6 +336,16 @@ func TestUIGroundingHelperProcess(t *testing.T) {
 		}
 		var size [2]uint32
 		if jpegMode {
+			confidence := float32(0.9)
+			if command == 'C' {
+				if binary.Read(in, binary.LittleEndian, &confidence) != nil {
+					os.Exit(1)
+				}
+				command, err = in.ReadByte()
+				if err != nil {
+					os.Exit(1)
+				}
+			}
 			var n uint32
 			if command != 'J' || binary.Read(in, binary.LittleEndian, &size) != nil ||
 				binary.Read(in, binary.LittleEndian, &n) != nil || n > 4<<20 {
@@ -319,7 +355,14 @@ func TestUIGroundingHelperProcess(t *testing.T) {
 			if err != nil || uint32(frame.Bounds().Dx()) != size[0] || uint32(frame.Bounds().Dy()) != size[1] {
 				os.Exit(1)
 			}
-			fmt.Print("OK 1 1.0\n10 20 50 40 0.9\n")
+			switch {
+			case confidence > 0.9:
+				fmt.Print("OK 0 1.0\n")
+			case confidence <= 0.5:
+				fmt.Print("OK 2 1.0\n10 20 50 40 0.9\n10 60 50 80 0.5\n")
+			default:
+				fmt.Print("OK 1 1.0\n10 20 50 40 0.9\n")
+			}
 			continue
 		}
 		if command != 'D' || binary.Read(in, binary.LittleEndian, &size) != nil {

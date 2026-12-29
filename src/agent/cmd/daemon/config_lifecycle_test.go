@@ -372,6 +372,8 @@ func TestVoiceConfigCoversVoiceLoopFields(t *testing.T) {
 		"ForceSimpleLoop":            "process-only, set from CLI flags",
 		"SkillMergeModel":            "process-only injected model (interface)",
 		"LiveActivity":               "server-side manager is reconfigured in place",
+		"KeepWakeup":                 "sleep controller checks the runtime snapshot before every suspend",
+		"SleepIdleMinutes":           "sleep controller reads the current interval on each idle check",
 		"MaxIterations":              "per-run value read from the runtime snapshot",
 		"TerminationPolicy":          "per-run value read from the runtime snapshot",
 		"ContextPruneThreshold":      "per-run value read from the runtime snapshot",
@@ -385,6 +387,7 @@ func TestVoiceConfigCoversVoiceLoopFields(t *testing.T) {
 		"MCPShellEnabled":            "HTTP /mcp gated from runtime snapshot; not used by voice loop",
 		"MCPConfigWebBaseURL":        "HTTP /mcp gated from runtime snapshot; not used by voice loop",
 		"UIGroundingEnabled":         "read live by the runtime and its screenshot tools; not used by voice loop",
+		"ProactiveFeed":              "read live by the proactive feed service; not used by voice loop",
 	}
 	filledValue := fillNonZeroValue(t, reflect.TypeOf(agent.Config{}))
 	filled := filledValue.Interface().(agent.Config)
@@ -568,6 +571,8 @@ func TestInputLifecycleClearDropsEventsWrittenWhileStopping(t *testing.T) {
 		t.Run(path, func(t *testing.T) {
 			cfg := agent.DefaultConfig()
 			cfg.ConfigDir = t.TempDir()
+			incidents := cfg.ConfigDir + "/service-events.jsonl"
+			t.Setenv("AICO_DIAGNOSTICS_EVENTS", incidents)
 			cfg.Model.Provider, cfg.Model.Model = "fake", "fake"
 			cfg.InputMode = "realtime"
 			cfg.QuickCapture.Enabled = new(bool)
@@ -605,6 +610,12 @@ func TestInputLifecycleClearDropsEventsWrittenWhileStopping(t *testing.T) {
 			case <-time.After(time.Second):
 				t.Fatal("initial lifecycle did not start")
 			}
+			// The board diagnostic log survives a conversation clear. The
+			// replacement queue must baseline it rather than import old events.
+			failure := `{"ts":"2026-01-01T00:01:00Z","unit":"aico-frame.service","severity":"failed","result":"timeout"}` + "\n"
+			if err := os.WriteFile(incidents, []byte(failure), 0600); err != nil {
+				t.Fatal(err)
+			}
 			response := httptest.NewRecorder()
 			server.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodPost, path, nil))
 			if response.Code != http.StatusOK {
@@ -612,7 +623,7 @@ func TestInputLifecycleClearDropsEventsWrittenWhileStopping(t *testing.T) {
 			}
 			select {
 			case q := <-started:
-				if len(q.ListPending()) != 0 || len(q.Checkpoints()) != 0 {
+				if len(q.ListPending()) != 0 || q.Checkpoints()["action"] != nil {
 					t.Fatal("old task state survived history clear")
 				}
 			case <-time.After(time.Second):

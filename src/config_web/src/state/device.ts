@@ -2,6 +2,7 @@ import { atom, createStore } from 'jotai/vanilla';
 import { createResource } from './resource';
 import { createModelHistory } from './model-history';
 import { applyLocale } from '../lib/i18n';
+import { voiceModes } from '../types';
 import type { Schema } from '../lib/schema';
 import type {
   ApplicationData,
@@ -126,7 +127,9 @@ export function createDeviceState(
   const voiceTab = atom<VoiceMode | null>(null);
   const voiceMode = atom(
     (get): VoiceMode =>
-      get(voiceTab) ?? (get(config)?.agent?.input_mode === 'stt' ? 'stt' : 'realtime'),
+      get(voiceTab) ??
+      voiceModes.find((mode) => mode === get(config)?.agent?.input_mode) ??
+      'realtime',
     (_get, set, value: VoiceMode) => set(voiceTab, value),
   );
   let canonicalReadPending = false;

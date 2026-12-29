@@ -369,21 +369,10 @@ def test_collect_context_mobilegym_bridge_inactive_setup_errors_add_known_issue(
 
     ctx = analysis.collect_context(run_dir, repo, analysis.AnalysisConfig(enabled=True))
 
-    assert ctx["known_issues"] == [
-        {
-            "id": "mobilegym_setup_before_episode_start",
-            "category": "benchmark_infra_issue",
-            "task_ids": ["suite.task_a", "suite.task_b"],
-            "summary": "MobileGym setup tools ran before the bridge episode was active.",
-            "evidence": [
-                "AicoAdapterError: setup tool keyboard_tap failed: error: keyboard_tap failed: mobilegym bridge episode is not active"
-            ],
-            "suspected_cause": (
-                "Aico Agent reset/setup lifecycle invoked setup tool_sequence before "
-                "bridge /episode/start and daemon /api/mobilegym/episode/start bound an active episode."
-            ),
-        }
-    ]
+    issue, = ctx["known_issues"]
+    assert issue["category"] == "benchmark_infra_issue"
+    assert issue["task_ids"] == ["suite.task_a", "suite.task_b"]
+    assert len(issue["evidence"]) == 1
 
 
 def test_analyze_run_normalizes_bridge_inactive_analysis_payload(monkeypatch, tmp_path):

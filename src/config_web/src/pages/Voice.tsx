@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { useAtom, useAtomValue } from 'jotai';
 import type { Configuration, PageProps, VoiceMode } from '../types';
+import { voiceModes } from '../types';
 import { useSettings, section, usePageHeader } from '../hooks/settings';
 import type { Settings } from '../hooks/settings';
 import { useQuery, useSchema } from '../hooks/query';
@@ -12,13 +13,20 @@ import {
   placeholderFor,
   sectionFields,
 } from '../lib/schema';
-import { msg, resolve } from '../lib/i18n';
+import { getActiveLocale, msg, resolve } from '../lib/i18n';
 import { apiError } from '../api/client';
 import { ConfigField, QueryError } from '../components/fields';
 import { ProviderMark, SelectedCheck } from '../components/marks';
 import { Button, Group, Icon, Row, Text } from '../components/ui';
 import { confirmSheet, toast } from '../components/overlays';
-import { CONNECTION_KEYS, ProviderForm, recordsOf, deleteProvider } from './Models';
+import {
+  CONNECTION_KEYS,
+  ProviderForm,
+  recordsOf,
+  deleteProvider,
+  useCodexStatus,
+  type ModelCatalogue,
+} from './Models';
 import { SwipeRow } from '../components/SwipeRow';
 import { Loading } from '../components/Loading';
 import { isInitialLoading } from '../state/resource';
@@ -72,6 +80,8 @@ function voiceLabel(
     'openai-whisper': 'OpenAI Whisper',
     'tencent-asr': msg('voice.type_tencent_asr', '腾讯云 ASR'),
     'qwen-asr': msg('voice.type_qwen_asr', '通义千问 ASR'),
+    ltvox: 'LtVox',
+    ekho: 'Ekho',
     'google-cloud': 'Google Cloud',
     alicloud: msg('voice.type_alicloud', '阿里云'),
     'fish-audio': 'Fish Audio',
@@ -113,9 +123,14 @@ export function VoicePage(props: PageProps) {
   const [mode, setMode] = useAtom(props.model.voiceMode);
   const saved = saver.config.agent?.input_mode;
   const disabled = snapshot.agent_status?.classic_voice_enabled === false;
-  const kinds: VoiceKind[] = mode === 'realtime' ? ['realtime'] : ['stt', 'tts'];
+  const kinds: VoiceKind[] =
+    mode === 'realtime' ? ['realtime'] : mode === 'stt' ? ['stt', 'tts'] : [];
   const preview = mode !== saved;
-  const ready = hasModePrerequisites(saver.config, mode);
+  const main = saver.config.model?.provider || '';
+  const account = saver.config.model_providers?.[main]?.type === 'openai-codex' ? main : '';
+  const login = useCodexStatus(props.model, mode === 'skydive' ? account : '');
+  const ready =
+    mode === 'skydive' ? login.data?.skydive_eligible : hasModePrerequisites(saver.config, mode);
   async function applyMode() {
     if (applyingRef.current || saver.busy || !ready || !preview) return;
     applyingRef.current = true;
@@ -146,10 +161,10 @@ export function VoicePage(props: PageProps) {
       <div
         className="ds-segmented"
         role="tablist"
-        style={{ '--segmented-index': mode === 'stt' ? 1 : 0 } as React.CSSProperties}
+        style={{ '--segmented-index': voiceModes.indexOf(mode) } as React.CSSProperties}
       >
         <div className="ds-segmented__thumb" aria-hidden="true" />
-        {(['realtime', 'stt'] as const).map((value) => (
+        {voiceModes.map((value) => (
           <button
             key={value}
             type="button"
@@ -160,7 +175,7 @@ export function VoicePage(props: PageProps) {
             data-action={`voice-mode-${value}`}
             onClick={() => setMode(value)}
             onKeyDown={(event) => {
-              const choices = ['realtime', 'stt'] as const;
+              const choices = voiceModes;
               const current = choices.indexOf(value);
               const next =
                 event.key === 'ArrowRight'
@@ -190,14 +205,44 @@ export function VoicePage(props: PageProps) {
               value={
                 value === 'stt'
                   ? msg('voice.mode_classic', '经典模式')
-                  : msg('voice.mode_realtime', '实时模式')
+                  : value === 'skydive'
+                    ? 'Skydive'
+                    : msg('voice.mode_realtime', '实时模式')
               }
               className="ds-segmented__label"
             />
           </button>
         ))}
       </div>
-      {preview && (
+      {mode === 'skydive' && (
+        <Group>
+          <QueryError inGroup {...login} />
+          <Row
+            label="GPT Subscription"
+            value={account || msg('voice.not_configured', '未配置')}
+            description={
+              ready
+                ? msg('model.codex_connected', '已登录 ChatGPT')
+                : login.data?.connected
+                  ? msg('voice.skydive_subscription', 'Skydive 需要付费 ChatGPT 订阅。')
+                  : msg('voice.skydive_login', '请选择 GPT 订阅作为主模型提供商并登录 ChatGPT。')
+            }
+            loading={login.loading}
+            chevron
+            onPress={() =>
+              props.navigate(
+                account
+                  ? `/model/providers/edit?name=${encodeURIComponent(account)}`
+                  : '/model/providers',
+              )
+            }
+          />
+          <p className="ds-group__note">
+            <Text value={msg('voice.skydive_help')} />
+          </p>
+        </Group>
+      )}
+      {preview && (mode !== 'skydive' || ready) && (
         <p className="ds-group__note ds-group__note--page" role="status">
           <Text
             value={
@@ -211,7 +256,7 @@ export function VoicePage(props: PageProps) {
           />
         </p>
       )}
-      {disabled && (
+      {disabled && mode !== 'skydive' && (
         <p className="page__note">
           <Text
             value={msg(
@@ -443,21 +488,62 @@ export function VoiceProviderEdit(props: PageProps) {
 }
 
 export function VoiceOptions(props: PageProps) {
+  const localeRevision = useAtomValue(props.model.locale);
   const history = useAtomValue(props.model.modelHistory);
   const mode = useAtomValue(props.model.voiceMode);
   const kind = kindOf(props),
     spec = KINDS[kind];
+  const modelOnly = props.route.path.endsWith('/model');
   const saver = useSettings(
     props,
-    msg(
-      props.route.path.endsWith('/model') ? 'model.model' : 'voice.extra',
-      props.route.path.endsWith('/model') ? '模型' : 'Extra',
-    ),
+    msg(modelOnly ? 'model.model' : 'voice.extra', modelOnly ? '模型' : 'Extra'),
     '/voice',
   );
   const schema = useSchema(props.model);
   const name = String(section(saver.config, spec.ref).provider || ''),
     record = recordsOf(saver.config, spec.records)[name];
+  const fetchRealtimeCatalog = kind === 'realtime' && modelOnly && record?.type === 'openrouter';
+  const catalog = useQuery(
+    (signal) =>
+      fetchRealtimeCatalog
+        ? props.model.send<ModelCatalogue>(
+            `/api/models?${new URLSearchParams({
+              provider: 'openrouter',
+              kind: 'realtime',
+              locale: getActiveLocale(),
+              ...(name ? { record: name } : {}),
+            })}`,
+            { signal },
+          )
+        : Promise.resolve({ models: [] } as ModelCatalogue),
+    [
+      fetchRealtimeCatalog,
+      name,
+      record?.base_url,
+      record?.endpoint,
+      record?.has_api_key,
+      props.model,
+      localeRevision,
+    ],
+  );
+  const catalogModels = (catalog.data?.models || []).map((entry) =>
+    entry.recommended
+      ? {
+          ...entry,
+          name: entry.name || entry.id,
+          description: [resolve(msg('provider.recommended', '推荐')), entry.description || '']
+            .filter(Boolean)
+            .join(' · '),
+        }
+      : entry,
+  );
+  const catalogStatus = fetchRealtimeCatalog ? catalog.data?.status : undefined;
+  const catalogMessage =
+    catalogStatus === 'auth_failed'
+      ? msg('model.catalog_auth_failed', '厂商拒绝了 API Key，请核对密钥')
+      : catalogStatus === 'access_denied'
+        ? msg('model.catalog_access_denied', '当前凭证无权访问厂商模型列表')
+        : undefined;
   const ctx = Object.fromEntries(
     Object.entries(record || {}).map(([key, value]) => [`${spec.records}.${key}`, value]),
   );
@@ -469,7 +555,6 @@ export function VoiceOptions(props: PageProps) {
   for (const field of sectionFields(schema.data, spec.records))
     if (record && field.enum?.length && ctx[`${spec.records}.${field.key}`] == null)
       ctx[`${spec.records}.${field.key}`] = displayDefault(field, String(record.type || ''));
-  const modelOnly = props.route.path.endsWith('/model');
   const fields = sectionFields(schema.data, spec.records).filter(
     (field) =>
       field.key !== 'type' &&
@@ -483,6 +568,7 @@ export function VoiceOptions(props: PageProps) {
       <QueryError {...schema} />
       {record ? (
         <Group>
+          {fetchRealtimeCatalog && <QueryError inGroup {...catalog} />}
           {!modelOnly &&
             sectionFields(schema.data, spec.ref)
               .filter(
@@ -513,14 +599,18 @@ export function VoiceOptions(props: PageProps) {
               suggestions={
                 field.key === 'model'
                   ? withModelHistory(
-                      optionsFor(field, record.type).map((option) => ({
-                        id: option.value,
-                        name: resolve(optionLabel(spec.records, field.key, option)),
-                      })),
+                      fetchRealtimeCatalog && catalogModels.length
+                        ? catalogModels
+                        : optionsFor(field, record.type).map((option) => ({
+                            id: option.value,
+                            name: resolve(optionLabel(spec.records, field.key, option)),
+                          })),
                       history[modelScope(spec.records, name, record)],
                     )
                   : undefined
               }
+              status={field.key === 'model' ? catalogMessage : undefined}
+              showAllOnFocus={field.key === 'model' && fetchRealtimeCatalog}
               save={(value) =>
                 saver.change(`${spec.records}.${name}.${field.key}`, {
                   [spec.records]: { [name]: { [field.key]: value } },

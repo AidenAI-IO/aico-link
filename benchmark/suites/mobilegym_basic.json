@@ -1,7 +1,7 @@
 {
   "name": "mobilegym_basic",
   "suite_category": "MobileGym",
-  "version": "1.1",
+  "version": "1.2",
   "description": "Basic MobileGym device control tests using simulator-only approach",
   "prompt_prefix": "",
   "global_reset": {},
@@ -23,9 +23,12 @@
         },
         {
           "id": "counted_correctly",
-          "description": "正确识别并报告了闹钟数量"
+          "check": "The response explicitly reports 7 alarms in total, including disabled alarms. Count all entries across screens. Reject a total of 6 even if the final screenshot shows only 6 or the response lists all 7 times."
         }
       ],
+      "environment_assertions": {
+        "apps.clock.alarms": {"$length": 7}
+      },
       "hard_assertions": {
         "must_complete_within_sec": 120,
         "min_tool_calls": 1

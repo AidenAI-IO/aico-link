@@ -3,6 +3,7 @@ package agent
 import (
 	"aico-agent/internal/agent/model"
 	"aico-agent/internal/logging"
+	"aico-agent/internal/openrouterapp"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -558,6 +559,7 @@ func (m *ModelManager) fetchOpenRouterModelSpec(ctx context.Context) (model.Mode
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Authorization", "Bearer "+token)
+	openrouterapp.SetHeaders(req.Header)
 
 	resp, err := m.modelMetadataHTTPClient().Do(req)
 	if err != nil {

@@ -410,7 +410,7 @@ func decodeRealtimeTaskQuery(t *testing.T, output string) []agenttask.Task {
 }
 
 func TestFormatRealtimeTaskUpdatesAggregatesResults(t *testing.T) {
-	message := formatRealtimeTaskUpdates([]agenttask.Task{
+	message := formatRealtimeTaskUpdates(nil, []agenttask.Task{
 		{ID: "task_1", Request: agenttask.Request{Prompt: "first"}, Status: agenttask.StatusCompleted, Result: "done"},
 		{ID: "task_2", Request: agenttask.Request{Prompt: "second"}, Status: agenttask.StatusFailed, Error: "boom"},
 	}, map[string]realtimeRetelling{"task_2": realtimeRetell})
@@ -496,7 +496,7 @@ func TestRealtimeNoticePersistsAsNoticeInUserContext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	notice := formatRealtimeTaskUpdates([]agenttask.Task{{ID: "task_news", Status: agenttask.StatusCompleted, Request: agenttask.Request{Prompt: "read the news"}, Result: "three headlines"}}, nil)
+	notice := formatRealtimeTaskUpdates(nil, []agenttask.Task{{ID: "task_news", Status: agenttask.StatusCompleted, Request: agenttask.Request{Prompt: "read the news"}, Result: "three headlines"}}, nil)
 	if err := appendRealtimeNoticeMessage(manager, notice); err != nil {
 		t.Fatal(err)
 	}

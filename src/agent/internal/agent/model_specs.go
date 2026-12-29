@@ -217,6 +217,10 @@ func LookupModelSpec(provider, modelName string) (model.ModelSpec, bool) {
 }
 
 func scopeModelSpecToProvider(provider string, spec model.ModelSpec) model.ModelSpec {
+	if normalizedProviderName(provider) == CodexProvider {
+		// The subscription endpoint has a smaller window than the public API.
+		spec.ContextWindow = min(spec.ContextWindow, 272_000)
+	}
 	if spec.Reasoning == nil || strings.TrimSpace(provider) == "" || strings.EqualFold(strings.TrimSpace(provider), "anthropic") {
 		return spec
 	}

@@ -110,7 +110,7 @@ func (t *recapTrace) finish(answer string, runErr error) {
 				event.ErrorCode = TurnFailureFromError(runErr).Code
 			}
 		}
-	case !memoryTaskConfirmed(answer):
+	case !silentTaskConfirmed(answer):
 		event.Status = "unconfirmed"
 	}
 	t.write(event)

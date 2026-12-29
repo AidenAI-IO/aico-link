@@ -222,6 +222,8 @@ func TestParseErrorsIncludeClosestUsage(t *testing.T) {
 		{[]string{"app", "calendar", "add", "--title", "x"}, "device-cli app calendar create --title TITLE"},
 		{[]string{"app", "contacts", "query", "Alice"}, "device-cli app contacts query [--query TEXT]"},
 		{[]string{"tap", "1"}, "device-cli tap X Y"},
+		{[]string{"orientation-set", "bad"}, "device-cli orientation-set expected|mirror"},
+		{[]string{"orientation-probe", "100"}, "device-cli orientation-probe X Y"},
 		{[]string{"press", "enter"}, "Usage: device-cli [--url URL] COMMAND"},
 	} {
 		_, err := Calls(tc.args)
@@ -231,6 +233,41 @@ func TestParseErrorsIncludeClosestUsage(t *testing.T) {
 		got := WithUsage(tc.args, err)
 		if !errors.Is(got, err) || !strings.Contains(got.Error(), tc.want) {
 			t.Errorf("%q: %v, want usage containing %q", tc.args, got, tc.want)
+		}
+	}
+}
+
+func TestLandscapeTurnCommands(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want map[string]any
+	}{
+		{[]string{"tap", "--mirror-ok", "200", "500"}, map[string]any{"type": "tap", "point": map[string]int{"x": 200, "y": 500}, "mirror_ok": true}},
+		{[]string{"tap", "200", "500", "--mirror-ok"}, map[string]any{"type": "tap", "point": map[string]int{"x": 200, "y": 500}, "mirror_ok": true}},
+		{[]string{"double-tap", "--mirror-ok", "100", "200"}, map[string]any{"type": "double_tap", "point": map[string]int{"x": 100, "y": 200}, "mirror_ok": true}},
+		{[]string{"long-press", "100", "200", "--mirror-ok"}, map[string]any{"type": "long_press", "point": map[string]int{"x": 100, "y": 200}, "mirror_ok": true}},
+		{[]string{"orientation-set", "expected"}, map[string]any{"type": "orientation_set", "landed": "expected"}},
+		{[]string{"orientation-set", "mirror"}, map[string]any{"type": "orientation_set", "landed": "mirror"}},
+		{[]string{"orientation-probe", "250", "400"}, map[string]any{"type": "orientation_probe", "point": map[string]int{"x": 250, "y": 400}}},
+		{[]string{"tap", "--mirror-ok", "--mirror-ok", "200", "500"}, nil},
+		{[]string{"move", "--mirror-ok", "200", "500"}, nil},
+		{[]string{"orientation-set", "left"}, nil},
+	} {
+		calls, err := Calls(tc.args)
+		if tc.want == nil {
+			if err == nil {
+				t.Errorf("accepted invalid args %q: %+v", tc.args, calls)
+			}
+			continue
+		}
+		if err != nil || len(calls) != 1 || calls[0].Tool != "touch_gesture" || !reflect.DeepEqual(calls[0].Input, tc.want) {
+			t.Errorf("args %q: got %+v, %v; want touch_gesture %v", tc.args, calls, err, tc.want)
+		}
+	}
+	for _, topic := range []string{"orientation-set", "orientation-probe"} {
+		help, ok := CommandHelp([]string{topic, "--help"})
+		if !ok || !strings.Contains(help, "device-cli "+topic) {
+			t.Errorf("CommandHelp(%s --help) = (%q, %t), want matching help", topic, help, ok)
 		}
 	}
 }

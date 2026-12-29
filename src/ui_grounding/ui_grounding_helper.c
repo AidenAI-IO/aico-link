@@ -17,7 +17,8 @@
  * helpers is not involved.
  *
  * Protocol (stdin binary, little-endian; stdout text lines):
- *   startup                          -> "READY <model_width> <model_height> JPEG"
+ *   startup                          -> "READY <model_width> <model_height> CONFIDENCE [SHARED] JPEG"
+ *   'C' f32 confidence               -> prefix for one 'J' or 'D' request only
  *   'J' u32 w u32 h u32 len JPEG     -> same response as 'D'
  *   'D' u32 w u32 h u8[w*h*3] (RGB)  -> "OK <n> <infer_ms>", then n lines
  *                                       "<x1> <y1> <x2> <y2> <score>" in
@@ -70,7 +71,7 @@ static Detection *candidates;
 static int candidate_count;
 static Detection kept[MAX_KEPT];
 static int kept_count;
-static float min_confidence = 0.0f;
+static float default_confidence = 0.0f;
 static float nms_iou = 0.8f;
 
 static double now_ms(void) {
@@ -373,7 +374,7 @@ static void normalize(Detection *d, Letterbox b, int sw, int sh) {
 
 /* Decodes every anchor of the three heads, sorts by score, and keeps at most
  * MAX_KEPT boxes after NMS, in source pixels. */
-static void postprocess(Letterbox b, int sw, int sh) {
+static void postprocess(Letterbox b, int sw, int sh, float min_confidence) {
     candidate_count = 0;
     kept_count = 0;
     for (int j = 0; j < 3; j++) {
@@ -421,7 +422,8 @@ static void postprocess(Letterbox b, int sw, int sh) {
 
 /* The shared socket and pipe use the same detector. Only the socket needs
  * a substage log: the pipe has its own stdout response protocol. */
-static int detect_timed(const uint8_t *rgb, int sw, int sh, double *infer_ms, double decode_start, int resized) {
+static int detect_timed(const uint8_t *rgb, int sw, int sh, double *infer_ms, double decode_start, int resized,
+                        float confidence) {
     double prepare = now_ms();
     Letterbox b = grounding_letterbox(sw, sh, model_w, model_h);
     preprocess(rgb, sw, sh, b, in_mem->virt_addr, resized);
@@ -430,7 +432,7 @@ static int detect_timed(const uint8_t *rgb, int sw, int sh, double *infer_ms, do
     double end = now_ms();
     *infer_ms = end - start;
     if (ret != RKNN_SUCC) return ret;
-    postprocess(b, sw, sh);
+    postprocess(b, sw, sh, confidence);
     if (decode_start > 0)
         fprintf(stderr, "grounding_timing: decode_ms=%.2f resize_ms=%.2f inference_ms=%.2f postprocess_ms=%.2f input=%s\n",
                 resized ? 0.0 : prepare - decode_start, start - prepare, *infer_ms, now_ms() - end,
@@ -438,8 +440,8 @@ static int detect_timed(const uint8_t *rgb, int sw, int sh, double *infer_ms, do
     return 0;
 }
 
-static int detect(const uint8_t *rgb, int sw, int sh, double *infer_ms) {
-    return detect_timed(rgb, sw, sh, infer_ms, 0, 0);
+static int detect(const uint8_t *rgb, int sw, int sh, double *infer_ms, float confidence) {
+    return detect_timed(rgb, sw, sh, infer_ms, 0, 0, confidence);
 }
 
 static void print_detections(double infer_ms) {
@@ -500,7 +502,7 @@ static void serve_detector(int fd) {
     }
     if (!rgb) return;
     double infer_ms;
-    int ret = detect_timed(rgb, (int)w, (int)h, &infer_ms, decode_start, resized);
+    int ret = detect_timed(rgb, (int)w, (int)h, &infer_ms, decode_start, resized, default_confidence);
     free(rgb);
     if (ret) {
         // Same as a failed pipe request: discard a suspect RKNN context.
@@ -558,7 +560,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--model") && i + 1 < argc) model = argv[++i];
         else if (!strcmp(argv[i], "--anchors") && i + 1 < argc) anchor_path = argv[++i];
         else if (!strcmp(argv[i], "--self-test")) self_test = 1;
-        else if (!strcmp(argv[i], "--confidence") && i + 1 < argc) bad_args |= unit_interval(argv[++i], &min_confidence);
+        else if (!strcmp(argv[i], "--confidence") && i + 1 < argc) bad_args |= unit_interval(argv[++i], &default_confidence);
         else if (!strcmp(argv[i], "--nms-iou") && i + 1 < argc) bad_args |= unit_interval(argv[++i], &nms_iou);
         else bad_args = 1;
     }
@@ -581,7 +583,7 @@ int main(int argc, char **argv) {
         /* A blank 540x1170 page: checks that the NPU path runs end to end. */
         const int w = 540, h = 1170;
         uint8_t *blank = malloc((size_t)w * h * 3);
-        int ret = blank ? (memset(blank, 240, (size_t)w * h * 3), detect(blank, w, h, &infer_ms)) : -1;
+        int ret = blank ? (memset(blank, 240, (size_t)w * h * 3), detect(blank, w, h, &infer_ms, default_confidence)) : -1;
         if (ret) printf("ERR inference failed: %d\n", ret);
         else print_detections(infer_ms);
         free(blank);
@@ -593,11 +595,20 @@ int main(int argc, char **argv) {
     size_t capacity = 0;
     int listener = open_detector_socket();
     if (listener >= 0) setvbuf(stdin, NULL, _IONBF, 0);
-    printf("READY %d %d%s JPEG\n", model_w, model_h, listener >= 0 ? " SHARED" : "");
+    printf("READY %d %d CONFIDENCE%s JPEG\n", model_w, model_h, listener >= 0 ? " SHARED" : "");
     fflush(stdout);
     for (;;) {
         char command;
         if (!next_command(listener, &command) || command == 'Q') break;
+        float confidence = default_confidence;
+        if (command == 'C') {
+            if (!read_exact(&confidence, sizeof confidence) || !read_exact(&command, 1)) break;
+            if (!isfinite(confidence) || confidence < 0 || confidence > 1) {
+                puts("ERR invalid confidence");
+                fflush(stdout);
+                break;
+            }
+        }
         if (command != 'D' && command != 'J') {
             printf("ERR unknown command\n");
             fflush(stdout);
@@ -625,7 +636,7 @@ int main(int argc, char **argv) {
                 fflush(stdout);
                 continue;
             }
-            int ret = detect(decoded, (int)w, (int)h, &infer_ms);
+            int ret = detect(decoded, (int)w, (int)h, &infer_ms, confidence);
             free(decoded);
             if (ret) {
                 printf("ERR inference failed: %d\n", ret);
@@ -647,7 +658,7 @@ int main(int argc, char **argv) {
             capacity = n;
         }
         if (!read_exact(rgb, n)) break;
-        int ret = detect(rgb, (int)w, (int)h, &infer_ms);
+        int ret = detect(rgb, (int)w, (int)h, &infer_ms, confidence);
         if (ret) {
             printf("ERR inference failed: %d\n", ret);
             fflush(stdout);

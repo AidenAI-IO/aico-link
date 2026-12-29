@@ -22,7 +22,7 @@ from runner.environment_state import read_environment_state
 from runner.judge import judge_task, JudgeConfig, check_preconditions
 from runner.metrics import derive_episode_metrics, derive_history_metrics
 from runner.models import HardAssertionFailure, HardAssertionResults, RubricVerdict, TaskResult
-from runner.recovery import prepare_task_isolation, recover_agent_after_timeout
+from runner.recovery import DEFAULT_ENVIRONMENT_SETUP_TIMEOUT_SEC, prepare_task_isolation, recover_agent_after_timeout
 from runner.reset import ResetError, SetupAssertionError, assert_memory_results, read_memory_results
 from runner.suite import Suite, TaskSpec, effective_mock_environment
 from runner.trace import (
@@ -571,6 +571,7 @@ def run_one_task(
     after_setup: Callable[[], None] | None = None,
     execution_mode: str = "backend-text",
     fixture_token: str = "",
+    setup_timeout_sec: int = DEFAULT_ENVIRONMENT_SETUP_TIMEOUT_SEC,
 ) -> TaskResult:
     if task.scenario is not None:
         if execution_mode != "realtime-text":
@@ -579,7 +580,8 @@ def run_one_task(
             raise ValueError("scenario tasks do not support device setup callbacks")
         from runner.scenario import execute_scenario
         return execute_scenario(client, suite, task, attempt, artifact_dir, run_id,
-                                environment_url or "", judge_cfg, benchmark_task_id, fixture_token)
+                                environment_url or "", judge_cfg, benchmark_task_id, fixture_token,
+                                setup_timeout_sec=setup_timeout_sec)
     artifact_dir.mkdir(parents=True, exist_ok=True)
     started = now_iso()
     started_mono = time.monotonic()
@@ -602,6 +604,7 @@ def run_one_task(
             task,
             environment_url=environment_url,
             benchmark_task_id=benchmark_task_id,
+            setup_timeout_sec=setup_timeout_sec,
         )
         if after_setup is not None:
             after_setup()
@@ -675,6 +678,8 @@ def run_one_task(
         base.finished_at = now_iso()
         return base
     if setup_result is not None:
+        if setup_result.get("mobilegym_commit"):
+            base.metrics["mobilegym_commit"] = setup_result["mobilegym_commit"]
         if setup_result.get("consolidation") is not None:
             (artifact_dir / "consolidation.json").write_text(
                 json.dumps(setup_result["consolidation"], ensure_ascii=False, indent=2),

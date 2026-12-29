@@ -71,3 +71,17 @@ def test_gate_passes_a_task_once_any_pass_succeeds_and_retries_only_the_rest(
 ])
 def test_text_tool_call_forms(reply: str, text_call: bool) -> None:
     assert bool(TEXT_TOOL_CALL.fullmatch(reply)) is text_call
+
+
+@pytest.mark.parametrize("first_status", ["mobilegym_version_mixed", "missing"])
+def test_absent_task_in_mixed_pass_is_not_flaky_on_retry(tmp_path, first_status):
+    _write(tmp_path, "first", {"stable": "passed", "broken": "failed"})
+    if first_status == "mobilegym_version_mixed":
+        (tmp_path / "first-local" / "manifest.json").write_text(
+            json.dumps({"mobilegym_commit": "abc, def"}), encoding="utf-8",
+        )
+    _write(tmp_path, "retry", {"unscored": "passed"})
+    verdicts = judge((CASE,), runs_dir=tmp_path, run_id_prefixes=["first", "retry"])
+    task = next(v for v in verdicts if v.task_id == "unscored")
+    assert task.statuses == (first_status, "passed")
+    assert task.flaky == (first_status == "missing")

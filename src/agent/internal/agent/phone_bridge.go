@@ -56,6 +56,11 @@ type BridgeCommandResponse struct {
 	Method string          `json:"method,omitempty"`
 	Error  *ToolError      `json:"error,omitempty"` // nil ⇔ success
 	Data   json.RawMessage `json:"data,omitempty"`
+	// fromApp marks a response decoded from the App's own answer, directly
+	// or through a relay. A response the board built itself, such as for a
+	// timeout or a write failure, leaves it false. It is not serialized; see
+	// benchmarkRelayResponse for how the benchmark relay carries it.
+	fromApp bool
 }
 
 type PhoneEnvironment struct {
@@ -120,6 +125,15 @@ type PhoneBridgeStatus struct {
 	FgsBridgeUpdatedAt   *time.Time        `json:"fgs_bridge_updated_at,omitempty"`
 	Environment          *PhoneEnvironment `json:"environment,omitempty"`
 	EnvironmentUpdatedAt *time.Time        `json:"environment_updated_at,omitempty"`
+	// Companion is the last report of connected phone data, which outlives
+	// a dropped connection. Only the status endpoint fills it.
+	Companion *CompanionStatus `json:"companion,omitempty"`
+}
+
+// CompanionStatus is the public form of CompanionFacts.
+type CompanionStatus struct {
+	Known         bool     `json:"known"`
+	ConnectedApps []string `json:"connected_apps"`
 }
 
 type PhoneBridge struct {
@@ -130,6 +144,7 @@ type PhoneBridge struct {
 	configuredPlatform  string
 	phoneID             string
 	lastHeartbeatAt     time.Time
+	lastForegroundAt    time.Time
 	appState            string
 	appStateAt          time.Time
 	deviceOrientation   string
@@ -150,6 +165,8 @@ type PhoneBridge struct {
 	// commands. They clear when HID disconnects or another phone connects.
 	companionFacts         CompanionFacts
 	companionFactsPhone    string
+	companionStore         *companionFactsFile
+	availabilityHook       func()
 	hidConnectionState     func() (connected, known bool)
 	hidConnected           bool
 	hidConnectionKnown     bool
@@ -301,6 +318,12 @@ func (pb *PhoneBridge) bleCapabilities(ctx context.Context) phoneBridgeBLECapabi
 		if pb.logger != nil {
 			pb.logger.Warn("phone-bridge: BLE capability status unavailable: %v", err)
 		}
+		// Running out of the caller's time says nothing about BLE, so leave the
+		// next caller free to ask again. The socket can time out just before the
+		// context reports it.
+		if deadline, ok := ctx.Deadline(); ctx.Err() != nil || (ok && !time.Now().Before(deadline)) {
+			return phoneBridgeBLECapabilities{}
+		}
 		pb.bleCapabilityCache = phoneBridgeBLECapabilities{}
 		pb.bleCapabilityAt = time.Now()
 		return pb.bleCapabilityCache
@@ -369,6 +392,7 @@ func (pb *PhoneBridge) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 	}
 	pb.conn = conn
 	pb.connected = true
+	pb.notifyAvailabilityChangeLocked()
 	pb.platform = platform
 	pb.updateHIDConnectionPhoneLocked(phoneID)
 	pb.forgetOtherPhoneCompanionFactsLocked(phoneID)
@@ -416,7 +440,14 @@ func (pb *PhoneBridge) monitorHeartbeat(conn *websocket.Conn, done chan struct{}
 	}
 }
 
+func (pb *PhoneBridge) foregroundIdleSince(since time.Time) bool {
+	pb.mu.Lock()
+	defer pb.mu.Unlock()
+	return pb.lastForegroundAt.Before(since)
+}
+
 func (pb *PhoneBridge) readLoop(conn *websocket.Conn, done chan struct{}) {
+	connectedAt := time.Now()
 	defer func() {
 		cleared := false
 		pb.mu.Lock()
@@ -459,23 +490,21 @@ func (pb *PhoneBridge) readLoop(conn *websocket.Conn, done chan struct{}) {
 			}
 			continue
 		}
+		resp.fromApp = true
 
-		if pb.handleAppEvent(resp) {
+		if pb.handleAppEvent(conn, resp) {
 			continue
 		}
 
-		// Echo heartbeat/ping back to the app so it can reset its missedPongs counter.
-		// Without this, the app forces a reconnect every HEARTBEAT_INTERVAL * MAX_MISSED_PONGS.
 		isHeartbeat := resp.ID == "heartbeat" || resp.ID == "ping"
-		if isHeartbeat {
-			if echoData, err := json.Marshal(resp); err == nil {
-				_ = conn.Write(context.Background(), websocket.MessageText, echoData)
-			}
-		}
-
 		pb.mu.Lock()
-		if isHeartbeat {
+		if isHeartbeat && pb.conn == conn {
 			pb.lastHeartbeatAt = time.Now()
+			// App state survives reconnects. Only renew an active report
+			// received during this connection, never a stale foreground state.
+			if pb.appState == "active" && !pb.lastForegroundAt.Before(connectedAt) {
+				pb.lastForegroundAt = pb.lastHeartbeatAt
+			}
 		}
 
 		if ch, ok := pb.pendingCmds[resp.ID]; ok {
@@ -486,15 +515,21 @@ func (pb *PhoneBridge) readLoop(conn *websocket.Conn, done chan struct{}) {
 			delete(pb.pendingCmds, resp.ID)
 		}
 		pb.mu.Unlock()
+		// Echo heartbeat/ping back to the app so it can reset its missedPongs counter.
+		if isHeartbeat {
+			if echoData, err := json.Marshal(resp); err == nil {
+				_ = conn.Write(context.Background(), websocket.MessageText, echoData)
+			}
+		}
 	}
 }
 
-func (pb *PhoneBridge) handleAppEvent(resp BridgeCommandResponse) bool {
+func (pb *PhoneBridge) handleAppEvent(conn *websocket.Conn, resp BridgeCommandResponse) bool {
 	switch {
 	case resp.ID == "phone_environment" || resp.Method == "phone_environment":
 		return pb.handleEnvironmentEvent(resp)
 	case resp.ID == "phone_app_state" || resp.Method == "phone_app_state":
-		return pb.handleAppStateEvent(resp)
+		return pb.handleAppStateEvent(conn, resp)
 	case resp.ID == "phone_orientation" || resp.Method == "phone_orientation":
 		return pb.handleOrientationEvent(resp)
 	default:
@@ -530,6 +565,10 @@ func (pb *PhoneBridge) handleEnvironmentEvent(resp BridgeCommandResponse) bool {
 	if strings.TrimSpace(env.Platform) == "" {
 		env.Platform = pb.platform
 	}
+	if pb.environment == nil {
+		// Notifications that cite phone data wait for this report.
+		pb.notifyAvailabilityChangeLocked()
+	}
 	pb.environment = &env
 	pb.environmentAt = time.Now()
 	pb.rememberCompanionFactsLocked(env)
@@ -550,7 +589,18 @@ func (pb *PhoneBridge) handleEnvironmentEvent(resp BridgeCommandResponse) bool {
 	return true
 }
 
-func (pb *PhoneBridge) handleAppStateEvent(resp BridgeCommandResponse) bool {
+func (pb *PhoneBridge) noteAppStateLocked(appState string, appStateAt time.Time) {
+	if pb.appState != appState {
+		pb.notifyAvailabilityChangeLocked()
+	}
+	pb.appState = appState
+	pb.appStateAt = appStateAt
+	if appState == "active" {
+		pb.lastForegroundAt = time.Now() // Never base sleep on the phone's clock.
+	}
+}
+
+func (pb *PhoneBridge) handleAppStateEvent(conn *websocket.Conn, resp BridgeCommandResponse) bool {
 	if resp.Error != nil {
 		if pb.logger != nil {
 			pb.logger.Warn("phone-bridge: app state report failed: code=%s msg=%s",
@@ -587,16 +637,19 @@ func (pb *PhoneBridge) handleAppStateEvent(resp BridgeCommandResponse) bool {
 		}
 	}
 	pb.mu.Lock()
-	pb.appState = appState
-	pb.appStateAt = appStateAt
+	// A replacement connection may have taken over while this report was being decoded.
+	if pb.conn != conn {
+		pb.mu.Unlock()
+		return true
+	}
+	pb.noteAppStateLocked(appState, appStateAt)
 	if payload.ReturnEntryAvailable != nil {
 		pb.returnEntryOK = *payload.ReturnEntryAvailable
 		pb.returnEntrySeen = true
 	}
 	pb.returnEntry = strings.ToLower(strings.TrimSpace(payload.ReturnEntry))
 	if payload.PipBridgeEnabled != nil {
-		pb.pipBridgeEnabled = *payload.PipBridgeEnabled
-		pb.pipBridgeSeen = true
+		pb.setPipBridgeLocked(*payload.PipBridgeEnabled)
 	}
 	pb.lastHeartbeatAt = pb.appStateAt
 	pb.mu.Unlock()
@@ -1118,8 +1171,7 @@ func (pb *PhoneBridge) applyHIDConnectionStateLocked(connected, known bool) {
 	pb.hidConnectionPhone = ""
 	pb.environment = nil
 	pb.environmentAt = time.Time{}
-	pb.companionFacts = CompanionFacts{}
-	pb.companionFactsPhone = ""
+	pb.setCompanionFactsLocked(CompanionFacts{}, "")
 	pb.screenCache = screen.PhoneScreenInfo{}
 	pb.screenCachePhoneID = ""
 	pb.screenCacheHIDID = ""
@@ -1213,7 +1265,10 @@ func clonePhoneEnvironment(env PhoneEnvironment) PhoneEnvironment {
 // phone, kept across disconnects.
 type CompanionFacts struct {
 	// Known is false until an environment report arrives.
-	Known         bool
+	Known bool
+	// Current is false while a new connection has not reported yet, so the
+	// list may lack what the user changed since the last one.
+	Current       bool
 	ConnectedApps []string
 	TimeZone      string
 }
@@ -1222,8 +1277,9 @@ type CompanionFacts struct {
 // Callers hold pb.mu.
 func (pb *PhoneBridge) rememberCompanionFactsLocked(env PhoneEnvironment) {
 	pb.forgetOtherPhoneCompanionFactsLocked(pb.phoneID)
+	facts, phone := pb.companionFacts, pb.companionFactsPhone
 	if pb.phoneID != "" {
-		pb.companionFactsPhone = pb.phoneID
+		phone = pb.phoneID
 	}
 	if tz := strings.TrimSpace(env.TimeZone); tz != "" {
 		// A zone the controller cannot render would fall back to UTC; drop
@@ -1231,7 +1287,7 @@ func (pb *PhoneBridge) rememberCompanionFactsLocked(env PhoneEnvironment) {
 		if !KnownTimezone(tz) {
 			tz = ""
 		}
-		pb.companionFacts.TimeZone = tz
+		facts.TimeZone = tz
 	}
 	apps := make([]string, 0, len(env.ConnectedApps))
 	for _, app := range env.ConnectedApps {
@@ -1239,19 +1295,21 @@ func (pb *PhoneBridge) rememberCompanionFactsLocked(env PhoneEnvironment) {
 			apps = append(apps, app)
 		}
 	}
-	pb.companionFacts.Known = true
-	pb.companionFacts.ConnectedApps = apps
+	facts.Known = true
+	facts.ConnectedApps = apps
+	pb.setCompanionFactsLocked(facts, phone)
 }
 
 // forgetOtherPhoneCompanionFactsLocked clears facts reported by a different
-// phone. Callers hold pb.mu.
+// phone, or by no known phone. Callers hold pb.mu.
 func (pb *PhoneBridge) forgetOtherPhoneCompanionFactsLocked(phoneID string) {
 	phoneID = strings.TrimSpace(phoneID)
-	if phoneID == "" || pb.companionFactsPhone == "" || pb.companionFactsPhone == phoneID {
+	// Facts reported before any phone id was bound have no owner; they are
+	// not served to the phone that associates next.
+	if phoneID == "" || !pb.companionFacts.Known || pb.companionFactsPhone == phoneID {
 		return
 	}
-	pb.companionFacts = CompanionFacts{}
-	pb.companionFactsPhone = ""
+	pb.setCompanionFactsLocked(CompanionFacts{}, "")
 }
 
 // CompanionAppFacts returns the connected apps and phone time zone last
@@ -1263,6 +1321,7 @@ func (pb *PhoneBridge) CompanionAppFacts() CompanionFacts {
 	pb.mu.Lock()
 	defer pb.mu.Unlock()
 	facts := pb.companionFacts
+	facts.Current = facts.Known && (!pb.connected || pb.environment != nil)
 	facts.ConnectedApps = append([]string(nil), facts.ConnectedApps...)
 	return facts
 }
@@ -1314,8 +1373,7 @@ func (pb *PhoneBridge) ApplyBenchmarkStatus(status PhoneBridgeStatus) error {
 	pb.updateHIDConnectionPhoneLocked(status.PhoneID)
 	// Each benchmark case states the whole bridge state; facts from the
 	// previous case must not carry over.
-	pb.companionFacts = CompanionFacts{}
-	pb.companionFactsPhone = ""
+	pb.setCompanionFactsLocked(CompanionFacts{}, "")
 	pb.connected = status.Connected
 	pb.platform = platform
 	pb.phoneID = strings.TrimSpace(status.PhoneID)
@@ -1436,8 +1494,19 @@ func (pb *PhoneBridge) handleBenchmarkWebSocketRelay(w http.ResponseWriter, r *h
 	}
 }
 
+// benchmarkRelayResponse is a response on the benchmark relay socket.
+type benchmarkRelayResponse struct {
+	BridgeCommandResponse
+	// BridgeError marks an error the relaying bridge built itself: the App
+	// did not answer. A relay that does not send it only relays App answers.
+	BridgeError bool `json:"bridge_error,omitempty"`
+}
+
 func writeBenchmarkRelayResponse(ctx context.Context, conn *websocket.Conn, msgType websocket.MessageType, resp BridgeCommandResponse) error {
-	data, err := json.Marshal(resp)
+	data, err := json.Marshal(benchmarkRelayResponse{
+		BridgeCommandResponse: resp,
+		BridgeError:           resp.Error != nil && !resp.fromApp,
+	})
 	if err != nil {
 		return err
 	}
@@ -1508,13 +1577,15 @@ func (pb *PhoneBridge) sendProxyWebSocketCommand(ctx context.Context, cmd Bridge
 		}, nil
 	}
 
-	var resp BridgeCommandResponse
-	if err := json.Unmarshal(responseData, &resp); err != nil {
+	var relayed benchmarkRelayResponse
+	if err := json.Unmarshal(responseData, &relayed); err != nil {
 		return BridgeCommandResponse{
 			ID:    cmd.ID,
 			Error: NewToolError(CodeToolExecutionFailed, fmt.Sprintf("decode relayed command response: %v", err)),
 		}, nil
 	}
+	resp := relayed.BridgeCommandResponse
+	resp.fromApp = !relayed.BridgeError
 	return resp, nil
 }
 

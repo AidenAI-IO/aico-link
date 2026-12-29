@@ -10,7 +10,8 @@ var commandUsage = []string{
 	"look [--region X1 Y1 X2 Y2] [--save] [--dir DIRECTORY]",
 	"wait [--change] [milliseconds]",
 	"home", "back", "enter",
-	"tap X Y", "double-tap X Y", "long-press X Y",
+	"tap X Y [--mirror-ok]", "double-tap X Y [--mirror-ok]", "long-press X Y [--mirror-ok]",
+	"orientation-set expected|mirror", "orientation-probe X Y",
 	"swipe X1 Y1 X2 Y2 [milliseconds]", "drag X1 Y1 X2 Y2",
 	"drag-start X Y", "drag-release X Y", "type [--at X Y] TEXT", "key KEY [KEY ...]",
 	"app type TEXT", "app clipboard read", "app clipboard write TEXT",
@@ -39,20 +40,30 @@ Exit status 0 means success; failures exit nonzero and report errors on stderr.
 Stdout is empty for acknowledgements, prints a single string verbatim or a single
 non-string value as JSON, and uses a JSON object for multiple result fields.`
 
+// ContactCreateRule keeps a second contact from being created for someone the
+// phone already has: the companion App saves whatever it is sent. A query
+// returns 20 contacts by default and does not say when it left some out; 200 is
+// the most the Android App returns in the background.
+const ContactCreateRule = "Creating a contact never merges it with an existing one, so query the full name first with limit 200. A result that reaches its limit may hide more matches, so do not take it as proof that the person is new. If that person is already there with the same number or email, do not create another. If the name is there with different details, ask whether to update that contact or add a different person, unless the user already said; if you cannot ask, create nothing and report the match."
+
 var helpNotes = map[string]string{
 	"app":                "App commands use the available companion routes. Use --help on a group or action to narrow this list.",
 	"app type":           "Paste into the focused field using only the companion App clipboard, then verify the field. There is no device-input fallback.",
 	"app clipboard":      "Read prints the raw text (empty output is valid). Write an empty string to clear the clipboard.",
 	"app clipboard read": "Print only the clipboard text, without adding a newline.",
 	"app calendar":       "Use RFC3339 times with a timezone. For query, --start aliases --from and --end aliases --to.",
-	"app contacts":       "Repeat --phone-number or --email to supply multiple values.",
+	"app contacts":       "Repeat --phone-number or --email to supply multiple values. " + ContactCreateRule,
 	"app notification":   "Use an RFC3339 time with a timezone for --schedule-at. Omit it to send immediately; sound defaults to false.",
 	"app location":       "Reads one fix. Accuracy defaults to precise; use coarse when the city or district is enough. The address is resolved on the phone unless --address=false.",
 	"app health":         "Read-only. Metrics: steps, distance, active_energy, heart_rate, resting_heart_rate, sleep, body_mass, workouts. Granularity defaults to day (at most 92 days); hour covers at most 7 days, total at most 366. --start aliases --from and --end aliases --to.",
 	"look":               "Attach the screen to the shell result at shell exit; --region also attaches a detail crop. --save (or --dir) saves a JPEG (default directory /tmp) and prints its path instead. Region coordinates are normalized to 0–1000.",
 	"type":               "Enter text in the focused field through native insertion when available, otherwise the companion clipboard when usable, otherwise device input; native and clipboard entry verify the field. --at X Y taps the field first and waits for it to settle (at most 1 second).",
 	"wait":               "Fixed delay: 0–30000 ms, default 2000 ms. With --change this is a maximum polling time: wait for a meaningful screen change to settle and print changed, stable, timed_out, elapsed_ms, samples and an optional reason as JSON. Zero samples means change is unknown. An Agent shell attaches one final screenshot. Standalone --change compares against its first fresh sample.",
-	"tap":                "Coordinates are normalized to 0–1000. Wait 50 ms after a successful tap.",
+	"tap":                "Coordinates are normalized to 0–1000. Wait 50 ms after a successful tap. Pass --mirror-ok when checking an unconfirmed landscape iPhone turn direction and the mirror point (1000-x, 1000-y) is also harmless.",
+	"double-tap":         "Coordinates are normalized to 0–1000. Pass --mirror-ok when checking an unconfirmed landscape iPhone turn direction and the mirror point (1000-x, 1000-y) is also harmless.",
+	"long-press":         "Coordinates are normalized to 0–1000. Pass --mirror-ok when checking an unconfirmed landscape iPhone turn direction and the mirror point (1000-x, 1000-y) is also harmless.",
+	"orientation-set":    "Confirm or flip the landscape iPhone turn direction after observing a --mirror-ok touch: expected when it reacted at the red ring, mirror when it reacted at the blue ring.",
+	"orientation-probe":  "Press a control that visibly highlights while pressed to detect the landscape iPhone turn direction automatically.",
 	"key":                "All keys are pressed together as one chord: key meta+a or key meta a. Use separate key commands for a sequence. Use key '+' for a literal plus.",
 	"quick":              "Use a semantic action such as app_switch, dismiss_panel, copy, or paste.",
 }
@@ -82,7 +93,7 @@ func CommandHelp(args []string) (text string, requested bool) {
 		name := usage
 		words := strings.Fields(usage)
 		for i, word := range words {
-			if strings.HasPrefix(word, "[") || strings.HasPrefix(word, "--") || word == strings.ToUpper(word) {
+			if strings.HasPrefix(word, "[") || strings.HasPrefix(word, "--") || strings.Contains(word, "|") || word == strings.ToUpper(word) {
 				name = strings.Join(words[:i], " ")
 				break
 			}

@@ -1,4 +1,5 @@
 #include "doctest.h"
+#include "temp_socket_path.h"
 #include "uds_server.h"
 #include "uds_message.h"
 #include <atomic>
@@ -15,14 +16,10 @@ TEST_CASE("record-stream drains delayed PCM after stop and handles drain errors"
     SUBCASE("delayed tail and PCM on EOF") {}
     SUBCASE("read failure after stop") { fail_drain = true; }
 
-    char socket_path[] = "/tmp/aico_cli_XXXXXX";
-    int fd = mkstemp(socket_path);
-    REQUIRE(fd >= 0);
-    close(fd);
-    unlink(socket_path);
+    test_support::TempSocketPath socket_path;
     std::atomic<bool> stopped(false);
     std::atomic<int> reads(0);
-    aico::UdsServer server(socket_path, [&](const aico::UdsMessage& req, int client_fd) {
+    aico::UdsServer server(socket_path.path.c_str(), [&](const aico::UdsMessage& req, int client_fd) {
         if (req.header_json.find("start_recording") != std::string::npos) {
             aico::write_uds_message(client_fd, R"({"status":"OK","session_id":"42"})", {});
         } else if (req.header_json.find("stop_recording") != std::string::npos) {
@@ -49,7 +46,7 @@ TEST_CASE("record-stream drains delayed PCM after stop and handles drain errors"
     posix_spawn_file_actions_t actions;
     REQUIRE(posix_spawn_file_actions_init(&actions) == 0);
     REQUIRE(posix_spawn_file_actions_adddup2(&actions, fileno(output), STDOUT_FILENO) == 0);
-    const char* args[] = {AICO_AUDIO_CLI_PATH, "--socket", socket_path,
+    const char* args[] = {AICO_AUDIO_CLI_PATH, "--socket", socket_path.path.c_str(),
                           "record-stream", "--seconds", "0", nullptr};
     pid_t pid;
     int result = posix_spawn(&pid, args[0], &actions, nullptr,
@@ -75,5 +72,4 @@ TEST_CASE("record-stream drains delayed PCM after stop and handles drain errors"
     }
     fclose(output);
     server.stop();
-    unlink(socket_path);
 }

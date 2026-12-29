@@ -2,6 +2,7 @@ package agent
 
 import (
 	agentmessages "aico-agent/internal/agent/messages"
+	"aico-agent/internal/openrouterapp"
 	"aico-agent/internal/util"
 	"bufio"
 	"bytes"
@@ -675,6 +676,9 @@ func (m *openAICompatibleModel) generateContent(ctx context.Context, messages []
 			}
 			req.Header.Set("x-session-id", sid)
 		}
+	}
+	if m.dialect == compatibleDialectOpenRouter {
+		openrouterapp.SetHeaders(req.Header)
 	}
 	if m.routerMetadata {
 		req.Header.Set("X-OpenRouter-Metadata", "enabled")

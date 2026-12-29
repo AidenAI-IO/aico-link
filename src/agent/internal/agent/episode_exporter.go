@@ -392,49 +392,26 @@ func metadataString(metadata map[string]interface{}, key string) string {
 }
 
 func langfusePhaseWindows(events []TaskEpisodeEvent, startTime, endTime time.Time) []langfuseIterationWindow {
+	// The default phase starts before the first explicit phase change.
 	windows := []langfuseIterationWindow{{
 		Index: 1,
 		ID:    telemetryObservationID(),
 		Start: startTime,
-		End:   endTime,
 	}}
-	for _, event := range events {
-		if event.Type != "loop_phase" {
-			continue
-		}
-		eventTime := parseEpisodeTime(event.Ts, startTime)
-		if len(windows) > 0 {
-			windows[len(windows)-1].End = eventTime
-		}
-		windows = append(windows, langfuseIterationWindow{
-			Index: len(windows) + 1,
-			ID:    telemetryObservationID(),
-			Start: eventTime,
-			End:   endTime,
-		})
-	}
-	for i := range windows {
-		if windows[i].End.IsZero() {
-			windows[i].End = endTime
-		}
-		if windows[i].End.Before(windows[i].Start) {
-			windows[i].End = windows[i].Start
-		}
-	}
-	return windows
+	return langfuseMarkerWindows(windows, events, "loop_phase", startTime, endTime)
 }
 
 func langfuseIterationWindows(events []TaskEpisodeEvent, startTime, endTime time.Time) []langfuseIterationWindow {
 	if langfuseHasIterationStartEvents(events) {
 		return langfuseIterationTimingWindows(events, startTime, endTime)
 	}
-	return langfusePlannerIterationWindows(events, startTime, endTime)
+	return langfuseMarkerWindows([]langfuseIterationWindow{}, events, "planner_decision", startTime, endTime)
 }
 
-func langfusePlannerIterationWindows(events []TaskEpisodeEvent, startTime, endTime time.Time) []langfuseIterationWindow {
-	windows := []langfuseIterationWindow{}
+// Each matching event closes the preceding window and starts the next one.
+func langfuseMarkerWindows(windows []langfuseIterationWindow, events []TaskEpisodeEvent, marker string, startTime, endTime time.Time) []langfuseIterationWindow {
 	for _, event := range events {
-		if event.Type != "planner_decision" {
+		if event.Type != marker {
 			continue
 		}
 		eventTime := parseEpisodeTime(event.Ts, startTime)
@@ -445,18 +422,9 @@ func langfusePlannerIterationWindows(events []TaskEpisodeEvent, startTime, endTi
 			Index: len(windows) + 1,
 			ID:    telemetryObservationID(),
 			Start: eventTime,
-			End:   endTime,
 		})
 	}
-	for i := range windows {
-		if windows[i].End.IsZero() {
-			windows[i].End = endTime
-		}
-		if windows[i].End.Before(windows[i].Start) {
-			windows[i].End = windows[i].Start
-		}
-	}
-	return windows
+	return finishLangfuseWindows(windows, endTime)
 }
 
 func langfuseIterationTimingWindows(events []TaskEpisodeEvent, startTime, endTime time.Time) []langfuseIterationWindow {
@@ -492,6 +460,10 @@ func langfuseIterationTimingWindows(events []TaskEpisodeEvent, startTime, endTim
 			windows[match].End = eventTime
 		}
 	}
+	return finishLangfuseWindows(windows, endTime)
+}
+
+func finishLangfuseWindows(windows []langfuseIterationWindow, endTime time.Time) []langfuseIterationWindow {
 	for i := range windows {
 		if windows[i].End.IsZero() {
 			windows[i].End = endTime

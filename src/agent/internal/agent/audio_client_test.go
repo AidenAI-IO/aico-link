@@ -3,8 +3,6 @@ package agent
 import (
 	"encoding/json"
 	"net"
-	"os"
-	"path/filepath"
 	"testing"
 )
 
@@ -92,19 +90,8 @@ func serveReapedRecordChunks(t *testing.T, socketPath string, chunks ...string) 
 	}()
 }
 
-func audioTestSocketPath(t *testing.T) string {
-	t.Helper()
-	// Unix socket paths are limited to ~104 bytes on macOS, so avoid t.TempDir().
-	dir, err := os.MkdirTemp("", "as")
-	if err != nil {
-		t.Fatalf("mkdir temp: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	return filepath.Join(dir, "a.sock")
-}
-
 func TestRecordChunkStreamFallsBackWhenServiceClosesConnection(t *testing.T) {
-	socketPath := audioTestSocketPath(t)
+	socketPath := testSocketPath(t)
 	serveReapedRecordChunks(t, socketPath, "first", "second", "third")
 
 	stream := NewAudioServiceClient(socketPath).OpenRecordChunkStream(7)
@@ -125,7 +112,7 @@ func TestRecordChunkStreamFallsBackWhenServiceClosesConnection(t *testing.T) {
 }
 
 func TestRecordChunkStreamReportsServiceUnavailable(t *testing.T) {
-	socketPath := audioTestSocketPath(t)
+	socketPath := testSocketPath(t)
 	listener, err := net.Listen("unix", socketPath)
 	if err != nil {
 		t.Fatalf("listen: %v", err)

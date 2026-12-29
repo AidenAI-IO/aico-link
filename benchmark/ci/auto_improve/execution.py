@@ -46,7 +46,7 @@ def command(args: list[str], *, cwd: Path, log: Path, timeout: float, env: dict 
 def benchmark_environment() -> dict[str, str]:
     names = {"PATH", "HOME", "LANG", "DOCKER_HOST", "DOCKER_CONFIG", "ANDROID_HOME", "ANDROID_SDK_ROOT",
              "https_proxy", "no_proxy", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy",
-             "DAEMON_DOCKERFILE", "MOBILEGYM_IMAGE", "MOBILEGYM_NODE_IMAGE", "MOBILEGYM_DEBIAN_MIRROR"}
+             "DAEMON_DOCKERFILE", "MOBILEGYM_PHONE_API_URL", "MOBILEGYM_API_KEY"}
     names.update({f"BENCHMARK_{kind}_{field}" for kind in ("AGENT", "JUDGE")
                   for field in ("MODEL", "PROVIDER", "BASE_URL", "API_KEY")})
     env = {k: v for k, v in os.environ.items() if k in names}
@@ -57,12 +57,20 @@ def benchmark_environment() -> dict[str, str]:
 
 
 def prepare(root: Path, image: str, environments: set[str], out: Path, timeout: float) -> None:
-    command([sys.executable, "-m", "ci.prepare_images", "--matrix-json",
+    benchmark = root / "benchmark"
+    parser = benchmark / "ci/prepare_images.py"
+    if not parser.is_file():
+        raise ValueError("Auto-Improve requires a revision with ci.prepare_images")
+    legacy = "--mobilegym-log" in parser.read_text(encoding="utf-8")
+    if "mobilegym" in environments and (legacy or not (benchmark / "mobilegym/bridge/remote.py").is_file()):
+        raise ValueError("Cannot reproduce MobileGym on a pre-migration revision. "
+                         "Select a revision with standalone phone service support.")
+    # The previous CLI required this argument even for daemon-only builds.
+    extra = ["--mobilegym-log", str((out / "mobilegym.log").resolve())] if legacy else []
+    command([sys.executable, "-m", "ci.prepare_images", *extra, "--matrix-json",
              json.dumps({"include": [{"environment": e} for e in sorted(environments)]}),
              "--daemon-image", image, "--daemon-dockerfile",
-             os.environ.get("DAEMON_DOCKERFILE", "benchmark/docker/Dockerfile.agent-daemon.cn"),
-             "--mobilegym-image", os.environ.get("MOBILEGYM_IMAGE", "aico-mobilegym-simulator:py311"),
-             "--mobilegym-log", str(out / "mobilegym-build.log")], cwd=root / "benchmark",
+             os.environ.get("DAEMON_DOCKERFILE", "benchmark/docker/Dockerfile.agent-daemon.cn")], cwd=root / "benchmark",
             log=out / "build.log", timeout=timeout, env=benchmark_environment())
 
 

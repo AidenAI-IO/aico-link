@@ -167,7 +167,21 @@ func TestManagerDelegatedGUIUsesLatestGoalWithoutAnotherQueueSlot(t *testing.T) 
 		strings.Count(current.Prompt, "end navigation") != 1 || strings.Count(current.Prompt, "open messages") != 1 {
 		t.Fatalf("lost or duplicated a goal: %+v", current)
 	}
-	if _, err := m.CancelUnfinished(gui.ID); err != nil {
+	resume := &Resume{TaskID: "previous", Answer: "approved"}
+	continued, err := m.ApplyDelegation([]string{lookup.ID}, "", &Request{Kind: KindGUI, Prompt: "delete folder", Resume: resume})
+	if err != nil || continued.ID == gui.ID || continued.Resume == nil || *continued.Resume != *resume {
+		t.Fatalf("continuation lost its own transcript: %+v, %v", continued, err)
+	}
+	appended, err := m.ApplyDelegation([]string{gui.ID}, "", &Request{Prompt: "open messages"})
+	if err != nil || appended.ID != continued.ID || appended.Resume == nil ||
+		!strings.HasPrefix(appended.Resume.Answer, "approved") || !strings.Contains(appended.Resume.Answer, "open messages") {
+		t.Fatalf("lost answer or additional goal: %+v, %v", appended.Resume, err)
+	}
+	replaced, err := m.Update(continued.ID, "open calendar instead")
+	if err != nil || replaced.Resume == nil || replaced.Resume.Answer != "open calendar instead" {
+		t.Fatalf("explicit replacement: %+v, %v", replaced.Resume, err)
+	}
+	if _, err := m.CancelUnfinished(continued.ID); err != nil {
 		t.Fatal(err)
 	}
 	fresh, err := m.ApplyDelegation(nil, "", &Request{Prompt: "open settings"})
@@ -260,6 +274,10 @@ func TestSilentRecapIsNotAnnouncedAndBlocksASecondRecap(t *testing.T) {
 	if outstanding := manager.Outstanding(); len(outstanding) != 0 {
 		t.Fatalf("silent recaps leaked into Outstanding(): %+v", outstanding)
 	}
+	beforeFinish := time.Now()
+	if manager.IdleSince(beforeFinish) {
+		t.Fatal("silent work must keep the board awake")
+	}
 	if err := manager.Reorder(nil); err != nil {
 		t.Fatalf("Reorder(nil) failed while silent recap was queued: %v", err)
 	}
@@ -279,6 +297,9 @@ func TestSilentRecapIsNotAnnouncedAndBlocksASecondRecap(t *testing.T) {
 	}
 	if announced := manager.DrainTerminalTasks(); len(announced) != 0 {
 		t.Fatalf("silent recap was announced: %+v", announced)
+	}
+	if manager.IdleSince(beforeFinish) || !manager.IdleSince(time.Now().Add(time.Second)) {
+		t.Fatal("idle window did not restart after the last silent worker finished")
 	}
 }
 

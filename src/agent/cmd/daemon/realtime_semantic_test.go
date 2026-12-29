@@ -98,3 +98,95 @@ func TestRealtimeSemanticEmitterIncludesLocalToolResults(t *testing.T) {
 		t.Fatalf("execution error reported as success: %+v", sink.events[2])
 	}
 }
+
+func TestRealtimeSemanticEmitterGroupsAnonymousReplies(t *testing.T) {
+	sink := &recordingRealtimeSemanticSink{}
+	emitter := newRealtimeSemanticEmitter(sink)
+	var previous string
+	for _, text := range []string{"first", "second"} {
+		emitter.beginResponse("")
+		emitter.emit(realtimevoice.Event{Kind: realtimevoice.EventResponseStarted})
+		emitter.emit(realtimevoice.Event{Kind: realtimevoice.EventTranscriptDelta, Role: "assistant", Text: text})
+		emitter.emit(realtimevoice.Event{Kind: realtimevoice.EventTranscriptDelta, Role: "assistant", Text: " result"})
+		emitter.emit(realtimevoice.Event{Kind: realtimevoice.EventResponseDone, Status: "completed"})
+		want := []streamcontract.EventKind{streamcontract.EventResponseStarted, streamcontract.EventTextDelta, streamcontract.EventTextDelta, streamcontract.EventResponseTerminal}
+		if len(sink.events) != len(want) {
+			t.Fatalf("events = %+v, want %v", sink.events, want)
+		}
+		for i, kind := range want {
+			if sink.events[i].Kind != kind {
+				t.Fatalf("event %d = %s, want %s", i, sink.events[i].Kind, kind)
+			}
+		}
+		for i, part := range []string{text, " result"} {
+			if delta, ok := sink.events[i+1].Payload.(realtimevoice.Event); !ok || delta.Text != part {
+				t.Fatalf("delta %d = %+v, want %q", i, sink.events[i+1].Payload, part)
+			}
+		}
+		id := sink.events[0].ResponseID
+		if id == "" || id == previous {
+			t.Fatalf("missing or reused response ID %q", id)
+		}
+		for _, event := range sink.events {
+			if event.ResponseID != id || event.TurnID != "" {
+				t.Fatalf("unexpected identity: %+v", event)
+			}
+		}
+		previous = id
+		sink.events = nil
+	}
+}
+
+func TestRealtimeSemanticEmitterLateTranscriptUsesCompletedIdentity(t *testing.T) {
+	for _, turn := range []string{"", "chat"} {
+		sink := &recordingRealtimeSemanticSink{}
+		e := newRealtimeSemanticEmitter(sink)
+		e.turnID = turn
+		e.beginResponse("")
+		done := realtimevoice.Event{Kind: realtimevoice.EventResponseDone, Status: "completed"}
+		e.emitTerminal(done, true)
+		e.turnID = ""
+		late := realtimevoice.Event{Kind: realtimevoice.EventTranscriptDelta, Role: "assistant", Text: " ending", LateTranscript: true}
+		e.emit(late)
+		e.invalidateOutput()
+		e.emit(late)
+		e.beginResponse("")
+		e.emitTerminal(done, false)
+		e.emit(late)
+		if len(sink.events) != 3 || sink.events[1].Kind != streamcontract.EventTextDelta || sink.events[1].TurnID != turn ||
+			sink.events[1].ResponseID != sink.events[0].ResponseID || (turn == "" && sink.events[1].ResponseID == "") {
+			t.Fatalf("turn %q: %+v", turn, sink.events)
+		}
+	}
+}
+
+func TestRealtimeSemanticEmitterKeepsAnonymousToolIdentity(t *testing.T) {
+	for _, cancelled := range []bool{false, true} {
+		sink := &recordingRealtimeSemanticSink{}
+		emitter := newRealtimeSemanticEmitter(sink)
+		call := realtimevoice.Event{Kind: realtimevoice.EventToolCall, CallID: "call", Name: "clock", Arguments: "{}"}
+		emitter.beginResponse("")
+		emitter.emit(call)
+		// The tool can settle after its reply ended and another one started.
+		emitter.beginResponse("")
+		if cancelled {
+			emitter.emit(realtimevoice.Event{Kind: realtimevoice.EventToolCallCancelled, CallID: "call"})
+		} else {
+			emitter.emitToolResult(call, "", "12:00", false)
+		}
+		if len(sink.events) != 2 || sink.events[0].ResponseID == "" || sink.events[1].ResponseID != sink.events[0].ResponseID {
+			t.Fatalf("cancelled=%t: tool result lost its call: %+v", cancelled, sink.events)
+		}
+	}
+}
+
+func TestRealtimeSemanticEmitterLateTranscriptKeepsProviderResponse(t *testing.T) {
+	sink := &recordingRealtimeSemanticSink{}
+	e := newRealtimeSemanticEmitter(sink)
+	e.beginResponse("provider")
+	e.emitTerminal(realtimevoice.Event{Kind: realtimevoice.EventResponseDone, Status: "completed", ResponseID: "provider"}, true)
+	e.emit(realtimevoice.Event{Kind: realtimevoice.EventTranscriptDelta, Role: "assistant", Text: " ending", LateTranscript: true})
+	if len(sink.events) != 2 || sink.events[1].Kind != streamcontract.EventTextDelta || sink.events[1].ResponseID != "provider" {
+		t.Fatalf("late transcript lost its reply: %+v", sink.events)
+	}
+}

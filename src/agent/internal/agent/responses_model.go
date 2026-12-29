@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"aico-agent/internal/agent/messages"
+	"aico-agent/internal/openrouterapp"
 	"aico-agent/internal/providerretry"
 
 	"github.com/tmc/langchaingo/llms"
@@ -37,6 +38,7 @@ type responsesDialect string
 
 const (
 	responsesDialectOpenAI     responsesDialect = "openai"
+	responsesDialectCodex      responsesDialect = CodexProvider
 	responsesDialectOpenRouter responsesDialect = "openrouter"
 	responsesDialectVolcengine responsesDialect = "volcengine"
 	responsesDialectDeepSeek   responsesDialect = "deepseek"
@@ -438,6 +440,21 @@ func (m *responsesModel) generateContentWithInput(ctx context.Context, input []r
 	if m.dialect == responsesDialectDeepSeek {
 		payload.ParallelToolCalls = nil
 	}
+	if m.dialect == responsesDialectCodex {
+		// Codex requires SSE even for non-streaming callers (including config-test).
+		payload.Stream = true
+		payload.MaxOutputTokens = 0
+		var system []string
+		payload.Input = nil
+		for _, item := range input {
+			if text, ok := item.Content.(string); ok && item.Role == "system" {
+				system = append(system, text)
+				continue
+			}
+			payload.Input = append(payload.Input, item)
+		}
+		payload.Instructions = firstNonEmpty(strings.Join(system, "\n\n"), "You are a helpful assistant.")
+	}
 	// Ark supports its own object-shaped context_management edits, while
 	// OpenRouter is stateless. Neither uses the OpenAI compaction array
 	// represented by this configuration. OpenRouter does support the standard
@@ -487,6 +504,12 @@ func (m *responsesModel) generateContentWithInput(ctx context.Context, input []r
 	}
 	if callOpts.JSONMode {
 		payload.Text = &responsesTextConfig{Format: map[string]string{"type": "json_object"}}
+		// Codex and stateful OpenAI requests move system prompts to instructions,
+		// but JSON mode checks input. Keep structured user data intact.
+		if (m.dialect == responsesDialectCodex || m.dialect == responsesDialectOpenAI) && !responsesInputMentionsJSON(payload.Input) {
+			hint := responsesInputItem{Role: "developer", Content: "Return only a JSON object."}
+			payload.Input = append([]responsesInputItem{hint}, payload.Input...)
+		}
 	}
 
 	generationInfo := map[string]any{
@@ -521,6 +544,9 @@ func (m *responsesModel) generateContentWithInput(ctx context.Context, input []r
 			req.Header.Set("x-session-id", sid)
 		}
 	}
+	if m.dialect == responsesDialectOpenRouter {
+		openrouterapp.SetHeaders(req.Header)
+	}
 	if m.routerMetadata {
 		req.Header.Set("X-OpenRouter-Metadata", "enabled")
 	}
@@ -554,6 +580,24 @@ func (m *responsesModel) generateContentWithInput(ctx context.Context, input []r
 		return nil, fmt.Errorf("decode responses response: %w", err)
 	}
 	return responsesContentResponse(decoded, callStarted, generationInfo)
+}
+
+func responsesInputMentionsJSON(input []responsesInputItem) bool {
+	for _, item := range input {
+		switch content := item.Content.(type) {
+		case string:
+			if strings.Contains(strings.ToLower(content), "json") {
+				return true
+			}
+		case []responsesInputContent:
+			for _, part := range content {
+				if strings.Contains(strings.ToLower(part.Text), "json") {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // providerManagedContextInput translates the durable local transcript into the
@@ -1128,6 +1172,11 @@ func (m *responsesModel) decodeResponsesStream(ctx context.Context, body io.Read
 			}
 		}
 		if readErr == io.EOF {
+			// [DONE] breaks the loop above. Without that marker or a terminal
+			// response, an EOF may leave partial text or tool arguments.
+			if completed == nil {
+				return nil, fmt.Errorf("read responses stream before terminal event: %w", io.ErrUnexpectedEOF)
+			}
 			break
 		}
 		if readErr != nil {

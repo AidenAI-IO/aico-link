@@ -3,6 +3,7 @@ import { useEffect, useRef } from "react";
 import { menuOpenAtom, runtimeAtom, themeAtom } from "./state";
 import { toggleTheme } from "./theme";
 import { runtimeActionsAtom } from "./runtime/state";
+import { FeedButton } from "./feed/FeedButton";
 
 function Icon({ children }: { children: React.ReactNode }) {
   return (
@@ -52,6 +53,7 @@ export function TopBar() {
         </div>
       </a>
       <div className="topbar-actions">
+        <FeedButton />
         <a
           href="/debug"
           className="topbar-icon-btn"

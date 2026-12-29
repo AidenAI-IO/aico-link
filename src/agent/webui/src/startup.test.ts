@@ -153,14 +153,29 @@ describe("embedded Web UI startup", () => {
       expect(
         fetch.mock.calls.some(([path]) => path.startsWith("/api/history")),
       ).toBe(false);
+      const keepAlives = () =>
+        fetch.mock.calls.filter(([path]) => path === "/api/keepalive").length;
+      const beforeHide = keepAlives();
+      expect(beforeHide).toBeGreaterThan(0);
+      const hidden = vi.spyOn(window.document, "hidden", "get");
+      hidden.mockReturnValue(true);
+      window.document.dispatchEvent(new window.Event("visibilitychange"));
+      window.dispatchEvent(new window.Event("online"));
+      expect(keepAlives()).toBe(beforeHide);
+      hidden.mockRestore();
+      window.document.dispatchEvent(new window.Event("visibilitychange"));
+      expect(keepAlives()).toBe(beforeHide + 1);
       const beforeRestore = [...sources.values()];
       window.dispatchEvent(
         new window.PageTransitionEvent("pagehide", { persisted: true }),
       );
       expect(beforeRestore.every((source) => source.closed)).toBe(true);
+      window.dispatchEvent(new window.Event("online"));
+      expect(keepAlives()).toBe(beforeHide + 1);
       window.dispatchEvent(
         new window.PageTransitionEvent("pageshow", { persisted: true }),
       );
+      expect(keepAlives()).toBe(beforeHide + 2);
       await vi.waitFor(() =>
         expect(sources.get("/api/conversation/events")).not.toBe(
           beforeRestore[0],

@@ -136,6 +136,9 @@ signal_lost_now() {
 
 capture_ready_now() {
     h="$(frame_health)"
+    if [ -n "$capture_pid" ]; then
+        [ "$(value_of active_capture_sessions "$h")" -gt 0 ] 2>/dev/null || return 1
+    fi
     m="$(frame_meta)"
     [ "$(value_of state "$h")" = "RUNNING" ] || return 1
     [ "$(value_of stale "$m")" = "false" ] || return 1
@@ -232,6 +235,15 @@ loss_and_recovery() {
     fi
 }
 
+capture_pid=""
+stop_capture() {
+    if [ -n "$capture_pid" ]; then
+        kill "$capture_pid" 2>/dev/null
+        wait "$capture_pid" 2>/dev/null
+        capture_pid=""
+    fi
+}
+
 section "receiver driver"
 warn_if_not_root
 require_python
@@ -258,6 +270,21 @@ if [ -z "$SUBDEV" ] && command -v media-ctl >/dev/null 2>&1; then
     SUBDEV="$(media-ctl -p 2>/dev/null | awk '/entity .*(rk628|tc358743|m00)/{f=1} f && /device node name/{print $NF; exit}')"
 fi
 [ -z "$SUBDEV" ] && [ -e /dev/v4l-subdev2 ] && SUBDEV=/dev/v4l-subdev2
+if [ -z "$FRAME_CLI" ]; then
+    fail "frame_service_cli not found"
+    hw_finish
+fi
+# Idle on-demand capture deliberately has no EDID. Keep a lease through
+# receiver checks, mode changes and hotplug, not just the screenshot itself.
+if [ "$(value_of capture_mode "$(frame_health)")" = on_demand ]; then
+    trap 'stop_capture' EXIT
+    trap 'exit 130' INT TERM HUP
+    python3 "$HW_TOOLS" capture-session --socket "$FRAME_SOCKET" &
+    capture_pid=$!
+    if ! wait_until capture_ready_now "$SETTLE_SECONDS"; then
+        fail "no fresh capture and receiver lock within ${SETTLE_SECONDS}s"
+    fi
+fi
 if [ -n "$SUBDEV" ]; then
     pass "HDMI subdevice: $SUBDEV"
     if command -v v4l2-ctl >/dev/null 2>&1; then
@@ -286,10 +313,6 @@ if [ -n "$HDMI_MODE_BIN" ]; then
 fi
 
 section "frame_service"
-if [ -z "$FRAME_CLI" ]; then
-    fail "frame_service_cli not found"
-    hw_finish
-fi
 health="$(frame_health)"
 printf '%s\n' "$health" | indent
 [ "$(value_of state "$health")" = "RUNNING" ] && pass "frame_service state RUNNING" || fail "frame_service state is '$(value_of state "$health")'"
@@ -345,8 +368,8 @@ if [ -n "$MODES" ]; then
         printf '    original selection: %s\n' "${ORIGINAL_MODE:-default (no saved mode)}"
         # Restore the selection on every exit path, including an interrupted run.
         MODE_RESTORE_PENDING=1
-        trap 'restore_mode >/dev/null; exit 130' INT TERM HUP
-        trap 'restore_mode >/dev/null' EXIT
+        trap 'exit 130' INT TERM HUP
+        trap 'stop_capture; restore_mode >/dev/null' EXIT
         for mode in $MODES; do
             expected_fps="${mode#1080p}"
             if "$HDMI_MODE_BIN" "$mode" >/dev/null 2>&1; then
@@ -382,7 +405,7 @@ if [ -n "$MODES" ]; then
             fail "restored the original selection (${ORIGINAL_MODE:-default}) but capture did not recover within ${SETTLE_SECONDS}s"
         fi
         # After a failed restoration the traps stay, so exit retries it.
-        [ "$MODE_RESTORE_PENDING" = "1" ] || trap - INT TERM HUP EXIT
+        [ "$MODE_RESTORE_PENDING" = "1" ] || trap 'stop_capture' EXIT
     fi
 fi
 
@@ -414,6 +437,7 @@ if [ "$SLEEP_TEST" = "1" ] && interactive_or_skip "source sleep"; then
         "Wake the source and unlock its screen, then press Enter."
 fi
 
+stop_capture
 if [ "$JPEG" = "1" ] && [ -f "$SCRIPT_DIR/board_jpeg_smoke.py" ]; then
     section "JPEG encoder path"
     run_warn_check "board_jpeg_smoke.py (3 iterations)" python3 "$SCRIPT_DIR/board_jpeg_smoke.py" \

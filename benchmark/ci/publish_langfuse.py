@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Callable
 
 from ci.plan import BENCHMARK_ROOT
+from ci.run_case import mixed_mobilegym_run
 
 
 DEFAULT_MAX_PARALLEL = 4
@@ -62,7 +63,7 @@ def find_manifests(runs_dir: Path, run_id_prefix: str) -> list[Path]:
     manifests = [
         path.parent
         for path in runs_dir.glob(f"{run_id_prefix}-*/manifest.json")
-        if path.is_file()
+        if path.is_file() and not mixed_mobilegym_run(path.parent)
     ]
     return sorted(manifests)
 

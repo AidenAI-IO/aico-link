@@ -1,7 +1,9 @@
 package agent
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +15,8 @@ import (
 )
 
 func TestDashScopeRealtimeSTTEmitsRevisionedTranscriptEvents(t *testing.T) {
+	// One full 100 ms packet and a partial packet flushed by Finalize.
+	pcm := append(bytes.Repeat([]byte{1, 2}, 1600), 3, 4)
 	upgrader := websocket.Upgrader{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := upgrader.Upgrade(w, r, nil)
@@ -30,6 +34,7 @@ func TestDashScopeRealtimeSTTEmitsRevisionedTranscriptEvents(t *testing.T) {
 			t.Errorf("ReadMessage(session.update) error = %v", err)
 			return
 		}
+		var received []byte
 		for {
 			_, payload, err := conn.ReadMessage()
 			if err != nil {
@@ -43,6 +48,19 @@ func TestDashScopeRealtimeSTTEmitsRevisionedTranscriptEvents(t *testing.T) {
 			if message.Type == "input_audio_buffer.commit" {
 				break
 			}
+			if message.Type != "input_audio_buffer.append" {
+				t.Errorf("unexpected message before commit: %s", message.Type)
+				return
+			}
+			chunk, err := base64.StdEncoding.DecodeString(message.Audio)
+			if err != nil {
+				t.Errorf("decode audio: %v", err)
+				return
+			}
+			received = append(received, chunk...)
+		}
+		if !bytes.Equal(received, pcm) {
+			t.Errorf("PCM before commit differs from input: got %d bytes, want %d", len(received), len(pcm))
 		}
 		for _, event := range []map[string]any{
 			{"type": "conversation.item.input_audio_transcription.text", "item_id": "item-1", "transcript": "hel"},
@@ -62,7 +80,7 @@ func TestDashScopeRealtimeSTTEmitsRevisionedTranscriptEvents(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewStreamingUploader() error = %v", err)
 	}
-	if err := uploader.UploadPCM(make([]byte, 3200)); err != nil {
+	if err := uploader.UploadPCM(pcm); err != nil {
 		t.Fatalf("UploadPCM() error = %v", err)
 	}
 	transcript, err := uploader.Finalize()

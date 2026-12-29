@@ -71,3 +71,16 @@ export function cost(value?: HistoryTask["cost"]) {
     ? `${value.usd > 0 && value.usd < 0.00001 ? "<$0.00001" : `$${value.usd.toFixed(5)}`}${value.partial ? "+" : ""}`
     : "—";
 }
+
+export function historyTimeline(data: HistoryTask) {
+  return {
+    omitted: data.omitted,
+    steps: (data.steps || []).map((step) => ({
+      kind: step.kind || "tool",
+      title: step.kind === "progress" ? "Progress" : step.tool,
+      at: step.at,
+      status: step.status,
+      detail: step.detail,
+    })),
+  };
+}

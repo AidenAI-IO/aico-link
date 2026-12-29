@@ -670,11 +670,11 @@ ApiResponse handle_capture_request(const std::string& body) {
             struct timespec ts;
             clock_gettime(CLOCK_MONOTONIC, &ts);
             uint64_t now_ms = static_cast<uint64_t>(ts.tv_sec) * 1000ULL + static_cast<uint64_t>(ts.tv_nsec) / 1000000ULL;
-            if (now_ms - start_ms >= 5000) {
+            if (now_ms - start_ms >= aico::kDefaultFrameWaitMs) {
                 status = aico::FrameServiceStatus::TIMEOUT;
                 break;
             }
-            uint32_t remaining_ms = static_cast<uint32_t>(5000 - (now_ms - start_ms));
+            uint32_t remaining_ms = static_cast<uint32_t>(aico::kDefaultFrameWaitMs - (now_ms - start_ms));
             status = client.latest_frame(since_seq, remaining_ms, &frame);
             if (status != aico::FrameServiceStatus::OK) {
                 break;
@@ -748,7 +748,7 @@ static double frame_diff(const cv::Mat& a, const cv::Mat& b) {
 }
 
 ApiResponse handle_wait_stable_request(const std::string& body) {
-    int timeout_ms = 3000;
+    int timeout_ms = aico::kDefaultFrameWaitMs;
     int stable_ms = 500;
     double diff_threshold = 2.0;
 
@@ -756,7 +756,7 @@ ApiResponse handle_wait_stable_request(const std::string& body) {
     extract_json_int_field(body, "stable_ms", &stable_ms);
     extract_json_double_field(body, "diff_threshold", &diff_threshold);
 
-    if (timeout_ms <= 0) timeout_ms = 3000;
+    if (timeout_ms <= 0) timeout_ms = aico::kDefaultFrameWaitMs;
     if (stable_ms <= 0) stable_ms = 500;
     if (stable_ms > timeout_ms) stable_ms = timeout_ms;
     if (diff_threshold < 0.0) diff_threshold = 2.0;
@@ -766,15 +766,29 @@ ApiResponse handle_wait_stable_request(const std::string& body) {
         socket_path = "/tmp/frame_service.sock";
     }
 
-    aico::FrameServiceClient client(socket_path);
-
+    // Keep demand active across comparisons. Standalone screenshots would
+    // drop EDID after every sample and restart HDMI negotiation.
+    aico::FrameVideoStream stream;
+    aico::VideoStreamOptions options;
+    options.format = "raw";
+    // Allow several distinct samples even for short explicit waits.
+    options.fps = stable_ms < 200 ? 30 : 10;
+    options.timeout_ms = timeout_ms > 60000 ? 60000 : static_cast<uint32_t>(timeout_ms);
     const uint64_t start_ms = now_ms();
     const uint64_t deadline_ms = start_ms + static_cast<uint64_t>(timeout_ms);
+    const auto before_deadline = [deadline_ms]() { return now_ms() < deadline_ms; };
 
     aico::FrameResult prev_frame;
     uint64_t prev_seq = 0;
     {
-        aico::FrameServiceStatus s = client.latest_frame(0, 0, &prev_frame);
+        aico::FrameServiceStatus s = stream.open(socket_path, options);
+        if (s == aico::FrameServiceStatus::OK) s = stream.read_frame(&prev_frame, before_deadline);
+        if (s == aico::FrameServiceStatus::TIMEOUT) {
+            ApiResponse response;
+            response.body = "{\"ok\":true,\"stable\":false,\"reason\":\"capture_unavailable\",\"elapsed_ms\":" +
+                            std::to_string(now_ms() - start_ms) + "}";
+            return response;
+        }
         if (s != aico::FrameServiceStatus::OK) {
             return make_json_error(500, std::string("frame service error: ") +
                                         aico::frame_service_status_to_string(s));
@@ -798,25 +812,12 @@ ApiResponse handle_wait_stable_request(const std::string& body) {
     uint64_t stable_since_ms = now_ms();
 
     bool stable = false;
-    while (true) {
-        uint64_t cur_ms = now_ms();
-        if (cur_ms >= deadline_ms) {
-            stable = (cur_ms - stable_since_ms) >= static_cast<uint64_t>(stable_ms);
-            break;
-        }
-        if ((cur_ms - stable_since_ms) >= static_cast<uint64_t>(stable_ms)) {
-            stable = true;
-            break;
-        }
-
-        uint32_t remaining = static_cast<uint32_t>(deadline_ms - cur_ms);
-        uint32_t poll_ms = remaining < 200 ? remaining : 200;
-
+    while (before_deadline()) {
         aico::FrameResult next_frame;
-        aico::FrameServiceStatus s = client.latest_frame(prev_seq, poll_ms, &next_frame);
+        aico::FrameServiceStatus s = stream.read_frame(&next_frame, before_deadline);
 
         if (s == aico::FrameServiceStatus::TIMEOUT) {
-            continue;
+            break;
         }
         if (s != aico::FrameServiceStatus::OK) {
             return make_json_error(500, std::string("frame service error: ") +
@@ -854,6 +855,9 @@ ApiResponse handle_wait_stable_request(const std::string& body) {
 
         if (diff > diff_threshold) {
             stable_since_ms = now_ms();
+        } else if (now_ms() - stable_since_ms >= static_cast<uint64_t>(stable_ms)) {
+            stable = true;
+            break;
         }
 
         prev_seq = next_frame.metadata.seq;

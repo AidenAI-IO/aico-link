@@ -14,6 +14,17 @@ export interface MessageUsage {
   total_tokens?: number;
 }
 
+// A finished task that needs the user. The row's status is "waiting",
+// "answered" (by a button) or "closed" (in the conversation, or dropped).
+export interface MessageTakeover {
+  task_id: string;
+  type: string;
+  goal?: string;
+  instruction?: string;
+  options?: { id: string; label: string }[];
+  answer?: string;
+}
+
 export interface ConversationMessage {
   id?: string;
   revision?: number;
@@ -37,6 +48,14 @@ export interface ConversationMessage {
   audio_duration_ms?: number;
   is_error?: boolean;
   tool_error?: unknown;
+  card_id?: string;
+  kind?: string;
+  schema_version?: number;
+  title?: string;
+  locale?: string;
+  data?: unknown;
+  task_id?: string;
+  takeover?: MessageTakeover;
   [key: string]: unknown;
 }
 

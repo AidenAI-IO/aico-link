@@ -40,6 +40,8 @@ class AicoPowerTests(unittest.TestCase):
         self.wakeup_count.write_text("42\n")
         self.patch("POWER_DIR", self.power)
         self.patch("LOCK_PATH", self.root / "aico-power.lock")
+        self.patch("USERDATA", self.root / "userdata")
+        self.patch("MAINTENANCE_LOCK", self.root / "run/backup.lock")
         self.patch("RECOVERY_STATE", self.root / "recovery/state.json")
         self.patch("BOOT_RECOVERED", self.root / "recovery/boot-recovered")
         CLI.BOOT_RECOVERED.parent.mkdir()
@@ -116,6 +118,93 @@ class AicoPowerTests(unittest.TestCase):
         self.assertEqual(self.mcu.call_args_list,
                          [mock.call("suspend_prepare"), mock.call("get_state"),
                           mock.call("suspend_resume")])
+
+    def test_maintenance_vetoes_manual_and_idle_deep_sleep_before_disconnect(self):
+        # Explicit null paths must still honor the updater's default lock.
+        config = CLI.USERDATA / "debian/ota/config.json"
+        config.parent.mkdir(parents=True)
+        config.write_text('{"state_dir": null, "update_lock_path": null}')
+        _, events = self.online_wifi()
+        for path in (CLI.MAINTENANCE_LOCK, CLI.USERDATA / "ota/update.lock"):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with self.subTest(path=path), path.open("a") as worker:
+                fcntl.flock(worker, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                result, errors = self.run_command("deep-sleep")
+                self.assertEqual(result, 1)
+                self.assertIn("maintenance", errors)
+                self.assertEqual(CLI.main(["deep-sleep", "--agent-idle"]), 0)
+                self.assert_untouched()
+                self.assertEqual(events, [])
+                self.mcu.assert_not_called()
+        # Unlocked files left behind by workers are not sleep inhibitors.
+        result, errors = self.run_command("deep-sleep")
+        self.assertEqual(result, 0, errors)
+        self.assertEqual(self.state.read_text(), "mem\n")
+
+    def test_deep_sleep_respects_pending_handoffs_and_configured_ota_paths(self):
+        config = CLI.USERDATA / "debian/ota/config.json"
+        config.parent.mkdir(parents=True)
+        state = CLI.USERDATA / "ota/custom"
+        lock = state / "custom.lock"
+        config.write_text(json.dumps({"state_dir": str(state), "update_lock_path": str(lock)}))
+        for marker in (CLI.USERDATA / "ota/hybrid-update.pending", state / "pending_boot.json",
+                       CLI.USERDATA / "system/factory-reset.pending"):
+            with self.subTest(marker=marker):
+                marker.parent.mkdir(parents=True, exist_ok=True)
+                marker.touch()
+                self.assertEqual(self.run_command("deep-sleep")[0], 1)
+                self.assert_untouched()
+                marker.unlink()
+        with lock.open("a") as worker:
+            fcntl.flock(worker, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertEqual(self.run_command("deep-sleep")[0], 1)
+            self.assert_untouched()
+        result, errors = self.run_command("deep-sleep")
+        self.assertEqual(result, 0, errors)
+
+    def test_deep_sleep_never_creates_an_ota_lock_outside_ota_storage(self):
+        config = CLI.USERDATA / "debian/ota/config.json"
+        config.parent.mkdir(parents=True)
+        ota = CLI.USERDATA / "ota"
+        ota.mkdir()
+        (ota / "link").symlink_to(CLI.USERDATA)
+        for parent in (CLI.USERDATA, ota / "..", ota / "link"):
+            with self.subTest(parent=parent):
+                config.write_text(json.dumps({"update_lock_path": str(parent / "update.lock")}))
+                self.assertEqual(self.run_command("deep-sleep")[0], 1)
+                self.assertFalse((CLI.USERDATA / "update.lock").exists())
+                self.assert_untouched()
+
+    def test_deep_sleep_excludes_new_maintenance_until_resume(self):
+        def try_maintenance(operation):
+            for path in (CLI.MAINTENANCE_LOCK, CLI.USERDATA / "ota/update.lock"):
+                with path.open("a") as worker, self.assertRaises(BlockingIOError):
+                    fcntl.flock(worker, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return {"state": {"rv_state": "sleeping"}}
+
+        self.mcu.side_effect = try_maintenance
+        result, errors = self.run_command("deep-sleep")
+        self.assertEqual(result, 0, errors)
+        self.assertEqual(self.state.read_text(), "mem\n")
+        for path in (CLI.MAINTENANCE_LOCK, CLI.USERDATA / "ota/update.lock"):
+            with path.open("a") as worker:
+                fcntl.flock(worker, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_agent_sleep_needs_live_idle_confirmation_after_grant(self):
+        for supported, reply, sleep in ((False, b"1", False), (True, b"", False),
+                                        (True, b"1", True)):
+            with self.subTest(supported=supported, reply=reply):
+                self.mcu.return_value = {"state": {"rv_state": "sleeping",
+                                                    "charging_supported": supported}}
+                read_fd, write_fd = os.pipe()
+                with os.fdopen(write_fd, "wb") as writer:
+                    writer.write(reply)
+                with os.fdopen(read_fd) as reader, mock.patch.object(CLI.sys, "stdin", reader), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(CLI.main(["deep-sleep", "--agent-idle"]), 0)
+                self.assertEqual(self.state.read_text(), "mem\n" if sleep else "freeze mem disk\n")
+                self.assertEqual(self.uart_wakeup.read_text(), "enabled\n")
+                self.assertEqual(self.mcu.call_args_list[-1], mock.call("suspend_resume"))
 
     def test_s2idle_currently_selected_in_brackets_is_supported(self):
         self.mem_sleep.write_text("[s2idle] deep\n")

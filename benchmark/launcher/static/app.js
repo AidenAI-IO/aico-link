@@ -520,7 +520,6 @@
     return {
       base_image: form.elements.base_image,
       go_download_base: form.elements.go_download_base,
-      mobilegym_node_image: form.elements.mobilegym_node_image,
       pass_host_proxy: form.elements.pass_host_proxy,
     };
   }
@@ -532,7 +531,6 @@
     const fields = settingsFields();
     fields.base_image.value = str(build.base_image);
     fields.go_download_base.value = str(build.go_download_base);
-    fields.mobilegym_node_image.value = str(build.mobilegym_node_image);
     fields.pass_host_proxy.checked = Boolean(settings.pass_host_proxy);
   }
 
@@ -549,7 +547,6 @@
       build: {
         base_image: fields.base_image.value.trim(),
         go_download_base: fields.go_download_base.value.trim(),
-        mobilegym_node_image: fields.mobilegym_node_image.value.trim(),
       },
       pass_host_proxy: fields.pass_host_proxy.checked,
     };
@@ -813,13 +810,15 @@
       }
 
       const isNumber = field.kind === "number";
+      const isPassword = field.kind === "password";
       const input = el("input", {
         ...common,
-        type: isNumber ? "number" : "text",
+        type: isPassword ? "password" : isNumber ? "number" : "text",
         inputmode: isNumber ? "numeric" : null,
         spellcheck: "false",
-        autocomplete: "off",
-        placeholder: str(field.placeholder) || null,
+        autocomplete: isPassword ? "new-password" : "off",
+        placeholder: isPassword && config[`has_${field.name}`]
+          ? "Key set for the saved URL" : str(field.placeholder) || null,
       });
       // Show a stored 0 ("use the default") as blank so the placeholder shows.
       input.value = isNumber && value !== "" && Number(value) === 0 ? "" : str(value);
@@ -906,7 +905,7 @@
 
   function saveBridgeConfig() {
     if (!form.type) return;
-    form.configs[form.type] = bridgeInputValues();
+    form.configs[form.type] = { ...form.configs[form.type], ...bridgeInputValues() };
   }
 
   function clearProbe() {
@@ -1077,6 +1076,8 @@
   ui.instanceDialog.addEventListener("close", () => {
     clearInterval(elapsedTimer);
     form.editingId = null;
+    form.configs = {};
+    ui.bridgeFields.replaceChildren();
     ui.newInstance.focus();
   });
 
@@ -1148,7 +1149,9 @@
     ui.probeSummary.textContent = "Checking";
     delete ui.probeSummary.dataset.ok;
     try {
-      const result = (await api("POST", `/api/bridge-types/${encodeURIComponent(type)}/probe`, { config })) || {};
+      const result = (await api("POST", `/api/bridge-types/${encodeURIComponent(type)}/probe`, {
+        config, instance_id: form.editingId,
+      })) || {};
       if (!current() || staleValues()) return;
       saveBridgeConfig();
       form.probeOptions[type] = result.options && typeof result.options === "object" ? result.options : {};

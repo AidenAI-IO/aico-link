@@ -23,6 +23,7 @@ set(AICO_TEST_SOURCES
     ${CMAKE_SOURCE_DIR}/src/uds_server.cpp
     ${CMAKE_SOURCE_DIR}/src/frame_ipc.cpp
     ${CMAKE_SOURCE_DIR}/src/frame_capture_manager.cpp
+    ${CMAKE_SOURCE_DIR}/src/frame_camera_capture_source.cpp
     ${CMAKE_SOURCE_DIR}/src/rk628_hdmi_mode.cpp
     ${CMAKE_SOURCE_DIR}/src/frame_layout.cpp
     ${CMAKE_SOURCE_DIR}/src/frame_processing.cpp
@@ -153,6 +154,7 @@ add_executable(aico_tests
     frame_service_client_test.cpp
     frame_service_server_test.cpp
     frame_capture_manager_test.cpp
+    frame_camera_capture_source_test.cpp
     rockit_system_test.cpp
     frame_processing_test.cpp
     frame_layout_test.cpp

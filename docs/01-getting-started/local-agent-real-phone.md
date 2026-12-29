@@ -37,7 +37,7 @@ git clone https://github.com/AidenAI-IO/aico-link.git
 cd aico-link
 ```
 
-The phone workflow does not require the MobileGym submodule or a board build.
+The phone workflow does not require MobileGym or a board build.
 Prepare the connection for the selected mode:
 
 | Mode | Computer and phone prerequisites | Reference |

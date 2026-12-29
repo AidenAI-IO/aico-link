@@ -35,6 +35,7 @@ struct FrameMetadata {
     uint64_t bytes = 0;
     std::vector<FramePlaneMetadata> planes;
     bool stale = false;
+    bool active_cached = false;
 };
 
 struct FrameWirePrefix {

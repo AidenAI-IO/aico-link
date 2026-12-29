@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { Provider } from 'jotai';
@@ -13,7 +13,9 @@ import {
   recordLabel,
   selectModel,
 } from '../pages/Models';
-import { ConversationPage } from '../pages/Settings';
+import { BackupPanel } from '../pages/Backup';
+import { makeRestoreArchive, maintenanceSession } from './restore';
+import { ConversationPage, MemoryPage } from '../pages/Settings';
 import { VoiceOptions } from '../pages/Voice';
 import { RawConfigPage } from '../pages/Advanced';
 import { ValueField } from '../components/fields';
@@ -529,18 +531,30 @@ it('warns after saving a model when the connection probe fails', async () => {
   });
   app.model.dispose();
 });
-it.each(['voice', 'decision'])(
+it.each(['voice', 'voice-openrouter', 'decision'] as const)(
   'adds confirmed custom %s models to suggestions and keeps them after switching',
   async (kind) => {
+    const providerType = kind === 'voice-openrouter' ? 'openrouter' : 'qwen';
     let config: Configuration =
-      kind === 'voice'
-        ? {
+      kind === 'decision'
+        ? { decision: { provider: 'openrouter', model: 'custom/first' } }
+        : {
             voice_model: { provider: 'demo' },
-            voice_model_providers: { demo: { type: 'qwen', model: 'custom/first' } },
-          }
-        : { decision: { provider: 'openrouter', model: 'custom/first' } };
+            voice_model_providers: { demo: { type: providerType, model: 'custom/first' } },
+          };
+    const reads: string[] = [];
     const app = setup(async (path) => {
-      if (path.startsWith('/api/models')) return { models: [] };
+      if (path.startsWith('/api/models')) {
+        reads.push(path);
+        return kind === 'voice-openrouter'
+          ? {
+              status: 'auth_failed',
+              models: [
+                { id: 'catalog/live', name: 'Live Model', description: 'Audio', recommended: true },
+              ],
+            }
+          : { models: [] };
+      }
       if (path === '/api/config/schema')
         return {
           sections: [
@@ -553,20 +567,36 @@ it.each(['voice', 'decision'])(
       return { config, config_valid: true };
     }, config);
     app.props.route =
-      kind === 'voice'
-        ? { path: '/voice/model', query: { kind: 'realtime' } }
-        : { path: '/model/decision' };
-    app.mount(kind === 'voice' ? <VoiceOptions {...app.props} /> : <DecisionPage {...app.props} />);
+      kind === 'decision'
+        ? { path: '/model/decision' }
+        : { path: '/voice/model', query: { kind: 'realtime' } };
+    app.mount(
+      kind === 'decision' ? <DecisionPage {...app.props} /> : <VoiceOptions {...app.props} />,
+    );
     await act(flush);
     config =
-      kind === 'voice'
-        ? { ...config, voice_model_providers: { demo: { type: 'qwen', model: 'custom/second' } } }
-        : { decision: { provider: 'openrouter', model: 'custom/second' } };
+      kind === 'decision'
+        ? { decision: { provider: 'openrouter', model: 'custom/second' } }
+        : {
+            ...config,
+            voice_model_providers: { demo: { type: providerType, model: 'custom/second' } },
+          };
     act(() => app.model.publishSave({ config }));
     await act(flush);
     const input = screen.getByRole('combobox');
     fireEvent.focus(input);
-    fireEvent.change(input, { target: { value: '' } });
+    if (kind === 'voice-openrouter') {
+      const params = new URL(reads[0] || 'http://board', 'http://board').searchParams;
+      expect(params.get('provider')).toBe('openrouter');
+      expect(params.get('kind')).toBe('realtime');
+      expect(params.get('record')).toBe('demo');
+      const notice = screen.getByRole('status');
+      expect(input.getAttribute('aria-describedby')).toBe(notice.id);
+      expect(screen.getByRole('option', { name: /Live Model.*Audio/ })).toBeTruthy();
+    } else {
+      if (kind === 'voice') expect(reads).toEqual([]);
+      fireEvent.change(input, { target: { value: '' } });
+    }
     expect(screen.getByRole('option', { name: 'custom/first' })).toBeTruthy();
     expect(screen.getByRole('option', { name: 'custom/second' })).toBeTruthy();
     app.model.dispose();
@@ -634,6 +664,78 @@ it.each(['click', 'keyboard'] as const)(
     model.dispose();
   },
 );
+it('saves a subscription record only after approval and opens the picker after token exchange', async () => {
+  vi.useFakeTimers();
+  const writes: unknown[] = [];
+  let starts = 0;
+  let polls = 0;
+  let finishLogin!: (value: { connected: boolean }) => void;
+  const pending = new Promise((resolve) => {
+    finishLogin = resolve;
+  });
+  const finish = vi.fn(() => pending);
+  const { model, props, mount } = setup(async (path, options) => {
+    if (path === '/api/config/schema') return { sections: [] };
+    if (path === '/api/config/plan') return { apply: 'live' };
+    if (path === '/api/config' && options?.method === 'PATCH') {
+      const config = JSON.parse(String(options.body)).config;
+      writes.push(config);
+      return { config };
+    }
+    if (path === '/api/models/openai-codex/login') {
+      const { action, session } = JSON.parse(String(options?.body));
+      if (action === 'start') {
+        if (++starts === 1)
+          throw Object.assign(new Error('HTTP 502'), {
+            code: 'unsupported_country_region_territory',
+          });
+        return { session: 'test', user_code: 'ABC-123', interval: 5 };
+      }
+      if (action === 'status') return { connected: false };
+      expect(session).toBe('test');
+      if (action === 'poll') return { ready: ++polls === 2 };
+      expect(action).toBe('finish');
+      expect(writes).toEqual([{ model_providers: { 'openai-codex': { type: 'openai-codex' } } }]);
+      return finish();
+    }
+    return {};
+  });
+  try {
+    mount(
+      <ProviderForm
+        props={props}
+        recordSection="model_providers"
+        type="openai-codex"
+        back="/model/providers"
+      />,
+    );
+    await act(flush);
+    expect(screen.queryByLabelText('API Key')).toBeNull();
+    expect(screen.queryByLabelText('Base URL')).toBeNull();
+    fireEvent.click(screen.getByText('Sign in with ChatGPT'));
+    await act(flush);
+    expect(screen.getByRole('alert').textContent).toMatch(/country or region/);
+    expect(writes).toEqual([]);
+    fireEvent.click(screen.getByText('Sign in with ChatGPT'));
+    await act(flush);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByText('ABC-123')).toBeTruthy();
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(writes).toEqual([]);
+    expect(props.navigate).not.toHaveBeenCalled();
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(finish).toHaveBeenCalledTimes(1);
+    expect(props.navigate).not.toHaveBeenCalled();
+    finishLogin({ connected: true });
+    await act(flush);
+    expect(props.navigate).toHaveBeenCalledWith('/model/models?provider=openai-codex', {
+      replace: true,
+    });
+  } finally {
+    model.dispose();
+    vi.useRealTimers();
+  }
+});
 it('omits blank stored secrets and follows schema visibility in provider forms', async () => {
   const writes: unknown[] = [];
   const { model, props, mount } = setup(
@@ -1022,6 +1124,90 @@ it('keeps raw TOML recovery writable only after a successful read and preserves 
   expect(input.value).toBe('draft = invalid');
   model.dispose();
 });
+it.each(['continue', 'cancel', 'same device', 'identity only', 'OTA pending'])(
+  'handles the restore identity check for %s',
+  async (scenario) => {
+    const components =
+      scenario === 'identity only'
+        ? ['device_identity']
+        : ['agent_config', 'device_identity', 'agent_memory'];
+    const plans: unknown[] = [];
+    const steps: string[] = [];
+    const job = '/api/restore/jobs/test';
+    vi.stubGlobal('fetch', async (path: string, options?: RequestInit) => {
+      if (path === '/api/maintenance/sessions') return maintenanceSession();
+      if (path === '/api/backup/capabilities' || path === '/api/maintenance/current')
+        return Response.json({});
+      if (path === '/api/restore/jobs')
+        return Response.json({ job_id: 'test', state: 'restore_ingest', chunk_size: 100 });
+      steps.push(options?.method === 'DELETE' ? 'cancel' : path.slice(job.length));
+      if (path === job + '/chunks/0')
+        return Response.json({
+          job_id: 'test',
+          state: 'awaiting_plan',
+          manifest: { components: components.map((id) => ({ id })) },
+        });
+      if (path === job + '/plan') {
+        plans.push(JSON.parse(String(options?.body)));
+        if (scenario === 'OTA pending')
+          return Response.json({ error: 'ota_pending_boot' }, { status: 409 });
+        if (plans.length === 1 && scenario !== 'same device')
+          return Response.json({ error: 'source_device_mismatch' }, { status: 409 });
+        return Response.json({ state: 'uploading_and_staging' });
+      }
+      if (path === job + '/chunks/1') return Response.json({ state: 'validating' });
+      if (path === job + '/validate')
+        return Response.json({ state: 'prepared', plan_digest: 'digest' });
+      if (path === job + '/apply') return Response.json({ state: 'completed' });
+      if (path === job && options?.method === 'DELETE')
+        return Response.json({ state: 'cancelled' });
+      throw new Error(`Unexpected request: ${path}`);
+    });
+    const { model, mount } = setup(vi.fn());
+    const { container } = mount(<BackupPanel model={model} />);
+    await act(flush);
+    fireEvent.change(container.querySelector('input[accept*=".aico-backup"]')!, {
+      target: { files: [makeRestoreArchive()] },
+    });
+    const first = await screen.findByRole('dialog', { name: 'Restore this backup?' });
+    fireEvent.click(within(first).getByText('Restore backup'));
+    if (scenario === 'continue' || scenario === 'cancel') {
+      const prompt = await screen.findByRole('dialog', {
+        name: 'Restore without the device identity?',
+      });
+      expect(prompt.textContent).toContain('SSH host keys');
+      expect(steps).toEqual(['/chunks/0', '/plan']);
+      fireEvent.click(
+        within(prompt).getByText(scenario === 'continue' ? 'Skip identity and restore' : 'Cancel'),
+      );
+    }
+    const success = scenario === 'continue' || scenario === 'same device';
+    await screen.findByText(
+      success
+        ? /Restore completed/
+        : scenario === 'cancel'
+          ? /Operation cancelled/
+          : /Restore failed/,
+    );
+    expect(plans[0]).toMatchObject({ components, confirm_identity: false });
+    expect(plans).toHaveLength(scenario === 'continue' ? 2 : 1);
+    if (scenario === 'continue')
+      expect(plans[1]).toEqual({
+        components: ['agent_config', 'agent_memory'],
+        sd_strategy: 'allow_different',
+        confirm_conflicts: true,
+        confirm_identity: false,
+      });
+    expect(steps).toEqual([
+      '/chunks/0',
+      '/plan',
+      ...(scenario === 'continue' ? ['/plan'] : []),
+      ...(success ? ['/chunks/1', '/validate', '/apply'] : ['cancel']),
+    ]);
+    model.dispose();
+  },
+);
+
 it('traps dialog focus and restores its opener on close', () => {
   const view = render(
     <>
@@ -1406,4 +1592,83 @@ it('labels a known provider and keeps a dangling provider name readable', () => 
   expect(recordLabel('relay-1', { type: 'openai', base_url: 'https://relay.example/v1' })).toBe(
     'relay-1 (OpenAI)',
   );
+});
+
+it('shows proactive feed sources only for data connected in the App and saves nested toggles', async () => {
+  const writes: Configuration[] = [];
+  let feed: Record<string, unknown> = { enabled: true, notification_frequency: 'medium' };
+  const { props, mount, model } = setup(
+    async (path, options) => {
+      if (path === '/api/proactive-feed/sources')
+        return { known: true, connected_apps: ['health'] };
+      if (path === '/api/config/plan') return { apply: 'live' };
+      if (options?.method === 'PATCH') {
+        const config = JSON.parse(String(options.body)).config;
+        writes.push(config);
+        feed = { ...feed, ...config.proactive_feed };
+        return { config: { proactive_feed: feed }, apply: 'live' };
+      }
+      return {};
+    },
+    { proactive_feed: feed },
+  );
+  mount(<MemoryPage {...props} />);
+  await act(flush);
+  expect(screen.getByText('Phone data it may use')).toBeTruthy();
+  expect(screen.queryByText('Calendar')).toBeNull();
+  fireEvent.click(screen.getByRole('switch', { name: 'Health' }));
+  await act(flush);
+  expect(writes).toEqual([{ proactive_feed: { sources: { health: true } } }]);
+  fireEvent.click(screen.getByRole('button', { name: 'Notification frequency Medium' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Low' }));
+  await act(flush);
+  expect(writes[1]).toEqual({ proactive_feed: { notification_frequency: 'low' } });
+  act(() => model.publishSave({ config: { proactive_feed: { enabled: false } } }));
+  expect(screen.queryByText('Notification frequency')).toBeNull();
+  expect(screen.queryByText('Phone data it may use')).toBeNull();
+});
+it('shows a retry when proactive feed sources cannot be read', async () => {
+  let offline = true;
+  const { props, mount } = setup(
+    async (path) => {
+      if (path === '/api/proactive-feed/sources') {
+        if (offline) throw new Error('sources offline');
+        return { known: true, connected_apps: ['health'] };
+      }
+      return {};
+    },
+    { proactive_feed: { enabled: true } },
+  );
+  mount(<MemoryPage {...props} />);
+  await act(flush);
+  expect(screen.getByText('sources offline')).toBeTruthy();
+  expect(screen.queryByRole('switch', { name: 'Health' })).toBeNull();
+  offline = false;
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+  await act(flush);
+  expect(screen.queryByText('sources offline')).toBeNull();
+  expect(screen.getByRole('switch', { name: 'Health' })).toBeTruthy();
+});
+it('updates proactive feed switches when the App connects or disconnects a source', async () => {
+  vi.useFakeTimers();
+  const connected: string[] = [];
+  const { props, mount } = setup(
+    async (path) =>
+      path === '/api/proactive-feed/sources' ? { known: true, connected_apps: [...connected] } : {},
+    { proactive_feed: { enabled: true } },
+  );
+  try {
+    mount(<MemoryPage {...props} />);
+    await act(flush);
+    expect(screen.getByText('Notification frequency')).toBeTruthy();
+    expect(screen.queryByText('Phone data it may use')).toBeNull();
+    connected.push('health');
+    await act(async () => vi.advanceTimersByTimeAsync(10000));
+    expect(screen.getByRole('switch', { name: 'Health' })).toBeTruthy();
+    connected.pop();
+    await act(async () => vi.advanceTimersByTimeAsync(10000));
+    expect(screen.queryByText('Phone data it may use')).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
 });

@@ -9,7 +9,7 @@ from typing import Any
 from runner.environment_endpoint import EnvironmentEndpoint
 from runner.environment_state import read_environment_state
 from runner.platform import read_environment_health
-from runner.recovery import DEFAULT_ENVIRONMENT_SETUP_TIMEOUT_SEC
+from runner.recovery import DEFAULT_ENVIRONMENT_SETUP_TIMEOUT_SEC, environment_setup_timeout
 from runner.reset import call_environment_release, call_environment_setup, _post_environment, _environment_headers
 
 
@@ -75,12 +75,14 @@ def preflight_mobilegym_environment(
         for _ in range(_environment_count(health))
     ]
 
-    setup_errors = _call_for_task_ids(
-        _setup_mobilegym_slot,
-        environment_url,
-        timeout,
-        task_ids,
-    )
+    def setup_slot(url: str, *, timeout: int, task_id: str) -> None:
+        call_environment_setup(
+            url, timeout=environment_setup_timeout(health, timeout), task_id=task_id,
+            app_ids=["scroll_lab"], foreground_app_id="scroll_lab",
+        )
+        _verify_mobilegym_scroll(url, timeout=timeout, task_id=task_id)
+
+    setup_errors = _call_for_task_ids(setup_slot, environment_url, timeout, task_ids)
     release_errors = _call_for_task_ids(
         call_environment_release,
         environment_url,
@@ -98,12 +100,6 @@ def preflight_mobilegym_environment(
             "MobileGym environment failed release preflight; remove it and start "
             "a fresh MobileGym environment"
         ) from release_errors[0][1]
-
-
-def _setup_mobilegym_slot(environment_url: str, *, timeout: int, task_id: str) -> None:
-    call_environment_setup(environment_url, timeout=timeout, task_id=task_id,
-                           app_ids=["scroll_lab"], foreground_app_id="scroll_lab")
-    _verify_mobilegym_scroll(environment_url, timeout=timeout, task_id=task_id)
 
 
 def _verify_mobilegym_scroll(environment_url: str, *, timeout: int, task_id: str) -> None:

@@ -59,6 +59,15 @@ func Calls(args []string) ([]Call, error) {
 	}
 	switch cmd {
 	case "tap", "double-tap", "long-press", "drag-start", "drag-release", "move":
+		mirrorOK := false
+		if len(a) == 3 && (cmd == "tap" || cmd == "double-tap" || cmd == "long-press") {
+			switch {
+			case a[0] == "--mirror-ok":
+				a, mirrorOK = a[1:], true
+			case a[2] == "--mirror-ok":
+				a, mirrorOK = a[:2], true
+			}
+		}
 		if len(a) != 2 {
 			break
 		}
@@ -74,7 +83,24 @@ func Calls(args []string) ([]Call, error) {
 		if kind == "" {
 			kind = cmd
 		}
-		return one("touch_gesture", map[string]any{"type": kind, "point": p})
+		fields := map[string]any{"type": kind, "point": p}
+		if mirrorOK {
+			fields["mirror_ok"] = true
+		}
+		return one("touch_gesture", fields)
+	case "orientation-set":
+		if len(a) == 1 && (a[0] == "expected" || a[0] == "mirror") {
+			return one("touch_gesture", map[string]any{"type": "orientation_set", "landed": a[0]})
+		}
+	case "orientation-probe":
+		if len(a) != 2 {
+			break
+		}
+		p, e := point(0)
+		if e != nil {
+			return nil, e
+		}
+		return one("touch_gesture", map[string]any{"type": "orientation_probe", "point": p})
 	case "swipe", "drag":
 		if len(a) != 4 && !(cmd == "swipe" && len(a) == 5) {
 			break

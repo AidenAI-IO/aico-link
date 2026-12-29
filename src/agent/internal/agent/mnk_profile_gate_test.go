@@ -27,7 +27,7 @@ func (d *closeCountingDevice) closeCount() int {
 	return d.closes
 }
 
-// Through the MNK provider, the first keypress of a run attaches the keyboard
+// Through the MNK provider, the first tap of a run attaches the keyboard
 // (closing the shared descriptors for the switch), later keypresses and taps
 // reuse it, and the run's end detaches it once.
 func TestIOSKeyboardIsolationProfileGateKeepsKeyboardForRun(t *testing.T) {
@@ -47,7 +47,7 @@ func TestIOSKeyboardIsolationProfileGateKeepsKeyboardForRun(t *testing.T) {
 	provider := mnk.NewTouchpadHIDProvider(pointer, keyboard, nil, nil, "qwerty", gate)
 
 	err := controller.withBatch(context.Background(), func(batchCtx context.Context) error {
-		if err := provider.Keypress(batchCtx, []string{"a"}); err != nil {
+		if err := provider.Click(batchCtx, 100, 100, "left", 0); err != nil {
 			return err
 		}
 		if pointer.closeCount() == 0 {

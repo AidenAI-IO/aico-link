@@ -18,13 +18,12 @@ import (
 
 // dashScopeUploader implements STTStreamUploader for DashScope real-time ASR.
 type dashScopeUploader struct {
-	conn        *websocket.Conn
-	packetBytes int
-	ctx         context.Context
+	conn *websocket.Conn
+	ctx  context.Context
 
 	mu         sync.Mutex
 	writeMu    sync.Mutex // Protects WriteMessage calls
-	pending    []byte
+	packets    sttPCMPacketBuffer
 	done       chan struct{}
 	ready      chan struct{}
 	ended      bool
@@ -34,9 +33,7 @@ type dashScopeUploader struct {
 	closeOnce  sync.Once
 	eventSeq   atomic.Int64
 
-	eventsMu     sync.Mutex
-	events       chan stream.TranscriptEvent
-	eventsClosed bool
+	events       transcriptEventQueue
 	segmentID    string
 	revision     uint64
 	segmentFinal bool
@@ -49,47 +46,7 @@ func (u *dashScopeUploader) TranscriptEvents() <-chan stream.TranscriptEvent {
 	if u == nil {
 		return nil
 	}
-	return u.events
-}
-
-func (u *dashScopeUploader) emitTranscript(event stream.TranscriptEvent) {
-	if u == nil || u.events == nil {
-		return
-	}
-	if err := event.Validate(); err != nil {
-		return
-	}
-	u.eventsMu.Lock()
-	defer u.eventsMu.Unlock()
-	if u.eventsClosed {
-		return
-	}
-	select {
-	case u.events <- event:
-	default:
-		// Hypotheses are replaceable snapshots. Keep the channel bounded and
-		// prefer a recent update over blocking the websocket reader.
-		select {
-		case <-u.events:
-		default:
-		}
-		select {
-		case u.events <- event:
-		default:
-		}
-	}
-}
-
-func (u *dashScopeUploader) closeTranscriptEvents() {
-	if u == nil || u.events == nil {
-		return
-	}
-	u.eventsMu.Lock()
-	defer u.eventsMu.Unlock()
-	if !u.eventsClosed {
-		u.eventsClosed = true
-		close(u.events)
-	}
+	return u.events.ch
 }
 
 func (u *dashScopeUploader) transcriptUpdate(text, itemID string, final bool) {
@@ -122,13 +79,13 @@ func (u *dashScopeUploader) transcriptUpdate(text, itemID string, final bool) {
 
 	segment := stream.TranscriptSegment{SegmentID: itemID, Revision: revision, Text: text}
 	if final {
-		u.emitTranscript(stream.NewTranscriptSegmentFinal(itemID, revision, text))
+		u.events.emit(stream.NewTranscriptSegmentFinal(itemID, revision, text))
 		if strings.TrimSpace(text) != "" {
-			u.emitTranscript(stream.NewTurnCommit([]stream.TranscriptSegment{segment}, text))
+			u.events.emit(stream.NewTurnCommit([]stream.TranscriptSegment{segment}, text))
 		}
 		return
 	}
-	u.emitTranscript(stream.NewTranscriptHypothesis(itemID, revision, text))
+	u.events.emit(stream.NewTranscriptHypothesis(itemID, revision, text))
 }
 
 func (u *dashScopeUploader) nextEventID() string {
@@ -146,35 +103,33 @@ func (u *dashScopeUploader) UploadPCM(pcm []byte) error {
 		u.mu.Unlock()
 		return fmt.Errorf("dashscope stream already finalized")
 	}
-	u.pending = append(u.pending, pcm...)
-	chunks := make([][]byte, 0)
-	for len(u.pending) >= u.packetBytes {
-		chunk := append([]byte(nil), u.pending[:u.packetBytes]...)
-		u.pending = u.pending[u.packetBytes:]
-		chunks = append(chunks, chunk)
-	}
+	chunks, err := u.packets.append(pcm)
 	u.mu.Unlock()
+	if err != nil {
+		return err
+	}
 
 	for _, chunk := range chunks {
-		msg := dashScopeMessage{
-			EventID: u.nextEventID(),
-			Type:    "input_audio_buffer.append",
-			Audio:   base64.StdEncoding.EncodeToString(chunk),
-		}
-		data, err := json.Marshal(msg)
-		if err != nil {
-			u.finish("", fmt.Errorf("marshal audio append: %w", err))
-			return u.readErr()
-		}
-		u.writeMu.Lock()
-		err = u.conn.WriteMessage(websocket.TextMessage, data)
-		u.writeMu.Unlock()
-		if err != nil {
+		if err := u.writeAudioChunk(chunk); err != nil {
 			u.finish("", fmt.Errorf("write audio chunk: %w", err))
 			return u.readErr()
 		}
 	}
 	return nil
+}
+
+func (u *dashScopeUploader) writeAudioChunk(pcm []byte) error {
+	data, err := json.Marshal(dashScopeMessage{
+		EventID: u.nextEventID(),
+		Type:    "input_audio_buffer.append",
+		Audio:   base64.StdEncoding.EncodeToString(pcm),
+	})
+	if err != nil {
+		return fmt.Errorf("marshal audio append: %w", err)
+	}
+	u.writeMu.Lock()
+	defer u.writeMu.Unlock()
+	return u.conn.WriteMessage(websocket.TextMessage, data)
 }
 
 func (u *dashScopeUploader) Finalize() (string, error) {
@@ -187,22 +142,12 @@ func (u *dashScopeUploader) Finalize() (string, error) {
 	if !u.ended {
 		u.ended = true
 	}
-	pending := append([]byte(nil), u.pending...)
-	u.pending = nil
+	pending := u.packets.drain()
 	u.mu.Unlock()
 
 	// Send remaining audio.
 	if len(pending) > 0 {
-		msg := dashScopeMessage{
-			EventID: u.nextEventID(),
-			Type:    "input_audio_buffer.append",
-			Audio:   base64.StdEncoding.EncodeToString(pending),
-		}
-		data, _ := json.Marshal(msg)
-		u.writeMu.Lock()
-		err := u.conn.WriteMessage(websocket.TextMessage, data)
-		u.writeMu.Unlock()
-		if err != nil {
+		if err := u.writeAudioChunk(pending); err != nil {
 			u.finish("", fmt.Errorf("write final audio chunk: %w", err))
 			return u.readResult()
 		}
@@ -266,7 +211,7 @@ func (u *dashScopeUploader) finish(transcript string, err error) {
 	u.err = err
 	close(u.done)
 	u.mu.Unlock()
-	u.closeTranscriptEvents()
+	u.events.close()
 }
 
 func (u *dashScopeUploader) readLoop() {
@@ -280,7 +225,7 @@ func (u *dashScopeUploader) readLoop() {
 			close(u.done)
 		}
 		u.mu.Unlock()
-		u.closeTranscriptEvents()
+		u.events.close()
 		_ = u.conn.Close()
 	}()
 

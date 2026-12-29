@@ -18,57 +18,15 @@ export interface ScreenshotMeta {
   original_screen_height_pixels?: number;
   capture_backend?: string;
   adb_device?: { name?: string; serial?: string; state?: string };
+  grounding?: { elements: unknown[]; error?: string };
+  confidence?: number;
 }
 export interface ScreenshotResult extends ScreenshotMeta {
   data: string;
   format?: string;
 }
-export interface ProviderFrame {
-  ok: boolean;
-  error?: { message?: string };
-  data?: {
-    image?: string;
-    meta?: Partial<ScreenshotMeta> & {
-      crop_x?: number;
-      crop_y?: number;
-      crop_width?: number;
-      crop_height?: number;
-      pixel_format?: string;
-    };
-    capture_info?: Pick<ScreenshotMeta, "capture_backend" | "adb_device">;
-  };
-}
 export const clamp = (value: number, max: number) =>
   Math.max(0, Math.min(max, value));
-export function providerScreenshot(result: ProviderFrame): ScreenshotResult {
-  if (!result.ok || !result.data?.image)
-    throw new Error(result.error?.message || "No image in response");
-  const { meta = {}, capture_info = {} } = result.data;
-  const width = Number(meta.width) || 0,
-    height = Number(meta.height) || 0;
-  const sourceWidth = Number(meta.source_width) || width,
-    sourceHeight = Number(meta.source_height) || height;
-  const x = Number(meta.crop_x) || 0,
-    y = Number(meta.crop_y) || 0;
-  const cw = Number(meta.crop_width) || width,
-    ch = Number(meta.crop_height) || height;
-  const cropped =
-    cw > 0 &&
-    ch > 0 &&
-    (x !== 0 || y !== 0 || cw !== sourceWidth || ch !== sourceHeight);
-  return {
-    width,
-    height,
-    source_width: sourceWidth,
-    source_height: sourceHeight,
-    source_active_area: cropped
-      ? { x, y, width: cw, height: ch, valid: true }
-      : null,
-    ...capture_info,
-    data: result.data.image,
-    format: meta.pixel_format === "png" ? "png" : "jpeg",
-  };
-}
 function dimensions(meta: ScreenshotMeta) {
   const width = meta.source_width || meta.width,
     height = meta.source_height || meta.height;

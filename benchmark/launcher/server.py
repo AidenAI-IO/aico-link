@@ -50,9 +50,6 @@ def normalize_settings(body: Any) -> dict[str, Any]:
         "build": {
             "base_image": validation.optional_image_ref(build.get("base_image"), field="Base image"),
             "go_download_base": validation.optional_http_url(build.get("go_download_base"), field="Go download base"),
-            "mobilegym_node_image": validation.optional_image_ref(
-                build.get("mobilegym_node_image"), field="MobileGym Node image"
-            ),
         },
         "pass_host_proxy": validation.boolean(body.get("pass_host_proxy"), field="Pass host proxy"),
     }
@@ -107,6 +104,9 @@ class Launcher:
                 "device_type": "",
             }
         normalized = bridge.normalize(config)
+        instance_id = body.get("instance_id") if isinstance(body, dict) else None
+        if bridge.type == "mobilegym" and instance_id and not normalized["api_key"]:
+            normalized["api_key"] = self.instances.mobilegym_key(validation.instance_id(instance_id), normalized)
         host = self.host.refresh(force=True)
         available, reason = bridge.availability(host)
         if not available:

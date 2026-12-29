@@ -260,6 +260,10 @@ func main() {
 	if startRoutines != nil {
 		startRoutines()
 	}
+	// The feed arms its wake-ups through routines, so it starts after them.
+	if err := runtime.StartProactiveFeed(); err != nil {
+		logging.Warnf("agent", "proactive_feed", "startup failed; the proactive feed is disabled: %v", err)
+	}
 	runtime.SetClassicSpeakerAvailable(*classicVoice)
 	defer func() {
 		inputs.StopForShutdown()
@@ -312,6 +316,8 @@ func main() {
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(signals)
+	stopSleep := startIdleSleep(cfg, server)
+	defer stopSleep()
 	select {
 	case err := <-serverErr:
 		if err != nil {

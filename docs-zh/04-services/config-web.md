@@ -13,6 +13,10 @@ Config Web 是内置的浏览器客户端，由 Go Agent 二进制文件（`/usr
 端口提供服务。页面不会拼接跨端口的 Agent URL，因此 Docker 主机端口覆盖和 USB-ECM
 访问的 API 行为完全一致。
 
+在板端，选择**高级设置 → 重启设备**并确认后，设备将重启，连接恢复后页面会自动刷新。
+选择**重启进入恢复模式**并确认后，设备将进入 [USB Loader 模式](../01-getting-started/firmware.md#1-进入-maskrom--loader-模式)
+以便刷写固件。进入此模式不会清除数据。设备重新正常启动后才能再次访问 Config Web。
+
 ## 前端开发
 
 前端使用 React、TypeScript、Jotai 和 Vite。在仓库根目录下运行

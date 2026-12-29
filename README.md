@@ -25,7 +25,7 @@ Aico Link connects to a phone or computer over USB-C:
 - the Go Agent sends screenshots to a configured multimodal model, decides the next action, and writes keyboard, pointer/touch, and Android extension or Consumer Control reports to `/dev/hidg0`, `/dev/hidg1`, and `/dev/hidg2`;
 - voice mode records audio on the board, applies VAD, then uses configured STT, LLM, and TTS providers.
 
-The basic control path does not require jailbreak, ADB, developer mode, or a custom app on the target device. It does require a target that can output video to the capture path and accept USB HID input. iOS control also requires Zoom to be on and AssistiveTouch to be off.
+The basic control path does not require jailbreak, ADB, developer mode, or a custom app on the target device. It does require a target that can output video to the capture path and accept USB HID input. iOS control also requires Zoom to be on.
 
 ## Key Features
 
@@ -117,11 +117,10 @@ compatible environment bridge. For benchmark suites and reports, see
 
 First-time hardware users should start with [Newcomer Quickstart](docs/01-getting-started/quickstart.md). It walks through flashing, Wi-Fi setup, Agent configuration, voice verification, and troubleshooting; its wiring steps apply only to the legacy self-assembled board.
 
-Clone the repository (the BSP is included in `pico-sdk/`; `--recursive` also
-initializes the MobileGym dependency):
+The repository includes the BSP in `pico-sdk/`. Clone it with Git.
 
 ```bash
-git clone --recursive git@github.com:AidenAI-IO/aico-link.git aico-link-firmware
+git clone git@github.com:AidenAI-IO/aico-link.git aico-link-firmware
 cd aico-link-firmware
 ```
 

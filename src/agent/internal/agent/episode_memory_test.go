@@ -30,6 +30,9 @@ func (panickingEpisodeMemoryBatchProcessor) logBatchError(error) {}
 
 func TestEpisodeMemoryWorkerCleansUpPanickingBatch(t *testing.T) {
 	worker := newMemoryWorker(panickingEpisodeMemoryBatchProcessor{}, defaultMemoryWorkerIdleDelay)
+	// A failed batch schedules a retry. Do not let the deliberately panicking
+	// processor run again on a timer during a later test.
+	defer worker.Stop()
 	worker.mu.Lock()
 	batchCtx, cancel := worker.startBatchLocked(context.Background())
 	worker.mu.Unlock()
@@ -97,6 +100,7 @@ func TestProcessEpisodeMemoryNowContinuesAcrossBoundedBatches(t *testing.T) {
 		}
 	}
 	worker := newMemoryWorker(processor, defaultMemoryWorkerIdleDelay)
+	defer worker.Stop()
 	plane.memoryWorker = worker
 	plane.episodeProcessor = processor
 	status, _, err := plane.ProcessEpisodeMemoryNow(ctx, fmt.Sprintf("ep_batch_%02d", episodeMemoryBatchLimit))
@@ -362,6 +366,7 @@ func TestProcessEpisodeMemoryNowWaitsForBusyWorker(t *testing.T) {
 		t.Fatalf("AddEpisode() error = %v", err)
 	}
 	worker := newMemoryWorker(processor, defaultMemoryWorkerIdleDelay)
+	defer worker.Stop()
 	plane.memoryWorker = worker
 	plane.episodeProcessor = processor
 	backgroundDone := make(chan error, 1)
@@ -1990,6 +1995,7 @@ func TestProcessEpisodeMemoryNowDrainsScheduledRetry(t *testing.T) {
 				t.Fatal("background retry ran early")
 			}
 			plane.memoryWorker = newMemoryWorker(processor, defaultMemoryWorkerIdleDelay)
+			defer plane.memoryWorker.Stop()
 			plane.episodeProcessor = processor
 			status, _, err := plane.ProcessEpisodeMemoryNow(ctx, "ep_pending")
 			if err != nil {

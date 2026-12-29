@@ -2,6 +2,7 @@ package agent
 
 import (
 	"aico-agent/internal/logging"
+	"aico-agent/internal/openrouterapp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -165,6 +166,7 @@ func (m *ModelManager) fetchOpenRouterPromptCachePolicy(ctx context.Context) (Pr
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Authorization", "Bearer "+token)
+	openrouterapp.SetHeaders(req.Header)
 
 	resp, err := m.modelMetadataHTTPClient().Do(req)
 	if err != nil {

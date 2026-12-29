@@ -105,8 +105,8 @@ device`）是更底层的控制传输失败。
 
 配置：`/etc/aico_frame_service.conf`
 
-该单元启动 `/usr/lib/aico/aico-frame-start`，它会选择 HDMI 桥接芯片，应用 EDID 和触发策略，
-然后执行 `/usr/lib/aico/frame_service`。User Agent 会话和视频订阅通过 UDS 控制持续采集。
+该单元启动 `/usr/lib/aico/aico-frame-start`，它会将 HDMI 配置传给 `/usr/lib/aico/frame_service`，不会写入桥接芯片。
+采集线程在 `STREAMON` 前准备 EDID，在 `STREAMOFF` 后清除 EDID。User Agent 会话和视频订阅通过 UDS 控制持续采集。
 
 ```bash
 systemctl start aico-frame.service
@@ -260,8 +260,12 @@ sudo arping -c 3 -w 4 -I wlan0 <wifi-gateway>
 
 AIC8800 固件无法做到无缝切换。一次手动的 `wpa_cli roam` 用时约 0.7 秒，100 次网关 ping 中丢失了两次。
 其他切换报告了本地断开（`reason=0`），有时随后出现 `ASSOC-REJECT status_code=1`，并在载波丢失 0.5 到 14 秒后于
-较强的 AP 上恢复。因此 `20-wlan0.network` 设置了 `IgnoreCarrierLoss=3s`，使 systemd-networkd 在短暂中断期间保留
-DHCP 地址，而不是释放后重新进行 DHCP。更长的中断仍会释放租约并重新获取。
+较强的 AP 上恢复。
+
+`20-wlan0.network` 设置了 `IgnoreCarrierLoss=5min`，使 systemd-networkd 在同一网络内漫游或短时间深睡时
+可以保留有效的 DHCP 租约。五分钟从 `wlan0` 丢失载波时开始计算，包含深睡时间。
+如果中断超过这个时限，networkd 会移除旧配置，在载波恢复后重新进行 DHCP。
+该设置不会延长租约有效期，也不保证唤醒后能立即访问网关。
 
 如需观察漫游决策，可以临时提高 supplicant 的日志级别：
 

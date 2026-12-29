@@ -92,7 +92,8 @@ streaming, `latest_frame` shares the latest raw frame and its sequence; with
 `since_seq`, it waits for a newer stream frame. Set `fresh: true` to wait for
 a sequence newer than both `since_seq` and the latest at request time. If the
 driver supplies a timestamp, the frame must also have been captured at or after
-the request. The default is `false`.
+the request. The default is `false`. An omitted or zero `latest_frame`
+`timeout_ms` allows 10 seconds for capture, including HDMI renegotiation.
 
 `{"type":"request","method":"capture_session"}` returns a single `OK` response
 on admission, not a frame or a readiness guarantee. Keep the connection open
@@ -109,7 +110,7 @@ there is no separate acknowledgement. Use separate connections for other
 operations, and close the stream connection to unsubscribe.
 
 ```json
-{"type":"request","method":"video_stream","format":"jpeg","fps":15,"quality":80,"timeout_ms":4000,"since_seq":"0","crop_black":false}
+{"type":"request","method":"video_stream","format":"jpeg","fps":15,"quality":80,"timeout_ms":10000,"since_seq":"0","crop_black":false}
 ```
 
 | Option | Default | Meaning |
@@ -118,7 +119,7 @@ operations, and close the stream connection to unsubscribe.
 | `fps` | `15` | Integer output rate limit, 1–60 (1–30 for H.264/H.265); slow consumers skip source frames before encoding |
 | `quality` | `80` | Integer JPEG quality, 1–100 |
 | `bitrate` | `4000000` | H.264/H.265 target bits per second, integer 128000–20000000 |
-| `timeout_ms` | `4000` | Integer frame wait budget, 1–60000 ms, excluding deliberate FPS pacing |
+| `timeout_ms` | `10000` | Integer frame wait budget, 1–60000 ms, excluding deliberate FPS pacing |
 | `since_seq` | `"0"` | Only deliver source frames newer than this sequence |
 | `crop_black` | `false` | Same cropping behavior as `latest_frame`; geometry hints are also accepted |
 
@@ -134,9 +135,15 @@ source timestamp used to construct the 90 kHz RTP presentation clock. Each codec
 requires the NV12 DMA path and `crop_black: false`. A temporary CPU-only source
 frame is skipped without ending the subscription; its sequence still advances,
 and the frame wait budget continues to apply. Optional `active_x`,
-`active_y`, `active_width`, and `active_height` describe the luma bounds from that
-same source frame, and are omitted when bounds cannot be established. JPEG screenshots remain
-available from the same raw source during either encoding mode. The browser preview
+`active_y`, `active_width`, and `active_height` describe the subscription's
+latest luma bounds, not necessarily those of the current frame. Detection runs
+on the first encoded frame and at intervals of at least 200 ms (5 Hz), with
+immediate resampling after capture resumes or source dimensions change.
+`active_cached: true` marks reused bounds. They can map pixels but must not
+be treated as a new orientation observation. The flag is absent for fresh
+samples. Failed detection omits the bounds and flag until a later sample succeeds.
+JPEG screenshots remain available from the same raw source during either
+encoding mode. The browser preview
 prefers H.265 Main over WebRTC and falls back to H.264 Baseline when HEVC
 cannot be negotiated or decoded; MJPEG fallback remains disabled.
 

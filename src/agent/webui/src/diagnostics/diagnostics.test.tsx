@@ -14,11 +14,7 @@ import { ContextPage } from "./Context";
 import { CoordinatePanel } from "./Coordinate";
 import * as coordinates from "./coordinates";
 import { contextAtom } from "./model";
-import {
-  imageToNormalized,
-  normalizedToImage,
-  providerScreenshot,
-} from "./coordinates";
+import { imageToNormalized, normalizedToImage } from "./coordinates";
 
 const json = (value: unknown) =>
   new Response(JSON.stringify(value), {
@@ -92,6 +88,77 @@ describe("diagnostic views", () => {
     expect(revoke).toHaveBeenCalledWith("blob:clip-2");
   });
 
+  it("grounds device previews on demand and keeps the plain frame on detector failure", async () => {
+    const image = document.createElement("img");
+    const decode = vi
+      .spyOn(coordinates, "decodeImage")
+      .mockResolvedValue(image);
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+    const fetch = vi.fn(async (_url: string, options: RequestInit) => {
+      const { grounding, confidence } = JSON.parse(String(options.body));
+      return json({
+        data: grounding ? "marked" : "plain",
+        source_width: 100,
+        confidence: grounding ? (confidence ?? 0.9) : undefined,
+        grounding: grounding ? { elements: [{ id: 1 }, { id: 2 }] } : undefined,
+      });
+    });
+    vi.stubGlobal("fetch", fetch);
+    render(
+      <Provider store={createStore()}>
+        <CoordinatePanel active />
+      </Provider>,
+    );
+    const toggle = screen.getByRole("checkbox", { name: /Grounding/ });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Capture device screen" }),
+    );
+    await flush();
+    expect(decode.mock.calls[0][0]).toMatch(/,plain$/);
+    fireEvent.click(toggle);
+    await flush();
+    expect(screen.getByText(/2 boxes at 0.9/)).toBeTruthy();
+    expect(decode.mock.calls[1][0]).toMatch(/,marked$/);
+    const threshold = screen.getByRole("spinbutton", {
+      name: /Confidence threshold/,
+    });
+    fireEvent.change(threshold, { target: { value: "1.2" } });
+    fireEvent.click(screen.getByRole("checkbox", { name: /Auto-refresh/ }));
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole("alert")).toBeTruthy();
+    fireEvent.change(threshold, { target: { value: "0" } });
+    fireEvent.keyDown(threshold, { key: "Enter" });
+    await flush();
+    expect(screen.getByText(/2 boxes at 0$/)).toBeTruthy();
+    fireEvent.change(threshold, { target: { value: "0.65" } });
+    fetch.mockResolvedValueOnce(
+      json({
+        data: "plain",
+        source_width: 100,
+        grounding: { elements: [], error: "Detector unavailable" },
+      }),
+    );
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+    expect(screen.getByText(/Detector unavailable/)).toBeTruthy();
+    expect(decode.mock.calls[3][0]).toMatch(/,plain$/);
+    fireEvent.click(toggle);
+    await flush();
+    expect(screen.queryByText(/Detector unavailable/)).toBeNull();
+    expect(
+      fetch.mock.calls.map(([, init]) => {
+        const { grounding, confidence } = JSON.parse(String(init.body));
+        return [grounding, confidence];
+      }),
+    ).toEqual([
+      [false, undefined],
+      [true, undefined],
+      [true, 0],
+      [true, 0.65],
+      [false, undefined],
+    ]);
+  });
+
   it.each(["decode", "network"])(
     "reports action acknowledgment separately from %s failure",
     async (failure) => {
@@ -112,25 +179,25 @@ describe("diagnostic views", () => {
         arc() {},
         fill() {},
       } as unknown as CanvasRenderingContext2D);
-      vi.stubGlobal(
-        "fetch",
-        vi.fn(async (url: string) => {
-          if (url === "/api/providers/screenshot")
-            return json({
-              ok: true,
-              data: { image: "preview", meta: { width: 100, height: 200 } },
-            });
-          if (failure === "network") throw new TypeError("Offline");
-          return json({
-            ok: true,
-            screenshot: { data: "invalid", format: "png" },
-          });
-        }),
-      );
+      const fetch = vi.fn(async (url: string, _options: RequestInit) => {
+        if (url === "/api/debug/coordinate/screenshot")
+          return json({ data: "preview", width: 100, height: 200 });
+        if (failure === "network") throw new TypeError("Offline");
+        return json({
+          ok: true,
+          screenshot: { data: "invalid", format: "png" },
+        });
+      });
+      vi.stubGlobal("fetch", fetch);
       render(
         <Provider store={createStore()}>
           <CoordinatePanel active />
         </Provider>,
+      );
+      fireEvent.click(screen.getByRole("checkbox", { name: /Grounding/ }));
+      fireEvent.change(
+        screen.getByRole("spinbutton", { name: /Confidence threshold/ }),
+        { target: { value: "0.75" } },
       );
       fireEvent.click(
         screen.getByRole("button", { name: "Capture device screen" }),
@@ -146,6 +213,10 @@ describe("diagnostic views", () => {
       );
       fireEvent.click(screen.getByRole("button", { name: "Send action" }));
       await flush();
+      expect(JSON.parse(String(fetch.mock.calls[1][1].body))).toMatchObject({
+        grounding: true,
+        confidence: 0.75,
+      });
       expect(
         screen.getByText(
           failure === "decode"
@@ -194,12 +265,7 @@ describe("diagnostic views", () => {
     );
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () =>
-        json({
-          ok: true,
-          data: { image: "preview", meta: { width: 100, height: 200 } },
-        }),
-      ),
+      vi.fn(async () => json({ data: "preview", width: 100, height: 200 })),
     );
     const store = createStore();
     const view = render(
@@ -394,7 +460,7 @@ describe("coordinate mapping", () => {
       }
     },
   );
-  it("handles single pixel images, rejects invalid active areas and converts provider metadata", () => {
+  it("handles single pixel images and rejects invalid active areas", () => {
     expect(
       normalizedToImage({ x: 1000, y: 1000 }, { width: 1, height: 1 }),
     ).toEqual({ x: 0, y: 0 });
@@ -408,29 +474,5 @@ describe("coordinate mapping", () => {
         },
       ),
     ).toEqual({ x: 1000, y: 1000 });
-    const result = providerScreenshot({
-      ok: true,
-      data: {
-        image: "png",
-        meta: {
-          width: 200,
-          height: 400,
-          source_width: 400,
-          source_height: 600,
-          crop_x: 100,
-          crop_y: 100,
-          crop_width: 200,
-          crop_height: 400,
-          pixel_format: "png",
-        },
-      },
-    });
-    expect(imageToNormalized({ x: 0, y: 0 }, result)).toEqual({ x: 0, y: 0 });
-    expect(() =>
-      providerScreenshot({
-        ok: false,
-        error: { message: "Device disconnected" },
-      }),
-    ).toThrow("Device disconnected");
   });
 });

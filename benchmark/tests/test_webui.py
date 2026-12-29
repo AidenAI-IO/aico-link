@@ -835,7 +835,7 @@ def test_start_job_records_judge_settings_without_exposing_api_key(tmp_path: Pat
     assert app._job_judge_api_keys[job["id"]] == "sk-judge-secret"
 
 
-def test_start_job_rejects_recovered_mobilegym_environment(tmp_path: Path, monkeypatch):
+def test_start_job_rejects_stopped_mobilegym_environment(tmp_path: Path, monkeypatch):
     suites = tmp_path / "suites"
     suites.mkdir()
     (suites / "suite.json").write_text(
@@ -849,16 +849,14 @@ def test_start_job_rejects_recovered_mobilegym_environment(tmp_path: Path, monke
             base_config_dir=tmp_path / "config",
         )
     )
-    recovered = webui.MobileGymEnvironment(
+    stopped = webui.MobileGymEnvironment(
         id="mg-old",
-        name="MobileGym recovered",
+        name="MobileGym stopped",
         endpoint="http://host.docker.internal:19090",
         public_endpoint="http://127.0.0.1:19090",
-        web_url="http://127.0.0.1:18173",
-        status="stale",
-        container_name="aico-mobilegym-env-mg-old",
+        status="stopped",
     )
-    app.env_manager._environments[recovered.id] = recovered
+    app.env_manager._environments[stopped.id] = stopped
     monkeypatch.setattr(webui, "read_environment_bridge_concurrency", lambda endpoint: 3)
 
     class FakeThread:
@@ -874,7 +872,7 @@ def test_start_job_rejects_recovered_mobilegym_environment(tmp_path: Path, monke
         app.start_job(
             {
                 "environment_type": "mobilegym",
-                "environment_id": recovered.id,
+                "environment_id": stopped.id,
                 "suites": ["suite.json"],
                 "no_judge": True,
             }
@@ -1010,7 +1008,8 @@ def test_task_record_updates_are_persisted(tmp_path: Path):
     assert persisted["task_records"][0]["agent_url"] == "http://127.0.0.1:18081"
 
 
-def test_start_job_derives_mobilegym_environment_endpoint(tmp_path: Path, monkeypatch):
+@pytest.mark.parametrize("host", ["127.0.0.1", "172.19.0.1"])
+def test_start_job_derives_mobilegym_environment_endpoint(tmp_path: Path, monkeypatch, host):
     suites = tmp_path / "suites"
     suites.mkdir()
     (suites / "suite.json").write_text(
@@ -1028,8 +1027,7 @@ def test_start_job_derives_mobilegym_environment_endpoint(tmp_path: Path, monkey
         id="env-1",
         name="MobileGym",
         endpoint="http://host.docker.internal:19090",
-        public_endpoint="http://127.0.0.1:19090",
-        web_url="http://127.0.0.1:18173",
+        public_endpoint=f"http://{host}:19090",
         status="running",
         parallel_envs=3,
     )
@@ -1056,18 +1054,19 @@ def test_start_job_derives_mobilegym_environment_endpoint(tmp_path: Path, monkey
         {
             "environment_type": "mobilegym",
             "environment_id": "env-1",
+            "endpoint": env.endpoint,
             "suites": ["suite.json"],
             "no_judge": True,
         }
     )
 
-    assert job["environment_endpoint"] == "http://127.0.0.1:19090"
-    assert job["endpoint"] == "http://127.0.0.1:19090"
-    assert job["docker_endpoint"] == "http://host.docker.internal:19090"
+    assert job["environment_endpoint"] == f"http://{host}:19090"
+    assert job["endpoint"] == f"http://{host}:19090"
+    assert job["docker_endpoint"] == webui.endpoint_for_docker(env.public_endpoint)
     assert job["environment_type"] == "mobilegym"
-    assert job["environment_web_url"] == "http://127.0.0.1:18173"
+    assert job["environment_web_url"] == ""
     assert job["parallel_tasks"] == 4
-    assert queried == ["http://127.0.0.1:19090"]
+    assert queried == [f"http://{host}:19090"]
 
 
 def test_start_job_rejects_mismatched_environment_endpoints(tmp_path: Path):
@@ -2107,55 +2106,6 @@ def test_run_suite_tracks_runner_process_and_finishes_stopped(tmp_path: Path, mo
         assert captured["start_new_session"] is True
 
 
-def test_ensure_docker_image_stops_cancelable_build(tmp_path: Path, monkeypatch):
-    class InspectResult:
-        returncode = 1
-
-    class FakeProc:
-        returncode = None
-
-        def poll(self):
-            return self.returncode
-
-    captured = {}
-    terminated = []
-
-    monkeypatch.setattr(webui.subprocess, "run", lambda *args, **kwargs: InspectResult())
-
-    def fake_popen(cmd, **kwargs):
-        captured["cmd"] = cmd
-        captured["start_new_session"] = kwargs.get("start_new_session")
-        proc = FakeProc()
-        captured["proc"] = proc
-        return proc
-
-    def fake_terminate(proc):
-        terminated.append(proc)
-        proc.returncode = -15
-
-    monkeypatch.setattr(webui.subprocess, "Popen", fake_popen)
-    monkeypatch.setattr(webui, "terminate_process_tree", fake_terminate)
-
-    try:
-        webui.ensure_docker_image(
-            "aico-test:local",
-            True,
-            tmp_path / "build.log",
-            "mobilegym-base",
-            stop_requested=lambda: True,
-        )
-    except webui.JobStopped:
-        pass
-    else:
-        raise AssertionError("cancelable Docker build did not stop")
-
-    assert terminated == [captured["proc"]]
-    assert "--target" in captured["cmd"]
-    assert "mobilegym-base" in captured["cmd"]
-    if webui.os.name == "posix":
-        assert captured["start_new_session"] is True
-
-
 def test_ensure_daemon_image_uses_compose_build(tmp_path: Path, monkeypatch):
     class FakeProc:
         returncode = 0
@@ -2375,154 +2325,25 @@ def test_start_daemon_compose_leaves_auto_host_port_for_docker(tmp_path: Path, m
     assert captured["command"][-1] == "daemon"
 
 
-def test_build_mobilegym_environment_command_starts_preview_and_bridge(tmp_path: Path):
-    benchmark_dir = tmp_path / "benchmark"
-    benchmark_dir.mkdir()
+@pytest.mark.parametrize("settings,count", [({}, 1), ({"parallel_envs": 2}, 2)])
+def test_webui_manages_phone_bridge(tmp_path, monkeypatch, settings, count):
+    from runner import environment
 
-    cmd = webui.build_mobilegym_environment_command(
-        image=webui.DEFAULT_MOBILEGYM_IMAGE,
-        container_name="aico-mobilegym-env-test",
-        host_web_port=18173,
-        host_bridge_port=19090,
-        bridge_bind_host="127.0.0.1",
-        benchmark_dir=benchmark_dir,
-        parallel_envs=3,
-    )
+    stopped = []
+    def launch(**kwargs):
+        assert kwargs["managed"] and kwargs["parallel_envs"] == count
+        return object(), "http://127.0.0.1:19090"
 
-    assert cmd[:5] == ["docker", "run", "--rm", "-d", "--name"]
-    assert "aico-mobilegym-env-test" in cmd
-    assert "127.0.0.1:18173:4173" in cmd
-    assert "127.0.0.1:19090:9090" in cmd
-    assert f"{benchmark_dir.resolve()}:/app/benchmark:ro" in cmd
-    assert "MOBILEGYM_ROOT=/mobilegym" in cmd
-    assert "--entrypoint" in cmd
-    assert cmd[-2] == "-c"
-    script = cmd[-1]
-    assert 'export PATH="/opt/venv/bin:$PATH"' in script
-    assert "python3 -c" in script
-    assert "npm run preview -- --host 0.0.0.0 --port 4173" in script
-    assert "exec python3 /app/benchmark/mobilegym/scripts/start_simulator.py" in script
-    assert "--mobilegym-root /mobilegym" in script
-    assert "--env-url http://127.0.0.1:4173" in script
-    assert "--bridge-host 0.0.0.0" in script
-    assert "--bridge-port 9090" in script
-    assert "--parallel-envs 3" in script
-    assert "--headless" in script
-    assert "--default-aico-app" not in script
-    assert webui.DEFAULT_MOBILEGYM_IMAGE in cmd
-
-
-def test_start_mobilegym_environment_returns_docker_reachable_endpoint(tmp_path: Path, monkeypatch):
-    config_dir = tmp_path / "config"
-    config_dir.mkdir()
-    app = webui.BenchmarkWebApp(
-        webui.WebUIConfig(
-            runs_dir=tmp_path / "runs",
-            base_config_dir=config_dir,
-            build_mobilegym_image=False,
-        )
-    )
-    health_urls = []
-    commands = []
-
-    from runner import environment as env_module
-
-    monkeypatch.setattr(env_module, "mobilegym_bridge_bind_host", lambda: "127.0.0.1")
-    monkeypatch.setattr(env_module, "ensure_mobilegym_image", lambda *args, **kwargs: None)
-    monkeypatch.setattr(env_module, "wait_for_http_health", lambda url, timeout: health_urls.append((url, timeout)))
-    monkeypatch.setattr(env_module, "start_docker_logs", lambda *args, **kwargs: None)
-    monkeypatch.setattr(
-        env_module,
-        "docker_published_port",
-        lambda container_name, container_port: 18173 if container_port == 4173 else 19090,
-    )
-
-    def fake_check_output(command, cwd=None, text=False):
-        commands.append(command)
-        return "container-id\n"
-
-    monkeypatch.setattr(env_module.subprocess, "check_output", fake_check_output)
-
-    env = app.start_mobilegym_environment({"name": "MobileGym smoke", "parallel_envs": 2})
-
-    assert env["name"] == "MobileGym smoke"
-    assert env["type"] == "mobilegym"
-    assert env["status"] == "running"
+    monkeypatch.setattr(environment, "start_remote_bridge", launch)
+    monkeypatch.setattr(environment, "stop_remote_bridge", stopped.append)
+    app = webui.BenchmarkWebApp(webui.WebUIConfig(runs_dir=tmp_path, base_config_dir=tmp_path))
+    env = app.start_mobilegym_environment(settings)
     assert env["endpoint"] == "http://host.docker.internal:19090"
     assert env["public_endpoint"] == "http://127.0.0.1:19090"
-    assert env["web_url"] == "http://127.0.0.1:18173"
-    assert env["container_id"] == "container-id"
-    assert env["parallel_envs"] == 2
-    assert health_urls == [("http://127.0.0.1:19090/health", webui.DEFAULT_MOBILEGYM_READY_TIMEOUT_SEC)]
-    assert commands and "aico-mobilegym-env-" in commands[0][5]
-    assert "127.0.0.1::4173" in commands[0]
-    assert "127.0.0.1::9090" in commands[0]
-    assert "--parallel-envs 2" in commands[0][-1]
-
-
-def test_start_mobilegym_environment_defaults_to_five_envs(tmp_path: Path, monkeypatch):
-    app = webui.BenchmarkWebApp(
-        webui.WebUIConfig(
-            runs_dir=tmp_path / "runs",
-            base_config_dir=tmp_path / "config",
-            build_mobilegym_image=False,
-        )
-    )
-    commands = []
-
-    from runner import environment as env_module
-
-    monkeypatch.setattr(env_module, "mobilegym_bridge_bind_host", lambda: "127.0.0.1")
-    monkeypatch.setattr(env_module, "ensure_mobilegym_image", lambda *args, **kwargs: None)
-    monkeypatch.setattr(env_module, "wait_for_http_health", lambda *args, **kwargs: None)
-    monkeypatch.setattr(env_module, "start_docker_logs", lambda *args, **kwargs: None)
-    monkeypatch.setattr(
-        env_module,
-        "docker_published_port",
-        lambda container_name, container_port: 18173 if container_port == 4173 else 19090,
-    )
-    monkeypatch.setattr(
-        env_module.subprocess,
-        "check_output",
-        lambda command, cwd=None, text=False: commands.append(command) or "container-id\n",
-    )
-
-    env = app.start_mobilegym_environment({"name": "MobileGym smoke"})
-
-    assert env["parallel_envs"] == webui.DEFAULT_MOBILEGYM_PARALLEL_ENVS == 5
-    assert commands and "--parallel-envs 5" in commands[0][-1]
-
-
-def test_stop_mobilegym_environment_removes_container(tmp_path: Path, monkeypatch):
-    app = webui.BenchmarkWebApp(webui.WebUIConfig(runs_dir=tmp_path / "runs", base_config_dir=tmp_path / "config"))
-    env = webui.MobileGymEnvironment(
-        id="mg-test",
-        name="MobileGym",
-        endpoint="http://host.docker.internal:19090",
-        public_endpoint="http://127.0.0.1:19090",
-        web_url="http://127.0.0.1:18173",
-        status="running",
-        container_name="aico-mobilegym-env-mg-test",
-        log_path=str(tmp_path / "env.log"),
-    )
-    app.env_manager._environments[env.id] = env
-    removed = []
-
-    def fake_run(command, **kwargs):
-        removed.append(command)
-
-        class Result:
-            returncode = 0
-
-        return Result()
-
-    monkeypatch.setattr(webui.subprocess, "run", fake_run)
-
-    stopped = app.stop_mobilegym_environment("mg-test")
-
-    assert stopped is not None
-    assert stopped["status"] == "stopped"
-    assert removed == [["docker", "rm", "-f", "aico-mobilegym-env-mg-test"]]
+    assert env["parallel_envs"] == count
+    app.env_manager.stop(env["id"])
+    app.env_manager.stop(env["id"])
+    assert len(stopped) == 1
 
 
 def test_adb_android_environment_lifecycle(tmp_path: Path, monkeypatch):

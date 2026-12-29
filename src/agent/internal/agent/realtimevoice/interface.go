@@ -35,6 +35,8 @@ type SessionConfig struct {
 	// ScreenVideo requests a negotiated screen track, not image tool input.
 	ScreenVideo bool
 	Tools       []Tool
+	// Only supplied for an active Skydive screen stream. Not a model tool.
+	SkydiveInput SkydiveInput `json:"-"`
 }
 
 // AudioFormat describes the media exchanged with a realtime provider. The
@@ -198,6 +200,13 @@ type VideoSender interface {
 	SendVideo(context.Context, []byte, time.Duration) error
 }
 
+// MicrophoneBuffer is optional for transports that pace queued input.
+// Preroll arrives before live capture, through the ordinary SendAudio path.
+type MicrophoneBuffer interface {
+	ReservePreroll(time.Duration)
+	DiscardBufferedAudio()
+}
+
 type Session interface {
 	Info() SessionInfo
 	Events() <-chan Event
@@ -205,6 +214,12 @@ type Session interface {
 	Done() <-chan struct{}
 	SendAudio(context.Context, []byte) error
 	Close() error
+}
+
+// KeepAliveSender can maintain an otherwise idle link without creating a
+// turn. Providers already pacing their own audio need no additional writes.
+type KeepAliveSender interface {
+	KeepAlive(context.Context) error
 }
 
 // TurnCommitter is an optional session capability for providers that accept a
@@ -381,6 +396,7 @@ type DelegationMessage struct {
 }
 
 type Event struct {
+	LateTranscript bool `json:",omitempty"` // Output for the just-completed response.
 	Kind           EventKind
 	Delegation     *Delegation
 	SessionID      string
@@ -393,6 +409,7 @@ type Event struct {
 	Arguments      string
 	Text           string
 	TextSource     string
+	textSeparator  string // Between independent text blocks in a turn; empty for streaming deltas.
 	PCM            []byte
 	Role           string
 	Final          bool

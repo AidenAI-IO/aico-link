@@ -10,6 +10,7 @@ Runs on the board under the board_hw_*.sh suites. Subcommands:
   loopback-level  loudest level of one tone in an audio-loopback --json file
   frame-stats     content statistics of a BMP screenshot, or the change
                   between two screenshots
+  capture-session keep HDMI capture active across board checks and mode changes
   mcu             request to the MCU service socket, printed as JSON
   mcu-events      wait for MCU hardware events (wake sources, HDMI plug)
   sleep-cycle     one coordinated suspend (s2idle or deep) and the checks of its
@@ -27,6 +28,7 @@ calibrate against a known-good board, not product limits.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime
 import json
 import math
@@ -590,8 +592,9 @@ def cmd_frame_stats(args: argparse.Namespace) -> int:
 # ---------------------------------------------------------------- sockets
 
 
-def uds_request(path: str, header: dict, timeout: float = 30.0, payload_length: int = 0) -> dict:
-    """MCU/BLE service framing: <u32 header length><u64 payload length><JSON header>."""
+@contextlib.contextmanager
+def uds_session(path: str, header: dict, timeout: float, payload_length: int = 0):
+    """Service framing: <u32 header length><u64 payload length><JSON header>."""
     body = json.dumps(header).encode("utf-8")
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
         peer.settimeout(timeout)
@@ -611,7 +614,37 @@ def uds_request(path: str, header: dict, timeout: float = 30.0, payload_length: 
         response = json.loads(receive(size))
         if extra:
             receive(extra)
+        yield peer, response
+
+
+def uds_request(path: str, header: dict, timeout: float = 30.0, payload_length: int = 0) -> dict:
+    with uds_session(path, header, timeout, payload_length) as (_, response):
         return response
+
+
+def cmd_capture_session(args: argparse.Namespace) -> int:
+    # Mode selection restarts the service, so renew the lease on disconnect.
+    parent = os.getppid()
+    while os.getppid() == parent:
+        try:
+            with uds_session(args.socket, {"type": "request", "method": "capture_session"}, 5) as (peer, reply):
+                if reply.get("status") != "OK":
+                    print("Capture session rejected:", reply, file=sys.stderr)
+                    return 1
+                print("Capture session active", flush=True)
+                peer.settimeout(1)
+                while os.getppid() == parent:
+                    try:
+                        peer.recv(1)
+                        break
+                    except socket.timeout:
+                        continue
+        except OSError:
+            pass  # The socket can be missing briefly during a restart.
+        except KeyboardInterrupt:
+            return 0
+        time.sleep(0.25)
+    return 0
 
 
 MCU_MUTATING_OPS = {"set_wakeup_timer", "cancel_wakeup_timer", "set_led"}
@@ -725,6 +758,15 @@ def read_int(path: str) -> int | None:
         return int(read_text(path).strip())
     except ValueError:
         return None
+
+
+def lineout_gain() -> int | None:
+    output = run_text(["amixer", "-c", "rv1106acodec", "cget", "name=DAC LINEOUT Volume"], timeout=3)
+    for line in output.splitlines():
+        key, _, value = line.partition("=")
+        if key.strip() == ": values" and value.strip().isdigit():
+            return int(value)
+    return None
 
 
 def watch_suspend(stop: threading.Event, entry: dict, base: float) -> None:
@@ -850,6 +892,7 @@ def cmd_sleep_cycle(args: argparse.Namespace) -> int:
             command = [sys.executable, args.fallback_power, "deep-sleep", "--execute"]
 
     fallback_s = args.hold_s if args.wake == "timer" else args.hold_s + args.timeout_s
+    lineout_before = lineout_gain()
     stats_before = read_int(SUSPEND_STATS)
     try:
         armed = mcu_write(sock, "set_wakeup_timer", delay_s=fallback_s)
@@ -923,6 +966,12 @@ def cmd_sleep_cycle(args: argparse.Namespace) -> int:
             report.info(line)
         return report.exit_code()
     report.pass_(f"{command_text} suspended and returned")
+    if lineout_before is None:
+        report.warn("DAC LINEOUT unavailable before suspend; cannot check gain retention")
+    else:
+        lineout_after = lineout_gain()
+        report.check(lineout_after == lineout_before,
+                     f"DAC LINEOUT gain: before suspend {lineout_before}, after resume {lineout_after}")
     stats_after = read_int(SUSPEND_STATS)
     irq_after = irq_count(args.irq_name)
     stats_delta = None if stats_before is None or stats_after is None else stats_after - stats_before
@@ -1434,6 +1483,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--min-std", type=float, default=4.0)
     p.add_argument("--min-colors", type=int, default=8)
     p.set_defaults(func=cmd_frame_stats)
+
+    p = sub.add_parser("capture-session", help="hold capture demand until interrupted")
+    p.add_argument("--socket", default="/run/frame_service/frame_service.sock")
+    p.set_defaults(func=cmd_capture_session)
 
     p = sub.add_parser("mcu", help="one MCU service request")
     p.add_argument("op")

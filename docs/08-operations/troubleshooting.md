@@ -321,9 +321,8 @@ Try reinitializing:
 systemctl restart aico-usb-gadget.service
 ```
 
-For iOS target devices, confirm Zoom is on and AssistiveTouch is off
-(`Settings > Accessibility`). Touch input is ignored in any other combination;
-keyboard input still works, which makes it look like a pointer-only fault.
+On iOS, check that `Settings > Accessibility > Zoom` is on. With Zoom off,
+the keyboard can still work even though the phone ignores touchpad input.
 
 If the host reports `unknown main item tag`, `item fetching failed`, or
 `hid-generic ... error -22`, the HID report descriptor was emitted as ASCII

@@ -558,3 +558,27 @@ def test_foreground_config_preserves_main_model_and_credential_reference(monkeyp
     assert parsed["model"] == tomllib.loads(base)["model"]
     assert parsed["voice_settings"]["realtime"]["providers"]["benchmark-foreground"]["api_key"] == "$TEST_REALTIME_KEY"
     assert "test-only-not-a-secret" not in rendered
+
+
+def test_scenario_uses_bridge_setup_budget_and_records_version(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from runner import scenario
+    from runner.runtask import run_one_task
+
+    budgets = []
+    def setup(*args, **kwargs):
+        budgets.append(kwargs["setup_timeout_sec"])
+        return {"mobilegym_commit": "deployed"}
+
+    monkeypatch.setattr(scenario, "prepare_task_isolation", setup)
+    task = TaskSpec(id="scenario", category="multi_step", prompt="Post", description_for_judge="Post",
+                    rubric=[], hard_assertions=HardAssertions(), scenario=ScenarioSpec(
+                        version=1, steps=[], completion={"turn": "initial", "delegation": "none"},
+                        assertions=[], policies=[], timeout_sec=30))
+    client = SimpleNamespace(collaboration_status=lambda: {}, fixture_state=lambda *args, **kw: {})
+    result = run_one_task(client, SimpleNamespace(name="suite", prompt_prefix=""), task, 1, tmp_path,
+                          None, None, "run", "http://bridge", execution_mode="realtime-text",
+                          fixture_token="fixture", setup_timeout_sec=1320)
+    assert budgets == [1320]
+    assert result.metrics["mobilegym_commit"] == "deployed"

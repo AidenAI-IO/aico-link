@@ -382,6 +382,7 @@ class HostProcessBridge(BridgeType):
         port: int,
         timeout_sec: float | None = None,
         wait_step: str = "",
+        process_env: dict[str, str] | None = None,
         **remember: Any,
     ) -> dict[str, Any]:
         """Start argv (cwd benchmark/) and wait for its /health; returns the health payload.
@@ -392,7 +393,7 @@ class HostProcessBridge(BridgeType):
         if ctx.cancelled():
             raise Cancelled()
         ctx.step(f"Starting the {self.process_label}")
-        pid = ctx.system.start_process(argv, cwd=ctx.benchmark_dir, log_path=ctx.bridge_log)
+        pid = ctx.system.start_process(argv, cwd=ctx.benchmark_dir, log_path=ctx.bridge_log, env=process_env)
         ctx.remember(bridge_pid=pid, bridge_module=self.module, bridge_port=port, bridge_host=bind_host, **remember)
 
         def died() -> str:

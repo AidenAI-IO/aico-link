@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"time"
 
+	"aico-agent/internal/openrouterapp"
 	"aico-agent/internal/providerretry"
 )
 
@@ -85,6 +86,7 @@ func (s *OpenRouterSTT) transcribeWAVAttempt(ctx context.Context, wavData []byte
 
 	req.Header.Set("Authorization", "Bearer "+s.apiKey)
 	req.Header.Set("Content-Type", "application/json")
+	openrouterapp.SetHeaders(req.Header)
 
 	resp, err := s.httpClient.Do(req)
 	if err != nil {

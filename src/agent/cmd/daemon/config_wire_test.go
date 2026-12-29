@@ -78,6 +78,12 @@ func TestConfigCheck_WireFormatContract(t *testing.T) {
 			wantInField: "vad_speech_threshold",
 		},
 		{
+			name: "explicit zero idle time is not the omitted default",
+			payload: `{"model":{"provider":"openai","model":"gpt-4"},
+				"agent":{"sleep_idle_minutes":0}}`,
+			wantInField: "sleep_idle_minutes",
+		},
+		{
 			name: "max_iterations below -1 nested under agent",
 			payload: `{"model":{"provider":"openai","model":"gpt-4"},
 				"search":{"provider":"duckduckgo"},
@@ -534,6 +540,7 @@ func TestWebConfigDTOTopLevelSectionsAreCovered(t *testing.T) {
 		"model",
 		"model_providers",
 		"ota",
+		"proactive_feed",
 		"quick_capture",
 		"search",
 		"storage",

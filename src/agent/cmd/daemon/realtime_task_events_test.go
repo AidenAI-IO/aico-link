@@ -316,7 +316,7 @@ func testLiveTaskDelivery(t *testing.T, provider string) {
 	if err := history.AppendMessages([]messages.Message{
 		{Role: messages.MessageRoleUser, Content: "previous question"},
 		{Role: messages.MessageRoleAssistant, Content: "previous answer"},
-		{Role: messages.MessageRoleNotice, Content: formatRealtimeTaskUpdates([]agenttask.Task{{ID: "private_id", Status: agenttask.StatusCompleted, Result: "flight CA1234"}}, nil)},
+		{Role: messages.MessageRoleNotice, Content: formatRealtimeTaskUpdates(nil, []agenttask.Task{{ID: "private_id", Status: agenttask.StatusCompleted, Result: "flight CA1234"}}, nil)},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -948,14 +948,27 @@ func TestRealtimeCommentaryProgressAckCannotSettleResult(t *testing.T) {
 	if pending := events.pending(); len(pending) != 0 {
 		t.Fatalf("progress entered the playback and standby path: %+v", pending)
 	}
-	if err := events.pushUpdates(func(update agenttask.Task) error {
+	// A replacement connection has no valid provider binding for the
+	// existing Worker. Reading that milestone must not acknowledge it.
+	provider := &delegationTestSession{}
+	delegations := newRealtimeDelegations(provider, realtimeVoiceToolExecutor{tasks: tasks})
+	if err := events.pushUpdates(func(update agenttask.Task) (bool, error) {
+		return delegations.reportProgress(t.Context(), update)
+	}, nil); err != nil || provider.message != "" || len(q.ListPending()) != 1 {
+		t.Fatalf("unbound progress was sent or lost: message=%q err=%v", provider.message, err)
+	}
+	delegations.byTask[task.ID] = "new-session-binding"
+	if err := events.pushUpdates(func(update agenttask.Task) (bool, error) {
+		if sent, err := delegations.reportProgress(t.Context(), update); !sent || err != nil {
+			t.Fatalf("bound progress not sent: %v", err)
+		}
 		if update.ID != task.ID || update.Progress != "searching" {
 			t.Fatalf("unexpected commentary: %+v", update)
 		}
 		// Finish while the progress write is in flight.
 		close(finish)
 		_, err := tasks.Wait(t.Context(), task.ID)
-		return err
+		return true, err
 	}, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -1277,4 +1290,29 @@ func TestRealtimeDirectSpeechUsesNotificationAndTaskQueues(t *testing.T) {
 	if len(replies) != 1 || replies[0] != "Your report is ready." {
 		t.Fatalf("expected the task speech but not the private notification in history: %q", replies)
 	}
+}
+
+func TestStandbyDeliverySkipsWithdrawnResult(t *testing.T) {
+	q, err := eventqueue.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tasks := agenttask.NewManager(staticTaskRunner{result: "Ready"})
+	defer tasks.Close()
+	if err := tasks.SetDeliveryQueue(q); err != nil {
+		t.Fatal(err)
+	}
+	task, err := tasks.Create("check")
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err = tasks.Wait(t.Context(), task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := standbyDelivery{task: task, cancel: func() {}, record: func(agenttask.Task) { t.Fatal("recorded cancelled result") }}
+	if _, _, err := tasks.Cancel(task.ID); err != nil {
+		t.Fatal(err)
+	}
+	s.settle(newRealtimeTaskEvents(tasks), true)
 }

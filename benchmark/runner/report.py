@@ -101,6 +101,7 @@ def write_summary(path: Path, suite_name: str, manifest: dict[str, Any],
         f"# {suite_name} — {manifest.get('run_id', '')}",
         "",
         f"Agent: {agent_label}",
+        *([f"MobileGym commit: {manifest['mobilegym_commit']}"] if manifest.get("mobilegym_commit") else []),
         f"Judge: {(manifest.get('judge_config') or {}).get('provider', 'none')}"
         f" / {(manifest.get('judge_config') or {}).get('model', 'none')}",
         f"Attempts: {agg['passed']}/{agg['tasks']} passed across {agg.get('unique_tasks', 0)} tasks",

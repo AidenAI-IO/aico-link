@@ -141,7 +141,7 @@ func TestUserAgentQuerySummarizesWorkerProgress(t *testing.T) {
 		if prefix.Model != cfg.Model.Model || fork.Model != cfg.Model.HelperModel {
 			t.Fatalf("worker model = %q, summary model = %q", prefix.Model, fork.Model)
 		}
-		if fork.Stream != prefix.Stream || !reflect.DeepEqual(fork.Tools, prefix.Tools) || len(fork.Tools) != 1 {
+		if fork.Stream != prefix.Stream || !reflect.DeepEqual(fork.Tools, prefix.Tools) || len(fork.Tools) != 2 { // Its own tool and finish.
 			t.Fatalf("fork changed %s worker streaming or tools", label)
 		}
 		if len(fork.Messages) != len(prefix.Messages)+1 || !reflect.DeepEqual(fork.Messages[:len(prefix.Messages)], prefix.Messages) {

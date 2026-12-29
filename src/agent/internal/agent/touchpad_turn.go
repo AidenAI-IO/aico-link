@@ -9,6 +9,7 @@ import (
 
 	"aico-agent/internal/agent/mnk"
 	"aico-agent/internal/agent/screen"
+	"aico-agent/internal/agent/screenprovider"
 	"aico-agent/internal/logging"
 )
 
@@ -55,6 +56,8 @@ type touchpadTurnCorrector struct {
 	landscapeTurn mnk.TouchpadTurn
 	// confirmed reports that a touch was seen landing with landscapeTurn.
 	confirmed bool
+	// Capture timestamps order observations across independent video subscriptions.
+	lastVideoTS uint64
 }
 
 func newTouchpadTurnCorrector(provider mnk.Provider, capture frameCapturer, screenState *screen.ScreenState) *touchpadTurnCorrector {
@@ -71,14 +74,13 @@ func newTouchpadTurnCorrector(provider mnk.Provider, capture frameCapturer, scre
 // only one a touch reads: the phone may come back turned the other way.
 func (c *touchpadTurnCorrector) observeScreenshot(width, height int) {
 	if height >= width {
-		c.reset()
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.resetLocked()
 	}
 }
 
-// reset drops the landscape turn after a portrait screenshot.
-func (c *touchpadTurnCorrector) reset() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+func (c *touchpadTurnCorrector) resetLocked() {
 	// The provider is written under the lock, as in prepare, so a landscape
 	// prepare cannot slip between the state change and this write.
 	if c.landscapeTurn != mnk.TouchpadUpright {
@@ -119,6 +121,40 @@ func (c *touchpadTurnCorrector) prepare() (pending bool) {
 	landscape, ok := c.landscape()
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.prepareOrientationLocked(landscape, ok)
+}
+
+// Both preview and Skydive can reset a turn. Even an apparently matching
+// orientation needs the lease: a Classic contact can change it concurrently.
+func (r *Runtime) observeVideoTurn(meta *screenprovider.FrameMetadata, prepare bool) {
+	if meta.ActiveCached {
+		return
+	}
+	tools := r.toolSnapshot()
+	if tools == nil || tools.touchpadTurn == nil {
+		return
+	}
+	release, _, _ := r.devicePermission.tryAcquire("")
+	if release == nil {
+		return
+	}
+	defer release()
+	c := tools.touchpadTurn
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if meta.CaptureTSNS < c.lastVideoTS {
+		return
+	}
+	c.lastVideoTS = meta.CaptureTSNS
+	landscape := meta.ActiveWidth > meta.ActiveHeight
+	if prepare && landscape != (c.provider.TouchpadTurn() != mnk.TouchpadUpright) {
+		c.prepareOrientationLocked(landscape, true)
+	} else if !landscape {
+		c.resetLocked()
+	}
+}
+
+func (c *touchpadTurnCorrector) prepareOrientationLocked(landscape, ok bool) bool {
 	switch {
 	case !ok:
 		// No screenshot since the last capture invalidation: the orientation

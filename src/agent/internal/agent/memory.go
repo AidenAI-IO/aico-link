@@ -148,6 +148,15 @@ func (m *MemoryManager) ClearAll(ctx context.Context, agentName string) error {
 		return nil
 	}
 
+	// A batch can hold pending records across a model call. Finish it before
+	// removing memory so it cannot commit old records into the new log.
+	notifications := filepath.Join(m.storageDir, "notifications")
+	notificationLock := notificationContextMutex(notifications)
+	if err := notificationLock.lockBatch(ctx); err != nil {
+		return err
+	}
+	defer notificationLock.unlockBatch()
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -175,7 +184,6 @@ func (m *MemoryManager) ClearAll(ctx context.Context, agentName string) error {
 		filepath.Join(m.storageDir, "device"),
 		filepath.Join(m.storageDir, "episodes"),
 		filepath.Join(m.storageDir, "lifecycle"),
-		filepath.Join(m.storageDir, "notifications"),
 		filepath.Join(m.storageDir, "session"),
 		filepath.Join(m.storageDir, "session_archive"),
 		filepath.Join(m.storageDir, "user"),
@@ -184,5 +192,12 @@ func (m *MemoryManager) ClearAll(ctx context.Context, agentName string) error {
 			return fmt.Errorf("remove filesystem memory path %q for %q: %w", path, agentName, err)
 		}
 	}
+
+	notificationLock.Lock()
+	defer notificationLock.Unlock()
+	if err := os.RemoveAll(notifications); err != nil {
+		return fmt.Errorf("remove filesystem memory path %q for %q: %w", notifications, agentName, err)
+	}
+	notificationLock.clearEpoch++
 	return nil
 }

@@ -1,7 +1,9 @@
 export interface PollingOptions<T> {
   interval: number | null;
   timeout?: number;
-  read(signal: AbortSignal): Promise<T>;
+  // A paginated read can start a fresh timeout for its next request
+  // without losing the signal that cancels the whole refresh.
+  read(signal: AbortSignal, resetTimeout: () => void): Promise<T>;
   sample(value: T): void;
   failed(error: unknown): void;
   pending?(): void;
@@ -21,13 +23,15 @@ export function startPolling<T>(options: PollingOptions<T>) {
     const controller = new AbortController();
     const started = generation;
     active = controller;
-    const timeout = setTimeout(
-      () => controller.abort(),
-      options.timeout ?? 4000,
-    );
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    function resetTimeout() {
+      clearTimeout(timeout);
+      timeout = setTimeout(() => controller.abort(), options.timeout ?? 4000);
+    }
+    resetTimeout();
     try {
       options.pending?.();
-      const value = await options.read(controller.signal);
+      const value = await options.read(controller.signal, resetTimeout);
       if (!stopped && generation === started && !controller.signal.aborted)
         options.sample(value);
     } catch (error) {

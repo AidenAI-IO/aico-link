@@ -26,6 +26,7 @@ export interface Timeline {
   omitted?: number;
 }
 export interface TaskDetail {
+  archived?: boolean;
   task: Task;
   timeline?: Timeline;
 }
@@ -93,6 +94,16 @@ export const cancelTaskAtom = atom(null, async (get, set, task: Task) => {
   }
   get(tasksAtom).refresh();
 });
+export function answerTakeover(taskID: string, optionID: string) {
+  return requestJSON<{ task?: Task }>(
+    `/api/agent-tasks/${encodeURIComponent(taskID)}/takeover`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ option_id: optionID }),
+    },
+  );
+}
 export function taskTitle(task: Pick<Task, "prompt" | "id">) {
   const first = String(task.prompt || "")
     .trim()

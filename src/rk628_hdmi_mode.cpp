@@ -19,8 +19,7 @@ static int mode_ioctl(int fd, unsigned long request, void* data) {
 
 bool prepare_rk628_hdmi_mode(
     int fd, const std::string& mode_file, const std::string& edid_directory,
-    std::string* selected_edid,
-    int (*ioctl_fn)(int, unsigned long, void*)) {
+    bool force, int (*ioctl_fn)(int, unsigned long, void*)) {
     std::string mode = "1080p60";
     FILE* file = fopen(mode_file.c_str(), "r");
     if (file) {
@@ -92,8 +91,7 @@ bool prepare_rk628_hdmi_mode(
         AICO_LOG_WARN("hdmi", "mode_edid_read_pending", "error=%s", strerror(errno));
         return false;
     }
-    *selected_edid = path;
-    if (ret == 0 && edid.blocks == 2 && current == desired) {
+    if (!force && ret == 0 && edid.blocks == 2 && current == desired) {
         AICO_LOG_INFO("hdmi", "mode_ready", "mode=%s changed=0", mode.c_str());
         return true;
     }

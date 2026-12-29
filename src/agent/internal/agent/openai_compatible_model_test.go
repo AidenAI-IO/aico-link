@@ -1610,24 +1610,43 @@ func TestOpenAICompatibleModelOmitsSessionHeaderByDefault(t *testing.T) {
 	}
 }
 
-func TestModelManagerSendsSessionHeaderOnlyForOpenRouter(t *testing.T) {
+func TestModelManagerOpenRouterAttribution(t *testing.T) {
 	for _, tc := range []struct {
-		provider   string
-		wantHeader bool
+		provider string
+		apiMode  string
 	}{
-		{"openrouter", true},
-		{"openai", false},
+		{"openrouter", modelAPIModeChatCompletions},
+		{"openai", modelAPIModeChatCompletions},
+		{"openrouter", modelAPIModeResponses},
+		{"openai", modelAPIModeResponses},
 	} {
-		t.Run(tc.provider, func(t *testing.T) {
-			var gotHeader string
+		t.Run(tc.provider+"/"+tc.apiMode, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				gotHeader = r.Header.Get("x-session-id")
+				headers := map[string]string{
+					"X-OpenRouter-Title": "Aico Link",
+					"HTTP-Referer":       "https://aico.link",
+				}
+				if tc.apiMode == modelAPIModeChatCompletions {
+					headers["x-session-id"] = "sess-123"
+				}
+				for name, want := range headers {
+					if tc.provider != "openrouter" {
+						want = ""
+					}
+					if got := r.Header.Get(name); got != want {
+						t.Errorf("%s = %q, want %q", name, got, want)
+					}
+				}
 				w.Header().Set("Content-Type", "application/json")
+				if tc.apiMode == modelAPIModeResponses {
+					w.Write([]byte(`{"id":"resp_test","status":"completed","output":[]}`))
+					return
+				}
 				w.Write([]byte(`{"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}`))
 			}))
 			defer server.Close()
 
-			mgr := NewModelManager(ModelConfig{Provider: tc.provider, Model: "m", APIKey: "k", BaseURL: server.URL}, ProxyConfig{})
+			mgr := NewModelManager(ModelConfig{Provider: tc.provider, APIMode: tc.apiMode, Model: "m", APIKey: "k", BaseURL: server.URL}, ProxyConfig{})
 			mgr.SetSessionIDProvider(func() string { return "sess-123" })
 			model, err := mgr.get()
 			if err != nil {
@@ -1638,12 +1657,6 @@ func TestModelManagerSendsSessionHeaderOnlyForOpenRouter(t *testing.T) {
 				Parts: []llms.ContentPart{llms.TextPart("hi")},
 			}}); err != nil {
 				t.Fatalf("GenerateContent() error = %v", err)
-			}
-			if tc.wantHeader && gotHeader != "sess-123" {
-				t.Fatalf("%s: x-session-id = %q, want sess-123", tc.provider, gotHeader)
-			}
-			if !tc.wantHeader && gotHeader != "" {
-				t.Fatalf("%s: x-session-id = %q, want empty", tc.provider, gotHeader)
 			}
 		})
 	}

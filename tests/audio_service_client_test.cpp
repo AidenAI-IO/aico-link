@@ -1,10 +1,10 @@
 #include "doctest.h"
 #include "audio_service_client.h"
 #include "audio_service_protocol.h"
+#include "temp_socket_path.h"
 #include "uds_server.h"
 #include "uds_message.h"
 #include <string>
-#include <unistd.h>
 
 using aico::AicoServiceStatus;
 using aico::AudioServiceClient;
@@ -13,23 +13,9 @@ using aico::UdsMessage;
 using aico::write_uds_message;
 using aico::audio_response_json;
 using aico::audio_json_u64;
+using test_support::TempSocketPath;
 
 namespace {
-
-struct TempSocketPath {
-    std::string path;
-
-    TempSocketPath() {
-        char tmpl[] = "/tmp/aico_audio_client_XXXXXX";
-        int fd = ::mkstemp(tmpl);
-        REQUIRE(fd >= 0);
-        ::close(fd);
-        ::unlink(tmpl);
-        path = tmpl;
-    }
-
-    ~TempSocketPath() { ::unlink(path.c_str()); }
-};
 
 // Minimal stub server: responds to a single request with a fixed JSON reply.
 struct StubServer {
@@ -112,13 +98,25 @@ TEST_CASE("AudioServiceClient::stop_recording propagates SESSION_NOT_FOUND") {
 // start_playback
 // -----------------------------------------------------------------------
 
-TEST_CASE("AudioServiceClient::start_playback parses session_id from response") {
-    StubServer stub(R"({"status":"OK","session_id":"7"})");
+TEST_CASE("AudioServiceClient preserves the playback session ID from start to stop") {
+    TempSocketPath sock;
+    UdsServer server(sock.path.c_str(), [](const UdsMessage& req, int fd) {
+        if (req.header_json.find("start_playback") != std::string::npos) {
+            write_uds_message(fd, R"({"status":"OK","session_id":"9007199254740993"})", {});
+        } else if (req.header_json.find("stop_playback") != std::string::npos &&
+                   audio_json_u64(req.header_json.c_str(), "session_id") == 9007199254740993ULL) {
+            write_uds_message(fd, audio_response_json(AicoServiceStatus::OK), {});
+        } else {
+            write_uds_message(fd, audio_response_json(AicoServiceStatus::SESSION_NOT_FOUND), {});
+        }
+    });
+    REQUIRE(server.start() == AicoServiceStatus::OK);
 
-    AudioServiceClient client(stub.path());
+    AudioServiceClient client(sock.path.c_str());
     aico::PlaybackStartResult ps;
     REQUIRE(client.start_playback({}, &ps) == AicoServiceStatus::OK);
-    CHECK(ps.session_id == 7ULL);
+    CHECK(ps.session_id == 9007199254740993ULL);
+    CHECK(client.stop_playback(ps.session_id) == AicoServiceStatus::OK);
 }
 
 // -----------------------------------------------------------------------

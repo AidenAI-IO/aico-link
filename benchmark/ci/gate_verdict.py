@@ -5,7 +5,8 @@ verdict. The gate adds the verdict: every gated task must pass. Agent and judge
 calls are nondeterministic, so a task counts as passed when any pass over it
 succeeded; the workflow reruns only the tasks that did not pass, and a task
 fails the gate only when it never passes. A task without a result (setup
-failure, killed case) counts as not passed.
+failure, killed case) counts as not passed. A case that spans multiple
+MobileGym versions contributes no verdicts, even for tasks marked passed.
 
 A failed attempt whose model wrote its tool call as reply text instead of
 calling the tool is recorded as "model_format". That is a known model output
@@ -23,6 +24,7 @@ import re
 import sys
 from pathlib import Path
 
+from ci.run_case import MOBILEGYM_VERSION_MIXED, mixed_mobilegym_run
 from ci.plan import (
     BENCHMARK_ROOT,
     DEFAULT_GATE_PATH,
@@ -57,7 +59,7 @@ class TaskVerdict:
 
     @property
     def flaky(self) -> bool:
-        return self.passed and self.statuses[0] != "passed"
+        return self.passed and self.statuses[0] not in {"passed", MOBILEGYM_VERSION_MIXED}
 
     @property
     def kind(self) -> str:
@@ -91,7 +93,10 @@ def _wrote_tool_call_as_text(run_dir: Path, row: dict) -> bool:
     return bool(TEXT_TOOL_CALL.fullmatch(str(trace.get("final_response") or "")))
 
 
-def _task_statuses(run_dir: Path) -> dict[str, list[str]]:
+def _task_statuses(run_dir: Path) -> dict[str, list[str]] | None:
+    """Return None when the whole pass is invalid, including unrecorded tasks."""
+    if mixed_mobilegym_run(run_dir):
+        return None
     statuses: dict[str, list[str]] = {}
     try:
         lines = (run_dir / "results.jsonl").read_text(encoding="utf-8").splitlines()
@@ -132,6 +137,10 @@ def judge(
         for task_id in case.task_ids:
             statuses: list[str] = []
             for results in per_pass:
+                if results is None:
+                    if "passed" not in statuses:
+                        statuses.append(MOBILEGYM_VERSION_MIXED)
+                    continue
                 found = results.get(task_id)
                 if found:
                     statuses.extend(found)

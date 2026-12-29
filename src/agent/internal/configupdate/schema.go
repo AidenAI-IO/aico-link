@@ -28,6 +28,7 @@ type Config struct {
 	QuickCapture        QuickCapture                  `json:"quick_capture"`
 	Storage             Storage                       `json:"storage"`
 	VoiceNotifications  VoiceNotifications            `json:"voice_notifications"`
+	ProactiveFeed       ProactiveFeed                 `json:"proactive_feed"`
 	Device              Device                        `json:"device"`
 	Log                 Log                           `json:"log"`
 	OTA                 OTA                           `json:"ota"`
@@ -367,6 +368,18 @@ type Device struct {
 	DeviceType string `json:"device_type"`
 }
 
+type ProactiveFeed struct {
+	Enabled               bool                 `json:"enabled"`
+	NotificationFrequency string               `json:"notification_frequency"`
+	Sources               ProactiveFeedSources `json:"sources"`
+}
+
+type ProactiveFeedSources struct {
+	Calendar bool `json:"calendar"`
+	Location bool `json:"location"`
+	Health   bool `json:"health"`
+}
+
 type VoiceNotifications struct {
 	Enabled       *bool                         `json:"enabled"`
 	MaxPending    int                           `json:"max_pending"`
@@ -476,6 +489,8 @@ type Agent struct {
 	VoiceSpeakerMaxProfiles        int     `json:"voice_speaker_max_profiles"`
 	TapWakeupEnabled               bool    `json:"tap_wakeup_enabled"`
 	KeywordWakeupEnabled           bool    `json:"keyword_wakeup_enabled"`
+	KeepWakeup                     bool    `json:"keep_wakeup"`
+	SleepIdleMinutes               *int    `json:"sleep_idle_minutes"`
 	MCPEnabled                     bool    `json:"mcp_enabled"`
 	UIGroundingEnabled             bool    `json:"ui_grounding_enabled"`
 	VoiceStreamingTTSEnabled       bool    `json:"voice_streaming_tts_enabled"`
@@ -635,6 +650,15 @@ func (d Config) ToAgentConfig() agent.Config {
 				CodeTTLSeconds:    d.VoiceNotifications.Expiration.CodeTTLSeconds,
 			},
 		},
+		ProactiveFeed: agent.ProactiveFeedConfig{
+			Enabled:               boolPtr(d.ProactiveFeed.Enabled),
+			NotificationFrequency: d.ProactiveFeed.NotificationFrequency,
+			Sources: agent.ProactiveFeedSourcesConfig{
+				Calendar: boolPtr(d.ProactiveFeed.Sources.Calendar),
+				Location: boolPtr(d.ProactiveFeed.Sources.Location),
+				Health:   boolPtr(d.ProactiveFeed.Sources.Health),
+			},
+		},
 		Log: agent.LogConfig{
 			LLMHTTPRetentionDays: d.Log.LLMHTTPRetentionDays,
 			Level:                d.Log.Level,
@@ -714,6 +738,8 @@ func (d Config) ToAgentConfig() agent.Config {
 		VoiceSpeakerMaxProfiles:        d.Agent.VoiceSpeakerMaxProfiles,
 		TapWakeupEnabled:               boolPtr(d.Agent.TapWakeupEnabled),
 		KeywordWakeupEnabled:           boolPtr(d.Agent.KeywordWakeupEnabled),
+		KeepWakeup:                     d.Agent.KeepWakeup,
+		SleepIdleMinutes:               d.Agent.SleepIdleMinutes,
 		MCPEnabled:                     boolPtr(d.Agent.MCPEnabled),
 		UIGroundingEnabled:             boolPtr(d.Agent.UIGroundingEnabled),
 		VoiceStreamingTTSEnabled:       boolPtr(d.Agent.VoiceStreamingTTSEnabled),
@@ -1050,6 +1076,15 @@ func FromAgentConfig(cfg agent.Config) Config {
 				CodeTTLSeconds:    cfg.VoiceNotifications.Expiration.CodeTTLSeconds,
 			},
 		},
+		ProactiveFeed: ProactiveFeed{
+			Enabled:               cfg.ProactiveFeed.EnabledOrDefault(),
+			NotificationFrequency: string(cfg.ProactiveFeed.FrequencyOrDefault()),
+			Sources: ProactiveFeedSources{
+				Calendar: cfg.ProactiveFeed.Sources.CalendarOrDefault(),
+				Location: cfg.ProactiveFeed.Sources.LocationOrDefault(),
+				Health:   cfg.ProactiveFeed.Sources.HealthOrDefault(),
+			},
+		},
 		Log: Log{
 			LLMHTTPRetentionDays: cfg.Log.LLMHTTPRetentionDaysOrDefault(),
 			Level:                cfg.Log.LevelOrDefault(),
@@ -1126,6 +1161,8 @@ func FromAgentConfig(cfg agent.Config) Config {
 			VoiceSpeakerMaxProfiles:        cfg.VoiceSpeakerMaxProfilesOrDefault(),
 			TapWakeupEnabled:               cfg.TapWakeupEnabledOrDefault(),
 			KeywordWakeupEnabled:           cfg.KeywordWakeupEnabledOrDefault(),
+			KeepWakeup:                     cfg.KeepWakeup,
+			SleepIdleMinutes:               new(cfg.SleepIdleMinutesOrDefault()),
 			MCPEnabled:                     cfg.MCPEnabledOrDefault(),
 			UIGroundingEnabled:             cfg.UIGroundingEnabledOrDefault(),
 			VoiceStreamingTTSEnabled:       cfg.VoiceStreamingTTSEnabledOrDefault(),

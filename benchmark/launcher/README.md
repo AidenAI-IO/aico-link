@@ -46,7 +46,7 @@ uv run --locked python -m launcher
 Both Git settings apply only to this checkout. `pico-sdk/` stays excluded and is
 not needed for the Launcher or iOS bridge. The container's Linux scripts are
 also pinned to LF in `.gitattributes` so Git for Windows cannot turn their
-shebangs into CRLF. No `make`, WSL shell, or MobileGym submodule is needed for
+shebangs into CRLF. Neither `make` nor a WSL shell is needed for
 this Launcher command.
 
 If this network requires a proxy, configure Docker Desktop's proxy and set
@@ -90,8 +90,8 @@ instances need the launcher to renew their bridge route; see
 2. **Pick a bridge type** and fill in its fields. **Check** probes the host and
    reports what is missing.
 3. **Save and start.** The instance moves through `starting` (with the current
-   step) to `running`, and the UI shows links to Config Web, the Agent Web UI,
-   the terminal (when enabled), and the MobileGym view (when present).
+   step) to `running`, and the UI shows links to Config Web, the Agent Web UI
+   and the terminal (when enabled).
 4. **Configure a model** in Config Web, then chat in the Agent Web UI.
 
 Each instance keeps its Agent data (configuration, memory, logs) in its own
@@ -124,13 +124,29 @@ fixed ports under the instance's advanced options.
 | Type | What it controls | Prerequisites |
 | --- | --- | --- |
 | No device | Nothing. Chat only. | None |
-| MobileGym simulator | A simulated Android phone in a Docker container, with its own web view | Docker and a Git checkout of this repository (the launcher reads the pinned MobileGym commit; the submodule does not need to be initialized). The first start builds `aico-mobilegym-simulator:py311`, which can take 10 minutes or more. |
+| MobileGym simulator | A simulated Android phone accessed through the [phone API](../mobilegym/README.md) | Enter the required **MobileGym phone API URL** (API root without `/v1`). Enter the **MobileGym API key** or set `MOBILEGYM_API_KEY` before launching. |
 | Android (ADB) | An Android phone, emulator, or VM | [Android SDK Platform Tools](https://developer.android.com/tools/releases/platform-tools) (`adb`) and an authorized device. **Check** lists devices from `adb devices` and reports a missing or wrong **adb path**. |
 | Host desktop | This computer's screen, mouse, and keyboard | macOS or Linux with a graphical session. See [Host desktop](#host-desktop). |
 | iPhone Mirroring | A real iPhone through Apple's iPhone Mirroring app | macOS with iPhone Mirroring set up and Xcode Command Line Tools. See [iPhone Mirroring](#iphone-mirroring). |
 | iOS device | A real iPhone over USB through WebDriverAgent | macOS or Windows, Apple USB drivers on Windows, and a signed WebDriverAgent installed on the phone. See [iOS device](#ios-device). |
 | Virtual iPhone | A [vphone-cli](../../docs/10-benchmark/vphone-cli-setup-guide-en.md) virtual iPhone | macOS with a running vphone VM. See [Virtual iPhone](#virtual-iphone). |
 | Custom bridge | Any service that implements the [Environment Bridge Protocol](../environment_bridge.md) | A running bridge. Enter the URL the Agent container should use, normally `http://host.docker.internal:<port>`; `127.0.0.1` and `localhost` are rewritten to `host.docker.internal` for the container. The launcher checks `/health` at the address containers reach this computer at and derives the device type from the reported platform. On Linux that address is the Docker bridge gateway (usually `172.17.0.1`), so a bridge on this computer must listen on `0.0.0.0` or that gateway; a bridge that listens only on `127.0.0.1` is reported by **Check** and refused at start. |
+
+Each MobileGym instance leases one phone. For parallel environments, use the
+[standalone benchmark bridge](../mobilegym/README.md#start-the-bridge).
+A valid `MOBILEGYM_PHONE_API_URL` in the Launcher environment prefills the URL
+field. **Check** uses the URL in the form, and each instance starts with its
+saved URL. For older instances without a saved URL, click **Edit**, confirm the
+URL, and save before starting.
+
+A key entered in the dialog overrides `MOBILEGYM_API_KEY`. Launcher keeps it in
+memory for that instance and URL only. Leave the field blank when editing to
+keep the current key, or type a replacement. Changing the URL or bridge type
+and saving clears the old key. After restarting Launcher, re-enter the key
+before the next instance start or use the environment variable. Launcher never
+returns the key to the browser or saves it in `state.json`. **Check** verifies
+the key format and API version; the phone service authenticates the key when
+the bridge leases a phone.
 
 Launcher-started MobileGym environments enable an active simulated Aico App for
 each Agent route by default. The Agent state therefore reports
@@ -174,11 +190,10 @@ Each instance claims its own bridge route with the task and episode id
 `launcher-<id>`; bridges that claim a route at startup (iPhone Mirroring, iOS
 device, virtual iPhone) get the same id. Stopping an instance stops the Agent
 container first, which releases that route, and then stops the bridge the
-launcher started (a bridge process on this computer or the MobileGym
-container). A bridge process is signalled only while its command line still
+launcher started on this computer. A bridge process is signalled only while its command line still
 runs the bridge module, so a recycled process id is never stopped. The iOS
 device bridge receives a cooperative stop request on Windows and POSIX and gets 15 seconds to stop WebDriverAgent and close its device
-tunnel before it is killed; the other bridge processes get 5 seconds. iOS stop
+tunnel before it is killed; MobileGym gets 90 seconds to release phones. Other bridges get 5 seconds. iOS stop
 requests also cancel startup downloads and wait for their child processes to be
 reaped. Forced iOS stops verify the unique per-start stop-file argument as well
 as the module. If a recovered process cannot be identified, its shutdown request,
@@ -355,7 +370,7 @@ Everything the launcher keeps is under the state directory
 | `launcher.lock` | Held by the running launcher so only one uses this directory |
 | `builds/<id>.log` | Image build output |
 | `instances/<id>/launcher.log` | Lifecycle steps and errors for one instance |
-| `instances/<id>/bridge.log` | Bridge process output, bridge dependency installs, or MobileGym image build output |
+| `instances/<id>/bridge.log` | Bridge process output, bridge dependency installs, or MobileGym connection errors |
 | `pyenv/<name>/` | Python environments for the desktop and iOS device bridges |
 
 Only one launcher can use a state directory at a time; a second one exits
@@ -366,7 +381,7 @@ Agent output comes from `docker logs` and from `/userdata/agent/log/agent.log`
 inside the container; the **Logs** dialog shows all three sources.
 
 Docker objects carry the label `io.aico.launcher.instance=<id>` and are named
-`aico-launcher-<id>-agent`, `aico-launcher-<id>-mobilegym`, and
+`aico-launcher-<id>-agent` and
 `aico-launcher-<id>-data` (volume). To list them:
 
 ```bash
@@ -406,7 +421,6 @@ The **Settings** panel applies to image builds and new starts:
 | --- | --- |
 | Base image | Passed as `BASE_IMAGE` to `docker build`. Use a mirror of the pinned Debian image, for example `docker.1ms.run/library/debian:trixie-slim@sha256:<digest>`. Keep the same digest. |
 | Go download base | Passed as `GO_DOWNLOAD_BASE`, for example `https://golang.google.cn/dl`. The archive checksum is still verified. |
-| MobileGym Node image | Passed as `MOBILEGYM_NODE_IMAGE` when the simulator image is built, for example `docker.1ms.run/library/node:22-bookworm`. |
 | Pass host proxy settings | Passes the launcher's `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY` (and lowercase forms) to builds and to Agent containers. `NO_PROXY` always includes `localhost`, `127.0.0.1`, and `host.docker.internal`. A proxy on the host's loopback is rewritten to `host.docker.internal`. On Linux that name reaches the Docker bridge gateway, not `127.0.0.1`, so the proxy must listen on `0.0.0.0` or the gateway address. |
 
 Empty fields keep the Dockerfile defaults. Images that Docker pulls by name
@@ -461,6 +475,6 @@ such as `registry-mirrors` in Docker Desktop's Docker Engine configuration.
 - **The instance shows an error after the launcher restarted.** A container or
   bridge exited while the launcher was not running. Open **Logs**, then start
   the instance again; the launcher removes leftovers first.
-- **The MobileGym start takes a long time.** The first start builds the
-  simulator image. Follow the bridge log; later starts reuse the image until the
-  pinned MobileGym commit changes.
+- **MobileGym fails to start.** Check the API root and re-enter the API key in
+  the instance settings, or check `MOBILEGYM_API_KEY` in the Launcher environment.
+  Check the bridge log for capacity limits or a service upgrade.

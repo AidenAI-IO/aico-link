@@ -2,19 +2,161 @@ package agent
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"image"
+	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"aico-agent/internal/agent/screen"
 	"aico-agent/internal/agent/screenprovider"
 )
+
+func TestHTTPStabilityPoll(t *testing.T) {
+	var polls, full atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct{ Format string }
+		if json.NewDecoder(r.Body).Decode(&request) != nil || request.Format != "raw" || r.Header.Get("benchmark-task-id") != "demo" {
+			t.Error("poll must preserve raw capture and task routing")
+		}
+		if budget := r.Header.Get("X-Aico-Stability-Grid-Ms"); budget != "" {
+			if ms, err := strconv.Atoi(budget); err != nil || ms < 1 || ms > 2000 {
+				t.Errorf("bad budget %q", budget)
+			}
+			switch polls.Add(1) {
+			case 1:
+				grid := make([]byte, 40*80*8)
+				for i := 0; i < len(grid); i += 8 {
+					binary.LittleEndian.PutUint32(grid[i:], 160)
+					binary.LittleEndian.PutUint32(grid[i+4:], 2)
+				}
+				_, _ = w.Write([]byte(`{"ok":true,"data":{"meta":{"seq":1,"width":40,"height":80,"stride":320,"pixel_format":"luma_grid"},"image":"` + base64.StdEncoding.EncodeToString(grid) + `"}}`))
+				return
+			case 2:
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+		}
+		full.Add(1)
+		_, _ = w.Write([]byte(`{"ok":true,"data":{"meta":{"seq":2,"width":2,"height":2,"pixel_format":"nv12"},"image":"ICAgIA=="}}`))
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	state := &screen.ScreenState{}
+	tool := NewWaitStableScreenTool(screenprovider.NewHTTP(server.URL, "demo"), ScreenStableDefaults{}, state)
+	_, means, err := tool.waitFrameCapture(ctx, false)()
+	if err != nil || len(means.means) != 3200 || means.means[0] != 80 {
+		t.Fatalf("grid decoding failed: %v", err)
+	}
+	result, err := tool.wait(ctx, "{}")
+	if err != nil || result.Stable || !result.OK || full.Load() != 0 {
+		t.Fatalf("expired poll should finish unstable without retry: %+v %v", result, err)
+	}
+	// A legacy bridge can still return pixels to an opted-in client.
+	for _, change := range []bool{false, true, false} {
+		meta, means, err := tool.waitFrameCapture(ctx, change)()
+		if err != nil || meta.PixelFormat != "nv12" || means.means[0] != 32 {
+			t.Fatalf("pixel fallback: %v %v", meta, err)
+		}
+		if change {
+			state.UpdateActiveArea(2, 2, screen.ScreenActiveArea{Width: 1, Height: 2, Valid: true})
+		}
+	}
+	if polls.Load() != 3 || full.Load() != 3 {
+		t.Fatal("conditional and cropped waits must request pixels")
+	}
+}
+
+func TestStabilityStandaloneCapture(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "frame.sock")
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	client := screenprovider.NewFallbackFromSources(screenprovider.NewFrameService(path), nil)
+	tool := NewWaitStableScreenTool(client, ScreenStableDefaults{TimeoutMs: 500, StableMs: 1})
+	done := make(chan error, 1)
+	var output string
+	go func() {
+		var err error
+		output, err = tool.Call(ctx, "{}")
+		done <- err
+	}()
+
+	deadline, _ := ctx.Deadline()
+	listener.SetDeadline(deadline)
+	var lease net.Conn
+	frames := 0
+	for {
+		conn, err := listener.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		conn.SetDeadline(deadline)
+		header, _, err := readUDSMessage(conn)
+		var req struct {
+			Method, Format string
+			Timeout        int `json:"timeout_ms"`
+		}
+		if err != nil || json.Unmarshal(header, &req) != nil {
+			t.Fatalf("request: %s %v", header, err)
+		}
+		switch req.Method {
+		case "capture_session":
+			lease = conn
+			err = writeUDSMessage(conn, []byte(`{"status":"OK"}`), nil)
+		case "health":
+			err = writeUDSMessage(conn, []byte(`{"status":"OK","capture_mode":"on_demand","state":"RUNNING","active_capture_sessions":1}`), nil)
+		case "latest_frame":
+			if lease == nil {
+				t.Fatal("capture started without a session")
+			}
+			frames++
+			if frames == 1 {
+				if req.Timeout <= 500 {
+					t.Fatalf("cold lock got only the motion budget: %s", header)
+				}
+				time.Sleep(550 * time.Millisecond)
+			}
+			format := "nv12"
+			if req.Format == "jpeg" {
+				format = "jpeg"
+			}
+			reply := `{"status":"OK","frame":{"seq":` + strconv.Itoa(frames) + `,"pixel_format":"` + format + `","width":2,"height":2,"bytes":6}}`
+			err = writeUDSMessage(conn, []byte(reply), []byte{80, 80, 80, 80, 128, 128})
+		default:
+			t.Fatalf("unexpected request: %s", header)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if req.Format == "jpeg" {
+			break
+		}
+	}
+	var result waitStableScreenObservationResult
+	if err := <-done; err != nil || json.Unmarshal([]byte(output), &result) != nil || !result.Stable {
+		t.Fatalf("wait after cold lock: %s, %v", output, err)
+	}
+	if _, err := lease.Read(make([]byte, 1)); err != io.EOF {
+		t.Fatalf("capture lease not released: %v", err)
+	}
+}
 
 func TestStabilityBlockedCapture(t *testing.T) {
 	for _, mode := range []string{"cancel", "timeout", "observation"} {
@@ -72,7 +214,8 @@ func TestStabilityBlockedCapture(t *testing.T) {
 			select {
 			case err := <-done:
 				if mode == "timeout" {
-					if err != nil || !result.OK || result.Stable || result.ElapsedMs < 490 {
+					if err != nil || !result.OK || result.Stable || result.ElapsedMs < 490 ||
+						result.Reason != "capture_unavailable" || result.FramesDiffered != nil {
 						t.Fatalf("timeout result=%+v err=%v", result, err)
 					}
 				} else if !errors.Is(err, context.Canceled) {

@@ -8,6 +8,33 @@ import (
 
 const streamingSTTPreReadyBufferDuration = 2 * time.Second
 
+// sttPCMPacketBuffer collects PCM across uploads. The uploader holds its lock
+// while buffering, then writes the returned packets after releasing the lock.
+type sttPCMPacketBuffer struct {
+	packetBytes int
+	pending     []byte
+}
+
+func (b *sttPCMPacketBuffer) append(pcm []byte) ([][]byte, error) {
+	if b.packetBytes <= 0 {
+		return nil, fmt.Errorf("invalid packet size: audio format produces zero-byte packets (bit_width must be >= 8)")
+	}
+	b.pending = append(b.pending, pcm...)
+	var packets [][]byte
+	for len(b.pending) >= b.packetBytes {
+		packet := append([]byte(nil), b.pending[:b.packetBytes]...)
+		packets = append(packets, packet)
+		b.pending = b.pending[b.packetBytes:]
+	}
+	return packets, nil
+}
+
+func (b *sttPCMPacketBuffer) drain() []byte {
+	tail := b.pending
+	b.pending = nil
+	return tail
+}
+
 // sttPCMPreReadyBuffer retains the beginning of a recording while a provider
 // streaming session negotiates. It is deliberately bounded so a slow or
 // unavailable provider cannot turn the recording path into an unbounded queue.

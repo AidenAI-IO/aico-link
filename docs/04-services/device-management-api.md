@@ -27,8 +27,10 @@ All public endpoints use the `/api` root without an additional version prefix:
 | Configuration | `GET /api/config/backup` | Download the persisted grouped `agent.toml` backup |
 | Configuration | `PUT /api/config/backup` | Validate, atomically restore, and apply a grouped TOML backup |
 | Configuration | `POST /api/config/reset` | Queue a durable board factory reset and reboot; the legacy confirmation retains the limited Agent configuration reset |
-| Memory | `POST /api/memory/reset` | Clear conversation history and persisted memory, then restart the Agent; a host-launched local Agent is not restarted and starts a new session instead (`agent_restart_scheduled: false`) |
-| Conversation | `POST /api/conversation/reset` | Clear the current conversation history only; memory is kept and the Agent keeps running |
+| Memory | `POST /api/memory/reset` | Clear conversation history, saved memories, feed items, pending feed notifications, dismissals and evaluation progress. The board restarts the Agent. A host-launched local Agent starts a new session without restarting (`agent_restart_scheduled: false`). |
+| Proactive feed | `GET /api/proactive-feed/sources` | Return `known` and `connected_apps` from the companion App's last source report. Available on the board. |
+| Proactive feed | `POST /api/proactive-feed/clear` | Remove all [feed items](../05-agent/proactive-feed.md#items) and their pending notifications. Record the dismissals and keep evaluation progress. |
+| Conversation | `POST /api/conversation/reset` | Clear the current conversation history, proactive feed, pending feed notifications, dismissals and evaluation progress. Saved memories remain and the Agent keeps running. |
 | Models | `GET /api/models?provider=...&record=...&locale=...` | List models using the selected saved provider record. `provider=openrouter&output_modalities=decisions` fetches native Decisions models from OpenRouter's public catalog |
 | Models | `POST /api/models?locale=...` | List models using unsaved settings. Send `provider`, optional `api_key`, optional saved `record`, and optional Ollama `base_url` as JSON |
 | STT test | `POST /api/config-test/stt/start` | Start a microphone recording test using the submitted unsaved settings |
@@ -40,6 +42,8 @@ All public endpoints use the `/api` root without an additional version prefix:
 | Device | `GET /api/device/status` | Read the device, firmware/component versions, Agent process, USB/HID, and capability summary |
 | Device | `GET /api/device/firmware` | Read firmware/component and business package versions without probing Agent readiness |
 | Device | `POST /api/device/reboot` | Reboot the device |
+| Device | `POST /api/device/reboot-recovery` | Reboot into USB Loader mode for firmware recovery; `202` means systemd accepted the request |
+| Agent | `POST /api/keepalive` | Forward a foreground keepalive to the Agent. No body; returns `200` with `{"ok":true}` on success. See [automatic sleep](../01-getting-started/firmware.md#system-suspend). |
 | Agent | `POST /api/agent/restart` | Restart the Agent process; Config Web and the USB link stay up |
 | Security | `GET /api/security/lan-access` | Read the LAN access switch and whether a device password is set |
 | Security | `PUT /api/security/lan-access` | Turn LAN access on or off and set the device password |
@@ -74,12 +78,17 @@ the configuration portal, and the Agent does not expose duplicate models, STT
 test, or storage-management handlers on port 8080.
 
 The endpoints that restart or reset something from a plain POST (`POST
-/api/agent/restart`, `/api/device/reboot`, `/api/memory/reset`,
-`/api/conversation/reset`, `/api/config/reset`) and `POST /api/config/plan`
+/api/agent/restart`, `/api/device/reboot`, `/api/device/reboot-recovery`, `/api/memory/reset`,
+`/api/conversation/reset`, `/api/proactive-feed/clear`, `/api/config/reset`),
+`POST /api/config/plan`, and `POST /api/keepalive`
 refuse cross-site requests with `403`: a browser request whose
 `Sec-Fetch-Site` is `cross-site`, or whose `Origin` names another host.
 Requests without an `Origin` (curl, the companion app's native code) are
 accepted.
+
+`POST /api/device/reboot-recovery` returns `409` if an OTA update is queued
+or running. Once recovery is accepted, new OTA requests return `423` until
+shutdown. If systemd rejects the reboot, the reservation is released.
 
 `POST /api/config/reset` with `{"confirm":"factory-reset"}` queues a board-only
 factory reset. HTTP 202 means the request is durably accepted; cleanup runs
@@ -305,7 +314,7 @@ serving previously migrated audio.
 ## Wi-Fi Task Lifecycle
 
 `GET /api/network/wifi/status` returns `wifi` (saved profiles with redacted
-proxy URLs) and `wifi_status` (current `connected`, `ssid`, `state`,
+proxy URLs) and `wifi_status` (current `connected`, `ipv4_ready`, `ssid`, `state`,
 `ip_address`, optional `signal_dbm`, and `observed_at_unix_us`, the device's
 Unix timestamp in microseconds when the primary probe completed). The aggregate
 snapshot carries the same timestamp so clients can compare radio observations
@@ -322,6 +331,11 @@ including when the proxy profile file cannot be read.
 Radio association and the task outcome are separate: `connected` reflects
 association, while task success also requires address acquisition and
 persistence. A newly associated SSID may not be saved until its task succeeds.
+After wake, `connected` can be true several seconds before `ipv4_ready`.
+The latter requires association, a non-link-local unicast IPv4 address, and
+an active IPv4 default route on the Wi-Fi interface itself. It does not
+test DNS or Internet access. A LAN-only network can remain associated
+without a default route.
 
 `PUT /api/network/wifi/connection` returns HTTP 202 with a `task_id` immediately.
 The task has a 120-second total deadline covering candidate application,

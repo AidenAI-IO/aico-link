@@ -276,9 +276,8 @@ cat /sys/kernel/config/usb_gadget/aico_hid/UDC
 systemctl restart aico-usb-gadget.service
 ```
 
-对于 iOS 目标设备，请确认已开启“缩放”（Zoom）并关闭“辅助触控”（AssistiveTouch）
-（`Settings > Accessibility`）。其他任何组合下触控输入都会被忽略；键盘输入仍然有效，因此看起来
-像是只有指针出了问题。
+在 iOS 上，请确认已开启 `Settings > Accessibility > Zoom`（缩放）。关闭缩放时，
+即使键盘仍能正常工作，手机也会忽略触控板输入。
 
 如果主机报告 `unknown main item tag`、`item fetching failed` 或 `hid-generic ... error -22`，
 说明 HID 报告描述符是以 ASCII 文本而非原始字节写出的。描述符必须使用 POSIX 八进制转义写入，

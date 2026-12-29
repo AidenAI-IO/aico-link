@@ -1,5 +1,6 @@
 #pragma once
 
+#include "frame_service_defaults.h"
 #include "frame_service_protocol.h"
 #include <string>
 #include <functional>
@@ -37,7 +38,7 @@ struct VideoStreamOptions {
     uint32_t fps = 15;
     uint32_t quality = 80;
     uint32_t bitrate = 4000000;
-    uint32_t timeout_ms = 4000;
+    uint32_t timeout_ms = kDefaultFrameWaitMs;
     uint64_t since_seq = 0;
     bool crop_black = false;
 };

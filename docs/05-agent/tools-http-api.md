@@ -114,9 +114,9 @@ connection, but the tool continues running and still detaches the keyboard at
 the end. The caller may need to reconnect and observe the resulting screen if
 the response socket was lost. This applies to keyboard, pointer/touch,
 composite text/search, and quick-action tools that can participate in the
-serialized HID flow. Within one HTTP invocation, the first keyboard action
-attaches the keyboard and later ones reuse it; touch input does not detach it.
-Separate HTTP invocations each manage their own keyboard scope. Other HTTP
+serialized HID flow. Composite tools attach the keyboard on first HID input and
+reuse it within the invocation. Standalone keyboard requests detach at the end;
+standalone low-level touch and media-key requests do not attach a keyboard. Other HTTP
 tools retain normal client-cancellation behavior.
 
 The HTTP catalog is a separate policy. It exposes registered operational and specialized tools together with their `args_schema`, but the following tools are never listed or callable through the default HTTP Tool API:
@@ -158,6 +158,10 @@ fields.
 ```bash
 curl http://127.0.0.1:8080/api/tools
 
+curl -X POST http://127.0.0.1:8080/api/tools/aico_status \
+  -H 'Content-Type: application/json' \
+  -d '{"input":{}}'
+
 curl -X POST http://127.0.0.1:8080/api/tools/shell \
   -H 'Content-Type: application/json' \
   -d '{"input":{"command":"pwd"}}'
@@ -175,13 +179,19 @@ curl -X POST http://127.0.0.1:8080/api/tools/weather \
   -d '{"input":{"location":"Shanghai"}}'
 ```
 
+`aico_status` takes no arguments. It reports the Aico Link controller's hardware resources, not those of the connected phone or computer. It uses the same readings as the Web UI's **Hardware resources** panel: battery level, voltage and charge state, Wi-Fi addresses and RX/TX rates in bytes per second, CPU and NPU utilization, memory, CMA and disk usage. Each call samples CPU and Wi-Fi counters twice, about 250 ms apart. Unavailable readings are `null`; other readings remain available.
+
 A successful `screenshot` output typically includes `width`, `height`, `format`, `size`, and base64 JPEG `data`.
 `screenshot` accepts an optional `{"grounding":true}`; without it the screenshot is plain whatever the UI Grounding setting. When `ui_grounding_enabled` is on (the default), the post-action screenshots of `touch_gesture`, `keyboard_tap`, `quick_action`, `mouse_move`, `mouse_scroll`, `enter_text`, `open_app` and `open_url` are grounded the same way. The Agent then runs the UI-DETR component detector on the screenshot (see [UI grounding](ui-grounding.md)), draws numbered Set-of-Mark boxes on the returned image, and adds a `grounding` object, `{"elements":[{"id":1,"center":[x,y],"box":[x1,y1,x2,y2]},...]}` in normalized 0-1000 coordinates, the units `touch_gesture` takes, at most 50 elements, highest detector score first. `action_output` stays `ok`. Low-score, duplicate and screen-sized boxes are left out, so some controls may not be marked. If detection fails, the plain screenshot is returned and `grounding.error` gives the reason; on a device without the detector it says grounding is unavailable.
 If the display rotates before a coordinate action can be sent, the tool returns
 `is_error: true` with `tool_error.details.action_dispatched: false`. The `output`
 still carries the fresh screenshot so callers can choose new coordinates.
 
-A successful `wait_for_stable_screen` output includes stability fields `ok`, `stable`, `elapsed_ms`, `frames_differed`, optional `ignored_motion_blocks` and `last_diff`, and also returns a screenshot with `width`, `height`, `format`, `size`, and base64 JPEG `data`. The wait compares consecutive frames on the same 40 by 80 block grid as the post-action structural detector (top 8% ignored, inside the phone screen's active area); a block changes when its mean luminance moves more than `screen_stable_diff_threshold` (default 6), and the screen is stable once no more than 1% of blocks change for `screen_stable_ms`. Blocks that change in three consecutive comparisons are treated as continuous motion (video, carousel, clock) and left out, reported as `ignored_motion_blocks`, unless they cover more than 20% of the grid, which is a transition that is waited out. `frames_differed=false` means no frame change was observed during the wait window; it is not the post-action `screen_changed` before/after signal. `stable=false` indicates the screen is still changing but the screenshot can still be used as a current observation.
+A successful `wait_for_stable_screen` output includes stability fields `ok`, `stable`, `elapsed_ms`, optional `frames_differed`, `ignored_motion_blocks` and `last_diff`, and also returns a screenshot with `width`, `height`, `format`, `size`, and base64 JPEG `data`. The wait compares consecutive frames on the same 40 by 80 block grid as the post-action structural detector (top 8% ignored, inside the phone screen's active area); a block changes when its mean luminance moves more than `screen_stable_diff_threshold` (default 6), and the screen is stable once no more than 1% of blocks change for `screen_stable_ms`. Blocks that change in three consecutive comparisons are treated as continuous motion (video, carousel, clock) and left out, reported as `ignored_motion_blocks`, unless they cover more than 20% of the grid, which is a transition that is waited out. `frames_differed=false` means no frame change was observed during the wait window; it is not the post-action `screen_changed` before/after signal.
+
+On a local board, the tool holds a capture session through the final screenshot. With no explicit `timeout_ms`, it allows up to 10 seconds for a fresh HDMI frame before starting the configured stability window. An explicit `timeout_ms` skips this extra wait.
+
+`stable=false` means the wait expired without confirming stability. If no fresh frames could be compared, for example during HDMI negotiation, the result includes `reason: "capture_unavailable"` and omits `frames_differed`. This does not indicate motion. The final screenshot is still a best-effort observation.
 
 `enter_text` accepts an optional `route` field: `device` skips the companion
 app, and `app` uses only the app clipboard route when at least one of

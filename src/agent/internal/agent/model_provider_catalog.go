@@ -8,6 +8,8 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+
+	"aico-agent/internal/openrouterapp"
 )
 
 // SavedModelCatalogProvider resolves a named record without borrowing credentials
@@ -181,6 +183,9 @@ func readProviderCatalog(ctx context.Context, client *http.Client, endpoint *url
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
 	if err != nil {
 		return ModelCatalogOffline
+	}
+	if kind == "openrouter" {
+		openrouterapp.SetHeaders(req.Header)
 	}
 	switch kind {
 	case "anthropic":

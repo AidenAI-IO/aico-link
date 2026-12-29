@@ -4,6 +4,7 @@ import asyncio
 import base64
 import json
 import logging
+import math
 import socket
 import threading
 import time
@@ -36,27 +37,21 @@ from .protocol import (
     bridge_error,
     bridge_ok,
     encode_image_as_format,
+    encode_observation_screenshot,
     encode_provider_frame,
-    encode_screenshot,
+    observation_value,
     parse_initial_state,
 )
 from .relay_websocket import ServerWebSocket, WebSocketClosed, WebSocketProtocolError, accept_key
+from .remote import RemotePhone
 from .tools_api import ToolsAPIHandler, future_result
 
 
 ACTION_ENDPOINTS = {"tap", "swipe", "drag", "type_text", "key", "back", "home", "wait"}
 
-# 180s upper bound on a single *action/setup* bridge request. This is
-# deliberately generous:
-# - Chromium-backed MobileGym actions occasionally stall on heavy pages (image
-#   decodes, page-load chains, animations) for tens of seconds before settling.
-# - Episode reset has its own 45s ceiling (EPISODE_RESET_TIMEOUT_SEC); after a
-#   reset failure the resilient-reset path may close+recreate the env+page,
-#   which can take another minute on a cold image.
-# - 180s lets a single slow action complete instead of cascading retries, while
-#   still bounding a stuck slot tightly enough that parallel callers can move on.
-# Screenshot capture is a separate, shorter budget: clients and this handler
-# both fail a hung POST /api/providers/screenshot at 30s.
+# Setup may need to lease a replacement phone and reset it. The service
+# bounds each operation and the bridge bounds the entire reset request.
+# Screen capture has a separate, shorter deadline.
 DEFAULT_BRIDGE_REQUEST_TIMEOUT_SEC = 180
 SCREENSHOT_PROVIDER_TIMEOUT_SEC = 30
 RELEASE_EPISODE_TIMEOUT_SEC = 5
@@ -88,49 +83,6 @@ def _foreground_app_id(payload: dict[str, Any]) -> str | None:
     return value
 
 
-async def _foreground_app(env: Any, app_id: str) -> None:
-    page = getattr(env, "page", None)
-    if page is None:
-        raise RuntimeError("environment does not expose a browser page")
-    await page.evaluate(
-        """(appId) => {
-            const apps = window.__SIM__?.getState?.()?.os?.installedApps || [];
-            if (!apps.some(app => app.id === appId)) throw new Error(`app is not installed: ${appId}`);
-            if (!window.__OS__?.openApp) throw new Error('window.__OS__.openApp is unavailable');
-            window.__OS__.openApp(appId, '/');
-        }""",
-        app_id,
-    )
-    await asyncio.sleep(0.8)
-
-
-async def _apply_initial_state(env: Any, initial_state: dict[str, Any]) -> None:
-    page = getattr(env, "page", None)
-    if page is None:
-        raise RuntimeError("environment does not expose a browser page")
-    patch = {key: initial_state[key] for key in ("apps", "os") if key in initial_state}
-    if patch:
-        await page.evaluate(
-            """(patch) => {
-                if (!window.__SIM__?.setState) throw new Error('window.__SIM__.setState is unavailable');
-                window.__SIM__.setState(patch);
-            }""",
-            patch,
-        )
-    if initial_state.get("files"):
-        # The reset already cleared phone storage and waited for __SIM_FS__,
-        # which is only exposed once the file system has finished loading.
-        await page.evaluate(
-            """async (files) => {
-                if (!window.__SIM_FS__?.write) throw new Error('window.__SIM_FS__.write is unavailable');
-                for (const file of files) {
-                    await window.__SIM_FS__.write(file.path, file.content, { mimeType: file.mime_type || 'text/plain' });
-                }
-            }""",
-            initial_state["files"],
-        )
-
-
 class BridgeServer:
     def __init__(
         self,
@@ -141,7 +93,9 @@ class BridgeServer:
         request_timeout_sec: float = DEFAULT_BRIDGE_REQUEST_TIMEOUT_SEC,
         *,
         default_aico_app: bool = False,
+        mobilegym_commit: str = "",
     ):
+        self.mobilegym_commit = mobilegym_commit
         self.router = BridgeTaskRouter.from_state(state)
         self.state = self.router.default_state
         self.host = host
@@ -152,8 +106,16 @@ class BridgeServer:
         self._thread: threading.Thread | None = None
         self.base_url = ""
         self.tools_api = ToolsAPIHandler(self.router, request_timeout_sec)
+        # MNK returns an acknowledgement. The Agent requests its own frame separately.
+        self.mnk_tools = ToolsAPIHandler(self.router, request_timeout_sec, capture=False)
         self.setup_tokens = SetupTokenRegistry()
         self.default_aico_app = default_aico_app
+        self.setup_timeout_sec = request_timeout_sec
+        for slot in self.router.states:
+            if isinstance(slot.env, RemotePhone):
+                self.setup_timeout_sec = max(self.setup_timeout_sec, request_timeout_sec + slot.env.retry_seconds)
+                if default_aico_app:
+                    slot.env.on_replaced = slot.restore_launcher
 
     def start(self) -> str:
         if self._httpd is not None:
@@ -287,6 +249,8 @@ def _handler_for(bridge: BridgeServer):
                     self._handle_episode_end(payload)
                 elif path == "api/setup":
                     self._handle_setup(payload)
+                elif path == "api/prepare":
+                    self._handle_prepare(payload)
                 elif path in {"api/release", "release"}:
                     self._handle_release()
                 elif path == "state":
@@ -316,7 +280,11 @@ def _handler_for(bridge: BridgeServer):
             except TimeoutError as exc:
                 self._send_error(504, "timeout", str(exc) or "bridge request timed out")
             except Exception as exc:
-                self._send_error(500, "bridge_error", str(exc))
+                if path == "api/providers/mnk":
+                    # The Agent decodes a string error for failed input operations.
+                    self._send_json(500, {"error": str(exc)})
+                else:
+                    self._send_error(500, "bridge_error", str(exc))
 
         def log_message(self, format: str, *args: Any) -> None:
             return
@@ -345,24 +313,29 @@ def _handler_for(bridge: BridgeServer):
 
             def setup() -> dict[str, Any]:
                 state = bridge.router.state_for_task_id(task_id)
+                state.use_default_aico_app = False
                 state.aico_app = None
                 result = bridge.submit_to_state(
                     state,
                     state.reset_episode(episode_id, app_ids=app_ids),
+                    timeout=bridge.setup_timeout_sec,
                 )
                 if initial_state is not None:
                     # Seed before the foreground app opens so it renders the data.
                     bridge.submit_to_state(
                         state,
-                        state.run_env(lambda env: _apply_initial_state(env, initial_state)),
+                        state.run_env(lambda env: env.apply_initial_state(initial_state)),
                     )
                 if foreground_app_id:
                     bridge.submit_to_state(
                         state,
-                        state.run_env(lambda env: _foreground_app(env, foreground_app_id)),
+                        state.run_env(lambda env: env.foreground_app(foreground_app_id)),
                     )
                 if aico_app is not None:
                     state.aico_app = AicoAppSession(aico_app)
+                state.use_default_aico_app = bridge.default_aico_app and "aico_app" not in payload
+                if commit := getattr(state.env, "commit", ""):
+                    result["mobilegym_commit"] = commit
                 return result
 
             if setup_token:
@@ -381,10 +354,34 @@ def _handler_for(bridge: BridgeServer):
                 result = setup()
             self._send_json(200, bridge_ok(result))
 
+        def _handle_prepare(self, payload: dict[str, Any]) -> None:
+            if payload.get("recipe") != "mobilegym_sparse_home" or payload.get("params", {}) != {}:
+                raise ValueError("unsupported MobileGym preparation recipe or parameters")
+            task_id = benchmark_task_id_from_headers(self.headers)
+            state = bridge.router.existing_state_for_task_id(task_id)
+            if state is None:
+                raise StaleEpisodeError("missing task")
+            episode_id = state.require_active(state.active_episode_id)
+
+            async def prepare(env: Any) -> dict[str, Any]:
+                state.require_active(episode_id)
+                if bridge.router.existing_state_for_task_id(task_id) is not state:
+                    raise StaleEpisodeError("task released")
+                result = await env.os_operation({"type": "prepare_home"})
+                data = result.get("data")
+                page = data.get("page") if isinstance(data, dict) else None
+                if result.get("error") or type(page) is not int or page < 0:
+                    raise ValueError("MobileGym could not confirm a suitable home page")
+                return {"recipe": payload["recipe"], "page": page}
+
+            result = bridge.submit_to_state(state, state.run_env(prepare))
+            self._send_json(200, bridge_ok(result))
+
         def _handle_release(self) -> None:
             task_id = benchmark_task_id_from_headers(self.headers)
             state = bridge.router.existing_state_for_task_id(task_id)
             if state is not None:
+                state.use_default_aico_app = False
                 state.aico_app = None
             if state is not None and state.active_episode_id:
                 try:
@@ -420,7 +417,7 @@ def _handler_for(bridge: BridgeServer):
             async def get_screenshot(env: Any) -> dict[str, Any]:
                 state.require_active(str(payload.get("episode_id", "")))
                 observation = await _maybe_await(env.get_observation())
-                return _encode_observation_screenshot(observation)
+                return encode_observation_screenshot(observation)
 
             result = bridge.submit_to_state(state, state.run_env(get_screenshot))
             self._send_json(200, result)
@@ -432,40 +429,69 @@ def _handler_for(bridge: BridgeServer):
 
             requested_format = str(payload.get("format") or "jpeg")
             quality = screenshot_quality(payload) or 80
+            budget = self.headers.get("X-Aico-Stability-Grid-Ms")
+            grid_deadline = None
+            if (budget is not None and requested_format == "raw" and not payload.get("crop_black")
+                    and isinstance(state.env, RemotePhone) and state.env.stability_grid_v1):
+                if not budget.isdecimal() or not 1 <= int(budget) <= SCREENSHOT_PROVIDER_TIMEOUT_SEC * 1000:
+                    raise ValueError("Invalid stability sampling budget")
+                grid_deadline = time.monotonic() + int(budget) / 1000
 
-            async def get_frame(env: Any) -> dict[str, Any]:
-                page = getattr(env, "page", None)
-                if requested_format.strip().lower() in {"jpeg", "jpg"} and callable(getattr(page, "screenshot", None)):
-                    # The environment's observation API already encodes a quality-80 JPEG.
-                    image = await page.screenshot(type="png")
-                    screenshot = encode_screenshot(image, mime_type="image/png")
-                else:
-                    observation = await _maybe_await(env.get_observation())
-                    screenshot = _encode_observation_screenshot(observation)
-                    image = base64.b64decode(screenshot["data"])
+            async def get_frame(env: Any) -> dict[str, Any] | None:
                 seq = int(getattr(state, "_screenshot_seq", 0)) + 1
                 state._screenshot_seq = seq
+                if grid_deadline is not None:
+                    grid = await env.capture_stability_grid(grid_deadline)
+                    if grid is None:
+                        return None
+                    return encode_provider_frame(grid, width=40, height=80, pixel_format="luma_grid", seq=seq)
+
+                width = height = None
+                current_format = ""
+                if hasattr(env, "capture_frame"):
+                    image = await env.capture_frame(requested_format, quality)
+                elif hasattr(env, "capture_png"):
+                    image = await env.capture_png()
+                else:
+                    observation = await _maybe_await(env.get_observation())
+                    screenshot = encode_observation_screenshot(observation)
+                    image = base64.b64decode(screenshot["data"])
+                    width, height = screenshot["width"], screenshot["height"]
+                    current_format = screenshot["format"]
                 image, pixel_format = encode_image_as_format(
                     image,
-                    str(screenshot.get("format") or ""),
+                    current_format,
                     requested_format,
                     quality,
                 )
                 return encode_provider_frame(
                     image,
-                    width=int(screenshot["width"]),
-                    height=int(screenshot["height"]),
+                    width=width,
+                    height=height,
                     pixel_format=pixel_format,
                     backend="mobilegym",
                     seq=seq,
                 )
 
-            result = bridge.submit_to_state(
-                state,
-                state.run_env(get_frame),
-                timeout=SCREENSHOT_PROVIDER_TIMEOUT_SEC,
-            )
-            self._send_json(200, bridge_ok(result))
+            # Include time queued on the bridge's environment lock. The owner
+            # loop holds both locks until a cancelled read has unwound.
+            timeout = (SCREENSHOT_PROVIDER_TIMEOUT_SEC if grid_deadline is None
+                       else max(0.0, grid_deadline - time.monotonic()))
+            try:
+                result = bridge.submit_to_state(state, state.run_env(get_frame), timeout=timeout)
+            except TimeoutError:
+                if grid_deadline is None:
+                    raise
+                result = None
+            try:
+                if result is None:
+                    self.send_response(204)
+                    self.end_headers()
+                else:
+                    self._send_json(200, bridge_ok(result))
+            except (BrokenPipeError, ConnectionResetError):
+                # Never try to report a second error over a closed socket.
+                logger.info("Client disconnected during screen capture (grid=%s)", grid_deadline is not None)
 
         def _handle_provider_mnk(self, payload: dict[str, Any]) -> None:
             state = self._request_state()
@@ -474,7 +500,7 @@ def _handler_for(bridge: BridgeServer):
                 return
             status, response = execute_mnk_request(
                 payload,
-                lambda tool_name, tool_input: bridge.tools_api._submit_tool_call(
+                lambda tool_name, tool_input: bridge.mnk_tools._submit_tool_call(
                     state, tool_name, tool_input
                 ),
             )
@@ -493,10 +519,10 @@ def _handler_for(bridge: BridgeServer):
                 started = time.monotonic()
                 step_result = await _maybe_await(env.step(action))
                 duration_ms = int((time.monotonic() - started) * 1000)
-                observation = _observation_value(step_result, "observation")
+                observation = observation_value(step_result, "observation")
                 if observation is None:
                     observation = await _maybe_await(env.get_observation())
-                screenshot = _encode_observation_screenshot(observation)
+                screenshot = encode_observation_screenshot(observation)
                 log_entry = state.log_action(
                     tool_name=name,
                     tool_input=tool_input,
@@ -631,9 +657,12 @@ def _handler_for(bridge: BridgeServer):
 
 
 def _health_payload(bridge: BridgeServer) -> dict[str, Any]:
+    commits = {getattr(slot.env, "commit", "") for slot in bridge.router.states}
     return {
         "status": "ok",
         "bridge_type": "mobilegym",
+        "mobilegym_commit": ", ".join(sorted(commits - {""})) or bridge.mobilegym_commit,
+        "setup_timeout_sec": math.ceil(bridge.setup_timeout_sec),
         "platform": "android",
         "env_count": len(bridge.router.states),
         "concurrent": len(bridge.router.states),
@@ -644,6 +673,7 @@ def _health_payload(bridge: BridgeServer) -> dict[str, Any]:
             "/api/providers/screenshot",
             "/api/providers/mnk",
             "/api/setup",
+            "/api/prepare",
             "/state",
             "/route",
             "/api/release",
@@ -665,45 +695,6 @@ def _concurrent_payload(bridge: BridgeServer) -> dict[str, Any]:
 async def _maybe_await(value: Any) -> Any:
     if asyncio.iscoroutine(value):
         return await value
-    return value
-
-
-def _encode_observation_screenshot(observation: Any) -> dict[str, Any]:
-    payload = _observation_value(observation, "screenshot")
-    if payload is None:
-        payload = _observation_value(observation, "screenshot_bytes")
-    if isinstance(payload, str):
-        payload = payload.encode("utf-8")
-    if not isinstance(payload, bytes):
-        raise ValueError("observation does not contain screenshot bytes")
-    mime_type = _observation_value(observation, "mime_type") or _infer_screenshot_mime_type(payload)
-    width = _observation_int(observation, "width") or _observation_int(observation, "screenshot_width")
-    height = _observation_int(observation, "height") or _observation_int(observation, "screenshot_height")
-    return encode_screenshot(payload, mime_type=str(mime_type), width=width, height=height)
-
-
-def _infer_screenshot_mime_type(payload: bytes) -> str:
-    if payload.startswith(b"\x89PNG\r\n\x1a\n"):
-        return "image/png"
-    if payload.startswith(b"\xff\xd8"):
-        return "image/jpeg"
-    return "application/octet-stream"
-
-
-def _observation_int(observation: Any, name: str) -> int | None:
-    value = _observation_value(observation, name)
-    if value is None:
-        return None
-    return int(value)
-
-
-def _observation_value(observation: Any, name: str) -> Any:
-    if isinstance(observation, dict):
-        value = observation.get(name)
-    else:
-        value = getattr(observation, name, None)
-    if callable(value):
-        return value()
     return value
 
 

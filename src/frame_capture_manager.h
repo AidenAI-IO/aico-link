@@ -1,9 +1,11 @@
 #pragma once
 
+#include "frame_service_defaults.h"
 #include "frame_service_server.h"
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <functional>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -18,12 +20,14 @@ struct CapturedFrame {
 
 class FrameCaptureSource {
 public:
+    // Wait between HDMI timing probes, returning false if demand went away.
+    using WaitForSignal = std::function<bool(int delay_ms)>;
     virtual ~FrameCaptureSource() {}
-    virtual bool open() = 0;
+    virtual bool open(const WaitForSignal& wait) = 0;
     // Pause capture DMA while keeping the device and its mapped buffers open.
     virtual bool pause() { return true; }
     // Resume capture DMA before an on-demand frame request.
-    virtual bool resume() { return true; }
+    virtual bool resume(const WaitForSignal&) { return true; }
     virtual bool capture(CapturedFrame* frame) = 0;
     virtual bool capture_stream(CapturedFrame* frame) { return capture(frame); }
     // True only when a timed-out stream was paused and the receiver has
@@ -34,7 +38,8 @@ public:
         CapturedFrame frame;
         return capture(&frame);
     }
-    virtual void close() = 0;
+    // False leaves cleanup pending. Do not reopen until it succeeds.
+    virtual bool close() = 0;
 };
 
 struct FrameCaptureManagerOptions {
@@ -42,7 +47,7 @@ struct FrameCaptureManagerOptions {
     int recovery_max_backoff_ms = 30000;
     // Cap retries before the first frame of an active session. Idle never retries.
     int recovery_idle_max_backoff_ms = 30000;
-    int request_timeout_ms = 4000;
+    int request_timeout_ms = kDefaultFrameWaitMs;
     int warmup_frames = 0;
 };
 
@@ -62,6 +67,7 @@ public:
 
 private:
     void run();
+    bool close_source();
     void maybe_start_jpeg_warmup(const CapturedFrame& frame);
     void recover(int* backoff_ms,
                  int max_backoff_ms,

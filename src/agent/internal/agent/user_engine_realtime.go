@@ -11,9 +11,11 @@ import (
 // bindRealtimeUserEngine wraps the existing provider/media loop in the same
 // foreground owner used by Classic. No provider protocol is duplicated here.
 func (r *Runtime) bindRealtimeUserEngine(handler RealtimeChatHandler) RealtimeChatHandler {
+	engineMode, _ := r.userController.Snapshot()
 	if handler == nil {
 		r.userController.Bind(useragent.Realtime, nil)
-		if r.ConfigSnapshot().InputModeOrDefault() != "realtime" {
+		r.userController.Bind(useragent.Skydive, nil)
+		if engineMode == useragent.Classic {
 			return nil
 		}
 		// Keep the facade installed while reconnecting so HTTP cannot fall
@@ -22,7 +24,10 @@ func (r *Runtime) bindRealtimeUserEngine(handler RealtimeChatHandler) RealtimeCh
 			return nil, useragent.ErrUnavailable
 		}
 	}
-	r.userController.Bind(useragent.Realtime, useragent.EngineFunc[RunRequest, RunResult](func(ctx context.Context, req RunRequest) (RunResult, error) {
+	if engineMode == useragent.Classic {
+		return nil
+	}
+	r.userController.Bind(engineMode, useragent.EngineFunc[RunRequest, RunResult](func(ctx context.Context, req RunRequest) (RunResult, error) {
 		events, err := handler(ctx, RealtimeChatRequest{RequestID: req.RequestID, Message: req.Input})
 		if err != nil {
 			return RunResult{}, err
@@ -55,7 +60,7 @@ func (r *Runtime) bindRealtimeUserEngine(handler RealtimeChatHandler) RealtimeCh
 	}))
 	return func(ctx context.Context, req RealtimeChatRequest) (<-chan RealtimeChatEvent, error) {
 		mode, epoch := r.userController.Snapshot()
-		if mode != useragent.Realtime {
+		if mode != engineMode {
 			return nil, useragent.ErrUnavailable
 		}
 		events := make(chan RealtimeChatEvent, 64)
@@ -72,7 +77,7 @@ func (r *Runtime) bindRealtimeUserEngine(handler RealtimeChatHandler) RealtimeCh
 				case events <- event:
 				case <-runCtx.Done():
 				}
-			}}, useragent.Realtime, epoch)
+			}}, engineMode, epoch)
 			// Terminal publication follows admission release. A stalled HTTP
 			// reader can no longer keep the foreground engine occupied.
 			if terminal == nil && err != nil {

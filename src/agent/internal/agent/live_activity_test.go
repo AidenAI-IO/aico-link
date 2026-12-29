@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"aico-agent/internal/agent/messages"
+	"aico-agent/internal/agenttask"
 )
 
 func TestLiveActivityManagerLifecycle(t *testing.T) {
@@ -862,4 +863,39 @@ func TestLiveActivitySettledOutcomeIsFinal(t *testing.T) {
 	if state == nil || state.Display.Detail != "Three new emails" {
 		t.Fatalf("completed detail = %#v", state)
 	}
+}
+
+// Work waiting for the user replaces its own "completed" outcome and lasts,
+// yields to running work and newer outcomes, and ends when it is settled.
+func TestLiveActivityShowsWaitingWork(t *testing.T) {
+	manager := NewLiveActivityManager(LiveActivityConfig{}, "zh-CN", newTestLogger())
+	manager.StartTask("waiting", "Clean up", "phone")
+	manager.CompleteTask("waiting", "Ready to delete.")
+	manager.SetWaiting([]agenttask.Task{{ID: "waiting", Request: agenttask.Request{Prompt: "Clean up"}, UpdatedAt: time.Now(),
+		Takeover: &agenttask.Takeover{Type: agenttask.TakeoverApproval, Instruction: "Delete 12 photos?"}}})
+	shown := func(id, stage string) *LiveActivityState {
+		t.Helper()
+		state := manager.SnapshotCurrentForPhone("phone")
+		if state.RequestID != id || state.Display.Stage != stage {
+			t.Fatalf("shown = %s %s, want %s %s", state.RequestID, state.Display.Stage, id, stage)
+		}
+		return state
+	}
+	state := shown("waiting", LiveActivityStageWaitingUser)
+	if !state.CanStop || state.Display.Detail != "Delete 12 photos?" {
+		t.Fatalf("state = %+v", state)
+	}
+	manager.ReleaseSettled()
+	if other := manager.SnapshotActiveForPhone("other"); other != nil {
+		t.Fatalf("wrong phone: %+v", other)
+	}
+	shown("waiting", LiveActivityStageWaitingUser)
+	manager.StartTask("other", "Weather")
+	shown("other", LiveActivityStageThinking)
+	manager.CompleteTask("other", "Sunny.")
+	shown("other", LiveActivityStageCompleted)
+	manager.ReleaseSettled()
+	shown("waiting", LiveActivityStageWaitingUser)
+	manager.SetWaiting(nil)
+	shown("aico_standby", LiveActivityStageStandby)
 }

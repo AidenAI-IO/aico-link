@@ -19,6 +19,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"aico-agent/internal/logging"
@@ -310,9 +311,25 @@ func TestOTAHTTPClientUsesDefaultResponseHeaderTimeout(t *testing.T) {
 	}
 }
 
+// Serve the same release fixtures without a socket so synctest controls the
+// time spent in each request as well as the updater's deadlines.
+type delayedReleaseTransport struct{ handler http.Handler }
+
+func (tr delayedReleaseTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	select {
+	case <-req.Context().Done():
+		return nil, req.Context().Err()
+	case <-time.After(80 * time.Millisecond):
+	}
+	rec := httptest.NewRecorder()
+	tr.handler.ServeHTTP(rec, req)
+	return rec.Result(), nil
+}
+
 func TestUpdaterUsesPerRequestHTTPTimeout(t *testing.T) {
 	env := newUpdaterTestEnv(t)
 	env.config.HTTPTimeout = 120 * time.Millisecond
+	env.config.ReleaseURL = "http://release.test/repos/AidenAI-IO/aico-link/releases/latest"
 	manifest := env.signedManifest(map[string][]byte{
 		"boot_a.img": []byte("boot-a-v2"),
 		"boot_b.img": []byte("boot-b-v2"),
@@ -322,37 +339,15 @@ func TestUpdaterUsesPerRequestHTTPTimeout(t *testing.T) {
 		"boot_b.img": []byte("boot-b-v2"),
 		"rootfs.img": []byte("rootfs-v2"),
 	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(80 * time.Millisecond)
-		if strings.HasSuffix(r.URL.Path, "/repos/AidenAI-IO/aico-link/releases/latest") {
-			var release struct {
-				Assets []githubAsset `json:"assets"`
-			}
-			release.Assets = append(release.Assets, githubAsset{Name: "manifest.json", BrowserDownloadURL: "http://" + r.Host + "/assets/manifest.json"})
-			for name := range assets {
-				release.Assets = append(release.Assets, githubAsset{Name: name, BrowserDownloadURL: "http://" + r.Host + "/assets/" + name})
-			}
-			_ = json.NewEncoder(w).Encode(release)
-			return
+	client := defaultOTAHTTPClient
+	defer func() { defaultOTAHTTPClient = client }()
+	defaultOTAHTTPClient = &http.Client{Transport: delayedReleaseTransport{releaseHandler(manifest, assets)}}
+	updater := env.updater()
+	synctest.Test(t, func(t *testing.T) {
+		if _, err := updater.CheckOnce(context.Background()); err != nil {
+			t.Fatalf("CheckOnce() error = %v", err)
 		}
-		if r.URL.Path == "/assets/manifest.json" {
-			_, _ = w.Write(manifest)
-			return
-		}
-		name := strings.TrimPrefix(r.URL.Path, "/assets/")
-		if b, ok := assets[name]; ok {
-			w.Header().Set("Content-Length", fmt.Sprint(len(b)))
-			_, _ = w.Write(b)
-			return
-		}
-		http.NotFound(w, r)
-	}))
-	t.Cleanup(server.Close)
-	env.config.ReleaseURL = server.URL + "/repos/AidenAI-IO/aico-link/releases/latest"
-
-	if _, err := env.updater().CheckOnce(context.Background()); err != nil {
-		t.Fatalf("CheckOnce() error = %v", err)
-	}
+	})
 }
 
 func TestNewUpdaterNormalizesNonPositiveHTTPTimeout(t *testing.T) {
@@ -1734,7 +1729,13 @@ func testTarGzImage(t *testing.T, imageName string, image []byte) []byte {
 
 func (e *updaterTestEnv) releaseServer(t *testing.T, manifest []byte, assets map[string][]byte) *httptest.Server {
 	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(releaseHandler(manifest, assets))
+	t.Cleanup(server.Close)
+	return server
+}
+
+func releaseHandler(manifest []byte, assets map[string][]byte) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/repos/AidenAI-IO/aico-link/releases/latest") {
 			var release struct {
 				Assets []githubAsset `json:"assets"`
@@ -1757,9 +1758,7 @@ func (e *updaterTestEnv) releaseServer(t *testing.T, manifest []byte, assets map
 			return
 		}
 		http.NotFound(w, r)
-	}))
-	t.Cleanup(server.Close)
-	return server
+	})
 }
 
 func (e *updaterTestEnv) authReleaseServer(t *testing.T, manifest []byte, assets map[string][]byte, wantAuth string) *httptest.Server {

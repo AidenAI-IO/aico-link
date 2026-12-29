@@ -1,5 +1,5 @@
 import { atom } from "jotai/vanilla";
-import { startPolling } from "./polling";
+import { startPolling, type PollingOptions } from "./polling";
 
 export interface QueryState<T> {
   data: T | null;
@@ -11,7 +11,7 @@ export interface QueryState<T> {
 // Each store owns one request loop for all mounted consumers. Refresh cancels
 // the preceding generation, including reads that started before a mutation.
 export function queryAtom<T>(
-  read: (signal: AbortSignal) => Promise<T>,
+  read: PollingOptions<T>["read"],
   interval: number | null = null,
 ) {
   const query = atom<QueryState<T>>({

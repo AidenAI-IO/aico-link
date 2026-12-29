@@ -30,6 +30,11 @@ export interface BackupView {
   finished: boolean;
   rebootRequired: boolean;
 }
+interface RestoreOptions {
+  selection: number;
+  confirmIdentity: boolean;
+  confirmSkipIdentity?: () => Promise<boolean>;
+}
 interface Session {
   expires_at: string;
   csrf_token: string;
@@ -129,7 +134,6 @@ export function createBackupEngine(onChange: (state: BackupView) => void) {
   let selectionID = 0;
   let operationID = 0;
   let attachedDriver: { jobId: string; owner: number } | null = null;
-  let identityConfirmed = false;
   let view: BackupView = {
     kind: null,
     running: false,
@@ -270,23 +274,29 @@ export function createBackupEngine(onChange: (state: BackupView) => void) {
     });
   }
 
+  // Async drivers recheck ownership after every await. Keep these checks
+  // separate: callers intentionally use owner-only, owner+job, or
+  // owner+job+non-terminal depending on where they run.
+  const isOwner = (owner: number) => owner === operationID;
+  const ownsJob = (jobId: string, owner: number) =>
+    isOwner(owner) && job !== null && job.job_id === jobId;
+  const ownsActiveJob = (jobId: string, owner: number) =>
+    ownsJob(jobId, owner) && job !== null && !TERMINAL.has(job.state);
+
   async function poll(kind: string, jobId: string, owner = operationID) {
     for (let attempt = 0; attempt < 4 * 60 * 60; attempt += 1) {
-      if (owner !== operationID || !job || job.job_id !== jobId || TERMINAL.has(job.state))
-        return null;
+      if (!ownsActiveJob(jobId, owner)) return null;
       let payload;
       try {
         payload = await jobRequest(jobPath(kind, jobId));
       } catch (caught) {
-        if (owner !== operationID || !job || job.job_id !== jobId || TERMINAL.has(job.state))
-          return null;
+        if (!ownsActiveJob(jobId, owner)) return null;
         const error = apiError(caught);
         if (error.status === 404) throw error;
         await delay(2000);
         continue;
       }
-      if (owner !== operationID || !job || job.job_id !== jobId || TERMINAL.has(job.state))
-        return null;
+      if (!ownsActiveJob(jobId, owner)) return null;
       job = { ...job, ...payload };
       progress(payload);
       if (TERMINAL.has(payload.state)) {
@@ -324,14 +334,14 @@ export function createBackupEngine(onChange: (state: BackupView) => void) {
           protection: { mode: 'none' },
         }),
       });
-      if (owner !== operationID) return;
+      if (!isOwner(owner)) return;
       job = { kind: 'backup', ...response };
       // The device starts streaming only once the archive URL is requested.
       if (!response.archive_url) throw new Error('archive_url_missing');
       triggerBrowserDownload(response.archive_url, response.suggested_filename);
       await poll('backup', response.job_id, owner);
     } catch (caught) {
-      if (owner !== operationID) return;
+      if (!isOwner(owner)) return;
       const error = apiError(caught);
       fail(error);
     }
@@ -359,21 +369,48 @@ export function createBackupEngine(onChange: (state: BackupView) => void) {
     };
   }
 
-  async function submitPlan(payload: BackupJob, owner: number) {
+  async function submitPlan(payload: BackupJob, owner: number, options: RestoreOptions) {
     const manifest =
       payload.manifest || (await jobRequest(jobPath('restore', payload.job_id))).manifest;
+    if (!isOwner(owner)) throw new Error('restore_cancelled');
     if (!manifest || !Array.isArray(manifest.components)) throw new Error('manifest_invalid');
-    const response = await maintenance(jobPath('restore', payload.job_id, '/plan'), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        components: manifest.components.map((item) => item.id),
-        sd_strategy: RESTORE_SD_STRATEGY,
-        confirm_conflicts: true,
-        confirm_identity: identityConfirmed,
-      }),
-    });
-    if (owner !== operationID) return;
+    const components = manifest.components.map((item) => item.id);
+    const postPlan = (ids: string[], confirmIdentity: boolean) =>
+      maintenance(jobPath('restore', payload.job_id, '/plan'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          components: ids,
+          sd_strategy: RESTORE_SD_STRATEGY,
+          confirm_conflicts: true,
+          confirm_identity: confirmIdentity,
+        }),
+      });
+
+    let response: BackupJob;
+    try {
+      response = await postPlan(components, options.confirmIdentity);
+    } catch (caught) {
+      if (
+        !isOwner(owner) ||
+        apiError(caught).error !== 'source_device_mismatch' ||
+        !options.confirmSkipIdentity ||
+        !components.includes('device_identity')
+      )
+        throw caught;
+
+      // An empty component list means "restore everything" to the device.
+      const remaining = components.filter((id) => id !== 'device_identity');
+      if (!remaining.length) throw caught;
+      const proceed = await options.confirmSkipIdentity();
+      if (!isOwner(owner)) throw caught;
+      if (!proceed) {
+        await cancel();
+        throw new Error('restore_cancelled', { cause: caught });
+      }
+      response = await postPlan(remaining, false);
+    }
+    if (!isOwner(owner)) throw new Error('restore_cancelled');
     job = { ...job, ...response };
   }
 
@@ -384,7 +421,7 @@ export function createBackupEngine(onChange: (state: BackupView) => void) {
       headers: { 'Content-Type': 'application/json' },
       body: '{}',
     });
-    if (owner !== operationID) return;
+    if (!isOwner(owner)) return;
     job = { ...job, ...validated };
     if (validated.state === 'validating') {
       await resumeRestore(jobId, owner, 0);
@@ -405,7 +442,7 @@ export function createBackupEngine(onChange: (state: BackupView) => void) {
           body: JSON.stringify({ plan_digest: planDigest, confirm: 'RESTORE' }),
         });
       } catch (caught) {
-        if (owner !== operationID) return;
+        if (!isOwner(owner)) return;
         const error = apiError(caught);
         // A definite rejection cannot have started apply. Transient failures
         // are reconciled against job state before deciding whether to retry.
@@ -419,7 +456,7 @@ export function createBackupEngine(onChange: (state: BackupView) => void) {
             if (read < 2) await delay(1000);
           }
         }
-        if (owner !== operationID) return;
+        if (!isOwner(owner)) return;
         if (!current) throw error;
         job = { ...job, ...current };
         if (TERMINAL.has(current.state)) {
@@ -433,25 +470,18 @@ export function createBackupEngine(onChange: (state: BackupView) => void) {
       }
     }
     if (!applied) throw lastError || new Error('restore_apply_failed');
-    if (owner !== operationID) return;
+    if (!isOwner(owner)) return;
     job = { ...job, ...applied };
     if (TERMINAL.has(applied.state)) finish(applied);
     else await poll('restore', jobId, owner);
   }
 
-  async function startRestore({
-    confirmIdentity,
-    selection,
-  }: {
-    confirmIdentity: boolean;
-    selection: number;
-  }) {
+  async function startRestore(options: RestoreOptions) {
     const selectedFile = file;
     const selectedHeader = header;
-    if (!selectedFile || !selectedHeader || selectionID !== selection) return;
+    if (!selectedFile || !selectedHeader || selectionID !== options.selection) return;
     const owner = ++operationID;
     let uploadComplete = false;
-    identityConfirmed = Boolean(confirmIdentity);
     emit({
       kind: 'restore',
       running: true,
@@ -471,7 +501,7 @@ export function createBackupEngine(onChange: (state: BackupView) => void) {
           protection: { mode: 'none' },
         }),
       });
-      if (owner !== operationID) return;
+      if (!isOwner(owner)) return;
       job = { kind: 'restore', ...created, archive_size: selectedFile.size };
       emit({ phase: t('backup.phase.restore_ingest'), done: 0, total: selectedFile.size });
       await uploadBrowserChunks(
@@ -484,27 +514,27 @@ export function createBackupEngine(onChange: (state: BackupView) => void) {
             body: chunk,
           }),
         async (response, offset, total) => {
-          if (owner !== operationID) throw new Error('restore_cancelled');
+          if (!isOwner(owner)) throw new Error('restore_cancelled');
           job = { ...job, ...response };
           if (response.error)
             throw Object.assign(new Error(response.error.message || response.error.code), {
               error: response.error.code,
             });
           progress({ ...response, received_bytes: offset, archive_size: total });
-          if (response.state === 'awaiting_plan') await submitPlan(response, owner);
+          if (response.state === 'awaiting_plan') await submitPlan(response, owner, options);
         },
       );
-      if (owner !== operationID) return;
+      if (!isOwner(owner)) return;
       uploadComplete = true;
       await validateAndApply(created.job_id, owner);
     } catch (caught) {
-      if (owner !== operationID) return;
+      if (!isOwner(owner)) return;
       const error = apiError(caught);
       if (uploadComplete && job?.job_id) {
         try {
           await reconcileRestore(job.job_id, error, owner);
         } catch (reconcileError) {
-          if (owner === operationID) fail(reconcileError);
+          if (isOwner(owner)) fail(reconcileError);
         }
         return;
       }
@@ -515,7 +545,7 @@ export function createBackupEngine(onChange: (state: BackupView) => void) {
           // Already finished on the device.
         }
       }
-      if (owner === operationID) fail(error);
+      if (isOwner(owner)) fail(error);
     }
   }
 
@@ -530,7 +560,7 @@ export function createBackupEngine(onChange: (state: BackupView) => void) {
     const kind = view.kind;
     const owner = operationID;
     const payload = await maintenance(jobPath(kind, current.job_id), { method: 'DELETE' });
-    if (owner !== operationID || job?.job_id !== current.job_id) return false;
+    if (!ownsJob(current.job_id, owner)) return false;
     operationID += 1;
     const nextOwner = operationID;
     job = { ...job, ...payload };
@@ -555,7 +585,7 @@ export function createBackupEngine(onChange: (state: BackupView) => void) {
     if (
       !current ||
       !current.job_id ||
-      (attachedDriver?.jobId === current.job_id && attachedDriver.owner === operationID)
+      (attachedDriver?.jobId === current.job_id && isOwner(attachedDriver.owner))
     )
       return false;
     const owner = ++operationID;
@@ -565,7 +595,7 @@ export function createBackupEngine(onChange: (state: BackupView) => void) {
     const runDriver = (run: () => Promise<unknown>) => {
       void run()
         .catch((error) => {
-          if (owner === operationID) fail(error);
+          if (isOwner(owner)) fail(error);
         })
         .finally(() => {
           if (attachedDriver === driver) attachedDriver = null;
@@ -623,13 +653,13 @@ export function createBackupEngine(onChange: (state: BackupView) => void) {
     let statusFailures = 0;
     try {
       for (;;) {
-        if (owner !== operationID || !job || job.job_id !== jobId) return;
+        if (!ownsJob(jobId, owner)) return;
         let payload: BackupJob;
         try {
           payload = await jobRequest(jobPath('restore', jobId));
           statusFailures = 0;
         } catch (caught) {
-          if (owner !== operationID || !job || job.job_id !== jobId) return;
+          if (!ownsJob(jobId, owner)) return;
           const error = apiError(caught);
           if (error.status === 404) {
             await reconcileRestore(jobId, error, owner);
@@ -643,7 +673,7 @@ export function createBackupEngine(onChange: (state: BackupView) => void) {
           await delay(1000);
           continue;
         }
-        if (owner !== operationID || !job || job.job_id !== jobId) return;
+        if (!ownsJob(jobId, owner)) return;
         job = { ...job, ...payload };
         if (payload.state === 'prepared' && payload.plan_digest) {
           await applyRestore(jobId, payload.plan_digest, owner);
@@ -666,14 +696,14 @@ export function createBackupEngine(onChange: (state: BackupView) => void) {
             headers: { 'Content-Type': 'application/json' },
             body: '{}',
           });
-          if (owner !== operationID) return;
+          if (!isOwner(owner)) return;
           job = { ...job, ...validated };
           continue;
         }
         await delay(1000);
       }
     } catch (caught) {
-      if (owner !== operationID) return;
+      if (!isOwner(owner)) return;
       const error = apiError(caught);
       await reconcileRestore(jobId, error, owner, validationRetries);
     }
@@ -682,13 +712,13 @@ export function createBackupEngine(onChange: (state: BackupView) => void) {
   async function watchRestoreValidation(jobId: string, owner: number) {
     let statusFailures = 0;
     for (let attempt = 0; attempt < 4 * 60 * 60; attempt += 1) {
-      if (owner !== operationID || !job || job.job_id !== jobId) return;
+      if (!ownsJob(jobId, owner)) return;
       let payload: BackupJob;
       try {
         payload = await jobRequest(jobPath('restore', jobId));
         statusFailures = 0;
       } catch (caught) {
-        if (owner !== operationID || !job || job.job_id !== jobId) return;
+        if (!ownsJob(jobId, owner)) return;
         const error = apiError(caught);
         if (error.status === 404 || ++statusFailures >= 5) {
           fail(error);
@@ -697,7 +727,7 @@ export function createBackupEngine(onChange: (state: BackupView) => void) {
         await delay(1000);
         continue;
       }
-      if (owner !== operationID || !job || job.job_id !== jobId) return;
+      if (!ownsJob(jobId, owner)) return;
       job = { ...job, ...payload };
       progress(payload);
       if (TERMINAL.has(payload.state)) {
@@ -718,7 +748,7 @@ export function createBackupEngine(onChange: (state: BackupView) => void) {
       }
       await delay(1000);
     }
-    if (owner === operationID) fail(t('backup.error.timeout'));
+    if (isOwner(owner)) fail(t('backup.error.timeout'));
   }
 
   /** After a failed resume step: continue, report the device's outcome, or cancel. */
@@ -732,10 +762,10 @@ export function createBackupEngine(onChange: (state: BackupView) => void) {
     try {
       payload = await jobRequest(jobPath('restore', jobId));
     } catch {
-      if (owner === operationID) fail(original);
+      if (isOwner(owner)) fail(original);
       return;
     }
-    if (owner !== operationID || !job || job.job_id !== jobId) return;
+    if (!ownsJob(jobId, owner)) return;
     job = { ...job, ...payload };
     if (TERMINAL.has(payload.state)) {
       finish(payload);
@@ -766,7 +796,7 @@ export function createBackupEngine(onChange: (state: BackupView) => void) {
     } catch {
       // Already finished on the device.
     }
-    if (owner === operationID) fail(original);
+    if (isOwner(owner)) fail(original);
   }
 
   return {

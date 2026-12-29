@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -173,10 +174,12 @@ func testSwipeReleaseHasRealSlowMotionAndExactEndpoint(t *testing.T, touchscreen
 		t.Run(tc.name, func(t *testing.T) {
 			d := &releaseCaptureDevice{}
 			p := NewHIDProvider(d, nil, nil, nil, touchscreen, "qwerty", nil)
-			err := p.SwipeWithOptions(context.Background(), tc.path, ButtonLeft, SwipeOptions{DurationMs: 40, Steps: 24})
-			if err != nil {
-				t.Fatal(err)
-			}
+			// Measure the delays requested by the provider, not host scheduling lag.
+			synctest.Test(t, func(t *testing.T) {
+				if err := p.SwipeWithOptions(context.Background(), tc.path, ButtonLeft, SwipeOptions{DurationMs: 40, Steps: 24}); err != nil {
+					t.Fatal(err)
+				}
+			})
 			var held, releases []releaseSample
 			for _, r := range d.samples {
 				if r.data[0]&1 != 0 {
@@ -299,10 +302,11 @@ func TestSwipeEdgeAndExplicitHoldRemainUnchanged(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			d := &releaseCaptureDevice{}
 			p := NewHIDProvider(d, nil, nil, nil, tc.touch, "qwerty", nil)
-			err := p.SwipeWithOptions(context.Background(), [][2]float64{tc.start, {500, 200}}, ButtonLeft, SwipeOptions{DurationMs: 40, Steps: 4, HoldAfterMs: tc.hold})
-			if err != nil {
-				t.Fatal(err)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				if err := p.SwipeWithOptions(context.Background(), [][2]float64{tc.start, {500, 200}}, ButtonLeft, SwipeOptions{DurationMs: 40, Steps: 4, HoldAfterMs: tc.hold}); err != nil {
+					t.Fatal(err)
+				}
+			})
 			firstRelease := len(d.samples) - p.releaseRepeatCount
 			delay := d.samples[firstRelease].at.Sub(d.samples[firstRelease-1].at)
 			if delay > 80*time.Millisecond {

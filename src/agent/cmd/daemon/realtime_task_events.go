@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"aico-agent/internal/agent"
 	"aico-agent/internal/agent/speech"
 	"aico-agent/internal/agenttask"
 	"aico-agent/internal/eventqueue"
@@ -21,6 +22,13 @@ type realtimeTaskEvents struct {
 
 func newRealtimeTaskEvents(tasks *agenttask.Manager) *realtimeTaskEvents {
 	return &realtimeTaskEvents{queue: tasks.DeliveryQueue(), tasks: tasks}
+}
+
+func (e realtimeVoiceToolExecutor) taskDelivery(bridge *realtimeChatBridge) *realtimeTaskEvents {
+	if e.tasks != nil && bridge != nil && bridge.delivery != nil && bridge.delivery.tasks == e.tasks {
+		return bridge.delivery
+	}
+	return newRealtimeTaskEvents(e.tasks)
 }
 
 // followDeliveryQueue returns a reader for the manager's current queue. ACKs
@@ -135,6 +143,7 @@ type standbyDelivery struct {
 	done      <-chan bool
 	changed   <-chan struct{}
 	task      agenttask.Task
+	record    func(agenttask.Task)
 }
 
 func taskNoticeText(task agenttask.Task) string {
@@ -152,7 +161,8 @@ func taskNoticeText(task agenttask.Task) string {
 
 // pushUpdates settles each event after a successful write. A nil handler
 // leaves that kind pending, e.g. for batched results that require playback.
-func (e *realtimeTaskEvents) pushUpdates(progress, finished func(agenttask.Task) error) error {
+// Progress can also be deferred per task when its Live delegation is absent.
+func (e *realtimeTaskEvents) pushUpdates(progress func(agenttask.Task) (bool, error), finished func(agenttask.Task) error) error {
 	if e.queue == nil {
 		if finished == nil {
 			return nil
@@ -171,22 +181,29 @@ func (e *realtimeTaskEvents) pushUpdates(progress, finished func(agenttask.Task)
 		if _, settling := e.acking[record.ID]; settling {
 			continue
 		}
-		var task agenttask.Task
-		var ok bool
-		var push func(agenttask.Task) error
 		switch {
 		case record.Kind == agenttask.EventProgress && progress != nil:
-			push = progress
-			task, ok = e.tasks.ResolveProgress(record.Event)
+			task, ok := e.tasks.ResolveProgress(record.Event)
+			if !ok {
+				continue
+			}
+			sent, err := progress(task)
+			if err != nil {
+				return err
+			}
+			if !sent {
+				continue
+			}
 		case record.Kind == agenttask.EventFinished && finished != nil:
-			push = finished
-			task, ok = agenttask.DecodeFinished(record.Event)
-		}
-		if !ok {
+			task, ok := agenttask.DecodeFinished(record.Event)
+			if !ok {
+				continue
+			}
+			if err := finished(task); err != nil {
+				return err
+			}
+		default:
 			continue
-		}
-		if err := push(task); err != nil {
-			return err
 		}
 		// A new milestone or final result may have arrived during the write.
 		e.acknowledge(record.ID)
@@ -233,6 +250,17 @@ func spokenRealtimeTaskUpdates(tasks []agenttask.Task, unheard map[string]realti
 	return strings.Join(parts, " ")
 }
 
+// recordStandbyResult shows a result the phone was only notified about as a
+// reply in the conversation.
+func recordStandbyResult(server *agent.Server) func(agenttask.Task) {
+	return func(task agenttask.Task) {
+		if server == nil {
+			return
+		}
+		server.BroadcastMessage(agent.Message{Type: "assistant", RequestID: deliveryEventID(task), Content: taskNoticeText(task), Source: "worker", Timestamp: time.Now()})
+	}
+}
+
 func (s *standbyDelivery) finish(events *realtimeTaskEvents) {
 	if s.cancel == nil {
 		return
@@ -244,15 +272,23 @@ func (s *standbyDelivery) finish(events *realtimeTaskEvents) {
 func (s *standbyDelivery) settle(events *realtimeTaskEvents, delivered bool) {
 	s.cancel()
 	if delivered {
-		events.delivered([]agenttask.Task{s.task})
+		// A notification disappears, so the conversation keeps the result.
+		committed, _ := events.tasks.CommitTaskUpdate(s.task, func() error {
+			s.record(s.task)
+			return nil
+		})
+		if committed {
+			events.delivered([]agenttask.Task{s.task})
+		}
 	}
 	s.cancel, s.done, s.task = nil, nil, agenttask.Task{}
 }
 
-func (s *standbyDelivery) poll(events *realtimeTaskEvents, notify func(context.Context, string) (bool, error)) {
+func (s *standbyDelivery) poll(events *realtimeTaskEvents, notify func(context.Context, string) (bool, error), record func(agenttask.Task)) {
 	if events.queue == nil {
 		return
 	}
+	s.record = record
 	if s.done != nil {
 		select {
 		case delivered := <-s.done:

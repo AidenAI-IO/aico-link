@@ -2,6 +2,7 @@ package configupdate
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -27,6 +28,40 @@ func TestBoardMicAvailabilityUsesResolvedAudioBackend(t *testing.T) {
 		cfg := agent.Config{Audio: agent.AudioConfig{Backend: tc.backend}, HID: agent.HIDConfig{InputBackend: tc.input}}
 		if got := FromAgentConfig(cfg).Audio.HasBoardMic; got != tc.want {
 			t.Errorf("backend=%s input=%s: has_board_mic = %t, want %t", tc.backend, tc.input, got, tc.want)
+		}
+	}
+}
+
+func TestUpdateKeepWakeup(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "agent.toml")
+	if err := os.WriteFile(path, []byte("[advanced_settings.runtime.live_activity]\nenabled = false\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := agent.LoadResolvedConfig(path)
+	initial := FromAgentConfig(cfg).Agent
+	if err != nil || initial.KeepWakeup || initial.SleepIdleMinutes == nil || *initial.SleepIdleMinutes != 1 {
+		t.Fatalf("existing configuration should allow automatic sleep after one idle minute: %v", err)
+	}
+	service := NewService()
+	for _, raw := range []string{"0", "-1", "1.5", "1000000000"} {
+		patch := fmt.Sprintf(`{"config":{"agent":{"sleep_idle_minutes":%s}}}`, raw)
+		if _, err := service.Update(path, []byte(patch)); err == nil {
+			t.Fatalf("accepted invalid idle minutes %s", raw)
+		}
+	}
+	result, err := service.Update(path, []byte(`{"config":{"agent":{"sleep_idle_minutes":5}}}`))
+	if minutes := result.Config.Agent.SleepIdleMinutes; err != nil || result.Apply != agent.ApplyLive || minutes == nil || *minutes != 5 {
+		t.Fatalf("saving five idle minutes: apply=%s err=%v", result.Apply, err)
+	}
+	for _, keep := range []bool{true, false} {
+		patch := fmt.Sprintf(`{"config":{"agent":{"keep_wakeup":%t}}}`, keep)
+		result, err := service.Update(path, []byte(patch))
+		if err != nil || result.Apply != agent.ApplyLive || result.Config.Agent.KeepWakeup != keep {
+			t.Fatalf("keep_wakeup=%t: apply=%s value=%t err=%v", keep, result.Apply, result.Config.Agent.KeepWakeup, err)
+		}
+		cfg, err := agent.LoadResolvedConfig(path)
+		if err != nil || cfg.KeepWakeup != keep || cfg.SleepIdleMinutesOrDefault() != 5 || cfg.LiveActivity.EnabledOrDefault() {
+			t.Fatalf("reloaded keep_wakeup=%t, idle minutes=%d, live activity=%t, err=%v", cfg.KeepWakeup, cfg.SleepIdleMinutesOrDefault(), cfg.LiveActivity.EnabledOrDefault(), err)
 		}
 	}
 }
@@ -747,6 +782,61 @@ use_backend_agent = false
 	}
 }
 
+func TestUpdateSkydiveRequiresSelectedLogin(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "agent.toml")
+	source := `[model_settings.model]
+provider = "personal"
+[model_settings.providers.personal]
+type = "openai-codex"
+`
+	if err := os.WriteFile(path, []byte(source), 0600); err != nil {
+		t.Fatal(err)
+	}
+	service := NewService()
+	patch := []byte(`{"config":{"agent":{"input_mode":"skydive"}}}`)
+	if _, err := service.Plan(path, patch); err == nil {
+		t.Fatal("accepted Skydive before OAuth login")
+	}
+	payload := base64.RawURLEncoding.EncodeToString([]byte(`{"https://api.openai.com/auth":{"chatgpt_account_id":"account","chatgpt_plan_type":"plus"}}`))
+	tokens := `{"personal":{"access_token":"test.` + payload + `.signature","refresh_token":"example"}}`
+	if err := os.WriteFile(path+".codex.json", []byte(tokens), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Update(path, patch); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := agent.LoadRuntimeConfig(path)
+	if err != nil || cfg.InputModeOrDefault() != "skydive" {
+		t.Fatalf("Skydive did not survive reload: %v", err)
+	}
+}
+
+func TestUpdateCodexDeletionRetriesAfterCredentialFailure(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "agent.toml")
+	source := "[model_settings.providers.personal]\ntype = \"openai-codex\"\n"
+	if err := os.WriteFile(path, []byte(source), 0600); err != nil {
+		t.Fatal(err)
+	}
+	credentials := path + ".codex.json"
+	if err := os.WriteFile(credentials, []byte("malformed"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	service := NewService()
+	patch := []byte(`{"config":{"model_providers":{"personal":null}}}`)
+	if _, err := service.Update(path, patch); err == nil {
+		t.Fatal("deletion succeeded without being able to reconcile credentials")
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != source {
+		t.Fatal("failed credential cleanup changed the saved config")
+	}
+	if err := os.WriteFile(credentials, []byte(`{"personal":{"refresh_token":"example"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Update(path, patch); err != nil || agent.HasCodexLogin(path, "personal") {
+		t.Fatalf("retry did not remove the login: %v", err)
+	}
+}
+
 func TestUpdateConfigFileRenamesProviderWithoutLosingCredentials(t *testing.T) {
 	source := `[model_settings.providers.old]
 type = "openai"
@@ -1079,7 +1169,7 @@ func TestUpdateConfigFileSwitchesDecisionProviderAndClearsKey(t *testing.T) {
 	}
 	got = result.Config.Decision
 	if got.Provider != "openrouter" || !got.HasAPIKey || !got.Enabled || got.APIKey != "" ||
-		got.BaseURL != "https://openrouter.ai/api/alpha" || got.Model != "~typesafe/jev-latest" {
+		got.BaseURL != "https://openrouter.ai/api/v1" || got.Model != "~typesafe/jev-latest" {
 		t.Fatalf("decision after openrouter switch = %+v", got)
 	}
 	// Editing the model and endpoint keeps the independently saved key.
@@ -2099,5 +2189,77 @@ func TestUpdateRejectsNewUnknownProvider(t *testing.T) {
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatal("invalid update was written")
+	}
+}
+
+func TestUpdateConfigFileWritesProactiveFeedUnderMemorySettings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "agent.toml")
+	if err := os.WriteFile(path, nil, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	result, err := NewService().Update(path, []byte(`{"config":{"proactive_feed":{"notification_frequency":"low","sources":{"health":true}}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(result.ChangedPaths, ",") != "memory_settings.proactive_feed.notification_frequency,memory_settings.proactive_feed.sources.health" {
+		t.Fatalf("changed paths = %v", result.ChangedPaths)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(got), "[memory_settings.proactive_feed]") ||
+		!strings.Contains(string(got), `notification_frequency = "low"`) ||
+		!strings.Contains(string(got), "[memory_settings.proactive_feed.sources]") ||
+		!strings.Contains(string(got), "health = true") {
+		t.Fatalf("proactive feed settings were not written to Memory Settings:\n%s", got)
+	}
+	if _, err := NewService().Update(path, []byte(`{"config":{"proactive_feed":{"notification_frequency":"off"}}}`)); err == nil {
+		t.Fatal("an invalid notification frequency was accepted")
+	}
+}
+
+// Each model behind OpenRouter has its own voices, so a saved voice must not
+// follow the record to another model. Other providers keep one voice catalog.
+func TestUpdateOpenRouterRealtimeModelResetsVoice(t *testing.T) {
+	const source = `[voice_settings.realtime.providers.demo]
+type = %q
+model = "openai/gpt-realtime-2.1"
+voice = "marin"
+[voice_settings.realtime]
+provider = "demo"
+`
+	for _, tc := range []struct {
+		name, provider, record, want string
+	}{
+		{"model changed", "openrouter", `{"model":"x-ai/grok-voice"}`, ""},
+		{"model cleared to the same default", "openrouter", `{"model":""}`, "marin"},
+		{"routing variant", "openrouter", `{"model":"openai/gpt-realtime-2.1:nitro"}`, "marin"},
+		{"same model", "openrouter", `{"model":"openai/gpt-realtime-2.1"}`, "marin"},
+		{"voice chosen with model", "openrouter", `{"model":"microsoft/azure-realtime","voice":"ava"}`, "ava"},
+		{"unrelated edit", "openrouter", `{"endpoint":"wss://example.com/realtime"}`, "marin"},
+		{"single catalog provider", "xai", `{"model":"grok-voice-latest"}`, "marin"},
+		{"type and model changed", "xai", `{"type":"openrouter","model":"google/gemini-4-live"}`, ""},
+		{"only type changed", "openrouter", `{"type":"xai"}`, ""},
+		{"same type resubmitted", "openrouter", `{"type":"openrouter"}`, "marin"},
+		{"voice chosen with type", "xai", `{"type":"gemini","model":"","voice":"Puck"}`, "Puck"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "agent.toml")
+			if err := os.WriteFile(path, []byte(fmt.Sprintf(source, tc.provider)), 0600); err != nil {
+				t.Fatal(err)
+			}
+			patch := fmt.Sprintf(`{"config":{"voice_model_providers":{"demo":%s}}}`, tc.record)
+			if _, err := NewService().Update(path, []byte(patch)); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := agent.LoadResolvedConfig(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := cfg.VoiceModelProviders["demo"].Voice; got != tc.want {
+				t.Fatalf("voice = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

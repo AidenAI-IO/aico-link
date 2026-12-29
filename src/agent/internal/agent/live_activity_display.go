@@ -1,6 +1,10 @@
 package agent
 
-import "strings"
+import (
+	"strings"
+
+	"aico-agent/internal/agenttask"
+)
 
 // Live Activity stages. A stage is the one display state the phone lays out:
 // it picks the colour, the icon, and whether a timer or progress bar shows.
@@ -12,10 +16,12 @@ const (
 	LiveActivityStageRecovering = "recovering"
 	LiveActivityStageAnswering  = "answering"
 	LiveActivityStageWaitingApp = "waiting_app"
-	LiveActivityStageCompleted  = "completed"
-	LiveActivityStageFailed     = "failed"
-	LiveActivityStageCanceled   = "canceled"
-	LiveActivityStageCanceling  = "canceling"
+	// LiveActivityStageWaitingUser is finished work that needs the user.
+	LiveActivityStageWaitingUser = "waiting_user"
+	LiveActivityStageCompleted   = "completed"
+	LiveActivityStageFailed      = "failed"
+	LiveActivityStageCanceled    = "canceled"
+	LiveActivityStageCanceling   = "canceling"
 	// LiveActivityStageStandby is the idle snapshot: no task to show.
 	LiveActivityStageStandby = "standby"
 	// The phone enters its USB connection stages itself, in the words of the
@@ -72,6 +78,14 @@ var liveActivityStages = map[string]liveActivityStageCopy{
 	LiveActivityStageConnecting:   {title: liveActivityCopy{"正在连接 Aico App", "Connecting to Aico App"}, short: liveActivityCopy{"连接中", "Linking"}},
 	LiveActivityStageConnected:    {title: liveActivityCopy{"Aico App 已连接", "Aico App connected"}, short: liveActivityCopy{"已连接", "Linked"}},
 	LiveActivityStageDisconnected: {title: liveActivityCopy{"硬件已断开", "Hardware disconnected"}, short: liveActivityCopy{"未连接", "Offline"}},
+}
+
+// liveActivityTakeovers words the waiting_user stage by what the user has to
+// do. The user answers an approval or a choice in the App, after a tap.
+var liveActivityTakeovers = map[agenttask.TakeoverType]liveActivityStageCopy{
+	agenttask.TakeoverUserAction: {title: liveActivityCopy{"需要你操作", "Your turn"}, short: liveActivityCopy{"待操作", "Your turn"}},
+	agenttask.TakeoverApproval:   {title: liveActivityCopy{"请求批准", "Approval needed"}, short: liveActivityCopy{"请求批准", "Approval"}},
+	agenttask.TakeoverChoice:     {title: liveActivityCopy{"需要你选择", "Choose an option"}, short: liveActivityCopy{"点我选择", "Choose"}},
 }
 
 // Words for what the phone shows on its own (see LiveActivityLocalDisplay).
@@ -214,6 +228,12 @@ var liveActivityTools = map[string]liveActivityTool{
 		step:  liveActivityCopy{"正在打开链接", "Opening link"},
 		done:  liveActivityCopy{"链接已打开", "Link opened"},
 	},
+	toolFinish: {
+		stage: LiveActivityStageAnswering,
+		label: liveActivityCopy{"整理结果", "Finish"},
+		short: liveActivityCopy{"整理结果", "Summarize"},
+		step:  liveActivityCopy{"正在整理结果", "Preparing results"},
+	},
 	toolWaitForWakeup: {
 		stage: LiveActivityStageActing,
 		label: liveActivityCopy{"等待唤醒", "Wait for wake-up"},
@@ -273,6 +293,12 @@ var liveActivityTools = map[string]liveActivityTool{
 		label: liveActivityCopy{"查百科", "Wikipedia"},
 		short: liveActivityCopy{"查百科", "Wiki"},
 		step:  liveActivityCopy{"正在查百科", "Searching Wikipedia"},
+	},
+	toolAicoStatus: {
+		stage: LiveActivityStageActing,
+		label: liveActivityCopy{"硬件状态", "Hardware status"},
+		short: liveActivityCopy{"状态", "Status"},
+		step:  liveActivityCopy{"正在查看 Aico Link 状态", "Checking Aico Link status"},
 	},
 	"weather": {
 		stage: LiveActivityStageActing,

@@ -630,6 +630,88 @@ TEST_CASE("encode_frame_to_bmp converts raw frame to BMP pixels") {
     CHECK(bmp[59] == 0);
 }
 
+TEST_CASE("encode_frame_to_bmp matches RGB conversion for all YUV formats") {
+    const char* formats[] = {"uyvy", "yuyv", "nv12", "nv16"};
+    const uint32_t width = 6;
+    const uint32_t height = 4;
+    const size_t pixels = static_cast<size_t>(width) * height;
+
+    for (const char* format : formats) {
+        CAPTURE(format);
+        FrameMetadata metadata;
+        metadata.width = width;
+        metadata.height = height;
+        metadata.pixel_format = format;
+        const size_t frame_bytes = metadata.pixel_format == "nv12" ? pixels * 3 / 2
+                                                                    : pixels * 2;
+        metadata.stride = (metadata.pixel_format == "nv12") ? width : width * 2U;
+        metadata.bytes = frame_bytes;
+
+        std::vector<uint8_t> frame(frame_bytes);
+        for (size_t i = 0; i < frame.size(); ++i) {
+            frame[i] = static_cast<uint8_t>((i * 37U + 11U) & 0xffU);
+        }
+
+        std::vector<uint8_t> rgb;
+        REQUIRE(convert_frame_to_rgb(metadata, frame, &rgb));
+        REQUIRE(rgb.size() == pixels * 3);
+        std::vector<uint8_t> expected_bmp;
+        REQUIRE(encode_rgb_to_bmp(rgb, width, height, &expected_bmp));
+
+        std::vector<uint8_t> bmp;
+        REQUIRE(encode_frame_to_bmp(metadata, frame, &bmp));
+        CHECK(bmp == expected_bmp);
+    }
+}
+
+TEST_CASE("encode_frame_to_bmp rejects unsupported or truncated frames") {
+    FrameMetadata metadata = frame_meta(2, 1, "uyvy");
+    std::vector<uint8_t> bmp;
+    CHECK_FALSE(encode_frame_to_bmp(metadata, std::vector<uint8_t>{128, 235, 128}, &bmp));
+
+    metadata = frame_meta(3, 1, "uyvy");
+    CHECK_FALSE(encode_frame_to_bmp(metadata, std::vector<uint8_t>(6, 128), &bmp));
+
+    metadata = frame_meta(2, 1, "nv12");
+    metadata.stride = 2;
+    metadata.bytes = 3;
+    CHECK_FALSE(encode_frame_to_bmp(metadata, std::vector<uint8_t>(2, 16), &bmp));
+
+    std::vector<uint8_t> rgb;
+    metadata = frame_meta(3, 2, "nv12");
+    metadata.stride = 3;
+    metadata.bytes = 9;
+    CHECK_FALSE(encode_frame_to_bmp(metadata, std::vector<uint8_t>(9, 16), &bmp));
+    CHECK_FALSE(convert_frame_to_rgb(metadata, std::vector<uint8_t>(9, 16), &rgb));
+
+    metadata = frame_meta(2, 3, "nv12");
+    metadata.stride = 2;
+    metadata.bytes = 9;
+    CHECK_FALSE(encode_frame_to_bmp(metadata, std::vector<uint8_t>(9, 16), &bmp));
+
+    metadata = frame_meta(3, 2, "nv16");
+    metadata.stride = 6;
+    metadata.bytes = 12;
+    CHECK_FALSE(encode_frame_to_bmp(metadata, std::vector<uint8_t>(12, 16), &bmp));
+
+    metadata = frame_meta(2, 1, "rgb24");
+    CHECK_FALSE(encode_frame_to_bmp(metadata, std::vector<uint8_t>(6, 128), &bmp));
+}
+
+TEST_CASE("convert_frame_to_rgb rejects oversized compact layouts without allocating") {
+    // A layout whose derived byte count overflows size_t on 32-bit targets must
+    // fail before either caller allocates output storage.
+    FrameMetadata metadata = frame_meta(0xFFFFFFFEU, 0xFFFFFFFEU, "uyvy");
+    std::vector<uint8_t> out;
+    CHECK_FALSE(convert_frame_to_rgb(metadata, {}, &out));
+    CHECK(out.empty());
+    metadata.pixel_format = "nv12";
+    CHECK_FALSE(convert_frame_to_rgb(metadata, {}, &out));
+    CHECK(out.empty());
+    CHECK_FALSE(encode_frame_to_bmp(metadata, {}, &out));
+    CHECK(out.empty());
+}
+
 TEST_CASE("scale_rgb_nearest scales RGB image by nearest neighbor") {
     std::vector<uint8_t> rgb = {
         255, 0, 0,     0, 255, 0,

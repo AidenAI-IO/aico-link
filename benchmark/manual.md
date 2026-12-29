@@ -377,7 +377,7 @@ If a MobileGym environment's env pool capacity is `N` and the suite has more tha
 - The excess tasks wait in the runner's worker queue.
 - After a finished task calls `/api/release`, its env can be reused by later tasks.
 
-When the WebUI currently creates a MobileGym environment, `Envs` defaults to `5`.
+The WebUI leases one phone by default. Increase the pool size only within the available capacity.
 
 ### 1.6 Suite structure
 
@@ -511,9 +511,14 @@ A confirmed recipe replaces the prompt, so `device_prepare` cannot be combined
 with `expected_response` or `clear_history_after: false`; suite loading rejects
 those pairs. A confirmed recipe produces no response and leaves no setup
 conversation, so the assertion would be dropped and the retained context would
-depend on whether preparation succeeded. Comparison experiments reject
-`device_prepare` too: every harness in a comparison is driven by the agent,
-which never calls the recipe.
+depend on whether preparation succeeded.
+
+MobileGym supports `{"recipe":"mobilegym_sparse_home"}` without parameters.
+The bridge verifies an active home page with an ordinary app icon and a
+free cell. The Agent still performs the evaluated drag. Comparison experiments
+support this recipe for all harnesses and reject other bridges' recipes.
+If verification fails, the shared preparer runs the original prompt and
+records the fallback in the preparation directory.
 
 A unit suite is a different format with `kind` set to `unit`; it tests a tool's
 input/output directly without going through agent chat.
@@ -692,9 +697,9 @@ Common parameters:
 | `--base-config-dir` | `benchmark/config` | Agent config template directory |
 | `--agent-config` | empty | Path where the WebUI's `agent.toml` is saved |
 | `--daemon-image` | `aico-agent-daemon:local` | Job worker daemon image |
-| `--mobilegym-image` | `aico-mobilegym-simulator:py311` | MobileGym environment image |
+| `--phone-api-url` | `MOBILEGYM_PHONE_API_URL` | Existing API with `MOBILEGYM_API_KEY` |
+| `--phone-api-timing` | off | Record API timing in the bridge log |
 | `--no-build-daemon-image` | false | Do not build the daemon image automatically |
-| `--no-build-mobilegym-image` | false | Do not build the MobileGym image automatically |
 
 ### 2.2 Page areas
 
@@ -753,12 +758,12 @@ A MobileGym environment is created and managed by the WebUI directly:
 
 1. Switch to the `MobileGym` tab.
 2. Fill in a name.
-3. Set `Envs`, default `5`.
+3. Set `Envs` within the available service capacity.
 4. Click `Start MobileGym`.
 5. Wait for the status to become running, then select that environment.
 6. Click `Run selected suites` at the bottom of the dialog.
 
-The WebUI starts the MobileGym container and bridge server and records:
+The WebUI starts the bridge, leases phones from the API and records:
 
 - Bridge endpoint: used by the Docker daemon's environment bridge.
 - Public endpoint: used by the WebUI and the runner to call `/api/concurrent`,
@@ -766,9 +771,8 @@ The WebUI starts the MobileGym container and bridge server and records:
 - Task screen link: the screen link for each task worker is provided by the WebUI;
   the WebUI backend pulls the screenshot via the bridge's `/api/providers/screenshot`.
 
-MobileGym containers recovered after a WebUI restart are marked `stale`. They
-remain visible so they can be stopped or deleted, but cannot be selected for a
-new benchmark. Start a fresh MobileGym environment for every new WebUI session.
+Exiting the WebUI stops its bridges and releases their phones. Start a new
+environment after restarting the WebUI.
 
 ### 2.5 Running a job
 
@@ -1190,7 +1194,7 @@ This command uses the same entry point as the WebUI in Section 2.
 ### 3.7 start-mobilegym-env: start a MobileGym environment
 
 If you are not using the WebUI, you can also start a detached MobileGym
-simulator + bridge container from the CLI:
+bridge process from the CLI:
 
 ```bash
 uv run python -m runner start-mobilegym-env
@@ -1201,7 +1205,7 @@ The command prints:
 - `environment_url`: the `--environment-url` the runner uses.
 - `docker_environment_url`: the endpoint the agent daemon container uses to reach
   the bridge.
-- `web_url`: the MobileGym simulator page.
+- `pid` identifies the host bridge process.
 - `stop_command`: the command to stop this environment.
 
 Common parameters:
@@ -1209,11 +1213,16 @@ Common parameters:
 | Parameter | Default | Description |
 | --- | --- | --- |
 | `--envs` / `--parallel-envs` | `1` | Number of MobileGym envs behind the bridge |
-| `--web-port` | auto | MobileGym web page port |
 | `--bridge-port` | auto | Bridge API port |
-| `--mobilegym-image` | `aico-mobilegym-simulator:py311` | MobileGym container image |
-| `--no-build-mobilegym-image` | false | Use only a locally available image |
+| `--phone-api-url` | `MOBILEGYM_PHONE_API_URL` | Use a standalone phone service with `MOBILEGYM_API_KEY` |
+| `--phone-api-timing` | off | Log client and server timings in the Bridge log |
 | `--json` | false | Print machine-readable JSON |
+
+The [MobileGym bridge](mobilegym/README.md) requires a running phone service.
+Set `MOBILEGYM_PHONE_API_URL` and `MOBILEGYM_API_KEY` before starting it.
+The preview is internal to the service.
+On Linux, the bridge binds to the Docker gateway so containers can reach it.
+Set `AICO_MOBILEGYM_BRIDGE_BIND_HOST=127.0.0.1` for host-only testing.
 
 `start-mobilegym-env` does not bind a `benchmark-task-id`. The bridge routes based
 on the `benchmark-task-id` carried by each subsequent setup, screen, or tool
@@ -1590,10 +1599,9 @@ Common environment variables:
 | `AIDEN_BENCHMARK_CLAUDE_CODE_EXECUTABLE` | Claude Code CLI for agent experiments when `claude` is not on `PATH` |
 | `AIDEN_BENCHMARK_CODEX_EXECUTABLE` | Codex CLI for agent experiments when `codex` is not on `PATH` |
 | `BENCHMARK_STATE_FILE` | Default for CLI `--state-file` |
-| `MOBILEGYM_PARALLEL_ENVS` | Default parallel env count for `start_simulator.py` |
-| `AICO_BRIDGE_BIND_HOST` | MobileGym bridge bind host |
-| `AICO_BRIDGE_PORT` | MobileGym bridge port |
-| `AICO_BRIDGE_PUBLIC_HOST` | Bridge external hostname in Docker scenarios |
+| `MOBILEGYM_PHONE_API_URL` | Root URL of the deployed phone service, without `/v1` |
+| `MOBILEGYM_API_KEY` | Service credential for leasing phones |
+| `AICO_MOBILEGYM_BRIDGE_BIND_HOST` | Override the local bridge interface for the runner and WebUI |
 
 ## 6. Recommended workflows
 
@@ -1735,7 +1743,7 @@ MobileGym preflight opens Scroll Lab in every simulator slot, executes a known
 upward swipe, checks that `firstVisibleOrdinal` increases, and releases the slot.
 An action returning `ok` without a state change fails preflight. The basic suite
 uses `swipe_scroll_list` with observable list-state assertions; the previous
-`swipe_navigation` task required an app drawer absent from the pinned simulator.
+`swipe_navigation` task required an app drawer absent from the simulator used for that run.
 The new task ID keeps the changed workload distinct in historical comparisons.
 
 Langfuse score writes retry transient connection errors and HTTP 408/429/5xx

@@ -226,6 +226,7 @@ export function WiFiPage({ model, navigate }: PageProps) {
   }
   const networkRow = (network: Network, known: boolean) => {
     const active = network.ssid === connected;
+    const ready = active && snapshot.wifi_status?.ipv4_ready !== false;
     const observation = discovered.find((value) => value.ssid === network.ssid) || network;
     const signal = wifiSignalLevel(
       active && snapshot.wifi_status?.signal_dbm != null
@@ -236,18 +237,19 @@ export function WiFiPage({ model, navigate }: PageProps) {
       <Row
         key={network.ssid}
         label={network.ssid}
-        tone={active ? 'success' : undefined}
+        value={active && !ready ? msg('wifi.waiting_ipv4', '等待 IPv4 网络') : undefined}
+        tone={ready ? 'success' : undefined}
         action={`wifi-network-${network.ssid}`}
         leading={<Icon name="wifi" signalLevel={signal} className="ds-row__icon" />}
         onPress={!busy ? () => (known ? joinSaved(network.ssid) : setJoining(network)) : undefined}
       >
-        {active && !known && (
+        {ready && !known && (
           <Icon name="checkCircle" className="ds-row__icon ds-row__icon--success" size={22} />
         )}
         {!known && network.secured && <Icon name="lock" className="ds-row__value" size={18} />}
         {known && (
           <span className="ds-row__accessory-group">
-            {active && (
+            {ready && (
               <Icon name="checkCircle" className="ds-row__icon ds-row__icon--success" size={22} />
             )}
             <button

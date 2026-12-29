@@ -70,8 +70,8 @@ void FrameCaptureManager::stop() {
     if (thread_.joinable()) {
         thread_.join();
     }
-    if (source_) {
-        source_->close();
+    if (source_ && !close_source()) {
+        AICO_LOG_ERROR("capture", "shutdown_cleanup_failed", "source cleanup still pending");
     }
     if (jpeg_warmup_thread_.joinable()) {
         jpeg_warmup_thread_.join();
@@ -194,12 +194,12 @@ FrameServiceStatus FrameCaptureManager::capture(uint32_t timeout_ms, CapturedFra
                    static_cast<unsigned long long>(serialization_wait_ms));
     work_cv_.notify_all();
 
-    const int configured_timeout = options_.request_timeout_ms > 0
-        ? options_.request_timeout_ms
-        : 4000;
+    const uint32_t configured_timeout = options_.request_timeout_ms > 0
+        ? static_cast<uint32_t>(options_.request_timeout_ms)
+        : kDefaultFrameWaitMs;
     const uint32_t wait_ms = timeout_ms > 0
         ? timeout_ms
-        : static_cast<uint32_t>(configured_timeout);
+        : configured_timeout;
 
     std::unique_lock<std::mutex> lock(mutex_);
     if (!capture_cv_.wait_for(lock, std::chrono::milliseconds(wait_ms), [&]() {
@@ -253,6 +253,26 @@ FrameServiceStatus FrameCaptureManager::capture(uint32_t timeout_ms, CapturedFra
     return status;
 }
 
+bool FrameCaptureManager::close_source() {
+    // Keep ownership even without demand. Retry only teardown, never a new
+    // capture. A persistent driver error must not prevent service shutdown.
+    int shutdown_retries = 2;
+    auto& watchdog = server_->capture_watchdog();
+    for (;;) {
+        watchdog.progress();
+        const bool closed = source_->close();
+        watchdog.waiting();
+        if (closed) return true;
+        std::unique_lock<std::mutex> lock(mutex_);
+        if (!running_) {
+            if (shutdown_retries-- == 0) return false;
+            work_cv_.wait_for(lock, std::chrono::milliseconds(100));
+        } else {
+            work_cv_.wait_for(lock, std::chrono::seconds(1), [&]() { return !running_; });
+        }
+    }
+}
+
 void FrameCaptureManager::recover(int* backoff_ms,
                                   int max_backoff_ms,
                                   const char* error,
@@ -277,9 +297,7 @@ void FrameCaptureManager::recover(int* backoff_ms,
     // STREAMOFF can itself block for seconds during receiver training. Count
     // that time toward the retry interval instead of sleeping again afterwards.
     const auto retry_at = failed_at + std::chrono::milliseconds(*backoff_ms);
-    server_->capture_watchdog().progress();
-    source_->close();
-    server_->capture_watchdog().waiting();
+    if (!close_source()) return;
     bool interrupted = false;
     {
         std::unique_lock<std::mutex> lock(mutex_);
@@ -309,6 +327,14 @@ void FrameCaptureManager::recover(int* backoff_ms,
 
 void FrameCaptureManager::run() {
     auto& watchdog = server_->capture_watchdog();
+    const FrameCaptureSource::WaitForSignal wait_for_signal = [&](int delay_ms) {
+        std::unique_lock<std::mutex> lock(mutex_);
+        const bool cancelled = work_cv_.wait_for(lock, std::chrono::milliseconds(delay_ms), [&]() {
+            return !running_ || restart_requested_ || !demand_locked();
+        });
+        watchdog.progress();
+        return !cancelled;
+    };
     int backoff_ms = initial_backoff_ms();
     uint64_t open_attempt = 0;
     if (options_.recovery_max_backoff_ms <= 0) options_.recovery_max_backoff_ms = backoff_ms;
@@ -341,7 +367,7 @@ void FrameCaptureManager::run() {
         watchdog.progress(open_started);
         AICO_LOG_INFO("capture", "source_open_started",
                        "open_attempt=%llu", static_cast<unsigned long long>(open_attempt));
-        const bool source_opened = source_->open();
+        const bool source_opened = source_->open(wait_for_signal);
         const uint64_t open_elapsed_ms = static_cast<uint64_t>(
             std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::steady_clock::now() - open_started).count());
@@ -445,7 +471,7 @@ void FrameCaptureManager::run() {
             uint64_t pause_elapsed_ms = 0;
             const std::chrono::steady_clock::time_point resume_started =
                 std::chrono::steady_clock::now();
-            const bool resumed = stream_active || source_->resume();
+            const bool resumed = stream_active || source_->resume(wait_for_signal);
             stream_active = resumed;
             const int warmup_frames = streaming && stream_warmed ? 0 : options_.warmup_frames;
             resume_elapsed_ms = static_cast<uint64_t>(

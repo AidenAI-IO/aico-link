@@ -354,6 +354,12 @@ def ensure_emulator_ethernet(serial: str) -> bool:
         ])
         install.append(f"restorecon -R {ETHERNET_IPCONFIG_DIRS[0]}")
     _adb(serial, "shell", " && ".join(install))
+    restart_ethernet_framework(serial)
+    return True
+
+
+def restart_ethernet_framework(serial: str) -> None:
+    """Restart Android services and check that Ethernet survived startup."""
     _adb(serial, "shell", "stop")
     _adb(serial, "shell", "start")
     time.sleep(10)
@@ -361,22 +367,26 @@ def ensure_emulator_ethernet(serial: str) -> bool:
     features = _adb(serial, "shell", "pm", "list", "features")
     if f"feature:{ETHERNET_FEATURE}" not in features.splitlines():
         raise RuntimeError("Android EthernetService did not start after enabling its feature")
-    return True
 
 
 def remove_board_network(serial: str) -> None:
     """Delete the board veth; deleting one end removes its peer. Missing is fine."""
-    _adb(serial, "shell", f"ip link del {BOARD_NET_INTERFACE} 2>/dev/null; true")
+    _adb(serial, "shell", f"if [ -e /sys/class/net/{BOARD_NET_INTERFACE} ]; then ip link del {BOARD_NET_INTERFACE}; fi")
 
 
 @contextmanager
-def emulator_board_network(serial: str, timeout_sec: int = 90) -> Iterator[None]:
+def emulator_board_network(
+    serial: str, timeout_sec: int = 90, *, ethernet_prepared: bool = False,
+) -> Iterator[None]:
     """Give the emulator a board-like Ethernet link for the App's FGS Bridge.
 
     While the link is up, Android prefers it as the default network, which
     has no internet route, so the emulator is offline until it is removed.
     """
-    ensure_emulator_ethernet(serial)
+    # The CI pool prepares Ethernet before dispatch. A framework restart
+    # during a lease would invalidate the device's UI readiness check.
+    if not ethernet_prepared:
+        ensure_emulator_ethernet(serial)
     # ensure_emulator_ethernet only restores root on its install path, and its
     # framework restart is not the only way adbd can lose root. The veth pair
     # needs CAP_NET_ADMIN, so root is re-established at the operation boundary.
@@ -401,6 +411,10 @@ def emulator_board_network(serial: str, timeout_sec: int = 90) -> Iterator[None]
         remove_board_network(serial)
 
 
+class BridgeStartupError(RuntimeError):
+    """The companion failed to connect before any fixture or task ran."""
+
+
 @contextmanager
 def connected_android_phone_bridge(
     serial: str, host_port: int, client: AgentClient
@@ -412,9 +426,20 @@ def connected_android_phone_bridge(
     try:
         _adb(serial, "shell", "iptables", "-t", "nat", "-I", "OUTPUT", "1", *NAT_RULE)
         rule_installed = True
-        _adb(serial, "shell", "am", "force-stop", ANDROID_BRIDGE_PACKAGE)
-        _adb(serial, "shell", "am", "start", "-n", ANDROID_BRIDGE_COMPONENT)
-        wait_for_android_phone_bridge(client)
+        # A cold launch can leave only the background poller connected.
+        # Split the existing readiness budget across two launches. Keep the
+        # same route and never retry a fixture or a scored task.
+        for attempt in range(2):
+            _adb(serial, "shell", "input", "keyevent", "KEYCODE_WAKEUP")
+            _adb(serial, "shell", "am", "force-stop", ANDROID_BRIDGE_PACKAGE)
+            _adb(serial, "shell", "am", "start", "-n", ANDROID_BRIDGE_COMPONENT)
+            try:
+                wait_for_android_phone_bridge(client, timeout_sec=30)
+                break
+            except RuntimeError as exc:
+                if attempt:
+                    raise BridgeStartupError(str(exc)) from exc
+                print(f"Retrying Aico App launch on {serial}", flush=True)
         yield
     finally:
         try:

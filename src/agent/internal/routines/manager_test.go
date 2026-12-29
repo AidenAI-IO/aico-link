@@ -98,7 +98,7 @@ func newTestManager(t *testing.T, run Runner) (*Manager, *fakeMCU, *testClock) {
 
 func saveRoutine(t *testing.T, m *Manager, after time.Duration, interval int64) Routine {
 	t.Helper()
-	r, err := m.Save(context.Background(), Routine{Task: "Continue the original task", SessionID: "s_original", RunAt: m.now().Add(after), IntervalS: interval})
+	r, err := m.Save(context.Background(), Routine{Kind: "background", Task: "Continue the original task", SessionID: "s_original", RunAt: m.now().Add(after), IntervalS: interval})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,6 +130,39 @@ func waitRoutine(t *testing.T, m *Manager, id, status string) Routine {
 			t.Fatalf("routine %s did not become %s: %+v", id, status, items)
 		case <-tick.C:
 		}
+	}
+}
+
+func TestRoutineSleepWindow(t *testing.T) {
+	m, fake, clock := newTestManager(t, nil)
+	ctx := t.Context()
+	allowed := func() bool {
+		return m.AllowsSleep(clock.now().Add(-time.Minute), clock.now().Add(3*time.Minute))
+	}
+	saveRoutine(t, m, 3*time.Minute+time.Second, 0)
+	if !allowed() || !m.WakeTimerReady(ctx) {
+		t.Fatal("an armed later deadline should allow sleep")
+	}
+	fake.until = time.Time{} // MCU reset after reconciliation
+	if m.WakeTimerReady(ctx) {
+		t.Fatal("sleep would miss a schedule with a lost wake timer")
+	}
+	if _, err := m.SaveSystem(ctx, "feed", clock.now().Add(3*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if allowed() {
+		t.Fatal("a hidden deadline exactly three minutes away must block sleep")
+	}
+	if err := m.CancelSystem(ctx, "feed"); err != nil || !allowed() {
+		t.Fatalf("cancelled system deadline blocked sleep: %v", err)
+	}
+	clock.add(2 * time.Second)
+	if allowed() {
+		t.Fatal("upcoming user task did not block sleep")
+	}
+	clock.add(3 * time.Minute)
+	if err := m.enqueueDue(m.snapshot()); err != nil || allowed() {
+		t.Fatalf("queued work must block sleep: %v", err)
 	}
 }
 
@@ -208,8 +241,8 @@ func TestRoutineWakeFiltersAndDurableDispatch(t *testing.T) {
 	}
 	select {
 	case call := <-called:
-		if call.SessionID != r.SessionID {
-			t.Fatal("wrong session")
+		if call.SessionID != r.SessionID || call.Kind != "background" {
+			t.Fatalf("wrong session or kind after restart: %+v", call)
 		}
 	default:
 		t.Fatal("runner not called")
@@ -347,6 +380,9 @@ func TestRoutineCancellationStopsRunAndRejectsUpdateUntilReturn(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("run not cancelled")
 	}
+	if m.AllowsSleep(clock.now().Add(-time.Minute), clock.now().Add(3*time.Minute)) {
+		t.Fatal("cancelled scheduled worker is still unwinding")
+	}
 	r.RunAt = clock.now().Add(time.Minute)
 	if _, err := m.Save(context.Background(), r); err == nil {
 		t.Fatal("updated a runner that has not returned")
@@ -420,6 +456,9 @@ func TestRoutineOpenUnchangedStateNeedsNoWrite(t *testing.T) {
 	items, _ := m.List()
 	if len(items) != len(state.Routines) || m.state.Cursor != state.Cursor {
 		t.Fatal("read-only startup lost persisted work or event cursor")
+	}
+	if items[0].Kind != "gui" {
+		t.Fatalf("legacy schedule lost its device access: %+v", items[0])
 	}
 }
 
@@ -522,7 +561,7 @@ func TestRoutinePersistenceFailureDoesNotDispatchOrAdvanceCursor(t *testing.T) {
 func TestRoutineValidationAndTimerOwnership(t *testing.T) {
 	m, fake, clock := newTestManager(t, nil)
 	fake.until = clock.now().Add(time.Minute)
-	if _, err := m.Save(context.Background(), Routine{Task: "test", SessionID: "s_original", RunAt: clock.now().Add(time.Hour)}); err == nil {
+	if _, err := m.Save(context.Background(), Routine{Kind: "background", Task: "test", SessionID: "s_original", RunAt: clock.now().Add(time.Hour)}); err == nil {
 		t.Fatal("stole external timer")
 	}
 	fake.until = time.Time{}
@@ -540,11 +579,11 @@ func TestRoutineValidationAndTimerOwnership(t *testing.T) {
 		t.Fatal("update changed originating session")
 	}
 	for _, bad := range []Routine{
-		{Task: "", SessionID: "s", RunAt: clock.now().Add(time.Hour)},
-		{Task: "test", RunAt: clock.now().Add(time.Hour)},
-		{Task: "test", SessionID: "s", RunAt: clock.now()},
-		{Task: "test", SessionID: "s", RunAt: clock.now().Add(time.Hour), IntervalS: -1},
-		{Task: "test", SessionID: "s", RunAt: clock.now().Add(time.Hour), IntervalS: maxDelay + 1},
+		{Kind: "background", Task: "", SessionID: "s", RunAt: clock.now().Add(time.Hour)},
+		{Kind: "background", Task: "test", RunAt: clock.now().Add(time.Hour)},
+		{Kind: "background", Task: "test", SessionID: "s", RunAt: clock.now()},
+		{Kind: "background", Task: "test", SessionID: "s", RunAt: clock.now().Add(time.Hour), IntervalS: -1},
+		{Kind: "background", Task: "test", SessionID: "s", RunAt: clock.now().Add(time.Hour), IntervalS: maxDelay + 1},
 	} {
 		if _, err := m.Save(context.Background(), bad); err == nil {
 			t.Fatalf("accepted %+v", bad)

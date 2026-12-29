@@ -14,6 +14,7 @@ import {
   historyAtom,
   historyDate,
   historyOpenAtom,
+  historyTimeline,
   tokens,
   type HistoryTask,
 } from "./history";
@@ -100,16 +101,7 @@ function HistoryDetail({
       )}
       <TaskTimeline
         heading="Execution timeline"
-        timeline={{
-          omitted: data.omitted,
-          steps: (data.steps || []).map((step) => ({
-            kind: step.kind || "tool",
-            title: step.kind === "progress" ? "Progress" : step.tool,
-            at: step.at,
-            status: step.status,
-            detail: step.detail,
-          })),
-        }}
+        timeline={historyTimeline(data)}
       />
     </>
   );

@@ -55,7 +55,7 @@ func TestScheduleToolCreateListUpdateCancel(t *testing.T) {
 	}
 	defer manager.Close()
 	tool := &ScheduleTool{manager: manager, runtime: &Runtime{config: config}, now: time.Now}
-	output, err := tool.Call(context.Background(), `{"action":"create","task":"Check the shipment","delay_s":60,"interval_s":3600}`)
+	output, err := tool.Call(context.Background(), `{"action":"create","kind":"gui","task":"Open the shopping app and check the shipment","delay_s":60,"interval_s":3600}`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +66,7 @@ func TestScheduleToolCreateListUpdateCancel(t *testing.T) {
 	if err := json.Unmarshal([]byte(output), &saved); err != nil {
 		t.Fatal(err)
 	}
-	if saved.Result.SessionID != session.GetSessionID() || saved.Result.IntervalS != 3600 || saved.TimerError != "" {
+	if saved.Result.Kind != "gui" || saved.Result.SessionID != session.GetSessionID() || saved.Result.IntervalS != 3600 || saved.TimerError != "" {
 		t.Fatalf("saved=%+v", saved)
 	}
 	output, err = tool.Call(context.Background(), `{"action":"list"}`)
@@ -83,29 +83,47 @@ func TestScheduleToolCreateListUpdateCancel(t *testing.T) {
 		}
 	}
 	items, _ := manager.List()
-	if items[0].Status != "cancelled" || items[0].Task != "Check again" || items[0].IntervalS != 0 {
+	if items[0].Kind != "gui" || items[0].Status != "cancelled" || items[0].Task != "Check again" || items[0].IntervalS != 0 {
 		t.Fatalf("items=%+v", items)
+	}
+	if _, err := tool.Call(t.Context(), `{"action":"update","id":"`+saved.Result.ID+`","kind":"background","task":"Remind me to check","delay_s":60}`); err != nil {
+		t.Fatal(err)
+	}
+	items, _ = manager.List()
+	if items[0].Kind != "background" || items[0].SessionID != session.GetSessionID() {
+		t.Fatalf("changed kind lost the schedule anchor: %+v", items)
 	}
 }
 
 func TestScheduleToolRejectsInvalidInput(t *testing.T) {
-	manager, err := routines.Open(filepath.Join(t.TempDir(), "state.json"), &scheduleTestMCU{}, func(context.Context, routines.Routine) (string, error) { return "", nil })
+	dir := t.TempDir()
+	if _, err := contextmanager.NewContextManager(agentpath.ContextManagerSessionFolder(dir), "system"); err != nil {
+		t.Fatal(err)
+	}
+	mcu := &scheduleTestMCU{}
+	manager, err := routines.Open(filepath.Join(dir, "state.json"), mcu, func(context.Context, routines.Routine) (string, error) { return "", nil })
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer manager.Close()
-	tool := &ScheduleTool{manager: manager, runtime: &Runtime{config: Config{ConfigDir: t.TempDir()}}, now: func() time.Time { return time.Now() }}
+	tool := &ScheduleTool{manager: manager, runtime: &Runtime{config: Config{ConfigDir: dir}}, now: time.Now}
 	for _, input := range []string{
-		`{"action":"create","task":"x","delay_s":0}`,
-		`{"action":"create","task":"x","delay_s":1,"run_at":"2026-10-23T10:00:00Z"}`,
-		`{"action":"create","task":"x","delay_s":864001}`,
-		`{"action":"create","task":"x","delay_s":1,"unknown":true}`,
-		`{"action":"create","task":"x","delay_s":1} {}`,
+		`{"action":"create","task":"Open the shopping app","delay_s":60}`,
+		`{"action":"create","kind":"","task":"Check the weather","delay_s":60}`,
+		`{"action":"create","kind":"recap","task":"internal","delay_s":60}`,
+		`{"action":"create","kind":"background","task":"x","delay_s":0}`,
+		`{"action":"create","kind":"background","task":"x","delay_s":1,"run_at":"2026-10-23T10:00:00Z"}`,
+		`{"action":"create","kind":"background","task":"x","delay_s":864001}`,
+		`{"action":"create","kind":"background","task":"x","delay_s":1,"unknown":true}`,
+		`{"action":"create","kind":"background","task":"x","delay_s":1} {}`,
 		`{"action":"nope"}`,
 	} {
 		if _, err := tool.Call(context.Background(), input); err == nil {
 			t.Errorf("accepted %s", input)
 		}
+	}
+	if items, _ := manager.List(); len(items) != 0 || mcu.timer != nil {
+		t.Fatalf("invalid request stored a schedule or armed the timer: %+v, %+v", items, mcu.timer)
 	}
 }
 
@@ -128,7 +146,7 @@ func TestStartRoutinesRegistersToolAndPreservesMCUError(t *testing.T) {
 	if _, err := contextmanager.NewContextManager(agentpath.ContextManagerSessionFolder(configDir), "system"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tool.Call(context.Background(), `{"action":"create","task":"Check it","delay_s":10}`); err == nil {
+	if _, err := tool.Call(context.Background(), `{"action":"create","kind":"background","task":"Check it","delay_s":10}`); err == nil {
 		t.Fatal("reported success without MCU")
 	}
 }
@@ -173,7 +191,7 @@ func TestScheduleOwnsManualMCUTimerHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer manager.Close()
-	routine, err := manager.Save(context.Background(), routines.Routine{Task: "check", SessionID: "s_original", RunAt: time.Now().Add(time.Hour)})
+	routine, err := manager.Save(context.Background(), routines.Routine{Kind: "background", Task: "check", SessionID: "s_original", RunAt: time.Now().Add(time.Hour)})
 	if err != nil {
 		t.Fatal(err)
 	}

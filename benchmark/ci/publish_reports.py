@@ -8,6 +8,8 @@ import time
 import urllib.parse
 from pathlib import Path
 
+from ci.run_case import mixed_mobilegym_run
+
 
 DEFAULT_RETENTION_DAYS = 14
 
@@ -53,7 +55,10 @@ def publish_reports(
     if (publish_dir is None) != (not base_url.strip()):
         raise ValueError("publish_dir and base_url must be configured together")
 
-    reports = sorted(runs_dir.glob(f"{run_id_prefix}-*/report.html"))
+    reports = sorted(
+        report for report in runs_dir.glob(f"{run_id_prefix}-*/report.html")
+        if not mixed_mobilegym_run(report.parent)
+    )
     links: list[tuple[str, str]] = []
     if publish_dir is not None:
         for report in reports:

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -34,9 +35,13 @@ const (
 	// recall and leave several near-identical boxes on one control. Marks the
 	// model reads must be distinct, so drop low scores and merge boxes that
 	// overlap by more than 50%, accepting that a few controls go unmarked.
-	uiGroundingConfidence = "0.5"
+	uiGroundingConfidence = 0.9
 	uiGroundingNMSIoU     = "0.5"
 )
+
+// An explicit debug threshold belongs to one capture, never to the resident
+// helper or its shared Frame Service socket.
+type groundingConfidenceKey struct{}
 
 // uiElementBox is one detected interface component in source image pixels.
 type uiElementBox struct {
@@ -61,14 +66,15 @@ type helperUIGrounder struct {
 	// mu serializes helper use: start, detection and shutdown. A start can
 	// hold it for the whole model load, so nothing that must stay responsive
 	// (config apply, shutdown) waits on it; those use stateMu instead.
-	mu          sync.Mutex
-	cmd         *exec.Cmd
-	stdin       io.WriteCloser
-	stdout      *bufio.Reader
-	acceptsJPEG bool
-	shared      bool
-	waitErr     chan error
-	idleTimer   *time.Timer
+	mu                sync.Mutex
+	cmd               *exec.Cmd
+	stdin             io.WriteCloser
+	stdout            *bufio.Reader
+	acceptsJPEG       bool
+	acceptsConfidence bool
+	shared            bool
+	waitErr           chan error
+	idleTimer         *time.Timer
 
 	// stateMu guards resident and starting, never held across blocking work.
 	stateMu sync.Mutex
@@ -197,15 +203,25 @@ func (g *helperUIGrounder) detectLocked(ctx context.Context, data []byte, width,
 		return nil, err
 	}
 
-	header := make([]byte, 9)
-	header[0] = 'D'
-	binary.LittleEndian.PutUint32(header[1:5], uint32(width))
-	binary.LittleEndian.PutUint32(header[5:9], uint32(height))
+	header := make([]byte, 0, 18)
+	if confidence, ok := ctx.Value(groundingConfidenceKey{}).(float32); ok {
+		if !g.acceptsConfidence {
+			return nil, errors.New("custom confidence requires an updated UI grounding helper")
+		}
+		header = append(header, 'C')
+		header = binary.LittleEndian.AppendUint32(header, math.Float32bits(confidence))
+	}
+	format := byte('D')
 	if jpeg {
 		if !g.acceptsJPEG {
 			return nil, errGroundingRGBOnly
 		}
-		header[0] = 'J'
+		format = 'J'
+	}
+	header = append(header, format)
+	header = binary.LittleEndian.AppendUint32(header, uint32(width))
+	header = binary.LittleEndian.AppendUint32(header, uint32(height))
+	if jpeg {
 		header = binary.LittleEndian.AppendUint32(header, uint32(len(data)))
 	}
 	start := time.Now()
@@ -267,7 +283,7 @@ func (g *helperUIGrounder) detectLocked(ctx context.Context, data []byte, width,
 	if len(fields) >= 3 {
 		if inference, err := strconv.ParseFloat(fields[2], 64); err == nil {
 			logging.Infof("agent", "ui_grounding", "detector_timing: format=%c bytes=%d send_ms=%d inference_ms=%.2f total_ms=%d boxes=%d",
-				header[0], len(data), sent.Sub(start).Milliseconds(), inference, time.Since(start).Milliseconds(), count)
+				format, len(data), sent.Sub(start).Milliseconds(), inference, time.Since(start).Milliseconds(), count)
 		}
 	}
 	return boxes, nil
@@ -304,7 +320,7 @@ func (g *helperUIGrounder) ensureStartedLocked(ctx context.Context) error {
 		return nil
 	}
 	cmd := exec.Command(g.helperPath, "--runtime", g.runtimePath, "--model", g.modelPath, "--anchors", g.anchorsPath,
-		"--confidence", uiGroundingConfidence, "--nms-iou", uiGroundingNMSIoU)
+		"--confidence", strconv.FormatFloat(uiGroundingConfidence, 'f', -1, 64), "--nms-iou", uiGroundingNMSIoU)
 	if g.helperPath == defaultUIGroundingHelperPath {
 		cmd.Env = append(os.Environ(), "AICO_GROUNDING_SHARE=1")
 	}
@@ -356,6 +372,7 @@ func (g *helperUIGrounder) ensureStartedLocked(ctx context.Context) error {
 	go func() { waitErr <- cmd.Wait() }()
 	g.cmd, g.stdin, g.stdout, g.waitErr = cmd, stdin, reader, waitErr
 	g.acceptsJPEG = strings.HasSuffix(line, " JPEG")
+	g.acceptsConfidence = strings.Contains(line, " CONFIDENCE ")
 	g.shared = strings.HasSuffix(line, " SHARED JPEG")
 	return nil
 }

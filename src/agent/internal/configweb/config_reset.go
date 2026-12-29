@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -103,6 +104,10 @@ func (s *Server) handleConfigReset(w http.ResponseWriter, r *http.Request) {
 	// in-memory credential cannot outlive a successful config write — even when
 	// stripping the system env file fails.
 	credentialEnvCleared, stripErr := s.stripCredentialSystemEnv()
+	s.codexMu.Lock()
+	s.codexLogin = nil
+	stripErr = errors.Join(stripErr, agent.ClearCodexLogins(target))
+	s.codexMu.Unlock()
 
 	revision := agent.ConfigRevision(resetData)
 	s.configMu.Lock()
@@ -116,13 +121,13 @@ func (s *Server) handleConfigReset(w http.ResponseWriter, r *http.Request) {
 	applyErr := s.applyConfigServices()
 	// A disconnected client cannot undo the config write. Finish the
 	// bounded Agent cleanup even if the response can no longer be sent.
-	clearedOK := s.proxyAgentReset(w, r.WithContext(context.WithoutCancel(r.Context())), "/api/handoff-reset", "config reset")
+	clearedOK := s.proxyAgentPost(w, r.WithContext(context.WithoutCancel(r.Context())), "/api/handoff-reset", "config reset")
 	// Cleanup has finished. Drop the lease so the restart can run immediately
 	// if maintenance is idle.
 	lease.Release()
 	restartErr := s.scheduleAgentRestart()
 	if !clearedOK {
-		// proxyAgentReset already wrote the failure response.
+		// proxyAgentPost already wrote the failure response.
 		return
 	}
 	if stripErr != nil {
@@ -131,7 +136,7 @@ func (s *Server) handleConfigReset(w http.ResponseWriter, r *http.Request) {
 			"persisted":               true,
 			"applied":                 applyErr == nil,
 			"agent_restart_scheduled": restartErr == nil,
-			"error":                   "configuration was reset, but credential environment could not be cleared: " + stripErr.Error(),
+			"error":                   "configuration was reset, but credentials could not be cleared: " + stripErr.Error(),
 			"credential_env_cleared":  false,
 			"revision":                revision,
 		})
@@ -169,6 +174,7 @@ func (s *Server) handleConfigReset(w http.ResponseWriter, r *http.Request) {
 			"config", "memory", "episodes", "routines",
 			"mcp-servers", "quick_actions", "android_search_entries",
 			"skills", "skill-state", "skill-utg", "phone_screen",
+			"phone-bridge", "proactive_feed",
 		},
 		"kept": []string{"wifi", "admin_password", "ota", "identity", "mcp_tokens", "tls", "usb_boot"},
 	})

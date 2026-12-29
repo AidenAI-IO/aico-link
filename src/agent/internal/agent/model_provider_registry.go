@@ -55,6 +55,13 @@ var modelProviderDefinitions = []modelProviderDefinition{
 		},
 	},
 	{
+		providerType:                   CodexProvider,
+		usesProviderTemperatureDefault: true,
+		supportsResponses:              true,
+		chatCompletionsUnsupported:     true,
+		build:                          buildCodexModel,
+	},
+	{
 		providerType:        "anthropic",
 		allowsCustomBaseURL: true,
 		build:               buildAnthropicModel,

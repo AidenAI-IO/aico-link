@@ -108,7 +108,7 @@ func (s *classicSessionReports) due() bool {
 		return false
 	}
 	defer c.mu.Unlock()
-	if c.tasks == nil || c.cfg.InputModeOrDefault() == "realtime" || s.dialog.VoiceSession().SpeakerMuted() {
+	if c.tasks == nil || c.cfg.UsesLiveSession() || s.dialog.VoiceSession().SpeakerMuted() {
 		return false
 	}
 	s.applyDeferredAnswerLocked()
@@ -156,7 +156,7 @@ func (s *classicSessionReports) tell(ctx context.Context) classicReportOutcome {
 		}
 		s.applyDeferredAnswerLocked()
 		reader := s.reader(&s.delivery)
-		if reader == nil || c.cfg.InputModeOrDefault() == "realtime" {
+		if reader == nil || c.cfg.UsesLiveSession() {
 			c.mu.Unlock()
 			return classicReportOutcome{}
 		}

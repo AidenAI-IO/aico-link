@@ -252,6 +252,31 @@ func TestTerminationPolicyIgnoresDifferentActionsOnUnchangedScreen(t *testing.T)
 	}
 }
 
+func TestTerminationPolicyUIActionWithoutScreenshot(t *testing.T) {
+	screen := progressTestObservation(t)
+	for _, tc := range []struct {
+		tool, input, output string
+		isError             bool
+	}{
+		{"keyboard_tap", `{"key":"backspace"}`, "capture failed", true},
+		{"mouse_scroll", `{"dy":100}`, "capture failed", true},
+		{"keyboard_text", `{"text":"a"}`, "ok", false},
+	} {
+		t.Run(tc.tool, func(t *testing.T) {
+			policy := NewTerminationPolicy(DefaultTerminationPolicyConfig())
+			policy.AfterToolCall(tc.tool, tc.input, screen, false)
+			for i := 0; i <= policy.repeatTerminateLimit(); i++ {
+				if d := policy.AfterToolCall(tc.tool, tc.input, tc.output, tc.isError); d.Stop || d.Notice != "" {
+					t.Fatalf("action %d without visual evidence: %+v", i+1, d)
+				}
+			}
+			if d := policy.AfterToolCall(tc.tool, tc.input, screen, false); d.Stop || d.Notice != "" {
+				t.Fatalf("compared against stale screen: %+v", d)
+			}
+		})
+	}
+}
+
 func TestTerminationPolicyWarnsForIdenticalUIActionOnIdenticalScreen(t *testing.T) {
 	policy := NewTerminationPolicy(DefaultTerminationPolicyConfig())
 	screen := progressTestObservation(t)
@@ -298,20 +323,26 @@ func TestTerminationPolicyNeverRestrictsUITools(t *testing.T) {
 	}
 }
 
-// Identical screenshots repeated with nothing in between are still a loop.
-func TestTerminationPolicyWarnsForRepeatedIdenticalObservations(t *testing.T) {
+// Identical screenshots repeated with nothing in between are still a loop:
+// they warn first and eventually terminate if the model ignores the warning.
+func TestTerminationPolicyStopsRepeatedIdenticalObservations(t *testing.T) {
 	policy := NewTerminationPolicy(DefaultTerminationPolicyConfig())
 	screen := progressTestObservation(t)
 	warned := false
+	stopped := false
 	for i := 0; i < 10; i++ {
 		decision := policy.AfterToolCall("screenshot", `{}`, screen, false)
-		if decision.Stop {
-			t.Fatalf("repeated observation stopped the run: %+v", decision)
-		}
 		warned = warned || decision.Notice != ""
+		if decision.Stop {
+			if !warned || decision.Reason != StopReasonLoopDetected || i < 5 {
+				t.Fatalf("iteration %d: unexpected stop %+v (warned=%t)", i+1, decision, warned)
+			}
+			stopped = true
+			break
+		}
 	}
-	if !warned {
-		t.Fatal("expected a notice for identical screenshots")
+	if !stopped {
+		t.Fatal("expected repeated identical observations to stop after warnings")
 	}
 	fresh := NewTerminationPolicy(DefaultTerminationPolicyConfig())
 	for i := 0; i < 10; i++ {

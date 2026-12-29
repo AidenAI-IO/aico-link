@@ -5,7 +5,46 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 )
+
+func TestMemoryManagerClearAllCancelsWhileWaitingForNotificationBatch(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "temporary")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		lock := notificationContextMutex(filepath.Join(root, "notifications"))
+		if err := lock.lockBatch(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		defer lock.unlockBatch()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { done <- NewMemoryManager(root).ClearAll(ctx, "default") }()
+		synctest.Wait()
+		select {
+		case err := <-done:
+			t.Fatalf("clear did not wait for the active batch: %v", err)
+		default:
+		}
+		cancel()
+		synctest.Wait()
+		select {
+		case err := <-done:
+			if err != context.Canceled {
+				t.Fatalf("clear returned %v, want context.Canceled", err)
+			}
+		default:
+			t.Fatal("cancelled clear still waiting for the active batch")
+		}
+	})
+	if _, err := os.Stat(dir); err != nil {
+		t.Fatalf("cancelled clear removed temporary memory: %v", err)
+	}
+}
 
 func TestMemoryManagerClearAllRemovesEveryPersistedMemoryPlane(t *testing.T) {
 	memoryDir := t.TempDir()

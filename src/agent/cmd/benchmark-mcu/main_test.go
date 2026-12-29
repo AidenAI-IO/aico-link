@@ -45,7 +45,7 @@ func TestEmulatorArmsRealScheduleTimerAndWakesDueRoutine(t *testing.T) {
 	manager.Start()
 	defer manager.Close()
 
-	later, err := manager.Save(ctx, routines.Routine{Task: "pay rent", SessionID: "s", RunAt: time.Now().Add(time.Hour)})
+	later, err := manager.Save(ctx, routines.Routine{Kind: "background", Task: "Remind the user to pay rent", SessionID: "s", RunAt: time.Now().Add(time.Hour)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +63,7 @@ func TestEmulatorArmsRealScheduleTimerAndWakesDueRoutine(t *testing.T) {
 		t.Fatalf("cancelled routine left timer = %+v, err = %v", timer, err)
 	}
 
-	soon, err := manager.Save(ctx, routines.Routine{Task: "call mom", SessionID: "s", RunAt: time.Now().Add(2 * time.Second)})
+	soon, err := manager.Save(ctx, routines.Routine{Kind: "gui", Task: "call mom", SessionID: "s", RunAt: time.Now().Add(2 * time.Second)})
 	if err != nil {
 		t.Fatal(err)
 	}

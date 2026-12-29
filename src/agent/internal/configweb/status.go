@@ -218,7 +218,7 @@ func (s *Server) handleAgentStatus(w http.ResponseWriter, _ *http.Request) {
 	deviceType := s.deviceType()
 	usb := map[string]any{
 		"keyboard": pathExists("/dev/hidg0"),
-		// The iOS touchpad gadget attaches the keyboard only while typing.
+		// The iOS touchpad gadget attaches the keyboard during GUI operations.
 		"keyboard_on_demand": usbgadget.KeyboardOnDemand(usbgadget.PointerDescriptorPath),
 		"pointer":            pathExists("/dev/hidg1"),
 		"ecm":                pathExists("/sys/class/net/usb0"),

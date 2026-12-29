@@ -38,6 +38,7 @@ jobs:
     runs-on: aiden-hosted-02
     timeout-minutes: 150
     env:
+      AUTO_IMPROVE_REVIEW_AGENT: ${{ vars.AUTO_IMPROVE_REVIEW_AGENT || 'opencode' }}
       https_proxy: ${{ secrets.BENCHMARK_HTTPS_PROXY }}
       no_proxy: localhost,127.0.0.1,::1,host.docker.internal
     outputs:
@@ -50,7 +51,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          submodules: recursive
       - name: Set persistent work directory
         env:
           AUTO_IMPROVE_WORK_ROOT: ${{ runner.tool_cache }}/aico-auto-improve/${{ github.repository }}
@@ -96,15 +96,24 @@ jobs:
           --out "$AUTO_IMPROVE_WORK_ROOT/auto-improve-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}/source"
           --source-run "$SOURCE_RUN" --branch main
       - uses: actions/setup-node@v4
-        if: steps.discover.outputs.found == 'true'
+        if: steps.discover.outputs.found == 'true' && env.AUTO_IMPROVE_REVIEW_AGENT != 'chat-completions'
         with:
           node-version: '24.22.1'
       - name: Install the read-only review CLI
-        if: steps.discover.outputs.found == 'true'
+        if: steps.discover.outputs.found == 'true' && env.AUTO_IMPROVE_REVIEW_AGENT != 'chat-completions'
         run: |
           prefix="$AUTO_IMPROVE_WORK_ROOT/auto-improve-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}/cli"
-          npm install --global --prefix "$prefix" --no-fund --no-audit '@anthropic-ai/claude-code@2.1.308'
-          echo "AUTO_IMPROVE_CLAUDE=$prefix/bin/claude" >> "$GITHUB_ENV"
+          case "$AUTO_IMPROVE_REVIEW_AGENT" in
+            opencode)
+              npm install --global --prefix "$prefix" --no-fund --no-audit 'opencode-ai@1.19.6'
+              echo "AUTO_IMPROVE_OPENCODE=$prefix/bin/opencode" >> "$GITHUB_ENV"
+              ;;
+            claude-code)
+              npm install --global --prefix "$prefix" --no-fund --no-audit '@anthropic-ai/claude-code@2.1.308'
+              echo "AUTO_IMPROVE_CLAUDE=$prefix/bin/claude" >> "$GITHUB_ENV"
+              ;;
+            *) echo "::error::Unsupported review agent"; exit 1 ;;
+          esac
       - name: Diagnose, reproduce and audit findings
         id: driver
         if: steps.discover.outputs.found == 'true'
@@ -126,11 +135,10 @@ jobs:
           BENCHMARK_JUDGE_BASE_URL: ${{ vars.BENCHMARK_JUDGE_BASE_URL || 'https://openrouter.ai/api/v1' }}
           BENCHMARK_JUDGE_API_KEY: ${{ secrets.BENCHMARK_JUDGE_API_KEY }}
           DAEMON_DOCKERFILE: benchmark/docker/Dockerfile.agent-daemon.cn
-          MOBILEGYM_IMAGE: aico-mobilegym-simulator:py311
-          MOBILEGYM_NODE_IMAGE: swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/node:22-bookworm
-          MOBILEGYM_DEBIAN_MIRROR: repo.huaweicloud.com
           https_proxy: ${{ secrets.BENCHMARK_HTTPS_PROXY }}
           no_proxy: localhost,127.0.0.1,::1,host.docker.internal
+          MOBILEGYM_PHONE_API_URL: ${{ vars.MOBILEGYM_PHONE_API_URL }}
+          MOBILEGYM_API_KEY: ${{ secrets.MOBILEGYM_API_KEY }}
         run: >-
           uv run python -m ci.auto_improve.driver
           --repo "$GITHUB_WORKSPACE"
@@ -175,7 +183,6 @@ jobs:
             ${{ env.AUTO_IMPROVE_WORK_ROOT }}/auto-improve-${{ github.run_id }}-${{ github.run_attempt }}/result/audit-*.json
             ${{ env.AUTO_IMPROVE_WORK_ROOT }}/auto-improve-${{ github.run_id }}-${{ github.run_attempt }}/result/audit-*-error.log
             ${{ env.AUTO_IMPROVE_WORK_ROOT }}/auto-improve-${{ github.run_id }}-${{ github.run_attempt }}/result/build/build.log
-            ${{ env.AUTO_IMPROVE_WORK_ROOT }}/auto-improve-${{ github.run_id }}-${{ github.run_attempt }}/result/build/mobilegym-build.log
             ${{ env.AUTO_IMPROVE_WORK_ROOT }}/auto-improve-${{ github.run_id }}-${{ github.run_attempt }}/result/finding-*/reproduction-runs/*/*/evidence/**
             ${{ env.AUTO_IMPROVE_WORK_ROOT }}/auto-improve-${{ github.run_id }}-${{ github.run_attempt }}/result/finding-*/daily-observations.json
             ${{ env.AUTO_IMPROVE_WORK_ROOT }}/auto-improve-${{ github.run_id }}-${{ github.run_attempt }}/result/finding-*/reproduction-runs/*/*/runner.log

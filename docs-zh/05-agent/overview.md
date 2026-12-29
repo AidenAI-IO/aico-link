@@ -47,6 +47,10 @@ output/debian-apps/apps/bin/agent
 
 在硬件资源旁边，检查器列出了 **Core services**（Agent、Frame、Audio、BLE、Config Web、MCU、Wi-Fi Proxy、Terminal）。该面板在可见时每五秒轮询一次 `GET /api/diagnostics/services`，显示每个单元的严重程度、CPU/内存采样和重启次数。故障历史来自 `GET /api/diagnostics/incidents`，其数据源为 `/userdata/diagnostics/service-events.jsonl`，该文件在核心单元的 `OnFailure=` 触发时由 `aico-service-incident` 写入。支持日志导出会包含该事件文件以及各单元的 `last/` 日志尾部。
 
+Agent 每五秒检查一次故障记录文件，不依赖 Web UI。首次设置或清除历史记录后，Agent 从日志末尾开始读取。重启时，它会在最近的 256 KiB 中查找上次处理的记录，并从该处继续读取。如果该记录已被轮转移除，则读取此范围内的完整记录。每个 `service.failed` 事件及其读取位置会一起保存到 EventQueue。队列只保留每个服务最新一条待投递的故障记录，完整历史仍保存在诊断文件中。
+
+下一轮 Classic 对话或新建的 Realtime 会话会收到服务名称、故障时间、systemd 结果和重启次数，作为内部上下文，而非实时状态。故障不会触发语音播报或手机通知，日志尾部也不会发送给模型。
+
 ## 运行模式
 
 HTTP 服务器和 Web UI 在所有输入模式下都会启动。`input_mode` 控制守护进程是否同时运行设备端语音循环：

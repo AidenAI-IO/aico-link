@@ -212,9 +212,37 @@ If the LLM does not generate assistant content in the same response as the tool 
 
 ## TTS Provider Usage
 
-### Local Ekho (default)
+### Local LtVox (default)
 
-Ekho is the default TTS adapter. The Debian application build cross-compiles
+The Classic voice template selects `ltvox-local`. The board runs
+`/usr/lib/aico/ltvox` offline with embedded Mandarin and English voices.
+The Agent also checks `PATH` for a compatible executable. Existing Ekho or cloud
+selections are preserved. A config without a TTS selection still leaves speech
+disabled. Realtime voice settings are independent.
+
+```toml
+[voice_settings.classic.tts]
+provider = "ltvox-local"
+speed = 1.0
+
+[voice_settings.classic.tts.providers.ltvox-local]
+type = "ltvox"
+```
+
+The Agent sends up to 160 characters per sentence to the CLI over stdin.
+Voice 02, preset 1 produces 16 kHz mono PCM16 directly on stdout, with no
+extra attenuation. Playback starts while synthesis continues. Interrupting
+speech stops the process and buffered playback. The global speed maps to the
+nearest LtVox step between 0.6 and 1.5, clamping values outside that range.
+Bracketed text such as citations cannot change the voice or speed.
+
+Aico uses /ˈaɪkoʊ/ in both languages. Unmapped Han characters are spoken
+as 生僻字 so the rest of the sentence is retained. For the pronunciation
+tests and build instructions, see [LtVox](../../scripts/debian-apps/ltvox/README.md).
+
+### Local Ekho
+
+Select `ekho-local` to use the optional Ekho adapter. The Debian application build cross-compiles
 [Ekho](https://github.com/hgneng/ekho) and stages its Mandarin voice data;
 `aico-business` installs the executable at `/usr/lib/aico/ekho` and data at
 `/usr/share/aico/ekho-data`. Debian supplies the Flite SLT runtime and voice,
@@ -223,8 +251,6 @@ libsndfile, Sonic, and mpg123 dependencies. See the
 and [package installation](../09-ota/debian-package.md).
 The Agent prefers `/usr/lib/aico/ekho`, then finds `ekho` on `PATH` or checks
 `/usr/local/bin/ekho` and `/userdata/ekho/bin/ekho` for manual installations.
-Existing configurations that explicitly select a cloud
-provider keep that selection; speech remains opt-in when no TTS section is declared.
 
 ```toml
 [voice_settings.classic.tts]
@@ -376,7 +402,7 @@ voice_id = "zh_female_vv_uranus_bigtts"
 - the local recording backend uses SoX `rec` or `ffmpeg` (AVFoundation) on macOS and `pw-record`, `parec`, `arecord`, SoX `rec`, or `ffmpeg` (PulseAudio) on Linux. Playback uses `afplay`/`ffplay` on macOS, `pw-play`/`paplay`/`aplay`/`ffplay` on Linux, and PowerShell on Windows. The first available command is selected. Local recording is not currently available on Windows;
 - `rknn_vad` / `cpu_vad` helper must be executable; when `vad_backend="rknn"`, `vad_model_path` points to a converted encoder RKNN; when `vad_backend="cpu"`, helper defaults to `/usr/lib/aico/cpu_vad`;
 - when Classic Smart Turn is enabled, `smart_turn_helper` must be executable and at least one of `turn_detection_model_path` and `turn_detection_helper_path` must be set; leave both empty to keep silence-only Silero endpointing;
-- cloud STT/TTS require external API keys; local Ekho requires its executable and voice data;
+- cloud STT/TTS require external API keys; LtVox embeds its voice data and Ekho requires its executable and voice data;
 - In STT mode, double-tap the device button to start a continuous voice session. Set `tap_wakeup_enabled = false` to ignore that button only (Realtime `/api/chat` activation is unchanged).
 
 VAD and Smart Turn helpers can be verified directly on the board:

@@ -13,9 +13,32 @@ import (
 	"time"
 )
 
-func (s *Server) handleReboot(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleReboot(w http.ResponseWriter, r *http.Request, endpoint apiEndpoint) {
 	if !isSameOriginBrowserRequest(r) {
 		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
+	if endpoint == apiDeviceRebootRecovery {
+		lock := s.lockIdleOTAQueue(w)
+		if lock == nil {
+			return
+		}
+		defer lock.Close()
+		lease, err := s.maintenance.begin("reboot-recovery", "reboot-recovery", false)
+		if err != nil {
+			s.writeMaintenanceLocked(w)
+			return
+		}
+		// The A/B board uses Rockchip's USB loader, not a recovery partition.
+		result := runCommand(10*time.Second, nil, nil, s.options.SystemctlBinary, "reboot", "--no-block", "--reboot-argument=loader")
+		if result.ExitCode != 0 {
+			lease.Release()
+			writeJSONError(w, http.StatusServiceUnavailable, "failed to schedule recovery reboot: "+strings.TrimSpace(string(result.Output)))
+			return
+		}
+		// Keep the maintenance lease until shutdown, even after the queue unlocks.
+		lease.Update("reboot-pending")
+		writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "reboot_scheduled": true})
 		return
 	}
 	if _, err := exec.LookPath("reboot"); err != nil {
@@ -140,7 +163,9 @@ func (s *Server) otaUpdateRunning() bool {
 	return false
 }
 
-func (s *Server) handleOTAUpdate(w http.ResponseWriter, _ *http.Request) {
+// OTA and recovery reboot must check the persistent marker and reserve
+// maintenance under the same queue lock, even if both passed API dispatch.
+func (s *Server) lockIdleOTAQueue(w http.ResponseWriter) *os.File {
 	lock, err := s.acquireOTALock()
 	if err != nil {
 		status := http.StatusInternalServerError
@@ -148,21 +173,37 @@ func (s *Server) handleOTAUpdate(w http.ResponseWriter, _ *http.Request) {
 			status = http.StatusConflict
 		}
 		writeJSONError(w, status, err.Error())
+		return nil
+	}
+	if s.blockWorkDuringFactoryReset(w) {
+		lock.Close()
+		return nil
+	}
+	if _, err := os.Stat(s.options.HybridUpdateMarkerPath); os.IsNotExist(err) {
+		return lock
+	} else if err == nil {
+		writeJSONError(w, http.StatusConflict, "ota update already running")
+	} else {
+		writeJSONError(w, 500, err.Error())
+	}
+	lock.Close()
+	return nil
+}
+
+func (s *Server) handleOTAUpdate(w http.ResponseWriter, _ *http.Request) {
+	lock := s.lockIdleOTAQueue(w)
+	if lock == nil {
 		return
 	}
 	defer lock.Close()
-	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
-	// Recheck under the queue lock in case reset was accepted after dispatch.
-	if s.blockWorkDuringFactoryReset(w) {
+	lease, err := s.maintenance.begin("ota", "ota", false)
+	if err != nil {
+		s.writeMaintenanceLocked(w)
 		return
 	}
-	if _, err := os.Stat(s.options.HybridUpdateMarkerPath); err == nil {
-		writeJSONError(w, http.StatusConflict, "ota update already running")
-		return
-	} else if !os.IsNotExist(err) {
-		writeJSONError(w, 500, err.Error())
-		return
-	}
+	// Release before unlocking the queue: the systemd worker takes these
+	// same locks in order after it sees the published marker.
+	defer lease.Release()
 	startSize, err := s.prepareOTAUpdateLog()
 	if err != nil {
 		writeJSONError(w, 500, err.Error())

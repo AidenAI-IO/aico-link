@@ -114,21 +114,27 @@ def test_touch_gesture_swipe(bridge):
     assert ("swipe", 540, 1536, 540, 384, 400) in device.calls
 
 
-def test_touch_gesture_directional_swipe(bridge):
+@pytest.mark.parametrize("direction, timing, expected_end", [
+    ("up", {"duration_ms": 200}, (540, 576)),
+    ("down", {"duration_ms": 40}, (540, 1728)),
+    ("left", {}, (0, 1536)),
+    ("right", {}, (1079, 1536)),
+])
+def test_touch_gesture_directional_swipe(bridge, direction, timing, expected_end):
     _, device, base_url = bridge
     status, body = _invoke(
         base_url,
         "touch_gesture",
-        {"type": "swipe", "start": {"x": 500, "y": 800}, "direction": "up", "speed": 2500, "duration_ms": 200},
+        {"type": "swipe", "start": {"x": 500, "y": 800}, "direction": direction, "speed": 2500, **timing},
     )
     assert status == 200
     assert body["is_error"] is False
     swipes = [call for call in device.calls if call[0] == "swipe"]
     assert len(swipes) == 1
     _, x1, y1, x2, y2, duration = swipes[0]
-    assert x1 == x2 == 540  # start.x 500 normalized
-    assert y1 > y2  # upward
-    assert duration == 200
+    assert (x1, y1) == (540, 1536)
+    assert (x2, y2) == expected_end
+    assert duration == timing.get("duration_ms", 200)
 
 
 def test_touch_gesture_rejects_retired_navigation_types(bridge):
@@ -512,12 +518,18 @@ def test_tool_response_envelope_matches_mobilegym(bridge):
 # ---- duration clamping ---------------------------------------------------------
 
 
-def test_swipe_duration_out_of_range_is_rejected(bridge):
+@pytest.mark.parametrize("timing", [
+    {"duration_ms": 99999999},
+    {"hold_before_ms": -1},
+    {"hold_after_ms": True},
+    {"steps": 0},
+])
+def test_invalid_swipe_timing_is_rejected_before_device_input(bridge, timing):
     _, device, base_url = bridge
     status, body = _invoke(
         base_url,
         "touch_gesture",
-        {"type": "swipe", "start": {"x": 500, "y": 800}, "end": {"x": 500, "y": 200}, "duration_ms": 99999999},
+        {"type": "swipe", "start": {"x": 500, "y": 800}, "end": {"x": 500, "y": 200}, **timing},
     )
     assert status == 200 and body["is_error"] is True
     assert not [call for call in device.calls if call[0] == "swipe"]

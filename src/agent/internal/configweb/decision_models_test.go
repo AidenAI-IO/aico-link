@@ -29,10 +29,10 @@ func TestDecisionModelsCatalogFiltersNativeEndpoints(t *testing.T) {
 			t.Error("public catalog request included a saved API key")
 		}
 		return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"data":[
-			{"id":"vendor/new-decision","name":"New Decision","architecture":{"output_modalities":["decisions"]},"endpoints":["/api/alpha/decisions"]},
+			{"id":"vendor/new-decision","name":"New Decision","architecture":{"output_modalities":["decisions"]},"endpoints":["/api/v1/decisions"]},
 			{"id":"vendor/extractor","architecture":{"output_modalities":["decisions"]},"endpoints":["/api/alpha/extractions"]},
 			{"id":"vendor/chat","architecture":{"output_modalities":["text"]},"endpoints":["/api/v1/chat/completions"]},
-			{"id":"vendor/second-decision","architecture":{"output_modalities":["decisions"]},"endpoints":["/api/alpha/decisions","/api/alpha/extractions"]}
+			{"id":"vendor/second-decision","architecture":{"output_modalities":["decisions"]},"endpoints":["/api/v1/decisions","/api/alpha/extractions"]}
 		]}`))}, nil
 	})}
 	get := func(provider string) *httptest.ResponseRecorder {

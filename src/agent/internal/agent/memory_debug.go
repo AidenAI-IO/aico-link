@@ -41,7 +41,6 @@ func (s *LongTermMemoryStore) ListForDebug(ctx context.Context, needle string, l
 	if s == nil || s.rootDir == "" {
 		return nil, nil
 	}
-	limit = clampMemoryDebugLimit(limit)
 	index, err := s.loadIndexLocked(ctx)
 	if err != nil {
 		return nil, err
@@ -77,16 +76,7 @@ func (s *LongTermMemoryStore) ListForDebug(ctx context.Context, needle string, l
 		}
 		items = append(items, item)
 	}
-	sort.SliceStable(items, func(i, j int) bool {
-		if items[i].CreatedAt != items[j].CreatedAt {
-			return items[i].CreatedAt > items[j].CreatedAt
-		}
-		return items[i].ID > items[j].ID
-	})
-	if len(items) > limit {
-		items = items[:limit]
-	}
-	return items, nil
+	return sortAndLimitMemoryDebugItems(items, limit), nil
 }
 
 func (s *DeviceMemoryStore) ListForDebug(ctx context.Context, needle string, limit int) ([]MemoryDebugItem, error) {
@@ -98,7 +88,6 @@ func (s *DeviceMemoryStore) ListForDebug(ctx context.Context, needle string, lim
 	if s == nil || s.rootDir == "" {
 		return nil, nil
 	}
-	limit = clampMemoryDebugLimit(limit)
 	raw, err := s.readAll()
 	if err != nil {
 		return nil, err
@@ -133,23 +122,13 @@ func (s *DeviceMemoryStore) ListForDebug(ctx context.Context, needle string, lim
 		}
 		items = append(items, item)
 	}
-	sort.SliceStable(items, func(i, j int) bool {
-		if items[i].CreatedAt != items[j].CreatedAt {
-			return items[i].CreatedAt > items[j].CreatedAt
-		}
-		return items[i].ID > items[j].ID
-	})
-	if len(items) > limit {
-		items = items[:limit]
-	}
-	return items, nil
+	return sortAndLimitMemoryDebugItems(items, limit), nil
 }
 
 func listSessionChunksForDebug(sessionFolder, needle string, limit int) ([]MemoryDebugItem, error) {
 	if strings.TrimSpace(sessionFolder) == "" {
 		return nil, nil
 	}
-	limit = clampMemoryDebugLimit(limit)
 	indexPath := filepath.Join(sessionFolder, "chunks", "index.yaml")
 	index, err := loadChunkIndexFromPath(indexPath)
 	if err != nil {
@@ -180,26 +159,20 @@ func listSessionChunksForDebug(sessionFolder, needle string, limit int) ([]Memor
 		}
 		items = append(items, item)
 	}
+	return sortAndLimitMemoryDebugItems(items, limit), nil
+}
+
+func sortAndLimitMemoryDebugItems(items []MemoryDebugItem, limit int) []MemoryDebugItem {
 	sort.SliceStable(items, func(i, j int) bool {
 		if items[i].CreatedAt != items[j].CreatedAt {
 			return items[i].CreatedAt > items[j].CreatedAt
 		}
 		return items[i].ID > items[j].ID
 	})
-	if len(items) > limit {
-		items = items[:limit]
+	if limit <= 0 || limit > memoryDebugListMaxItems {
+		limit = memoryDebugListMaxItems
 	}
-	return items, nil
-}
-
-func clampMemoryDebugLimit(limit int) int {
-	if limit <= 0 {
-		return memoryDebugListMaxItems
-	}
-	if limit > memoryDebugListMaxItems {
-		return memoryDebugListMaxItems
-	}
-	return limit
+	return items[:min(len(items), limit)]
 }
 
 func memoryDebugItemMatches(item MemoryDebugItem, needle string) bool {

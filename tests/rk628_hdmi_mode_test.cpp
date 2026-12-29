@@ -32,7 +32,7 @@ int fake_ioctl(int, unsigned long request, void* data) {
 }
 
 struct ModeFixture {
-    std::string root, mode_file, selected;
+    std::string root, mode_file;
     ModeFixture() {
         char path[] = "/tmp/aico-hdmi-mode-XXXXXX";
         const char* result = mkdtemp(path);
@@ -62,7 +62,9 @@ struct ModeFixture {
         rmdir(root.c_str());
     }
     void save(const char* mode) { std::ofstream(mode_file) << mode << '\n'; }
-    bool apply() { return aico::prepare_rk628_hdmi_mode(-1, mode_file, root, &selected, fake_ioctl); }
+    bool apply(bool force = false) {
+        return aico::prepare_rk628_hdmi_mode(-1, mode_file, root, force, fake_ioctl);
+    }
 };
 }
 
@@ -71,7 +73,8 @@ TEST_CASE("RK628 defaults to 60 Hz and avoids renegotiating an unchanged EDID") 
     CHECK(fixture.apply());
     CHECK(reads == 1);
     CHECK(writes == 0);
-    CHECK(fixture.selected == fixture.root + "/hdmi_1080p60_cta.hex");
+    CHECK(fixture.apply(true));
+    CHECK(writes == 1);
 }
 
 TEST_CASE("RK628 persisted selection switches both ways and survives a fresh preparation") {
@@ -79,7 +82,6 @@ TEST_CASE("RK628 persisted selection switches both ways and survives a fresh pre
     fixture.save("1080p30");
     REQUIRE(fixture.apply());
     CHECK(writes == 1);
-    CHECK(fixture.selected == fixture.root + "/hdmi_1080p30_cta.hex");
     REQUIRE(fixture.apply());
     CHECK(writes == 1);
     fixture.save("1080p60");

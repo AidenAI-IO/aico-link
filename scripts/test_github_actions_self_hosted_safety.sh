@@ -182,9 +182,9 @@ cleanup = steps.fetch(cleanup_index).fetch("run")
   Dir.mktmpdir("aico-sdk-checkout-") do |workspace|
     sdk_dir = File.join(workspace, "pico-sdk")
     sdk_git_dir = File.join(workspace, ".git", "modules", "pico-sdk")
-    mobilegym_dir = File.join(workspace, "benchmark", "mobilegym", "vendor", "mobilegym")
-    FileUtils.mkdir_p(mobilegym_dir)
-    File.write(File.join(mobilegym_dir, ".git"), "gitdir: preserved\n")
+    other_checkout = File.join(workspace, "other-checkout")
+    FileUtils.mkdir_p(other_checkout)
+    File.write(File.join(other_checkout, ".git"), "gitdir: preserved\n")
     unless scenario == "absent"
       FileUtils.mkdir_p(sdk_dir)
       File.write(File.join(sdk_dir, "source.c"), "tracked SDK source\n")
@@ -207,7 +207,7 @@ cleanup = steps.fetch(cleanup_index).fetch("run")
     elsif File.exist?(sdk_dir) || File.exist?(sdk_git_dir)
       abort "legacy SDK cleanup left a stale checkout for #{scenario}"
     end
-    abort "legacy SDK cleanup removed MobileGym metadata" unless File.file?(File.join(mobilegym_dir, ".git"))
+    abort "legacy SDK cleanup removed unrelated Git metadata" unless File.file?(File.join(other_checkout, ".git"))
   end
 end
 

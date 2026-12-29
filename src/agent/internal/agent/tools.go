@@ -270,6 +270,7 @@ func newHardwareToolSet(hidCfg HIDConfig, audioCfg AudioConfig, searchCfg Search
 		"screenshot":             screenshot,
 		"wait_for_stable_screen": waitStable,
 		"audio_volume":           NewAudioVolumeTool(audioCfg.SocketOrDefault()),
+		toolAicoStatus:           AicoStatusTool{},
 		"shell": &ShellTool{execution: shellExecutionConfig{
 			proxy:              proxyCfg,
 			temporaryDirectory: toolOptions.shellTemporaryDirectory,

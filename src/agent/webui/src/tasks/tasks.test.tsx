@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TasksPanel, TaskModal } from "./TasksPanel";
 import { TaskHistoryPanel } from "./TaskHistory";
 import { Notifications } from "../notifications";
-import { tasksAtom, type Task } from "./model";
+import { selectedTaskAtom, tasksAtom, type Task } from "./model";
 
 const json = (value: unknown) =>
   ({ ok: true, json: async () => value }) as Response;
@@ -128,6 +128,52 @@ describe("tasks and history", () => {
     expect(document.querySelector<HTMLElement>(".app-shell")?.inert).toBe(
       false,
     );
+  });
+
+  it("confirms a stop for the open task and reads its history after restart", async () => {
+    const task = { id: "run", prompt: "Weather", status: "running" };
+    let stopped = false;
+    const fetch = vi.fn(async (url: string, options?: RequestInit) => {
+      if (options?.method === "DELETE") {
+        stopped = true;
+        return json({ ...task, status: "cancelling" });
+      }
+      if (url === "/api/agent-tasks/history/run")
+        return json({
+          ...task,
+          status: "cancelled",
+          steps: [{ tool: "forecast" }],
+        });
+      return stopped
+        ? new Response("Missing", { status: 404 })
+        : json({ task });
+    });
+    vi.stubGlobal("fetch", fetch);
+    vi.spyOn(window, "confirm")
+      .mockReturnValueOnce(false)
+      .mockReturnValueOnce(true);
+    const store = createStore();
+    store.set(selectedTaskAtom, task.id);
+    render(
+      <Provider store={store}>
+        <TaskModal />
+      </Provider>,
+    );
+    await flush();
+    const stop = screen.getByRole("button", { name: "Stop task" });
+    fireEvent.click(stop);
+    await flush();
+    expect(stopped).toBe(false);
+    fireEvent.click(stop);
+    await flush();
+    expect(
+      fetch.mock.calls
+        .filter(([, options]) => options?.method === "DELETE")
+        .map(([url]) => url),
+    ).toEqual(["/api/agent-tasks/run"]);
+    expect(screen.getByText("Cancelled")).toBeTruthy();
+    expect(screen.getByText("forecast")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Stop task" })).toBeNull();
   });
 
   it("paginates history without duplicate rows and aborts a detail request when closing", async () => {

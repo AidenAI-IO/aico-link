@@ -56,7 +56,7 @@ func initializeUserConversation(cfg Config) error {
 	if err := os.MkdirAll(user, 0700); err != nil {
 		return err
 	}
-	if cfg.InputModeOrDefault() == "realtime" || contextmanager.CurrentSessionID(user) != "" {
+	if cfg.UsesLiveSession() || contextmanager.CurrentSessionID(user) != "" {
 		return nil
 	}
 	backend := filepath.Join(root, "backend")

@@ -6,7 +6,9 @@
 #include "frame_processing.h"
 #include "frame_service_client.h"
 #include "frame_service_server.h"
+#include "frame_video_encoder.h"
 #include "cJSON/cJSON.h"
+#include "temp_socket_path.h"
 #include "uds_client.h"
 #include <atomic>
 #include <chrono>
@@ -26,23 +28,9 @@ using aico::FrameServiceClient;
 using aico::FrameServiceServer;
 using aico::FrameServiceStatus;
 using aico::HealthResult;
+using test_support::TempSocketPath;
 
 namespace {
-
-struct TempSocketPath {
-    std::string path;
-
-    TempSocketPath() {
-        char tmpl[] = "/tmp/aico_frame_server_XXXXXX";
-        int fd = ::mkstemp(tmpl);
-        REQUIRE(fd >= 0);
-        ::close(fd);
-        ::unlink(tmpl);
-        path = tmpl;
-    }
-
-    ~TempSocketPath() { ::unlink(path.c_str()); }
-};
 
 FrameMetadata metadata(uint32_t width, uint32_t height, const char* format, uint64_t ts) {
     FrameMetadata meta;
@@ -950,6 +938,55 @@ public:
         return true;
     }
 };
+}
+
+TEST_CASE("encoded video samples active bounds at 5 Hz, including failed detections") {
+    struct Image : RetainedImage {
+        mutable int samples = 0;
+        bool active_area(aico::FrameActiveArea* area) const override {
+            if (++samples == 2) return false;
+            area->x = 10;
+            area->width = 100;
+            area->height = 200;
+            return true;
+        }
+    } image;
+    aico::VideoActiveAreaSampler sampler;
+    const auto start = aico::VideoActiveAreaSampler::Clock::time_point{};
+    auto frame = metadata(320, 200, "nv12", 0);
+    const auto sample = [&](int ms) {
+        sampler.apply(image, frame, start + std::chrono::milliseconds(ms));
+    };
+
+    sample(0);
+    CHECK(image.samples == 1);
+    CHECK_FALSE(frame.active_cached);
+    frame = metadata(320, 200, "nv12", 0);
+    sample(199);
+    CHECK(image.samples == 1);
+    CHECK(frame.active_cached);
+    CHECK(frame.active_x == 10);
+    CHECK(frame.active_width == 100);
+    sample(200);
+    CHECK(image.samples == 2);
+    CHECK_FALSE(frame.active_cached);
+    CHECK(frame.active_width == 0);
+    CHECK(frame.active_height == 0);
+    sample(399);
+    CHECK(image.samples == 2);
+    CHECK_FALSE(frame.active_cached);
+    CHECK(frame.active_width == 0);
+    sample(400);
+    CHECK(image.samples == 3);
+    CHECK_FALSE(frame.active_cached);
+    CHECK(frame.active_width == 100);
+
+    frame.height = 240;
+    sample(401);
+    CHECK(image.samples == 4);
+    frame.width = 400;
+    sample(402);
+    CHECK(image.samples == 5);
 }
 
 TEST_CASE("latest_frame opt-in returns matching ordinary and annotated JPEGs in one response") {

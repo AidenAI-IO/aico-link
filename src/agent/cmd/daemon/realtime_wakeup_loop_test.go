@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -202,6 +203,31 @@ func (h *loopHarness) noSession(what string) {
 	case record := <-h.sessions:
 		h.t.Fatalf("%s opened a %s session", what, record.route)
 	case <-time.After(300 * time.Millisecond):
+	}
+}
+
+func TestWakeupLoopDeviceActivationDuringWiFiResume(t *testing.T) {
+	for _, stop := range []bool{false, true} {
+		t.Run(map[bool]string{false: "reconnect", true: "stop"}[stop], func(t *testing.T) {
+			h := newLoopHarness(t, nil)
+			resume := h.server.BeginWiFiSuspend()
+			h.wake()
+			h.waitStatus(func(s agent.RealtimeVoiceStatus) bool {
+				return s.State == "connecting" && s.Route == agent.RealtimeAudioRouteDevice
+			}, "device activation while offline")
+			h.noSession("Wi-Fi still offline")
+			if stop {
+				h.stop()
+			}
+			resume()
+			if !stop {
+				if got := h.nextSession("Wi-Fi restored").route; got != agent.RealtimeAudioRouteDevice {
+					t.Fatalf("resumed route = %s", got)
+				}
+			}
+			h.noSession("cancelled or duplicate activation")
+			h.waitStatus(func(s agent.RealtimeVoiceStatus) bool { return s.State == "idle" }, "voice idle")
+		})
 	}
 }
 
@@ -465,6 +491,15 @@ func TestUserAgentStandbyNotificationRequiresPhoneSuccess(t *testing.T) {
 			}
 			if len(q.ListPending()) != 0 {
 				t.Fatal("delivered result still pending")
+			}
+			resp, err := http.Get(h.http.URL + "/api/conversation")
+			if err != nil {
+				t.Fatal(err)
+			}
+			conversation, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if !strings.Contains(string(conversation), `"content":"Drink water."`) {
+				t.Fatalf("notified result is missing from the conversation: %s", conversation)
 			}
 		} else {
 			h.post("/api/phone-bridge/results", `{"id":"`+commands[0].ID+`","error":{"code":"denied","message":"permission denied"}}`)

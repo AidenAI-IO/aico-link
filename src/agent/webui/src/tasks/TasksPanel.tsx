@@ -1,7 +1,8 @@
 import { useAtom, useAtomValue, useSetAtom } from "jotai";
-import { useMemo, useRef } from "react";
+import { useMemo, useRef, useState } from "react";
 import { queryAtom } from "../api/query";
-import { requestJSON } from "../api/client";
+import { historyDate, historyTimeline, type HistoryTask } from "./history";
+import { HTTPError, requestJSON } from "../api/client";
 import { Modal } from "../ui/Modal";
 import { Loading } from "../ui/Loading";
 import { TaskTimeline } from "./TaskTimeline";
@@ -13,7 +14,6 @@ import {
   taskOrderBusyAtom,
   tasksAtom,
   taskStatus,
-  taskTime,
   taskTitle,
   type TaskDetail,
 } from "./model";
@@ -165,19 +165,30 @@ export function TasksPanel() {
 }
 
 function TaskModalContent({ id }: { id: string }) {
-  const query = useMemo(
-    () =>
-      queryAtom(
-        (signal) =>
-          requestJSON<TaskDetail>(
-            `/api/agent-tasks/${encodeURIComponent(id)}`,
-            { signal },
-          ),
-        2000,
-      ),
-    [id],
-  );
-  const { data, error, loading } = useAtomValue(query);
+  const query = useMemo(() => {
+    const key = encodeURIComponent(id);
+    // Completed tasks may only be in history after a daemon restart.
+    let archived: TaskDetail | undefined;
+    return queryAtom(async (signal) => {
+      if (archived) return archived;
+      try {
+        return await requestJSON<TaskDetail>(`/api/agent-tasks/${key}`, {
+          signal,
+        });
+      } catch (error) {
+        if (!(error instanceof HTTPError && error.status === 404)) throw error;
+        const task = await requestJSON<HistoryTask>(
+          `/api/agent-tasks/history/${key}`,
+          { signal },
+        );
+        archived = { task, timeline: historyTimeline(task), archived: true };
+        return archived;
+      }
+    }, 2000);
+  }, [id]);
+  const { data, error, loading, refresh } = useAtomValue(query);
+  const cancel = useSetAtom(cancelTaskAtom);
+  const [stopping, setStopping] = useState(false);
   const select = useSetAtom(selectedTaskAtom);
   const task = data?.task;
   return (
@@ -187,26 +198,7 @@ function TaskModalContent({ id }: { id: string }) {
       className="task-modal-card"
       close={() => select("")}
     >
-      <div className="state-detail-header">
-        <div>
-          <div className="message-role" id="taskModalStatus">
-            {loading && !data ? (
-              <Loading label="Loading task status" variant="line" />
-            ) : error ? (
-              "Unavailable"
-            ) : task ? (
-              [
-                taskStatus(task),
-                task.started_at ? `started ${taskTime(task.started_at)}` : "",
-              ]
-                .filter(Boolean)
-                .join(" · ")
-            ) : (
-              "Task"
-            )}
-          </div>
-          <strong id="taskModalTitle">{task ? taskTitle(task) : "Task"}</strong>
-        </div>
+      <div className="state-detail-header task-detail-header">
         <button
           type="button"
           className="state-detail-close"
@@ -214,8 +206,39 @@ function TaskModalContent({ id }: { id: string }) {
           aria-label="Close task details"
           onClick={() => select("")}
         >
-          ×
+          <svg
+            aria-hidden="true"
+            width="22"
+            height="22"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <path d="M15.5 5 8.5 12l7 7" />
+          </svg>
         </button>
+        <strong id="taskModalTitle">{task ? taskTitle(task) : "Task"}</strong>
+        {!error && !data?.archived && task?.status === "running" && (
+          <button
+            type="button"
+            className="state-detail-close task-stop"
+            title="Stop task"
+            aria-label="Stop task"
+            disabled={stopping}
+            onClick={async () => {
+              setStopping(true);
+              try {
+                await cancel(task);
+                refresh();
+              } finally {
+                setStopping(false);
+              }
+            }}
+          />
+        )}
       </div>
       <div className="state-detail-body task-modal-body" id="taskModalBody">
         {error ? (
@@ -225,9 +248,22 @@ function TaskModalContent({ id }: { id: string }) {
         ) : (
           task && (
             <>
-              <section className="task-modal-section">
-                <div className="message-role">Goal</div>
-                <p className="state-detail-copy">{task.prompt}</p>
+              <section className="task-overview">
+                <span
+                  className="task-badge"
+                  data-status={task.status}
+                  id="taskModalStatus"
+                >
+                  {taskStatus(task)}
+                </span>
+                <p className="state-detail-copy">
+                  {task.prompt || taskTitle(task)}
+                </p>
+                {task.started_at && (
+                  <time dateTime={task.started_at}>
+                    {historyDate(task.started_at)}
+                  </time>
+                )}
               </section>
               {task.progress && (
                 <section className="task-modal-section">
@@ -235,7 +271,6 @@ function TaskModalContent({ id }: { id: string }) {
                   <p className="state-detail-copy">{task.progress}</p>
                 </section>
               )}
-              <TaskTimeline timeline={data?.timeline} heading="Recent steps" />
               {(task.error || task.result) && (
                 <section className="task-modal-section">
                   <div className="message-role">
@@ -246,6 +281,7 @@ function TaskModalContent({ id }: { id: string }) {
                   </p>
                 </section>
               )}
+              <TaskTimeline timeline={data?.timeline} heading="Recent steps" />
             </>
           )
         )}

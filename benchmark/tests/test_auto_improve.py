@@ -1,6 +1,7 @@
 """Behavioral contracts for unattended improvements, using synthetic evidence only."""
 from __future__ import annotations
 
+import asyncio
 import base64
 from datetime import datetime, timedelta, timezone
 import io
@@ -11,6 +12,7 @@ import subprocess
 import time
 import zipfile
 
+import httpx
 import pytest
 
 from ci.auto_improve import control, driver, evidence, execution, github, issues, policy, review
@@ -156,11 +158,13 @@ def test_artifact_extraction_rejects_unsafe_entries(tmp_path, name, mode):
     assert not (tmp_path / "escape").exists()
 
 
-def test_review_has_no_mutating_tools_or_publication_credentials(tmp_path, monkeypatch):
+@pytest.mark.parametrize("suffix", ["", "/v1/"])
+def test_review_has_no_mutating_tools_or_publication_credentials(tmp_path, monkeypatch, suffix):
+    monkeypatch.setenv("AUTO_IMPROVE_REVIEW_AGENT", "claude-code")
     monkeypatch.setenv("AUTO_IMPROVE_REVIEW_MODEL", "review-model")
     monkeypatch.setenv("AUTO_IMPROVE_REVIEW_API_KEY", "review-key")
     monkeypatch.setenv("AUTO_IMPROVE_REVIEW_BUDGET_USD", "0.01")
-    monkeypatch.setenv("AUTO_IMPROVE_REVIEW_BASE_URL", "https://gateway.example/anthropic")
+    monkeypatch.setenv("AUTO_IMPROVE_REVIEW_BASE_URL", "https://gateway.example/anthropic" + suffix)
     monkeypatch.setenv("GH_TOKEN", "never-forward")
     monkeypatch.setenv("BENCHMARK_AGENT_API_KEY", "never-forward-either")
     monkeypatch.setattr(review.shutil, "which", lambda _: "/bin/claude")
@@ -189,6 +193,7 @@ def test_review_has_no_mutating_tools_or_publication_credentials(tmp_path, monke
     (0, {"is_error": True, "result": "Gateway rejected synthetic-key"}),
 ])
 def test_review_preserves_stdout_errors_without_leaking_secrets(tmp_path, monkeypatch, returncode, payload):
+    monkeypatch.setenv("AUTO_IMPROVE_REVIEW_AGENT", "claude-code")
     monkeypatch.setenv("AUTO_IMPROVE_REVIEW_MODEL", "review-model")
     monkeypatch.setenv("AUTO_IMPROVE_REVIEW_API_KEY", "synthetic-key")
     monkeypatch.setattr(review.shutil, "which", lambda _: "/bin/claude")
@@ -205,6 +210,252 @@ def test_review_preserves_stdout_errors_without_leaking_secrets(tmp_path, monkey
     assert "Gateway rejected" in saved
     assert "synthetic-key" not in saved
     assert "private-session" not in saved
+
+
+@pytest.fixture
+def opencode(tmp_path, monkeypatch):
+    monkeypatch.delenv("AUTO_IMPROVE_REVIEW_AGENT", raising=False)
+    monkeypatch.setenv("AUTO_IMPROVE_REVIEW_MODEL", "provider/DeepSeek-Flash")
+    monkeypatch.setenv("AUTO_IMPROVE_REVIEW_API_KEY", "review-only-key")
+    monkeypatch.setenv("AUTO_IMPROVE_REVIEW_BASE_URL", "https://gateway.example/v1/")
+    monkeypatch.setenv("AUTO_IMPROVE_REVIEW_MAX_TURNS", "8")
+    monkeypatch.setenv("GH_TOKEN", "private-github-token")
+    monkeypatch.setenv("BENCHMARK_JUDGE_API_KEY", "private-judge-key")
+    executable = tmp_path / "opencode"
+    executable.write_text("""#!/usr/bin/env python3
+import json, os, sys, time
+from pathlib import Path
+assert "GH_TOKEN" not in os.environ and "BENCHMARK_JUDGE_API_KEY" not in os.environ
+assert "review-only-key" not in str(sys.argv) + os.environ["OPENCODE_CONFIG_CONTENT"]
+cfg = json.loads(os.environ["OPENCODE_CONFIG_CONTENT"])
+assert cfg["permission"]["*"] == cfg["permission"]["external_directory"] == "deny"
+formatting = "--continue" in sys.argv
+allowed = {name for name, action in cfg["permission"].items() if action == "allow"}
+assert allowed == (set() if formatting else {"read", "grep", "glob"})
+if not formatting:
+    (Path.home() / "session").touch()
+else:
+    assert (Path.home() / "session").exists()
+assert Path.cwd() not in Path.home().parents and Path.cwd() != Path.home()
+assert "verdict" in sys.stdin.read()
+events = Path("format.json" if formatting else "events.json")
+if formatting and (Path.home() / "formatted").exists():
+    events = Path("retry.json")
+if formatting:
+    (Path.home() / "formatted").touch()
+for event in json.loads(events.read_text()):
+    if event == "wait":
+        time.sleep(30)
+    print(json.dumps(event), flush=True)
+""")
+    executable.chmod(0o700)
+    monkeypatch.setenv("AUTO_IMPROVE_OPENCODE", str(executable))
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    return stage
+
+
+def test_opencode_logs_cli_exit_before_reading_prompt(opencode, monkeypatch):
+    monkeypatch.setenv("AUTO_IMPROVE_OPENCODE", "/bin/false")
+    # Exceed the pipe capacity so the write cannot finish before the reader exits.
+    with pytest.raises(RuntimeError, match="complete answer"):
+        review.ask(opencode, "x" * (2 * 1024 * 1024), review.ISSUE_AUDIT, timeout=5)
+    assert "complete answer" in (opencode / "session-error.log").read_text()
+    assert not (opencode / "response.json").exists()
+
+
+def test_opencode_rejects_conflicting_verdicts_before_formatting(opencode):
+    text = 'First: {"verdict":"confirmed"} Final: {"verdict":"refuted"}'
+    events = [{"type": "text", "part": {"text": text}}, {"type": "step_finish", "part": {"reason": "stop"}}]
+    (opencode / "events.json").write_text(json.dumps(events))
+    with pytest.raises(ValueError, match="conflicting audit verdicts"):
+        review.ask(opencode, "audit", review.ISSUE_AUDIT)
+    assert not (opencode / "response.json").exists()
+
+
+def test_opencode_uses_only_the_completed_final_step(opencode):
+    events = [{"type": "step_start"}, {"type": "text", "part": {"text": "Inspecting source"}},
+              {"type": "step_finish", "part": {"reason": "tool-calls", "tokens": {"input": 12}}},
+              {"type": "step_start"}, {"type": "text", "part": {"text": json.dumps(AUDIT_OUTPUT)}},
+              {"type": "step_finish", "part": {"reason": "stop", "tokens": {"input": 24, "output": 8}}}]
+    (opencode / "events.json").write_text(json.dumps(events))
+    assert review.ask(opencode, "audit", review.ISSUE_AUDIT) == AUDIT_OUTPUT
+    usage = json.loads((opencode / "session-usage.json").read_text())
+    assert (usage["num_turns"], usage["input_tokens"], usage["output_tokens"]) == (2, 36, 8)
+
+
+@pytest.mark.parametrize("initial,answer,error", [
+    ("Reached step limit. Summary follows.", json.dumps(AUDIT_OUTPUT), None),
+    ('{"verdict":"confirmed"}', json.dumps(AUDIT_OUTPUT), None),
+    ('{"verdict":"refuted"}', json.dumps(AUDIT_OUTPUT), "changed the audit verdict"),
+    ('Result: {"verdict":"refuted"} End.', json.dumps(AUDIT_OUTPUT), "changed the audit verdict"),
+    ('Result: {"verdict":"confirmed"} End.', json.dumps(AUDIT_OUTPUT), None),
+    ('Example: {"verdict":"unknown"} Result: {"verdict":"insufficient_evidence"}',
+     json.dumps(AUDIT_OUTPUT), "changed the audit verdict"),
+    (json.dumps({**AUDIT_OUTPUT, "model_dependent": "yes"}), json.dumps(AUDIT_OUTPUT), None),
+    ("Summary", "Still prose", "JSON"),
+    ('{"verdict":"confirmed"}', "{}", "fields"),
+], ids=["prose", "missing-fields", "changed-verdict", "wrapped-changed", "wrapped-preserved",
+        "wrapped-after-invalid", "wrong-type", "still-prose", "still-incomplete"])
+def test_opencode_reformats_invalid_output_without_tools(opencode, initial, answer, error):
+    done = {"type": "step_finish", "part": {"reason": "stop"}}
+    events = [{"type": "step_finish", "part": {"reason": "tool-calls"}}] * 5
+    events += [{"type": "text", "part": {"text": initial}}, done]
+    (opencode / "events.json").write_text(json.dumps(events))
+    (opencode / "format.json").write_text(json.dumps([{"type": "text", "part": {"text": answer}}, done]))
+    if error:
+        with pytest.raises(ValueError, match=error):
+            review.ask(opencode, "audit", review.ISSUE_AUDIT)
+        assert not (opencode / "response.json").exists()
+    else:
+        assert review.ask(opencode, "audit", review.ISSUE_AUDIT) == AUDIT_OUTPUT
+    assert json.loads((opencode / "session-usage.json").read_text())["num_turns"] == 7
+
+
+@pytest.mark.parametrize("reason,final_reason", [
+    ("length", "stop"), ("tool-calls", "stop"), ("length", "length"), ("tool-calls", "tool-calls"),
+])
+def test_opencode_recovers_interrupted_formatting_within_budget(opencode, reason, final_reason):
+    def step(text, finish):
+        return [{"type": "step_start"}, {"type": "text", "part": {"text": text}},
+                {"type": "step_finish", "part": {"reason": finish}}]
+
+    events = [{"type": "step_finish", "part": {"reason": "tool-calls"}}] * 5
+    events += step('{"verdict":"confirmed"}', "stop")
+    (opencode / "events.json").write_text(json.dumps(events))
+    interrupted = step(json.dumps({**AUDIT_OUTPUT, "verdict": "refuted"}), reason)
+    final = step(json.dumps(AUDIT_OUTPUT), final_reason)
+    if final_reason != "stop":
+        final.append("wait")
+    if reason == "tool-calls":
+        interrupted += final  # The CLI automatically continues after a denied tool call.
+    else:
+        (opencode / "retry.json").write_text(json.dumps(final))
+    (opencode / "format.json").write_text(json.dumps(interrupted))
+    if final_reason == "stop":
+        assert review.ask(opencode, "audit", review.ISSUE_AUDIT, timeout=5) == AUDIT_OUTPUT
+    else:
+        with pytest.raises(RuntimeError, match=final_reason):
+            review.ask(opencode, "audit", review.ISSUE_AUDIT, timeout=5)
+        assert not (opencode / "response.json").exists()
+    usage = json.loads((opencode / "session-usage.json").read_text())
+    assert usage["num_turns"] == 8
+    assert usage["format_finish_reasons"] == [reason, final_reason]
+
+
+@pytest.mark.parametrize("events,error", [
+    ([{"type": "error", "error": {"data": {"statusCode": 401, "message": "private provider response"}}}], "HTTP 401"),
+    ([{"type": "text", "part": {"text": json.dumps(AUDIT_OUTPUT)}},
+      {"type": "step_finish", "part": {"reason": "length"}}], "complete answer"),
+    ([{"type": "step_finish", "part": {"reason": "tool-calls"}}] * 8 + ["wait"], "turn limit"),
+    (["wait"], "timed out"),
+])
+def test_opencode_rejects_incomplete_and_invalid_sessions(opencode, events, error):
+    (opencode / "events.json").write_text(json.dumps(events))
+    with pytest.raises((RuntimeError, ValueError, TimeoutError), match=error):
+        review.ask(opencode, "audit", review.ISSUE_AUDIT, timeout=0.15 if error == "timed out" else 5)
+    assert not (opencode / "response.json").exists()
+    assert "private provider response" not in (opencode / "session-error.log").read_text()
+
+
+@pytest.fixture
+def chat_review(tmp_path, monkeypatch):
+    monkeypatch.setenv("AUTO_IMPROVE_REVIEW_AGENT", "chat-completions")
+    monkeypatch.setenv("AUTO_IMPROVE_REVIEW_MODEL", "review-model")
+    monkeypatch.setenv("AUTO_IMPROVE_REVIEW_API_KEY", "synthetic-review-key")
+    monkeypatch.setenv("AUTO_IMPROVE_REVIEW_BASE_URL", "https://gateway.example/v1/")
+    monkeypatch.setenv("BENCHMARK_JUDGE_API_KEY", "judge-only")
+    monkeypatch.setenv("AUTO_IMPROVE_REVIEW_MAX_TURNS", "8")
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    (stage / "input.json").write_text('{"task": "case-41"}')
+    (tmp_path / "private").write_text("outside-secret")
+    (stage / "link").symlink_to(tmp_path / "private")
+    replies, requests = [], []
+
+    async def send(self, request, **kwargs):
+        assert str(request.url) == "https://gateway.example/v1/chat/completions"
+        assert request.headers["authorization"] == "Bearer synthetic-review-key"
+        assert b"judge-only" not in request.content and b"outside-secret" not in request.content
+        requests.append(json.loads(request.content))
+        reply = replies.pop(0)
+        if reply is None:
+            await asyncio.sleep(5)
+        if isinstance(reply, int):
+            return httpx.Response(reply, request=request, text="synthetic-review-key")
+        return httpx.Response(200, request=request, json={
+            "choices": [{"message": {"content": json.dumps(reply)},
+                         "finish_reason": "length" if reply == "truncated" else "stop"}]})
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
+    return stage, replies, requests
+
+
+def test_chat_review_reads_only_staged_files_and_validates_result(chat_review):
+    stage, replies, requests = chat_review
+    (stage / "src").mkdir()
+    (stage / "src/example.go").write_text("func example() {}")
+    (stage / "screen.png").write_bytes(b"synthetic image")
+    replies.extend([{"requests": [{"read": "input.json"}, {"read": "../private"}, {"read": "link"},
+                                  {"glob": "src/*"}, {"grep": "example"}, {"read": "screen.png"}]},
+                    AUDIT_OUTPUT])
+    assert review.ask(stage, "audit", review.ISSUE_AUDIT) == AUDIT_OUTPUT
+    evidence = requests[1]["messages"][-1]["content"]
+    assert "case-41" in str(evidence) and "src/example.go" in str(evidence) and "func example()" in str(evidence)
+    assert any(part.get("image_url", {}).get("url", "").startswith("data:image/png;base64,") for part in evidence)
+    assert json.loads((stage / "session-usage.json").read_text())["num_turns"] == 2
+
+
+def test_chat_review_retains_task_when_older_evidence_expires(chat_review, monkeypatch):
+    from ci.auto_improve import chat_review as backend
+    monkeypatch.setattr(backend, "MAX_TEXT", 1800)
+    stage, replies, requests = chat_review
+    (stage / "trace").write_text("a" * 1000)
+    (stage / "details").write_text("b" * 1000)
+    result = {"summary": "no finding", "clusters": [], "evaluation_issues": []}
+    replies.extend([{"requests": [{"read": "trace"}]}, {"requests": [{"read": "details"}]}, result])
+    assert review.ask(stage, "diagnose", review.DIAGNOSIS) == result
+    last = requests[-1]["messages"]
+    assert [m["role"] for m in last] == ["system", "user", "assistant", "user"]
+    assert "case-41" in last[1]["content"]
+    assert "a" * 1000 not in str(last) and "b" * 1000 in str(last)
+
+
+def test_chat_review_retries_transient_gateway_failure_without_losing_evidence(chat_review):
+    stage, replies, requests = chat_review
+    replies.extend([{"requests": [{"read": "input.json"}]}, 503, AUDIT_OUTPUT])
+    assert review.ask(stage, "audit", review.ISSUE_AUDIT) == AUDIT_OUTPUT
+    assert requests[1] == requests[2]
+    assert json.loads((stage / "session-usage.json").read_text())["num_turns"] == 2
+
+
+def test_chat_review_discards_truncated_answer_and_increases_budget(chat_review, monkeypatch):
+    monkeypatch.setenv("AUTO_IMPROVE_REVIEW_MODEL", "provider/DeepSeek-Flash")
+    stage, replies, requests = chat_review
+    replies.extend(["truncated", AUDIT_OUTPUT])
+    assert review.ask(stage, "audit", review.ISSUE_AUDIT) == AUDIT_OUTPUT
+    assert requests[1]["max_tokens"] > requests[0]["max_tokens"]
+    assert requests[1]["messages"] == requests[0]["messages"]
+
+
+def test_chat_review_deadline_cancels_pending_request(chat_review):
+    stage, replies, _ = chat_review
+    replies.append(None)
+    with pytest.raises(TimeoutError, match="timed out"):
+        review.ask(stage, "audit", review.ISSUE_AUDIT, timeout=0.1)
+    assert not (stage / "response.json").exists()
+
+
+@pytest.mark.parametrize("reply,error", [(401, "401"), ({"verdict": "confirmed"}, "fields"),
+                                          ({"requests": [{"read": "input.json"}]}, "turn")])
+def test_chat_review_fails_closed(chat_review, reply, error):
+    stage, replies, requests = chat_review
+    replies.extend([reply] * 8)
+    with pytest.raises((RuntimeError, ValueError), match=error):
+        review.ask(stage, "audit", review.ISSUE_AUDIT)
+    assert len(requests) == (8 if error == "turn" else 1)
+    assert not (stage / "response.json").exists()
+    assert "synthetic-review-key" not in (stage / "session-error.log").read_text()
 
 
 def test_failure_evidence_uses_source_rubric_and_keeps_unknown_tasks(tmp_path):
@@ -769,3 +1020,24 @@ def test_stale_work_directories_are_swept_without_touching_the_current_run(tmp_p
         (tmp_path / name / "source").mkdir(parents=True)
     assert execution.cleanup_stale_work(tmp_path, "auto-improve-3-1") == ["auto-improve-1-1", "auto-improve-2-1"]
     assert sorted(p.name for p in tmp_path.iterdir()) == ["auto-improve-3-1", "auto-improve-x", "other"]
+
+
+def test_prepare_uses_selected_revision_and_refuses_legacy_phones(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(execution, "command", lambda args, **kw: calls.append(args))
+    benchmark = tmp_path / "benchmark"
+    parser = benchmark / "ci/prepare_images.py"
+    parser.parent.mkdir(parents=True)
+    parser.write_text('parser.add_argument("--mobilegym-log", required=True)')
+    out = tmp_path / "build"
+    with pytest.raises(ValueError, match="pre-migration"):
+        execution.prepare(tmp_path, "image", {"mobilegym"}, out, 30)
+    assert not calls
+    execution.prepare(tmp_path, "image", {"isolated"}, out, 30)
+    assert calls[-1][calls[-1].index("--mobilegym-log") + 1] == str((out / "mobilegym.log").resolve())
+    parser.write_text("")
+    bridge = benchmark / "mobilegym/bridge/remote.py"
+    bridge.parent.mkdir(parents=True)
+    bridge.touch()
+    execution.prepare(tmp_path, "image", {"mobilegym"}, out, 30)
+    assert "--mobilegym-log" not in calls[-1]

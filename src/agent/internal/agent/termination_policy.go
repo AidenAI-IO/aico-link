@@ -13,6 +13,7 @@ import (
 	"image/jpeg"
 	"math"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -38,6 +39,7 @@ type StopReason string
 
 const (
 	StopReasonBudgetExceeded  StopReason = "budget_exceeded"
+	StopReasonLoopDetected    StopReason = "loop_detected"
 	StopReasonExternal        StopReason = "external"
 	StopReasonParseFailure    StopReason = "parse_failure"
 	StopReasonDeviceNoEffect  StopReason = "device_no_effect"
@@ -212,21 +214,12 @@ func (p *TerminationPolicy) ResetForSteer() {
 	p.startedAt = time.Now()
 	p.deviceNoEffect = 0
 	p.lastDeviceScreen = nil
-	p.lastToolSig = ""
-	p.sameSigStreak = 0
-	p.lastResultHash = ""
-	p.sameResultStreak = 0
-	p.lastScreen = nil
+	p.resetTextRepeatStreak()
 	p.lastUIActionSig = ""
 	p.lastUIActionScreen = nil
 	p.uiRepeatStreak = 0
 	p.parseFailures = 0
-	p.stallScore = 0
-	p.tier = TierNone
-	p.lastNoticeTier = TierNone
 	p.lastToolName = ""
-	p.artifactResultHash = ""
-	p.artifactResultStreak = 0
 }
 
 func (p *TerminationPolicy) CheckBeforeIteration(ctx context.Context, iteration, maxIterations int) TerminationDecision {
@@ -275,8 +268,13 @@ func (p *TerminationPolicy) afterExecution(execution *ToolCallExecutionResult) T
 	call, result := execution.Call, &execution.Result
 	if len(result.deviceCalls) > 0 {
 		decision := p.observeDeviceCLI(result)
-		// Don't double-count a device action as a repeating shell command.
-		if decision.Stop || result.deviceFrame.Result.ScreenChanged != nil {
+		if decision.Stop {
+			return decision
+		}
+		// A moving screen, a held drag or a missing frame can leave
+		// ScreenChanged unset. Empty stdout still says nothing about progress.
+		if len(result.deviceProgress.finalJPEG) > 0 || slices.ContainsFunc(result.deviceCalls, deviceCLIToolEvidence.dispatchedUIAction) {
+			p.resetTextRepeatStreak()
 			return decision
 		}
 	}
@@ -284,6 +282,24 @@ func (p *TerminationPolicy) afterExecution(execution *ToolCallExecutionResult) T
 		return p.AfterToolCall(call.Spec.Name, call.Input, execution.Error.Error(), true)
 	}
 	return p.AfterToolCall(call.Spec.Name, call.Input, execution.Step.Observation, result.IsError())
+}
+
+func (p *TerminationPolicy) resetTextRepeatStreak() {
+	if p == nil {
+		return
+	}
+	p.recordProgress()
+	p.lastScreen = nil
+	p.lastToolSig = ""
+	p.sameSigStreak = 0
+	p.lastResultHash = ""
+	p.sameResultStreak = 0
+	p.artifactResultHash = ""
+	p.artifactResultStreak = 0
+}
+
+func (p *TerminationPolicy) repeatTerminateLimit() int {
+	return max(p.cfg.RepeatActionLimit, p.cfg.SameResultLimit) + 3
 }
 
 // observeDeviceCLI runs before the model-facing caption is built. Only device
@@ -353,6 +369,12 @@ func (p *TerminationPolicy) AfterToolCall(toolName, input, observation string, i
 	}
 	p.lastToolName = strings.TrimSpace(toolName)
 	signature := toolCallSignature(toolName, input)
+	screen, hasScreenshot := extractScreenshotImage(observation)
+	// Text alone cannot establish whether a UI action changed the screen.
+	if isLoopRestrictedActionTool(toolName) {
+		p.resetTextRepeatStreak()
+		return p.afterUIAction(signature, screen)
+	}
 	resultHash := observationProgressHash(toolName, observation)
 	// Artifact recovery often alternates a query with reading its saved output.
 	// Compare the raw result across those command shapes; changing a slice bound
@@ -364,6 +386,9 @@ func (p *TerminationPolicy) AfterToolCall(toolName, input, observation string, i
 			p.artifactResultHash = resultHash
 			p.artifactResultStreak = 1
 		}
+		if p.artifactResultStreak >= p.repeatTerminateLimit() {
+			return p.terminate(StopReasonLoopDetected, "artifact recovery calls repeated without new information")
+		}
 		if p.artifactResultStreak >= max(p.cfg.RepeatActionLimit, p.cfg.SameResultLimit) {
 			p.tier = TierFinalWarning
 			return p.interventionDecision()
@@ -371,14 +396,6 @@ func (p *TerminationPolicy) AfterToolCall(toolName, input, observation string, i
 	} else {
 		p.artifactResultHash = ""
 		p.artifactResultStreak = 0
-	}
-	screen, hasScreenshot := extractScreenshotImage(observation)
-	// The guard only catches obvious loops; whether an action worked is for
-	// the model to judge from the screenshot. A UI action with a screenshot
-	// is therefore judged by the UI loop check alone and never adds to the
-	// stall score.
-	if hasScreenshot && screen != nil && isLoopRestrictedActionTool(toolName) {
-		return p.afterUIAction(signature, screen, isError)
 	}
 	// Any other screenshot is new information unless it is identical to the
 	// previous one.
@@ -423,6 +440,9 @@ func (p *TerminationPolicy) AfterToolCall(toolName, input, observation string, i
 	if !madeProgress && p.sameResultStreak >= 2 {
 		p.bumpStall(2)
 	}
+	if p.sameResultStreak >= p.repeatTerminateLimit() {
+		return p.terminate(StopReasonLoopDetected, "same tool call repeated without new information")
+	}
 	if p.sameSigStreak >= p.cfg.RepeatActionLimit && p.sameResultStreak >= p.cfg.SameResultLimit {
 		p.tier = TierFinalWarning
 	}
@@ -434,16 +454,13 @@ func (p *TerminationPolicy) AfterToolCall(toolName, input, observation string, i
 // first repeated action gets one notice for the streak.
 // Anything else, including a different action on an unchanged screen, is
 // left to the model.
-func (p *TerminationPolicy) afterUIAction(signature string, screen image.Image, isError bool) TerminationDecision {
-	repeated := signature != "" && signature == p.lastUIActionSig &&
+func (p *TerminationPolicy) afterUIAction(signature string, screen image.Image) TerminationDecision {
+	repeated := screen != nil && signature != "" && signature == p.lastUIActionSig &&
 		p.lastUIActionScreen != nil && screenshotsIdentical(p.lastUIActionScreen, screen)
 	p.lastUIActionSig = signature
 	p.lastUIActionScreen = screen
 	if !repeated {
 		p.uiRepeatStreak = 1
-		if !isError {
-			p.recordProgress()
-		}
 		return p.interventionDecision()
 	}
 	p.uiRepeatStreak++
@@ -522,7 +539,7 @@ func (p *TerminationPolicy) noticeForTier(tier InterventionTier) string {
 	case TierSoftNotice:
 		return "Loop guard: recent tool calls are repeating without new results. Change strategy, verify with observation tools, or give your final answer with the evidence you have and any steps the user must take on the device."
 	case TierFinalWarning:
-		return "Loop guard: tool calls are still repeating without new results. Change strategy now or give your final answer with the evidence you have and any steps the user must take on the device."
+		return "Loop guard: tool calls are still repeating without new results, and the run will stop if this continues. Change strategy now or give your final answer with the evidence you have and any steps the user must take on the device."
 	default:
 		return ""
 	}
@@ -792,7 +809,7 @@ func absDiffUint64(a, b uint64) uint64 {
 
 func isLoopRestrictedActionTool(name string) bool {
 	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "keyboard_tap", "mouse_move", "mouse_scroll", "touch_gesture",
+	case "keyboard_tap", "keyboard_text", "mouse_move", "mouse_scroll", "touch_gesture",
 		"quick_action", "enter_text",
 		toolSearchLaunchApp, toolOpenApp, toolOpenURL, toolBridgeOpenApp:
 		return true

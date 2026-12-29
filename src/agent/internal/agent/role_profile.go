@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"aico-agent/internal/devicecli"
 	"strings"
 
 	langtools "github.com/tmc/langchaingo/tools"
@@ -18,13 +19,14 @@ type RoleProfile struct {
 // deviceCLICommandReference is the inline syntax for routine commands, so most
 // tasks need no skill_read before the first device-cli call.
 const deviceCLICommandReference = `Device CLI command reference (X and Y are normalized coordinates; quote text as one shell argument; TIME is RFC3339 with a timezone):
-  tap X Y | double-tap X Y | long-press X Y | swipe X1 Y1 X2 Y2 [MS] | drag X1 Y1 X2 Y2
+  tap X Y [--mirror-ok] | double-tap X Y [--mirror-ok] | long-press X Y [--mirror-ok] | swipe X1 Y1 X2 Y2 [MS] | drag X1 Y1 X2 Y2
+  orientation-set expected|mirror | orientation-probe X Y (iOS landscape turn confirmation when requested)
   type [--at X Y] TEXT | key KEY [KEY ...] (all keys are pressed together as one chord, for example key enter or key meta+a; use separate key commands for a sequence)
   home | back | quick ACTION (for example app_switch, dismiss_panel, notification_center, select_all, copy, paste) | open APP | url URL
   wait --change [MS] (until a screen change settles, up to MS) | wait MS (fixed delay) | look [--region X1 Y1 X2 Y2]
   app clipboard read | app clipboard write TEXT
   app calendar query --from TIME --to TIME | app calendar create --title TITLE --start-at TIME --end-at TIME [--all-day] [--location TEXT] [--notes TEXT] [--alarm-minutes-before N] | app calendar delete --event-id ID
-  app contacts query --query TEXT [--limit N] | app contacts create --name NAME [--phone-number NUMBER] [--email ADDRESS] [--organization TEXT] [--notes TEXT] | app contacts update --contact-id ID [--name NAME] [--phone-number NUMBER] [--email ADDRESS] [--organization TEXT] [--notes TEXT] (repeat --phone-number or --email for several values)
+  app contacts query --query TEXT [--limit N] | app contacts create --name NAME [--phone-number NUMBER] [--email ADDRESS] [--organization TEXT] [--notes TEXT] | app contacts update --contact-id ID [--name NAME] [--phone-number NUMBER] [--email ADDRESS] [--organization TEXT] [--notes TEXT] (repeat --phone-number or --email for several values). ` + devicecli.ContactCreateRule + `
   app notification send --title TITLE [--body TEXT] [--sound[=true|false]] [--schedule-at TIME] [--badge N]
   app location get [--accuracy precise|coarse] [--address[=true|false]] | app health query --metric NAME [--metric NAME ...] --from TIME --to TIME [--granularity hour|day|total]
 A rejected command prints the matching usage; correct the command from it.`

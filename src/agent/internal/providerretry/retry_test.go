@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -81,30 +82,43 @@ func TestStreamTimeoutBoundsHeadersAndReads(t *testing.T) {
 	}
 }
 
-func TestStreamActivityOutlivesTimeoutAndConsumerPause(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		for i := 0; i < 5; i++ {
-			_, _ = w.Write([]byte("x"))
-			w.(http.Flusher).Flush()
+type streamingTransport struct{}
+
+func (streamingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	reader, writer := io.Pipe()
+	go func() {
+		defer writer.Close()
+		for range 5 {
 			time.Sleep(40 * time.Millisecond)
+			if err := req.Context().Err(); err != nil {
+				writer.CloseWithError(err)
+				return
+			}
+			if _, err := writer.Write([]byte("x")); err != nil {
+				return
+			}
 		}
-	}))
-	defer server.Close()
-	req, _ := http.NewRequest("GET", server.URL, nil)
-	resp, err := RoundTrip(http.DefaultTransport, req, 120*time.Millisecond)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	one := make([]byte, 1)
-	if _, err := io.ReadFull(resp.Body, one); err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(150 * time.Millisecond) // A slow consumer must not kill a healthy stream.
-	rest, err := io.ReadAll(resp.Body)
-	if err != nil || len(rest) != 4 {
-		t.Fatalf("body=%q err=%v", rest, err)
-	}
+	}()
+	return &http.Response{StatusCode: http.StatusOK, Body: reader}, nil
+}
+
+func TestStreamActivityOutlivesTimeoutAndConsumerPause(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		req, _ := http.NewRequest("GET", "https://example.test", nil)
+		resp, err := RoundTrip(streamingTransport{}, req, 120*time.Millisecond)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if _, err := io.ReadFull(resp.Body, make([]byte, 1)); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(150 * time.Millisecond) // A slow consumer must not kill a healthy stream.
+		rest, err := io.ReadAll(resp.Body)
+		if err != nil || string(rest) != "xxxx" {
+			t.Fatalf("body=%q err=%v", rest, err)
+		}
+	})
 }
 
 func TestHTTPReplaysBodyAndKeepsSuccessfulResponseReadable(t *testing.T) {

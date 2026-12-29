@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 )
 
 // HTTP fetches frames from an environment bridge at /api/providers/screenshot.
@@ -62,6 +64,16 @@ func (c *HTTP) LatestFrameWithFormat(format string, quality int, cropBlack bool,
 }
 
 func (c *HTTP) LatestFrameWithFormatContext(ctx context.Context, format string, quality int, cropBlack bool, hint CropHint) (*FrameMetadata, []byte, CaptureInfo, error) {
+	return c.capture(ctx, format, quality, cropBlack, hint, false)
+}
+
+// StabilityFrameContext permits an ordinary full-screen stability poll to
+// return a v1 luma grid. Older bridges ignore the header and return pixels.
+func (c *HTTP) StabilityFrameContext(ctx context.Context) (*FrameMetadata, []byte, CaptureInfo, error) {
+	return c.capture(ctx, "raw", 0, false, CropHint{}, true)
+}
+
+func (c *HTTP) capture(ctx context.Context, format string, quality int, cropBlack bool, hint CropHint, stability bool) (*FrameMetadata, []byte, CaptureInfo, error) {
 	if c == nil || c.endpoint == "" {
 		return nil, nil, CaptureInfo{}, fmt.Errorf("remote screen provider not configured")
 	}
@@ -91,6 +103,13 @@ func (c *HTTP) LatestFrameWithFormatContext(ctx context.Context, format string, 
 		return nil, nil, CaptureInfo{}, fmt.Errorf("create screenshot provider request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if deadline, ok := ctx.Deadline(); stability && ok {
+		ms := min(DefaultTimeout.Milliseconds(), time.Until(deadline).Milliseconds())
+		if ms < 1 {
+			return nil, nil, CaptureInfo{}, context.DeadlineExceeded
+		}
+		req.Header.Set("X-Aico-Stability-Grid-Ms", strconv.FormatInt(ms, 10))
+	}
 	if c.benchmarkTaskID != "" {
 		req.Header.Set(TaskIDHeader, c.benchmarkTaskID)
 	}
@@ -100,6 +119,9 @@ func (c *HTTP) LatestFrameWithFormatContext(ctx context.Context, format string, 
 		return nil, nil, CaptureInfo{}, fmt.Errorf("screenshot provider http call failed: %w", err)
 	}
 	defer resp.Body.Close()
+	if stability && resp.StatusCode == http.StatusNoContent {
+		return nil, nil, CaptureInfo{}, context.DeadlineExceeded
+	}
 
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {

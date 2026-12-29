@@ -135,6 +135,9 @@
 .debug-check input {
   accent-color: var(--accent);
 }
+.debug-check + .debug-field {
+  margin-top: 10px;
+}
 .debug-button {
   width: 100%;
   margin-bottom: 8px;

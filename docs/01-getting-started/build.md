@@ -7,18 +7,12 @@ sidebar_position: 5
 ## Clone the Project
 
 ```bash
-git clone --recursive git@github.com:AidenAI-IO/aico-link.git aico-link-firmware
+git clone git@github.com:AidenAI-IO/aico-link.git aico-link-firmware
 cd aico-link-firmware
 ```
 
 The BSP is vendored directly in `pico-sdk/` and is included in a normal clone.
-The `--recursive` option also initializes the MobileGym submodule. For an
-existing checkout, initialize or update MobileGym with:
-
-```bash
-git submodule sync --recursive benchmark/mobilegym/vendor/mobilegym
-git submodule update --init --recursive benchmark/mobilegym/vendor/mobilegym
-```
+MobileGym runs as a separate service. Firmware builds do not need it.
 
 ## Docker Test Build
 
@@ -73,6 +67,10 @@ This workflow will:
 3. Install/use Go 1.26.0;
 4. Cross-compile the Go Agent and BLE daemon for `linux/arm GOARM=7`;
 5. Audit the application and shared-library bundle under `output/debian-apps/`.
+
+The app bundle includes [LtVox](../../scripts/debian-apps/ltvox/README.md)
+with embedded U16 voices. After building the Docker image, run
+`scripts/debian-apps/build-apps.sh ltvox` to rebuild just the default Classic TTS engine.
 
 The application stage also builds the pinned Ekho 9.0 source with the American
 English Flite SLT female-voice patch and stages Mandarin data for `aico-business`.

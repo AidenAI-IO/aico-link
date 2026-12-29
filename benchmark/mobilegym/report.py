@@ -607,6 +607,7 @@ def _drawer_html(title: str, summary: dict[str, Any], rows: list[dict[str, Any]]
         skipped=skipped,
         pass_rate=pass_rate,
         agent_url="MobileGym",
+        mobilegym_version="",
         started="",
         finished="",
         rows_html=rows_html,

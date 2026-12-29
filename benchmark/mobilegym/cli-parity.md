@@ -25,8 +25,9 @@ measurement of the current CLI.
 ## Setup and reproduction
 
 - Original: `b7b59368d`. Candidate: `0089551b2`.
-- MobileGym: submodule revision `d0549195beccbe08f963bf7758bef3a65fe3ac08`,
-  matching the repository pin. Both ran the simulator via the standard bridge.
+- Both historical checkouts pinned the MobileGym submodule to
+  `d0549195beccbe08f963bf7758bef3a65fe3ac08`. The current bridge uses a
+  separate phone service. Check its reported commit when comparing new runs.
 - Agent and judge: OpenRouter `qwen/qwen3-vl-235b-a22b-instruct`.
 - Start a MobileGym environment as described in the [integration guide](README.md).
   Build and start each revision with its own fresh copy of `src/agent/config`,

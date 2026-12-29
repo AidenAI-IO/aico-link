@@ -98,6 +98,12 @@ func DefaultProviderRegistry() *ProviderRegistry {
 	r.Register(ProviderVolcengine, func(c ProviderConfig) Provider {
 		return VolcengineProvider{Endpoint: c.Endpoint}
 	})
+	r.Register(ProviderStepFun, func(c ProviderConfig) Provider {
+		return StepFunProvider{Endpoint: c.Endpoint}
+	})
+	r.Register(ProviderOpenRouter, func(c ProviderConfig) Provider {
+		return OpenRouterProvider{Endpoint: c.Endpoint}
+	})
 	return r
 }
 

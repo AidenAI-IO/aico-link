@@ -479,6 +479,7 @@
       "setup": {
         "type": "agent_prompt",
         "prompt": "回到桌面，选一个图标比较少的桌面页。",
+        "device_prepare": {"recipe": "mobilegym_sparse_home"},
         "timeout_sec": 30,
         "clear_history_after": true
       },

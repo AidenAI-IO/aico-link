@@ -319,7 +319,7 @@ func removedDocLines(beforeDocs, afterDocs memoryDocs, beforeTopics, afterTopics
 	return removed
 }
 
-var documentTools = recapTools[memoryAgentRun, memoryAgentAction]{
+var documentTools = workerTools[memoryAgentRun, memoryAgentAction]{
 	"view": {"Show a document: user.md, now.md or topics/<slug>.md.",
 		objectArgsSchema(map[string]any{"file": stringArgSchema(`"user.md", "now.md" or "topics/<slug>.md"`)}, "file"), (*memoryAgentRun).view},
 	"search": {"Search the documents, topics and saved records for related entries; returns record ids.",
@@ -595,16 +595,6 @@ func (r *memoryAgentRun) search(query string) string {
 	if len(terms) == 0 {
 		return "search: empty query"
 	}
-	score := func(text string) int {
-		lower := strings.ToLower(text)
-		n := 0
-		for _, term := range terms {
-			if strings.Contains(lower, strings.ToLower(term)) {
-				n++
-			}
-		}
-		return n
-	}
 	type hit struct {
 		text     string
 		recordID string
@@ -619,18 +609,18 @@ func (r *memoryAgentRun) search(query string) string {
 	for _, file := range files {
 		text, _ := r.file(file)
 		for _, line := range memoryDocLines(text) {
-			if s := score(line); s > 0 {
+			if s := memoryAgentSearchScore(line, terms); s > 0 {
 				hits = append(hits, hit{text: file + ": " + line, score: s})
 			}
 		}
 		if slug := topicSlugFromFile(file); slug != "" {
-			if s := score(r.topics[slug].Summary); s > 0 {
+			if s := memoryAgentSearchScore(r.topics[slug].Summary, terms); s > 0 {
 				hits = append(hits, hit{text: file + " (summary): " + r.topics[slug].Summary, score: s})
 			}
 		}
 	}
 	for _, record := range r.records {
-		if s := score(record.Content); s > 0 {
+		if s := memoryAgentSearchScore(record.Content, terms); s > 0 {
 			hits = append(hits, hit{
 				text:     fmt.Sprintf("record %s (%s): %s", record.ID, record.Type, record.Content),
 				recordID: record.ID,

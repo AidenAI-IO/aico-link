@@ -202,7 +202,10 @@ alone. A power-only supply can still charge the battery.
 The service synchronizes on startup and UART reconnect, retries transient
 errors after five seconds, and reasserts disable every 30 seconds in case the
 MCU reset without closing the UART. An older MCU (`INVALID`) or SCH V1
-(`DENIED`) stops these requests until reconnect. The MCU retains its last
+(`DENIED`) stops these requests until reconnect. `get_state` reports
+`charging_supported: true` only after a successful command on the current
+UART connection. It indicates capability, not whether charging is enabled.
+The MCU retains its last
 setting across RV power cycles but defaults to enabled on MCU reset. If USB is
 unplugged while Linux is asleep or off, the service can only restore charging
 once Linux resumes or boots.

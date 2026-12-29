@@ -4,9 +4,9 @@ The Agent `schedule` tool creates one-off tasks and repeating routines. It uses
 the MCU's single wakeup countdown and resumes work through the existing backend
 runtime. It does not keep an Agent turn open or use a shell sleep to wait.
 
-The daemon installs the tool in every input mode. Realtime providers with
-client delegation hand scheduling requests to a Worker. Other realtime
-providers can call `schedule` directly. The backend runs scheduled work.
+The daemon installs the tool in every input mode. Realtime delegates schedule
+management to a background Worker. Setting a schedule does not require the
+phone, even when the future task will use it.
 
 ## Tool interface
 
@@ -15,10 +15,30 @@ tool accepts these actions:
 
 | Action | Fields | Behavior |
 | --- | --- | --- |
-| `create` | `task`, either `delay_s` or `run_at`, optional `interval_s` | Save a task in the current backend conversation. |
+| `create` | `kind`, `task`, either `delay_s` or `run_at`, optional `interval_s` | Save a task in the current backend conversation. |
 | `list` | None | Return schedules, statuses, latest results/errors, and the MCU timer error, if any. |
-| `update` | `id`, complete replacement `task`, either `delay_s` or `run_at`, optional `interval_s` | Replace a stopped or pending schedule, keeping its originating session. |
+| `update` | `id`, complete replacement `task`, either `delay_s` or `run_at`, optional `kind` and `interval_s` | Replace a stopped or pending schedule, keeping its originating session. |
 | `cancel` | `id` | Cancel future execution and request cancellation if this task is running. |
+
+Creating a schedule requires an explicit `kind` for the work to perform
+**when due**:
+
+- `background` runs reminders, calculations and lookups
+  with the background tool set and device-free shell. It takes no screenshot
+  and does not wait for an active GUI Worker.
+- `gui` waits for exclusive device access before starting and holds it for
+  the entire occurrence. Use it for phone or app actions.
+
+Omitting `kind` on update preserves the stored kind. Schedules saved by older
+versions without a kind keep their original `gui` behavior. Use `update` to
+switch them to `background`. Internal `recap` work cannot be scheduled.
+
+For both `create` and `update`, write `task` as a direct instruction for one
+occurrence. Include the target, constraints and expected result. Put the
+trigger and repetition in the timing fields, not in the instruction. For
+example, “remind me to drink water in ten minutes” becomes
+`task: "Remind the user to drink water."` with `kind: "background"` and
+`delay_s: 600`.
 
 `delay_s` is an integer from 1 to 604800 (seven days). `run_at` is an absolute
 RFC3339 timestamp with an explicit timezone. Longer deadlines use successive
@@ -32,7 +52,8 @@ For example, continue a shipment check in ten minutes:
 ```json
 {
   "action": "create",
-  "task": "Check the shipment we discussed and report any delivery update.",
+  "kind": "background",
+  "task": "Check the public tracking page for shipment BLUE-4821 and report any delivery update.",
   "delay_s": 600
 }
 ```
@@ -42,7 +63,8 @@ Run a task every 24 hours, starting at a specified time:
 ```json
 {
   "action": "create",
-  "task": "Check the order status and report any changes.",
+  "kind": "gui",
+  "task": "Open the shopping app on my phone and report any changes to the order status.",
   "run_at": "2026-10-23T09:00:00+02:00",
   "interval_s": 86400
 }
@@ -59,11 +81,10 @@ fails if the MCU is unavailable or an independently programmed timer is active.
 
 ## Execution and session continuity
 
-The schedule records its originating backend `session_id`. When due, its task
-is appended to that conversation as a new input, retaining the existing tool
-results and conversation context. The runtime waits for the active run to
-finish. Ordinary queued background tasks also wait, so they do not preempt a
-scheduled run. An interactive user request can still interrupt scheduled work.
+The schedule records its `kind` and originating `session_id`. An in-memory
+Worker managing a schedule uses the user's conversation as the anchor. Both
+kinds resume from a durable copy of the originating conversation, retaining
+previous results. The routines manager runs one occurrence at a time.
 
 Session identity survives Agent restarts, including restarts on a later date.
 The generated prompt date is refreshed as appended state without replacing the
@@ -140,8 +161,8 @@ run stops the routine until it is explicitly updated. A graceful shutdown during
 execution records `interrupted` and retains any partial result. Recovery after a
 crash also marks unfinished execution as `interrupted`. Neither automatically
 replays potentially completed device actions. Inspect the session before
-updating that routine. This also applies to a running occurrence waiting for the
-backend runtime to become idle; work still in the queue survives restart.
+updating that routine. This also applies to a running occurrence waiting for
+device access; work still in the queue survives restart.
 These rules do not promise exactly-once external side effects.
 
 The MCU countdown is not a battery-backed calendar alarm and does not survive
@@ -149,3 +170,22 @@ loss of MCU power. Persisted schedules are reconciled when the Agent and MCU
 become available again. The Agent does not power off or flash the device to
 schedule work. See [MCU service](../04-services/mcu-service.md) for the hardware
 wakeup and event-delivery limits.
+
+## System routines
+
+Agent services can own one hidden **system routine** each, identified by an
+owner name such as `feed` (the [proactive feed](proactive-feed.md)). A system
+routine is only a deadline that shares the single MCU countdown with the
+user's schedules:
+
+- It never appears in the `schedule` tool or `List`, and the tool cannot
+  update or cancel it.
+- `SaveSystem(owner, run_at)` keeps one entry per owner; saving again moves
+  its deadline.
+- When the MCU wake makes it due, the routine is marked completed and the
+  owner's handler is called instead of the scheduled-task runner. No
+  conversation turn runs. The handler usually saves the next deadline.
+- `CancelSystem(owner)` releases it. Clearing routines also clears system
+  routines.
+
+The `owner` field is persisted in `state.json`; user schedules omit it. A system routine's task is `system:<owner>` and it has no originating session. A firmware without system routines treats them as user schedules: it fails them for the missing session and writes them back without `owner`. On load, a routine without a session whose task is `system:<owner>` gets its owner back, and each owner keeps one deadline, a scheduled one first.

@@ -79,6 +79,8 @@ function LiveScreen({ close }: { close: () => void }) {
           <video
             id="videoCanvas"
             aria-label="Live device screen"
+            tabIndex={0}
+            title="Click to type on the device; Escape releases control"
             autoPlay
             muted
             playsInline

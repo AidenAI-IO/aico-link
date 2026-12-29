@@ -9,11 +9,14 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"aico-agent/internal/agenttask"
 	"aico-agent/internal/mcu"
+	"github.com/tmc/langchaingo/llms"
 )
 
 func TestResourceCPUAndMemory(t *testing.T) {
@@ -81,6 +84,79 @@ func TestResourceDiskPaths(t *testing.T) {
 	mounts := "/dev/root / ext4 rw 0 0\nproc /proc proc rw 0 0\n/dev/mmcblk0p9 /userdata ext4 rw 0 0\n/dev/mmcblk1p1 /mnt/sd\\040card vfat rw 0 0\n/dev/mmcblk0p9 /userdata ext4 rw 0 0\n/dev/mmcblk0p9 /home ext4 rw 0 0\n/dev/mmcblk0p9 /root ext4 rw 0 0\nhost:/share /network nfs rw 0 0"
 	if got := resourceDiskPaths(mounts); !reflect.DeepEqual(got, []string{"/", "/userdata", "/mnt/sd card"}) {
 		t.Fatalf("disk paths = %v", got)
+	}
+}
+
+func TestAicoStatusInGUIAndBackgroundWorkers(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("AICO_MCU_SERVICE_SOCKET", filepath.Join(dir, "missing.sock"))
+	oldMeminfo := resourceMeminfoPath
+	resourceMeminfoPath = filepath.Join(dir, "meminfo")
+	t.Cleanup(func() { resourceMeminfoPath = oldMeminfo })
+	if err := os.WriteFile(resourceMeminfoPath, []byte("MemTotal: 1024 kB\nMemAvailable: 256 kB\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []agenttask.Kind{agenttask.KindGUI, agenttask.KindBackground} {
+		t.Run(string(kind), func(t *testing.T) {
+			cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}})
+			model := &scriptedModel{responses: []*llms.ContentResponse{
+				toolCallResponse("status-1", "aico_status", `{}`),
+				contentResponse("75% of memory is in use."),
+			}}
+			rt := NewRuntimeWithDeps(cfg, &testModelResolver{model: model}, NewMemoryManager(""),
+				NewBuiltinToolSetFromConfig(cfg, ProxyConfig{}), NewSkillIndex())
+			t.Cleanup(func() { _ = rt.Close() })
+			task := agenttask.Request{Kind: kind, Prompt: "Check Aico Link memory."}
+			if kind == agenttask.KindBackground {
+				task = rt.BackgroundWorkerRequest(task.Prompt)
+			}
+			if _, err := rt.RunWorker(t.Context(), "task-status", RunRequest{Input: task.Prompt, Worker: &task}); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Contains(modelToolNames(model.tools[0]), "aico_status") {
+				t.Fatalf("status unavailable to %s worker", kind)
+			}
+			if len(model.messages) < 2 || !runtimeModelCallToolResponseContains(model.messages[1], `"used_percent":75`) ||
+				!runtimeModelCallToolResponseContains(model.messages[1], `"battery":null`) {
+				t.Fatalf("worker did not receive memory usage with missing MCU: %+v", model.messages)
+			}
+		})
+	}
+}
+
+func TestAicoStatusRequiresEmptyObject(t *testing.T) {
+	for _, input := range []string{"", " \n", "null", "[]", `{"target":"phone"}`} {
+		ctx, _ := WithToolError(t.Context())
+		_, err := (AicoStatusTool{}).Call(ctx, input)
+		if got := ToolErrorFromContext(ctx); err != nil || got == nil || got.Code != CodeInvalidArguments {
+			t.Fatalf("Call(%q): tool error = %+v, err = %v, want invalid arguments", input, got, err)
+		}
+	}
+}
+
+func TestAicoStatusCounterDeltas(t *testing.T) {
+	start := time.Now()
+	before := resourceSnapshot{
+		sampledAt: start, SampledAtMS: 1000, CPU: &resourceCPU{Total: 120, Idle: 30},
+		WiFi: []resourceWiFi{{Name: "wlan0", Index: 1, RXBytes: new(uint64(50)), TXBytes: new(uint64(100))}},
+	}
+	// A wall clock adjustment must not change the measured 250 ms interval.
+	current := resourceSnapshot{
+		sampledAt: start.Add(250 * time.Millisecond), SampledAtMS: 61250, CPU: &resourceCPU{Total: 140, Idle: 35},
+		WiFi: []resourceWiFi{{Name: "wlan0", Index: 1, RXBytes: new(uint64(100)), TXBytes: new(uint64(10))}},
+	}
+	status := aicoStatus(before, current)
+	if status.SampledAtMS != current.SampledAtMS {
+		t.Fatalf("lost wall clock timestamp: %d", status.SampledAtMS)
+	}
+	wifi := status.WiFi[0]
+	if status.CPUPercent == nil || *status.CPUPercent != 75 || wifi.RX == nil || *wifi.RX != 200 || wifi.TX != nil {
+		t.Fatalf("expected CPU and RX deltas but no rate for a reset TX counter: %+v", status)
+	}
+	current.BootID = "restarted"
+	status = aicoStatus(before, current)
+	if status.CPUPercent != nil || status.WiFi[0].RX != nil {
+		t.Fatal("reported deltas across a reboot")
 	}
 }
 

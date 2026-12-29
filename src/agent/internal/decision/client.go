@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"aico-agent/internal/openrouterapp"
 	"aico-agent/internal/providerretry"
 )
 
@@ -193,6 +194,9 @@ func (c *Client) post(ctx context.Context, endpoint string, body []byte, headers
 	}
 	if _, ok := headers["x-goog-api-key"]; !ok {
 		httpReq.Header.Set("Authorization", "Bearer "+strings.TrimSpace(c.APIKey))
+	}
+	if c.Provider == ProviderOpenRouter {
+		openrouterapp.SetHeaders(httpReq.Header)
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	for key, value := range headers {

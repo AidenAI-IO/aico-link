@@ -844,7 +844,7 @@ func (c *memoryDocsConsolidator) sessionMaterial(previous map[string]string) ([]
 				continue
 			}
 			text := strings.TrimSpace(message.Content)
-			if message.Role == messages.MessageRoleUser && !message.CompactionSummary && text != "" && !strings.HasPrefix(text, "Scheduled task ") {
+			if message.Role == messages.MessageRoleUser && !message.CompactionSummary && text != "" && !isScheduledTaskPrompt(text) {
 				if len(material) >= memoryDocsMaterialLimit {
 					pending = true
 					break
@@ -1090,7 +1090,7 @@ func (r *Runtime) memoryDocsConsolidator(cfg Config, m model.Model) *memoryDocsC
 	// realtime mode the backend holds tasks the voice model delegated, so
 	// the voice conversation is the material.
 	folder := agentpath.ContextManagerSessionFolder(cfg.ConfigDir)
-	if r.userController != nil || cfg.InputModeOrDefault() == "realtime" {
+	if r.userController != nil || cfg.UsesLiveSession() {
 		folder = agentpath.UserContextManagerSessionFolder(cfg.ConfigDir)
 	}
 	return &memoryDocsConsolidator{

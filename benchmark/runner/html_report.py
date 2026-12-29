@@ -731,6 +731,8 @@ def generate_report_html(run_dir: Path) -> str:
         run_id=run_id, suite=suite_name, passed=passed, total=total,
         failed=failed, skipped=skipped, pass_rate=pass_rate,
         agent_url=agent_url, started=started, finished=finished,
+        mobilegym_version=(" &middot; MobileGym " + html_mod.escape(manifest["mobilegym_commit"])
+                           if manifest.get("mobilegym_commit") else ""),
         rows_html=rows_html, tasks_json=tasks_json,
         completed=completed, timeout=timeout, judge_error=judge_error,
         pass_pct=pass_pct, fail_pct=fail_pct, skip_pct=skip_pct,
@@ -962,7 +964,7 @@ pre.block-body {{ margin: 0; white-space: pre-wrap; word-break: break-word; font
 <main class="page">
 <header class="topbar">
   <div class="brand"><div class="mark"></div><strong>Agent Benchmark</strong></div>
-  <div class="meta-info">{agent_url} &middot; {started} ~ {finished}</div>
+  <div class="meta-info">{agent_url} &middot; {started} ~ {finished}{mobilegym_version}</div>
 </header>
 <section class="summary">
   <article class="summary-card"><div class="label">Total</div><div class="value">{total}</div></article>

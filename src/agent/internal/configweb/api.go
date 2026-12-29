@@ -26,9 +26,12 @@ const (
 	apiConfigTest
 	apiMemoryReset
 	apiConversationReset
+	apiProactiveFeedSources
+	apiProactiveFeedClear
 	apiConfigReset
 	apiSpeaker
 	apiModels
+	apiCodexLogin
 	apiSTTTestStart
 	apiSTTTestStop
 	apiStorageStatus
@@ -53,7 +56,9 @@ const (
 	apiOTAStatus
 	apiOTAUpdate
 	apiDeviceReboot
+	apiDeviceRebootRecovery
 	apiAgentRestart
+	apiKeepAlive
 	apiUSBReenumerate
 	apiSupportArchive
 	apiLLMLogs
@@ -120,9 +125,12 @@ var apiRoutes = []apiRoute{
 	{apiConfigTest, routeVariant{http.MethodPost, apiPrefix + "/config/test"}},
 	{apiMemoryReset, routeVariant{http.MethodPost, apiPrefix + "/memory/reset"}},
 	{apiConversationReset, routeVariant{http.MethodPost, apiPrefix + "/conversation/reset"}},
+	{apiProactiveFeedSources, routeVariant{http.MethodGet, apiPrefix + "/proactive-feed/sources"}},
+	{apiProactiveFeedClear, routeVariant{http.MethodPost, apiPrefix + "/proactive-feed/clear"}},
 	{apiConfigReset, routeVariant{http.MethodPost, apiPrefix + "/config/reset"}},
 	{apiModels, routeVariant{http.MethodGet, apiPrefix + "/models"}},
 	{apiModels, routeVariant{http.MethodPost, apiPrefix + "/models"}},
+	{apiCodexLogin, routeVariant{http.MethodPost, apiPrefix + "/models/openai-codex/login"}},
 	{apiSTTTestStart, routeVariant{http.MethodPost, apiPrefix + "/config-test/stt/start"}},
 	{apiSTTTestStop, routeVariant{http.MethodPost, apiPrefix + "/config-test/stt/stop"}},
 	{apiStorageStatus, routeVariant{http.MethodGet, apiPrefix + "/storage/status"}},
@@ -147,7 +155,9 @@ var apiRoutes = []apiRoute{
 	{apiOTAStatus, routeVariant{http.MethodGet, apiPrefix + "/ota/status"}},
 	{apiOTAUpdate, routeVariant{http.MethodPost, apiPrefix + "/ota/updates"}},
 	{apiDeviceReboot, routeVariant{http.MethodPost, apiPrefix + "/device/reboot"}},
+	{apiDeviceRebootRecovery, routeVariant{http.MethodPost, apiPrefix + "/device/reboot-recovery"}},
 	{apiAgentRestart, routeVariant{http.MethodPost, apiPrefix + "/agent/restart"}},
+	{apiKeepAlive, routeVariant{http.MethodPost, apiPrefix + "/keepalive"}},
 	{apiUSBReenumerate, routeVariant{http.MethodPost, apiPrefix + "/device/usb/reenumerate"}},
 	{apiSupportArchive, routeVariant{http.MethodGet, apiPrefix + "/logs/support"}},
 	{apiLLMLogs, routeVariant{http.MethodGet, apiPrefix + "/logs/llm"}},
@@ -310,12 +320,18 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		s.handleConversationReset(w, r)
 	case apiMemoryReset:
 		s.handleMemoryReset(w, r)
+	case apiProactiveFeedSources:
+		s.handleProactiveFeedSources(w, r)
+	case apiProactiveFeedClear:
+		s.handleProactiveFeedClear(w, r)
 	case apiConfigReset:
 		s.handleConfigReset(w, r)
 	case apiSpeaker:
 		s.handleSpeakerProxy(w, r)
 	case apiModels:
 		s.handleModels(w, r)
+	case apiCodexLogin:
+		s.handleCodexLogin(w, r)
 	case apiSTTTestStart:
 		s.sttTest.HandleStart(w, r)
 	case apiSTTTestStop:
@@ -362,8 +378,12 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		s.handleOTALogs(w, r)
 	case apiOTAUpdate:
 		s.handleOTAUpdate(w, r)
-	case apiDeviceReboot:
-		s.handleReboot(w, r)
+	case apiDeviceReboot, apiDeviceRebootRecovery:
+		s.handleReboot(w, r, match.endpoint)
+	case apiKeepAlive:
+		if s.proxyAgentPost(w, r, "/api/keepalive", "keepalive") {
+			writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+		}
 	case apiAgentRestart:
 		s.handleAgentRestart(w, r)
 	case apiUSBReenumerate:
@@ -429,12 +449,12 @@ func endpointMutatesRestore(endpoint apiEndpoint) bool {
 func endpointConflictsWithMaintenance(endpoint apiEndpoint) bool {
 	switch endpoint {
 	case apiConfigUpdate, apiConfigLocale, apiConfigTest, apiMemoryReset, apiConversationReset,
-		apiConfigReset,
+		apiConfigReset, apiProactiveFeedClear, apiCodexLogin,
 		apiSTTTestStart, apiSTTTestStop, apiStorageFormat, apiStorageEject,
 		apiConfigBackupImport, apiWiFiScan, apiWiFiConnect, apiWiFiForget,
 		apiWiFiRegionUpdate,
 		apiSystemEnvironmentPut, apiSystemEnvironmentApply, apiOTAUpdate,
-		apiDeviceReboot, apiAgentRestart, apiUSBReenumerate, apiLLMLogImport,
+		apiDeviceReboot, apiDeviceRebootRecovery, apiAgentRestart, apiUSBReenumerate, apiLLMLogImport,
 		apiLANAccessPut, apiPasswordClear, apiUSBInternetPut, apiMCPServersChange:
 		return true
 	case apiTailscaleConnect, apiTailscaleDisconnect, apiTailscaleLogout:

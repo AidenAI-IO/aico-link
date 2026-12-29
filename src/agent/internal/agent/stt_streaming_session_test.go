@@ -148,6 +148,25 @@ func TestStreamingSTTSessionFinalizeWithTimeoutClosesUploader(t *testing.T) {
 	}
 }
 
+func TestTranscriptEventQueueKeepsLatestUpdatesUntilClosed(t *testing.T) {
+	q := transcriptEventQueue{ch: make(chan stream.TranscriptEvent, 2)}
+	q.emit(stream.NewTranscriptHypothesis("segment", 1, "a"))
+	q.emit(stream.NewTranscriptHypothesis("segment", 2, "ab"))
+	q.emit(stream.NewTranscriptSegmentFinal("segment", 3, "abc"))
+	q.emit(stream.TranscriptEvent{})
+	q.close()
+	q.close()
+	q.emit(stream.NewTranscriptHypothesis("other", 1, "late"))
+
+	var revisions []uint64
+	for event := range q.ch {
+		revisions = append(revisions, event.Segment.Revision)
+	}
+	if !reflect.DeepEqual(revisions, []uint64{2, 3}) {
+		t.Fatalf("queued revisions = %v, want [2 3]", revisions)
+	}
+}
+
 func TestStreamingSTTSessionExposesOptionalTranscriptEvents(t *testing.T) {
 	uploader := &transcriptEventUploader{events: make(chan stream.TranscriptEvent, 1)}
 	client := &transcriptEventSTTClient{uploader: uploader}

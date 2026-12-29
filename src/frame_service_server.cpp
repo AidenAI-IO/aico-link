@@ -154,6 +154,7 @@ static std::string frame_metadata_json(const FrameMetadata& metadata) {
                 ",\"active_y\":" + std::to_string(metadata.active_y) +
                 ",\"active_width\":" + std::to_string(metadata.active_width) +
                 ",\"active_height\":" + std::to_string(metadata.active_height);
+        if (metadata.active_cached) json += ",\"active_cached\":true";
     }
     if (!metadata.planes.empty()) {
         json += ",\"planes\":[";
@@ -317,6 +318,8 @@ void FrameServiceServer::set_restart_handler(const std::function<void()>& handle
 
 void FrameServiceServer::invalidate_stream_frame() {
     std::lock_guard<std::mutex> lock(mutex_);
+    // A same-mode rearm keeps subscriptions alive, but not their old bounds.
+    invalidated_through_seq_ = on_demand_latest_seq_;
     stream_frame_.reset();
 }
 
@@ -822,7 +825,7 @@ void FrameServiceServer::serve_capture_session(int fd) {
 }
 
 void FrameServiceServer::serve_video_stream(cJSON* request, int fd) {
-    uint32_t fps = 15, timeout_ms = 4000, quality = 80, bitrate = 4000000;
+    uint32_t fps = 15, timeout_ms = kDefaultFrameWaitMs, quality = 80, bitrate = 4000000;
     std::string format = json_string(request, "format");
     if (!cJSON_GetObjectItem(request, "format")) {
         format = "jpeg";
@@ -831,7 +834,7 @@ void FrameServiceServer::serve_video_stream(cJSON* request, int fd) {
     const bool encoded_video = format == "h264" || format == "h265";
     if ((format != "raw" && format != "jpeg" && !encoded_video) ||
         !stream_option(request, "fps", 15, 60, &fps) ||
-        !stream_option(request, "timeout_ms", 4000, 60000, &timeout_ms) ||
+        !stream_option(request, "timeout_ms", kDefaultFrameWaitMs, 60000, &timeout_ms) ||
         !stream_option(request, "quality", 80, 100, &quality) ||
         !stream_option(request, "bitrate", 4000000, 20000000, &bitrate) ||
         (encoded_video && (fps > 30 || bitrate < 128000 || json_bool(request, "crop_black")))) {
@@ -857,6 +860,7 @@ void FrameServiceServer::serve_video_stream(cJSON* request, int fd) {
     Clock::time_point deadline = Clock::now() + std::chrono::milliseconds(timeout_ms);
     FrameServiceStatus status = FrameServiceStatus::OK;
     FrameVideoEncoder encoder;
+    VideoActiveAreaSampler active_area;
     while (true) {
         struct pollfd peer = {fd, POLLIN, 0};
         if (::poll(&peer, 1, 0) > 0) break;  // close or unexpected input
@@ -870,6 +874,7 @@ void FrameServiceServer::serve_video_stream(cJSON* request, int fd) {
             const Clock::time_point now = Clock::now();
             if (now >= next_frame && stream_frame_ && stream_frame_->metadata.seq > since_seq) {
                 frame = stream_frame_;
+                if (since_seq <= invalidated_through_seq_) active_area = VideoActiveAreaSampler{};
             } else if (now >= deadline) {
                 status = FrameServiceStatus::TIMEOUT;
                 break;
@@ -892,11 +897,14 @@ void FrameServiceServer::serve_video_stream(cJSON* request, int fd) {
                 since_seq = frame->metadata.seq;
                 continue;
             }
+            // Sample before encoding so variable VENC latency cannot shorten
+            // the interval between luma reads.
+            FrameMetadata metadata = frame->metadata;
+            active_area.apply(*frame->image, metadata, Clock::now());
             std::vector<uint8_t> encoded;
             if (!encoder.encode(frame->image, frame->metadata, format, fps, bitrate, &encoded)) {
                 status = FrameServiceStatus::INTERNAL_ERROR;
             } else {
-                FrameMetadata metadata = frame->metadata;
                 metadata.pixel_format = format;
                 metadata.stride = 0;
                 metadata.planes.clear();
@@ -904,11 +912,6 @@ void FrameServiceServer::serve_video_stream(cJSON* request, int fd) {
                 metadata.source_height = metadata.crop_height = metadata.height;
                 metadata.crop_x = metadata.crop_y = 0;
                 metadata.bytes = encoded.size();
-                FrameActiveArea area;
-                if (frame->image->active_area(&area)) {
-                    metadata.active_x = area.x; metadata.active_y = area.y;
-                    metadata.active_width = area.width; metadata.active_height = area.height;
-                }
                 const std::string header = "{\"type\":\"response\",\"method\":\"video_stream\",\"status\":\"OK\",\"frame\":" +
                     frame_metadata_json(metadata) + "}";
                 status = write_uds_message(fd, header, encoded);
@@ -1086,7 +1089,7 @@ void FrameServiceServer::handle_request(const UdsMessage& request, int fd) {
         bool waited_for_stream = false;
         typedef std::chrono::steady_clock CaptureClock;
         const CaptureClock::time_point capture_deadline = CaptureClock::now() +
-            std::chrono::milliseconds(timeout_ms > 0 ? timeout_ms : 4000);
+            std::chrono::milliseconds(timeout_ms > 0 ? timeout_ms : kDefaultFrameWaitMs);
         {
             std::unique_lock<std::mutex> lock(mutex_);
             streaming = static_cast<bool>(active_stream_handler_);

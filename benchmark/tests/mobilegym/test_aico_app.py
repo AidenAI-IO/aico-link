@@ -224,24 +224,24 @@ def test_build_operation_rejects_invalid_arguments(command):
     assert exc.value.code == "invalid_arguments"
 
 
-class FakePage:
-    def __init__(self):
-        self.operations = []
-
-    async def evaluate(self, _script, operation):
-        self.operations.append(operation)
-        if "type" not in operation:
-            return None
-        if operation["type"] == "clipboard_read":
-            return {"data": {"text": "copied"}}
-        return {"method": operation["type"]}
-
-
 class AicoBridge(RunningBridge):
     def __enter__(self):
         super().__enter__()
-        self.env.page = FakePage()
-        self.env.APP_NAME_MAP = {"Clock": "clock"}
+        self.initial_states = []
+        self.clipboard = "copied"
+
+        async def read_clipboard():
+            return self.clipboard
+
+        async def write_clipboard(text):
+            self.clipboard = text
+
+        async def apply_initial_state(patch):
+            self.initial_states.append(patch)
+
+        self.env.read_clipboard = read_clipboard
+        self.env.write_clipboard = write_clipboard
+        self.env.apply_initial_state = apply_initial_state
         return self
 
 
@@ -316,7 +316,6 @@ def test_bridge_serves_the_phone_bridge_protocol_for_a_configured_task():
             "id": "c1",
             "data": {"text": "copied"},
         }
-        assert bridge.env.page.operations[-1]["app_names"] == {"clock": "clock"}
 
         command = {"id": "q1", "type": "clipboard_write", "payload": {"text": "hi"}}
         status, body = request_json(bridge.base_url, "POST", "/api/phone-bridge/commands", {"command": command})
@@ -356,8 +355,7 @@ def test_setup_seeds_initial_state_after_reset():
 
     assert status == 200
     assert bridge.env.reset_calls == 1
-    # State patches land first, then the files are written into phone storage.
-    assert bridge.env.page.operations == [patch, files]
+    assert bridge.initial_states == [{**patch, "files": files}]
 
 
 def test_setup_rejects_an_invalid_aico_app_config():
@@ -368,30 +366,12 @@ def test_setup_rejects_an_invalid_aico_app_config():
     assert "app_state" in body["error"]["message"]
 
 
-@pytest.mark.parametrize(
-    ("keys", "clipboard", "inserted", "pressed"),
-    [
-        (["ctrl", "v"], "王小明", ["王小明"], []),
-        (["meta", "v"], "王小明", ["王小明"], []),
-        (["ctrl", "v"], "", [], []),
-        (["ctrl", "a"], "王小明", [], ["Control+a"]),
-    ],
-)
-def test_keyboard_paste_reads_the_simulator_clipboard(keys, clipboard, inserted, pressed):
-    # The Aico App writes MobileGym's clipboard; the browser's native paste
-    # would read the host clipboard instead.
-    calls = {"inserted": [], "pressed": []}
+@pytest.mark.parametrize("modifier", ["ctrl", "meta"])
+def test_keyboard_paste_forwards_normalized_chord(modifier):
+    sent = []
 
-    async def evaluate(_script):
-        return clipboard
+    async def send_input(operation, **params):
+        sent.append((operation, params))
 
-    async def insert_text(text):
-        calls["inserted"].append(text)
-
-    async def press(chord):
-        calls["pressed"].append(chord)
-
-    page = SimpleNamespace(evaluate=evaluate, keyboard=SimpleNamespace(insert_text=insert_text, press=press))
-    asyncio.run(SimulatorInput(SimpleNamespace(page=page)).keypress(keys))
-
-    assert calls == {"inserted": inserted, "pressed": pressed}
+    asyncio.run(SimulatorInput(SimpleNamespace(send_input=send_input)).keypress([modifier, "v"]))
+    assert sent == [("press", {"keys": ["Control", "v"]})]

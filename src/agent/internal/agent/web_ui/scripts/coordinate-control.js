@@ -75,8 +75,13 @@
             navigation.hidden = !enabled.checked || !ready || !ready.actions.length;
             for (const [action, button] of Object.entries(buttons)) {
                 button.hidden = !ready || !ready.actions.includes(action);
-                button.disabled = !playing || !currentFrame() || !!pointer || !!inFlight || queue.length > 0;
+                button.disabled = !playing || !ready || !currentFrame() || !!pointer;
             }
+        }
+
+        function readyStatus() {
+            const message = ready?.keyboard ? 'Control ready · Keyboard enabled' : 'Control ready';
+            if (status.textContent !== message) status.textContent = message;
         }
 
         function releaseCapture() {
@@ -123,8 +128,13 @@
 
         function send(event) {
             if (!socket || !ready) return false;
+            const pending = queue.at(-1);
             // Replace only an unsent move. Button transitions always remain ordered.
-            if (['pointer_move', 'pinch_move'].includes(event.type) && queue.at(-1)?.type === event.type) queue[queue.length - 1] = event;
+            if (event.type === 'keyboard_text' && pending?.type === 'keyboard_text' &&
+                pending.text.length + event.text.length <= 16 && JSON.stringify(pending.mapping) === JSON.stringify(event.mapping)) {
+                pending.text += event.text;
+            }
+            else if (['pointer_move', 'pinch_move'].includes(event.type) && pending?.type === event.type) queue[queue.length - 1] = event;
             else queue.push(event);
             if (queue.length > 16) {
                 closeControl('Control queue is full; pointer canceled. Check the connection.');
@@ -160,9 +170,7 @@
                         return;
                     }
                     ready = result;
-                    status.textContent = 'Ready · click, double-click, hold or drag · right-click: ' +
-                        (result.right_click === 'long_press' ? 'long press' : 'mouse secondary button') +
-                        (result.pinch ? ' · Option/Alt + drag or trackpad pinch: zoom' : ' · two-finger input unavailable');
+                    readyStatus();
                     heartbeat = setInterval(() => {
                         if (pointer && (!currentFrame() || performance.now() - pointer.started >= 30000)) {
                             closeControl('Pointer canceled: video is stale or the 30-second hold limit was reached.');
@@ -185,13 +193,12 @@
                     return;
                 }
                 clearTimeout(timeout);
-                const completed = inFlight;
                 inFlight = null;
                 if (!result.success) {
                     closeControl('Control failed: ' + (result.error || 'unknown result') + '. Check the video before trying again.');
                     return;
                 }
-                if (completed.type !== 'ping') status.textContent = 'Live control · ' + completed.type.replace('pointer_', '') + ' acknowledged';
+                readyStatus();
                 flush();
                 updateButtons();
             };
@@ -287,6 +294,7 @@
             }
             const position = point(event, displayed, false);
             if (!position) { status.textContent = 'Select a point inside the phone screen; black bars are excluded.'; return; }
+            canvas.focus?.({ preventScroll: true });
             if (event.altKey) optionCenter ||= [...position];
             const contacts = event.altKey ? optionPair(position) : null;
             if (event.altKey && !contacts) { optionCenter = null; status.textContent = 'Move slightly inside the phone screen to place two fingers around the cursor.'; return; }
@@ -418,6 +426,80 @@
             event.preventDefault();
             endTrackpadPinch();
         }, { passive: false });
+
+        // Capture keys only while this video owns browser focus. The chat
+        // composer, settings, and other local controls retain normal typing.
+        function keyboardReady() {
+            if (document.activeElement !== canvas || !enabled.checked || !playing || viewOnly || document.hidden || !focused || !ready?.keyboard) return false;
+            if (!currentFrame()) { closeControl('Keyboard paused: wait for a current video frame.'); return false; }
+            if (pointer) { status.textContent = 'Release the pointer before typing.'; return false; }
+            return true;
+        }
+        function keyboardEvent(type, payload) {
+            return { type, frame_seq: displayed.sequence, mapping: displayed.mapping, ...payload };
+        }
+        function sendText(text) {
+            if (!ready?.keyboard_text) { status.textContent = 'Text input is unavailable for this provider.'; return; }
+            text = text.replace(/\r\n?/g, '\n');
+            if (!text || text.length > 128 || /[^\x20-\x7e\n\t]/.test(text)) {
+                status.textContent = 'Type or paste up to 128 ASCII characters. Use the phone input method for Chinese or other non-ASCII text.';
+                return;
+            }
+            const parts = text.match(/[\s\S]{1,16}/g);
+            if (queue.length + parts.length > 16) { status.textContent = 'Keyboard queue is busy. Wait for acknowledgements before pasting.'; return; }
+            for (const part of parts) if (!send(keyboardEvent('keyboard_text', { text: part }))) break;
+        }
+        const keyboardKeys = { Enter: 'enter', Tab: 'tab', Backspace: 'backspace', Delete: 'delete', Insert: 'insert',
+            ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right', Home: 'home', End: 'end', PageUp: 'pageup', PageDown: 'pagedown', ' ': 'space' };
+        const punctuationCodes = { Minus: 'minus', Equal: 'equal', BracketLeft: 'leftbrace', BracketRight: 'rightbrace', Backslash: 'backslash',
+            Semicolon: 'semicolon', Quote: 'apostrophe', Backquote: 'grave', Comma: 'comma', Period: 'dot', Slash: 'slash' };
+        canvas.addEventListener('keydown', event => {
+            if (event.key === 'Escape') { canvas.blur(); return; }
+            if (!keyboardReady()) return;
+            if (event.isComposing || event.keyCode === 229 || ['Dead', 'Process', 'Unidentified'].includes(event.key)) {
+                status.textContent = 'Use an English keyboard here and the phone input method for non-ASCII text.';
+                return;
+            }
+            // Paste comes from the explicit clipboard event, never from a
+            // remote paste shortcut that would use the phone's unrelated clipboard.
+            const pasteChord = (event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'v';
+            const shiftInsert = event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey && event.key === 'Insert';
+            if (pasteChord || shiftInsert) return;
+            const altGraph = event.getModifierState?.('AltGraph');
+            if ((!event.ctrlKey && !event.metaKey && !event.altKey || altGraph) && event.key.length === 1) {
+                event.preventDefault();
+                sendText(event.key);
+                return;
+            }
+            const key = keyboardKeys[event.key] || (/^F([1-9]|1[0-2])$/.test(event.key) ? event.key.toLowerCase() :
+                /^[a-z0-9]$/i.test(event.key) ? event.key.toLowerCase() : punctuationCodes[event.code]);
+            if (!key) return; // Modifier-only events never leave a held key.
+            event.preventDefault();
+            const keys = [];
+            if (event.ctrlKey) keys.push('ctrl');
+            if (event.metaKey) keys.push('meta');
+            if (event.altKey) keys.push('alt');
+            if (event.shiftKey) keys.push('shift');
+            keys.push(key);
+            send(keyboardEvent('keyboard_tap', { keys }));
+        }, { signal });
+        canvas.addEventListener('paste', event => {
+            if (!keyboardReady()) return;
+            event.preventDefault();
+            sendText(event.clipboardData?.getData('text/plain') || '');
+        }, { signal });
+        // Phone navigation shares the ordered input queue. Moving within these
+        // controls must not discard the navigation click before it is dispatched.
+        const keyboardControls = [canvas, ...Object.values(buttons)];
+        for (const control of keyboardControls) control.addEventListener('blur', event => {
+            const staysInControls = event?.relatedTarget && keyboardControls.includes(event.relatedTarget);
+            const pendingTyping = [inFlight, ...queue].some(event => ['keyboard_text', 'keyboard_tap'].includes(event?.type));
+            if (!staysInControls && pendingTyping) {
+                closeControl('Keyboard paused: remote controls lost focus; pending input canceled.');
+            } else if (ready?.keyboard && (control === canvas || !staysInControls)) {
+                send({ type: 'keyboard_release' });
+            }
+        }, { signal });
 
         // Browser click/dblclick are intentionally not dispatched: pointer events
         // already contain exactly one pair for a click and two for a double-click.

@@ -2,6 +2,7 @@ import { Provider } from "jotai";
 import { StrictMode } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
+import { readJSON, startPolling } from "./api/polling";
 import { App } from "./App";
 import { createApplication } from "./runtime/application";
 import { agentWebStore } from "./state";
@@ -17,7 +18,27 @@ function requireTarget(id: string): HTMLElement {
 const page = document.body.dataset.page;
 const runtimeTarget = requireTarget(page ? "toolsRoot" : "reactRuntimeRoot");
 const root = createRoot(runtimeTarget);
-let stopTheme = initializeTheme(agentWebStore);
+function startPage() {
+  const stopTheme = initializeTheme(agentWebStore);
+  const keepAlive = startPolling({
+    interval: 15000,
+    read: (signal) => readJSON("/api/keepalive", signal, { method: "POST" }),
+    sample() {},
+    failed() {}, // Best effort; retry on the next poll.
+  });
+  window.addEventListener("online", keepAlive.refresh);
+  return () => {
+    window.removeEventListener("online", keepAlive.refresh);
+    keepAlive();
+    stopTheme();
+  };
+}
+
+let stopPage = startPage();
+window.addEventListener("pagehide", () => stopPage());
+window.addEventListener("pageshow", (event) => {
+  if (event.persisted) stopPage = startPage();
+});
 
 if (page) {
   root.render(
@@ -28,11 +49,7 @@ if (page) {
     </StrictMode>,
   );
   window.addEventListener("pagehide", (event) => {
-    stopTheme();
     if (!event.persisted) root.unmount();
-  });
-  window.addEventListener("pageshow", (event) => {
-    if (event.persisted) stopTheme = initializeTheme(agentWebStore);
   });
 } else startChat();
 
@@ -64,12 +81,10 @@ function startChat() {
   application.start();
   window.addEventListener("pagehide", (event) => {
     application.dispose();
-    stopTheme();
     if (!event.persisted) root.unmount();
   });
   window.addEventListener("pageshow", (event) => {
     if (event.persisted) {
-      stopTheme = initializeTheme(agentWebStore);
       application = createApplication(agentWebStore);
       application.start();
     }

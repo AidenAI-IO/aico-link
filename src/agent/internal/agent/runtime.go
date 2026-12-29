@@ -42,11 +42,38 @@ import (
 	langtools "github.com/tmc/langchaingo/tools"
 )
 
+const (
+	// Default safety ceilings for delegated Worker runs when neither the task
+	// nor operator configuration sets an explicit bound. Steer messages reset
+	// both budgets.
+	defaultWorkerMaxIterations = 120
+	defaultWorkerMaxSeconds    = 600.0
+)
+
 func effectiveMaxIterations(configured int) int {
 	if configured <= 0 {
 		return math.MaxInt
 	}
 	return configured
+}
+
+func effectiveWorkerMaxIterations(taskMax, configuredMax int) int {
+	if taskMax > 0 {
+		return taskMax
+	}
+	if configuredMax > 0 {
+		return configuredMax
+	}
+	return defaultWorkerMaxIterations
+}
+
+func effectiveWorkerTerminationPolicy(cfg TerminationPolicyConfig, taskTimeout time.Duration) TerminationPolicyConfig {
+	// The task manager already enforces explicit task timeouts, including
+	// longer deadlines for background work.
+	if cfg.enabled() && cfg.MaxSeconds == 0 && taskTimeout <= 0 {
+		cfg.MaxSeconds = defaultWorkerMaxSeconds
+	}
+	return cfg
 }
 
 const (
@@ -61,6 +88,7 @@ const (
 type Runtime struct {
 	executionFolder         string
 	executionIdentity       string
+	executionKind           agenttask.Kind
 	userController          *useragent.Controller[RunRequest, RunResult]
 	workerOperations        sync.RWMutex
 	devicePermission        devicePermission
@@ -136,6 +164,9 @@ type Runtime struct {
 	telemetryExports        asyncRuntimeWork
 	episodeMemoryInitErr    error
 	routines                *routines.Manager
+	proactiveFeedMu         sync.Mutex
+	proactiveFeed           *proactiveFeedService
+	proactiveFeedListeners  []func()
 
 	// turnDecisionWorkerDone, when set by a test before any turn, runs after
 	// a turn decision worker has sent its result and cancelled its context.
@@ -739,6 +770,11 @@ func newRuntime(cfg Config, initializeForeground func(*Runtime) error) (*Runtime
 		}
 	} else {
 		rt.phoneBridge = NewPhoneBridge(logger)
+		if cfg.ConfigDir != "" {
+			if err := rt.phoneBridge.UseCompanionFactsFile(filepath.Join(cfg.ConfigDir, "phone-bridge", "companion.json")); err != nil && logger != nil {
+				logger.Warn("phone-bridge: restore companion facts: %v", err)
+			}
+		}
 	}
 	rt.phoneBridge.SetConfiguredPlatform(cfg.DevicePlatformOrDefault())
 	rt.stateManager.RegisterUpdater(rt.phoneBridge)
@@ -1173,7 +1209,8 @@ func (r *Runtime) runOwned(ctx context.Context, req RunRequest) (result RunResul
 	if err := runCtx.Err(); err != nil {
 		return RunResult{Preempted: true}, err
 	}
-	return r.withIOSKeyboardIsolationRun(runCtx, func(isolationCtx context.Context) (RunResult, error) {
+	guiSession := req.Worker != nil && req.Worker.Kind == agenttask.KindGUI
+	return r.withIOSKeyboardIsolationRun(runCtx, guiSession, func(isolationCtx context.Context) (RunResult, error) {
 		if req.OnRunActive != nil {
 			req.OnRunActive(isolationCtx)
 		}
@@ -1187,12 +1224,20 @@ func (r *Runtime) runOwned(ctx context.Context, req RunRequest) (result RunResul
 
 func (r *Runtime) withIOSKeyboardIsolationRun(
 	ctx context.Context,
+	guiSession bool,
 	action func(context.Context) (RunResult, error),
 ) (result RunResult, runErr error) {
-	if r == nil || r.toolSnapshot() == nil || r.toolSnapshot().iosKeyboardIsolation == nil {
+	tools := r.toolSnapshot()
+	if tools == nil || tools.iosKeyboardIsolation == nil {
 		return action(ctx)
 	}
-	runErr = r.toolSnapshot().iosKeyboardIsolation.withBatch(ctx, func(batchCtx context.Context) error {
+	controller := tools.iosKeyboardIsolation
+	runErr = controller.withBatch(ctx, func(batchCtx context.Context) error {
+		if guiSession {
+			if err := controller.batchFromContext(batchCtx).beginGUI(batchCtx); err != nil {
+				return err
+			}
+		}
 		result, runErr = action(batchCtx)
 		return runErr
 	})
@@ -1363,8 +1408,10 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 	}
 
 	maxIterations := effectiveMaxIterations(cfg.MaxIterations)
-	if req.Worker != nil && req.Worker.MaxIterations > 0 {
-		maxIterations = req.Worker.MaxIterations
+	terminationCfg := cfg.TerminationPolicy
+	if req.Worker != nil {
+		maxIterations = effectiveWorkerMaxIterations(req.Worker.MaxIterations, cfg.MaxIterations)
+		terminationCfg = effectiveWorkerTerminationPolicy(terminationCfg, req.Worker.Timeout)
 	}
 
 	// Record tool count in metrics for observability
@@ -1415,6 +1462,7 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 		}
 		if req.onWorkerTurn != nil {
 			systemPrompt += "\n\n" + workerReportInstructions
+			systemPrompt, availableTools = withFinishTool(ctx, systemPrompt, availableTools)
 		}
 		profile = RoleProfile{SystemPrompt: systemPrompt, Tools: availableTools, Worker: true}
 	} else {
@@ -1453,13 +1501,24 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 	}
 	// append user message to context manager
 	userMessage := userMessageFromInput(cm, turnInput.InputText, turnInput.Attachments)
-	appended, err := cm.AppendMessagesWithResult([]messages.Message{userMessage})
+	var turn []messages.Message
+	var settleNotice func()
+	if req.Worker == nil && r.userController != nil {
+		if notice, settle := ForegroundContext(r.WorkerTasks()); notice != "" {
+			turn = append(turn, messages.Message{Role: messages.MessageRoleNotice, Content: notice})
+			settleNotice = settle
+		}
+	}
+	appended, err := cm.AppendMessagesWithResult(append(turn, userMessage))
 	if err != nil {
 		return RunResult{}, err
 	}
+	if settleNotice != nil {
+		settleNotice()
+	}
 	if streamCallbackHandler != nil && streamCallbackHandler.streamEmitter != nil {
 		contextRole := "backend"
-		if cfg.InputModeOrDefault() == "realtime" {
+		if cfg.UsesLiveSession() {
 			contextRole = "user"
 		}
 		emitAppendedStateEvents(
@@ -1498,14 +1557,14 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 		return RunResult{}, err
 	}
 
-	conactEnabled := cfg.supportsConact()
+	conactEnabled := cfg.supportsConact() && r.executionKind != agenttask.KindBackground
 
 	agentLoop := AgentLoop{Model: m, Profile: profile, MaxIterations: maxIterations, CallbacksHandler: executorHandler, Recorder: episodeRecorder, contextManager: cm}
 	agentLoop.notices = notices
 	agentLoop.ScreenState = r.screenState
 	agentLoop.SteerRecorder = steerRecorder
 	agentLoop.ToolResultObserver = newScreenToolResultObserver(r.screenState)
-	agentLoop.TerminationPolicy = NewTerminationPolicy(cfg.TerminationPolicy)
+	agentLoop.TerminationPolicy = NewTerminationPolicy(terminationCfg)
 	agentLoop.DevicePlatform = r.devicePlatformFromState()
 	agentLoop.PointerMode = r.devicePointerModeFromState()
 	agentLoop.ContextBudgetGuard = contextBudget.guard
@@ -1680,6 +1739,11 @@ func hasPriorUserMessage(manager *contextmanager.ContextManager) bool {
 // stateHookFor picks the state hook for a conversation of this Runtime: a
 // Worker execution session gets the worker hook, any other the foreground one.
 func (r *Runtime) stateHookFor(manager *contextmanager.ContextManager) contextmanager.AppendMessageHook {
+	// A persisted background schedule gets the same device-free input as
+	// an in-memory background Worker, never a GUI state or screenshot.
+	if r.executionKind == agenttask.KindBackground {
+		return nil
+	}
 	if r.executionFolder != "" {
 		return r.workerStateHook(manager)
 	}
@@ -2012,6 +2076,9 @@ func (r *Runtime) ClearMemory(ctx context.Context) error {
 	if err := contextmanager.ClearAllSessions(agentpath.UserContextManagerSessionFolder(r.ConfigSnapshot().ConfigDir)); err != nil {
 		return fmt.Errorf("clear user context sessions: %w", err)
 	}
+	if err := r.clearProactiveFeed(); err != nil {
+		return err
+	}
 	if err := r.rotateContext(); err != nil {
 		return fmt.Errorf("create backend context session: %w", err)
 	}
@@ -2112,6 +2179,10 @@ func (r *Runtime) reloadSkillsIfDirty() error {
 }
 
 func (r *Runtime) ClearAllMemory(ctx context.Context) error {
+	// Cancel idle extraction before waiting for in-flight batches to drain.
+	r.MemoryTaskStarted()
+	defer r.MemoryTaskFinished()
+
 	unlock, err := r.lockForSessionClear(ctx)
 	if err != nil {
 		return err
@@ -2133,7 +2204,10 @@ func (r *Runtime) ClearAllMemory(ctx context.Context) error {
 	if err := contextmanager.ClearAllSessions(agentpath.UserContextManagerSessionFolder(r.ConfigSnapshot().ConfigDir)); err != nil {
 		return fmt.Errorf("clear user context sessions: %w", err)
 	}
-	if err := r.memories.ClearAll(ctx, "default"); err != nil {
+	// The feed is cleared after the memory it is derived from, and even when
+	// that removal fails. An evaluation that read the memory before is
+	// discarded, and one that starts afterwards finds none.
+	if err := errors.Join(r.memories.ClearAll(ctx, "default"), r.clearProactiveFeed()); err != nil {
 		return err
 	}
 	if err := r.rotateContext(); err != nil {
@@ -2184,7 +2258,7 @@ func (r *Runtime) WebContextDump() contextmanager.MessageListDump {
 	if r == nil {
 		return contextmanager.MessageListDump{}
 	}
-	if r.userController != nil || r.ConfigSnapshot().InputModeOrDefault() == "realtime" {
+	if r.userController != nil || r.ConfigSnapshot().UsesLiveSession() {
 		return r.UserContextDump()
 	}
 	return r.ContextDump()
@@ -2197,7 +2271,7 @@ func (r *Runtime) WebContextWindow(selectRange func(sessionID string, view []mes
 		return contextmanager.MessageListWindow{}
 	}
 	cfg := r.ConfigSnapshot()
-	realtime := r.userController != nil || cfg.InputModeOrDefault() == "realtime"
+	realtime := r.userController != nil || cfg.UsesLiveSession()
 	if !realtime && r.contextManager != nil {
 		return r.contextManager.MessageListWindow(selectRange)
 	}
@@ -2715,7 +2789,7 @@ func (r *Runtime) buildExecutionProfile(skills *SkillManager, availableTools []l
 		rules = append(rules, "The device-cli skill holds further detail, such as split drags, clipboard routes, exit status and output formats. Read it with skill_read when a task needs that detail; the aico skill is not a substitute.")
 	}
 	if !worker && r.userController != nil {
-		rules = append(rules, "Handle ordinary requests yourself with the available tools, including device operations and routine lookups. Use create_agent_task only for work that should continue independently of this turn, such as an explicitly requested background task or a long-running independent lookup. For device-free lookups use kind=background. Do not delegate simply because a request needs tools or several steps. If a device command returns device_busy, tell the user the device is in use; do not retry in a loop, start duplicate work, or use another route to bypass the busy result. Do not duplicate work already underway; use the task coordination tools to check, update or cancel delegated work. Acceptance or progress is not completion. Report only what the final result confirms, including anything the user still needs to do.")
+		rules = append(rules, "Handle ordinary requests yourself with the available tools, including device operations and routine lookups. Use create_agent_task only for work that should continue independently of this turn, such as an explicitly requested background task or a long-running independent lookup. For device-free lookups, and for work that needs only calendar, contacts, location or health data connected in the Aico App (state app_connected_apps), use kind=background. Updating an existing contact needs kind=gui. If background work reports that the App cannot be reached, create a kind=gui task for only the unfinished part. Name what was already created or deleted so it is not repeated, and if the result leaves a create in doubt, have the task check for it first. Do not delegate simply because a request needs tools or several steps. If a device command returns device_busy, tell the user the device is in use; do not retry in a loop, start duplicate work, or use another route to bypass the busy result. Do not duplicate work already underway; use the task coordination tools to check, update or cancel delegated work. Acceptance or progress is not completion. Report only what the final result confirms, including anything the user still needs to do.")
 	}
 	if cfg.supportsConact() {
 		rules = append(rules, conactFoldRoleRule)
@@ -3479,6 +3553,7 @@ func (r *Runtime) Close() error {
 	if r.mcpClients != nil {
 		r.mcpClients.Close()
 	}
+	r.stopProactiveFeed()
 	if r.routines != nil {
 		r.routines.Close()
 	}

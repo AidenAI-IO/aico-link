@@ -7,17 +7,11 @@ sidebar_position: 5
 ## 克隆项目
 
 ```bash
-git clone --recursive git@github.com:AidenAI-IO/aico-link.git aico-link-firmware
+git clone git@github.com:AidenAI-IO/aico-link.git aico-link-firmware
 cd aico-link-firmware
 ```
 
-BSP 直接内置在 `pico-sdk/` 中，普通克隆即可获得。`--recursive` 选项还会初始化 MobileGym 子模块。
-对于已有的检出，可以用以下命令初始化或更新 MobileGym：
-
-```bash
-git submodule sync --recursive benchmark/mobilegym/vendor/mobilegym
-git submodule update --init --recursive benchmark/mobilegym/vendor/mobilegym
-```
+BSP 直接内置在 `pico-sdk/` 中，普通克隆即可获得。MobileGym 作为独立服务运行，固件构建无需安装它。
 
 ## Docker 测试构建
 
@@ -64,6 +58,9 @@ SDK 的修改与其余固件源码一起跟踪。
 3. 安装/使用 Go 1.26.0；
 4. 为 `linux/arm GOARM=7` 交叉编译 Go Agent 和 BLE 守护进程；
 5. 审计 `output/debian-apps/` 下的应用程序和共享库包。
+
+应用包包含内置 U16 语音的 [LtVox](../../scripts/debian-apps/ltvox/README.md)。
+构建 Docker 镜像后，运行 `scripts/debian-apps/build-apps.sh ltvox` 可单独重建 Classic 默认 TTS 引擎。
 
 应用阶段还会构建固定版本的 Ekho 9.0 源码，并打上美式英语 Flite SLT 女声补丁，
 同时为 `aico-business` 暂存普通话数据。如果只想重新构建 Ekho，先运行

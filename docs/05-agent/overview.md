@@ -75,6 +75,19 @@ from `GET /api/diagnostics/incidents`, backed by
 `aico-service-incident` when a core unit's `OnFailure=` fires. Support log
 exports include that events file and the per-unit `last/` log tails.
 
+The Agent checks the incident file every five seconds, independently of the
+Web UI. On first setup or after clearing history it starts at the end of the
+log. On restart it looks for the last processed record in the newest 256 KiB
+and catches up from there. If that record has rotated out, it uses the
+complete records in that window. Each `service.failed` event and its read
+position are saved together in the EventQueue. Only the latest pending
+failure per service is kept; the diagnostics file remains the full history.
+
+The next Classic turn or new Realtime session receives the service name,
+failure time, systemd result and restart count as private context, not as
+live status. Failures do not trigger speech or phone notifications. Log tails
+are not sent to the model.
+
 ## Run Modes
 
 The HTTP server and Web UI start in every input mode. `input_mode` controls whether the daemon also runs the device-side voice loop:

@@ -26,11 +26,11 @@ names their own brand colors.
 ## On Aico Link
 
 - **Deliverable:** one self-contained HTML file (inline `<style>`, inline SVG,
-  inline `<script>`; no CDN, font, or network requests) written under
-  `/share/charts/`, for example `/share/charts/monthly-sales.html`. Reply with a
-  Markdown link such as `[Monthly sales chart](/share/charts/monthly-sales.html)`;
-  the Web UI and phone App turn it into a download card, and the user opens it
-  in their own browser, where hover, light/dark, and the table view work.
+  no scripts or external resources). Never put health or location data in files.
+  Use `/share/charts/`, for example `/share/charts/monthly-sales.html`.
+  Provide a static chart and visible data source. When `finish` is available,
+  use `outcome: done` with the absolute path in `preview_files`. Otherwise
+  return a Markdown link to the file.
 - **Build it with `shell` and `python3`.** Generate the SVG geometry in Python
   (standard library only) and write the HTML. The board has no matplotlib,
   Pillow, Node, or browser; do not install heavy plotting packages for a chart.
@@ -61,10 +61,8 @@ Color comes LAST. Most bad charts pick colors first.
    the baseline, 2px lines, >=8px markers, a 2px surface gap between fills (stacked
    segments and adjacent bars alike) and a 2px surface ring on overlapping marks,
    selective direct labels. -> `references/marks-and-anatomy.md`
-5. **Add the hover layer - by default.** An HTML/SVG chart *is* interactive; ship
-   a crosshair+tooltip on line/area and a per-mark hover tooltip on bar/dot/cell.
-   The only form that skips it is a bare stat tile with no plot. Hit targets bigger
-   than the mark; filters in one row above the charts. -> `references/interaction.md`
+5. **Make the chart readable without interaction.** Use visible labels, a
+   static table and SVG titles. Embedded previews run offline without JavaScript.
 6. **Final accessibility pass.** For >= 2 series a legend is always present and <= 4
    are also direct-labeled (a single series needs no legend box - the title names
    it), so identity is never color-alone; a table view exists; dark mode is **selected** -

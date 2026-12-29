@@ -17,6 +17,7 @@ import (
 func TestGeminiProviderNormalizesLiveSession(t *testing.T) {
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	clientContents := make(chan map[string]any, 1)
+	silence := make(chan struct{}, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if got := r.URL.Query().Get("key"); got != "gemini-key" {
 			t.Errorf("api key query = %q", got)
@@ -71,17 +72,21 @@ func TestGeminiProviderNormalizesLiveSession(t *testing.T) {
 				if audio["mimeType"] != "audio/pcm;rate=16000" {
 					t.Errorf("audio = %#v", audio)
 				}
+				if audio["data"] == base64.StdEncoding.EncodeToString(make([]byte, 3200)) {
+					silence <- struct{}{}
+					continue
+				}
 				_ = conn.WriteJSON(map[string]any{"serverContent": map[string]any{
 					"modelTurn":           map[string]any{"parts": []any{map[string]any{"inlineData": map[string]any{"mimeType": "audio/pcm;rate=24000", "data": base64.StdEncoding.EncodeToString([]byte{4, 5})}}}},
 					"outputTranscription": map[string]any{"text": "hello", "finished": false},
 				}})
 				_ = conn.WriteJSON(map[string]any{"toolCall": map[string]any{"functionCalls": []any{map[string]any{"id": "call_1", "name": "clock", "args": map[string]any{"timezone": "UTC"}}}}})
-				_ = conn.WriteJSON(map[string]any{"serverContent": map[string]any{"turnComplete": true}})
 			case event["toolResponse"] != nil:
 				response := event["toolResponse"].(map[string]any)
 				if len(response["functionResponses"].([]any)) != 1 {
 					t.Errorf("tool response = %#v", event)
 				}
+				// Gemini Live completes the turn once, after the tool result.
 				_ = conn.WriteJSON(map[string]any{"serverContent": map[string]any{"turnComplete": true}, "usageMetadata": map[string]any{"promptTokenCount": 3, "responseTokenCount": 4, "totalTokenCount": 7}})
 			case event["clientContent"] != nil:
 				clientContents <- event["clientContent"].(map[string]any)
@@ -103,12 +108,18 @@ func TestGeminiProviderNormalizesLiveSession(t *testing.T) {
 	if got := session.Info(); got.ID != "" || got.InputSampleRate != 16000 || got.OutputSampleRate != 24000 || got.InputAudioFormat != (AudioFormat{Encoding: "pcm_s16le", SampleRate: 16000, Channels: 1, BitDepth: 16}) || got.OutputAudioFormat != (AudioFormat{Encoding: "pcm_s16le", SampleRate: 24000, Channels: 1, BitDepth: 16}) {
 		t.Fatalf("session info = %+v", got)
 	}
+	if err := session.(KeepAliveSender).KeepAlive(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-silence:
+	case <-time.After(2 * time.Second):
+		t.Fatal("missing silent Gemini realtimeInput")
+	}
 	if err := session.SendAudio(context.Background(), []byte{1, 2}); err != nil {
 		t.Fatal(err)
 	}
 
-	// The server's turnComplete right after the toolCall arrives while the
-	// result is still owed, so only the one after the result ends the turn.
 	want := []EventKind{EventResponseStarted, EventTranscriptDelta, EventAudio, EventToolCall, EventUsage, EventResponseDone}
 	for _, kind := range want {
 		select {
@@ -840,5 +851,101 @@ func TestGeminiToolResultSchedulingOnlyForExtendedThinking(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
 		}
+	}
+}
+
+func TestGeminiEarlyOutputPreservesUserTurn(t *testing.T) {
+	for _, boundary := range []string{
+		`{"serverContent":{"modelTurn":{"parts":[]}}}`,
+		`{"serverContent":{"turnComplete":true}}`,
+		`{"toolCall":{"functionCalls":[{"id":"call","name":"clock","args":{}}]}}`,
+	} {
+		s := &geminiSession{toolNames: map[string]string{}}
+		var events []Event
+		for _, frame := range []string{
+			`{"serverContent":{"inputTranscription":{"text":"what "}}}`,
+			`{"serverContent":{"outputTranscription":{"text":"ten"}}}`,
+			`{"serverContent":{"inputTranscription":{"text":"time?"}}}`,
+			`{"serverContent":{"outputTranscription":{"text":" o'clock","finished":true}}}`,
+			boundary,
+		} {
+			events = append(events, s.translate([]byte(frame))...)
+		}
+		if len(events) < 6 || events[0].Role != "user" || events[1].Role != "user" ||
+			events[2].Kind != EventTranscriptFinal || events[2].Role != "user" || events[2].Text != "what time?" ||
+			events[3].Kind != EventResponseStarted || events[4].Kind != EventTranscriptDelta || events[4].Text != "ten" ||
+			events[5].Kind != EventTranscriptDelta || events[5].Text != " o'clock" {
+			t.Fatalf("boundary %s: events = %+v", boundary, events)
+		}
+	}
+}
+
+func TestGeminiLateOutputStaysBeforeNextReply(t *testing.T) {
+	s := &geminiSession{}
+	s.translate([]byte(`{"serverContent":{"modelTurn":{"parts":[]},"turnComplete":true}}`))
+	var events []Event
+	for _, frame := range []string{
+		`{"serverContent":{"outputTranscription":{"text":"late"}}}`,
+		`{"serverContent":{"outputTranscription":{"text":" ending","finished":true}}}`,
+		`{"serverContent":{"inputTranscription":{"text":"next?"}}}`,
+		`{"serverContent":{"outputTranscription":{"text":"new"}}}`,
+		`{"serverContent":{"modelTurn":{"parts":[]}}}`,
+	} {
+		events = append(events, s.translate([]byte(frame))...)
+	}
+	if len(events) != 6 || !events[0].LateTranscript || !events[1].LateTranscript || events[5].LateTranscript ||
+		events[0].Kind != EventTranscriptDelta || events[0].Text != "late" ||
+		events[1].Kind != EventTranscriptDelta || events[1].Text != " ending" ||
+		events[2].Role != "user" || events[3].Kind != EventTranscriptFinal || events[3].Text != "next?" ||
+		events[4].Kind != EventResponseStarted || events[5].Text != "new" {
+		t.Fatalf("unexpected transcript order: %+v", events)
+	}
+}
+
+func TestGeminiInterruptedReplyTailStaysOutOfNextReply(t *testing.T) {
+	const (
+		model = `{"serverContent":{"modelTurn":{"parts":[]}}}`
+		done  = `{"serverContent":{"turnComplete":true}}`
+		cut   = `{"serverContent":{"interrupted":true}}`
+		input = `{"serverContent":{"inputTranscription":{"text":"next?"}}}`
+		tail  = `{"serverContent":{"outputTranscription":{"text":"tail"}}}`
+		reply = `{"serverContent":{"outputTranscription":{"text":"new"}}}`
+	)
+	for name, frames := range map[string][]string{
+		"tail before new input":       {model, cut, done, tail, input, reply, model},
+		"tail of a buffered reply":    {tail, cut, done, tail, input, reply, model},
+		"input during interruption":   {model, cut, input, done, reply, model},
+		"interrupted before any text": {cut, done, reply, model},
+	} {
+		s := &geminiSession{}
+		var got []string
+		for _, frame := range frames {
+			for _, event := range s.translate([]byte(frame)) {
+				if event.Role == "assistant" {
+					got = append(got, event.Text)
+				}
+			}
+		}
+		if len(got) != 1 || got[0] != "new" {
+			t.Errorf("%s: assistant text = %q, want only the new reply", name, got)
+		}
+	}
+}
+
+func TestGeminiToolResultOpensContinuation(t *testing.T) {
+	s := &geminiSession{jsonWebSocketTransport: &jsonWebSocketTransport{}, extendedThinking: true, toolNames: map[string]string{}}
+	s.translate([]byte(`{"toolCall":{"functionCalls":[{"id":"call","name":"clock","args":{}}]}}`))
+	s.translate([]byte(`{"serverContent":{"turnComplete":true,"interactionStatus":"REQUIRES_ACTION"}}`))
+	// The continuation can arrive as soon as the result is written, so the state
+	// must change before the write. A canceled context skips the write itself.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_ = s.SendToolResult(ctx, "call", "12:00")
+	if events := s.translate([]byte(`{"serverContent":{"outputTranscription":{"text":"It is noon"}}}`)); len(events) != 0 {
+		t.Fatalf("continuation text joined the previous reply: %+v", events)
+	}
+	events := s.translate([]byte(`{"serverContent":{"modelTurn":{"parts":[]}}}`))
+	if len(events) != 2 || events[0].Kind != EventResponseStarted || events[1].Text != "It is noon" || events[1].LateTranscript {
+		t.Fatalf("continuation events = %+v", events)
 	}
 }

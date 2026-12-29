@@ -29,6 +29,10 @@ const (
 // separate inputs; none should be reconstructed from old protocol messages.
 func buildRealtimeContext(all []messages.Message, tasks *agenttask.Manager, now time.Time, timezone string) realtimevoice.ConversationSnapshot {
 	recent := recentRealtimeContextMessages(all)
+	return buildConversationSnapshot(recent, realtimeContextWork(recent, tasks), now, timezone)
+}
+
+func buildConversationSnapshot(recent []messages.Message, work []string, now time.Time, timezone string) realtimevoice.ConversationSnapshot {
 	var last time.Time
 	for _, m := range recent {
 		if m.Role != messages.MessageRoleSystem && m.Timestamp.After(last) {
@@ -66,7 +70,6 @@ func buildRealtimeContext(all []messages.Message, tasks *agenttask.Manager, now 
 	}
 	slices.Reverse(snapshot.Recent)
 	slices.Reverse(earlier)
-	work := realtimeContextWork(recent, tasks)
 	if len(snapshot.Recent)+len(earlier)+len(work) == 0 {
 		return snapshot
 	}

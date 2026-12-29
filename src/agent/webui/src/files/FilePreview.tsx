@@ -1,5 +1,5 @@
 import { useLayoutEffect, useState } from "react";
-import { withPreviewBase, type Preview } from "./preview";
+import { offlineDocument, type Preview } from "./preview";
 import type { SharedFile } from "./model";
 
 export function FilePreview({
@@ -29,11 +29,11 @@ export function FilePreview({
     return (
       <iframe
         className={`${prefix}-html`}
-        sandbox="allow-scripts"
+        sandbox=""
         referrerPolicy="no-referrer"
         title={file.name || "HTML preview"}
         tabIndex={hover ? -1 : undefined}
-        srcDoc={withPreviewBase(preview.text || "", file.download_url)}
+        srcDoc={offlineDocument(preview.text || "")}
       />
     );
   if (preview.kind === "text")

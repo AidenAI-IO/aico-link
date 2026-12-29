@@ -1,5 +1,6 @@
 import { act, cleanup, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { KeepAlive } from '../app/KeepAlive';
 import { ConnectionGuard } from '../app/ConnectionGuard';
 import { startConnectionHeartbeat } from '../app/connectionHeartbeat';
 import { postToHost } from '../lib/host';
@@ -221,4 +222,40 @@ it('does not stack over the restart progress dialog, and returns if the restart 
   });
   expect(screen.getByRole('alertdialog', { name: 'Aico Link disconnected' })).toBeTruthy();
   act(() => progress.remove());
+});
+
+it('retries foreground keepalives without blocking settings and pauses when hidden', async () => {
+  vi.useFakeTimers();
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+  const send = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue({ ok: true });
+  vi.stubGlobal('fetch', send);
+  try {
+    render(
+      <>
+        <KeepAlive />
+        <ConnectionGuard />
+      </>,
+    );
+    expect(send).toHaveBeenCalledWith(
+      '/api/keepalive',
+      expect.objectContaining({ method: 'POST' }),
+    );
+    await act(() => vi.advanceTimersByTimeAsync(15000));
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    hidden.mockReturnValue(true);
+    document.dispatchEvent(new Event('visibilitychange'));
+    await act(() => vi.advanceTimersByTimeAsync(60000));
+    expect(send).toHaveBeenCalledTimes(2);
+    hidden.mockReturnValue(false);
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(send).toHaveBeenCalledTimes(3);
+  } finally {
+    cleanup();
+    hidden.mockRestore();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
 });

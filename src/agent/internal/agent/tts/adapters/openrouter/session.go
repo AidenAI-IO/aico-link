@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"aico-agent/internal/agent/tts"
+	"aico-agent/internal/openrouterapp"
 	"aico-agent/internal/providerretry"
 )
 
@@ -192,6 +193,7 @@ func (s *session) synthesize(text string) error {
 
 	req.Header.Set("Authorization", "Bearer "+s.adapter.apiKey)
 	req.Header.Set("Content-Type", "application/json")
+	openrouterapp.SetHeaders(req.Header)
 
 	resp, err := s.httpClient.Do(req)
 	if err != nil {

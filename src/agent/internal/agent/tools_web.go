@@ -212,7 +212,9 @@ type tavilyResult struct {
 func (r *tavilyResponse) Format() string {
 	var sb strings.Builder
 	if r.Answer != "" {
-		sb.WriteString("Answer: ")
+		// Tavily writes the answer with a model, which can mix up places,
+		// years and figures between the results.
+		sb.WriteString("Answer: (generated summary, not a source; check it against the results) ")
 		sb.WriteString(r.Answer)
 		sb.WriteString("\n\n")
 	}

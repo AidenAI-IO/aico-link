@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -530,9 +531,9 @@ func TestUserAgentWorkerToolsUseExecutingConversation(t *testing.T) {
 	ctx := context.Background()
 	cfg := withTestConfigDir(t, Config{InputMode: "realtime", Model: ModelConfig{Provider: "fake"}, MaxIterations: 5})
 	model := &scriptedModel{responses: []*llms.ContentResponse{
-		toolCallResponse("schedule1", "schedule", `{"action":"create","task":"worker followup","delay_s":60}`),
+		toolCallResponse("schedule1", "schedule", `{"action":"create","kind":"background","task":"worker followup","delay_s":60}`),
 		toolCallResponse("wait1", "wait_for_wakeup", `{"reason":"worker done"}`),
-		toolCallResponse("schedule2", "schedule", `{"action":"create","task":"worker resumed","delay_s":120}`),
+		toolCallResponse("schedule2", "schedule", `{"action":"create","kind":"gui","task":"worker resumed","delay_s":120}`),
 		toolCallResponse("wait2", "wait_for_wakeup", `{"reason":"worker done again"}`),
 	}}
 	r := NewRuntimeWithDeps(cfg, &testModelResolver{model: model}, NewMemoryManager(""), NewBuiltinToolSet(HIDConfig{}, AudioConfig{}, SearchConfig{}, ProxyConfig{}), NewSkillIndex())
@@ -573,7 +574,7 @@ func TestUserAgentWorkerToolsUseExecutingConversation(t *testing.T) {
 	if len(items) != 2 {
 		t.Fatalf("Worker schedules not created: %+v", items)
 	}
-	if _, err := r.tools.tools["schedule"].Call(ctx, `{"action":"create","task":"user followup","delay_s":180}`); err != nil {
+	if _, err := r.tools.tools["schedule"].Call(ctx, `{"action":"create","kind":"background","task":"user followup","delay_s":180}`); err != nil {
 		t.Fatal(err)
 	}
 	items, _ = manager.List()
@@ -848,11 +849,15 @@ func TestRuntimeLogCleanupProtectsItsExecutingConversation(t *testing.T) {
 func TestUserAgentScheduledWorkerPublishesEachOccurrence(t *testing.T) {
 	cfg := withTestConfigDir(t, Config{InputMode: "realtime", Model: ModelConfig{Provider: "fake"}})
 	model := &scriptedModel{responses: []*llms.ContentResponse{
+		toolCallResponse("water", "schedule", `{"action":"create","kind":"background","task":"Remind the user to drink water.","delay_s":60,"interval_s":60}`),
+		contentResponse("Reminder set."),
 		contentResponse("<tts>Reminder.</tts>Drink water!"),
 		contentResponse("[tts]Time for another drink.[/tts]"),
 		contentResponse("Refill your bottle."),
 	}}
-	r := NewRuntimeWithDeps(cfg, &testModelResolver{model: model}, NewMemoryManager(""), NewBuiltinToolSet(HIDConfig{}, AudioConfig{}, SearchConfig{}, ProxyConfig{}), NewSkillIndex())
+	shot := &stubTool{name: "screenshot"}
+	tools := &ToolSet{tools: map[string]langtools.Tool{"screenshot": shot, "shell": &ShellTool{}, "gui_only": namedTestTool("gui_only", "private")}}
+	r := NewRuntimeWithDeps(cfg, &testModelResolver{model: model}, NewMemoryManager(""), tools, NewSkillIndex())
 	defer r.Close()
 	if err := r.initializeUserAgent(); err != nil {
 		t.Fatal(err)
@@ -870,27 +875,92 @@ func TestUserAgentScheduledWorkerPublishesEachOccurrence(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.SetWorkerTasks(tasks)
-	routine := routines.Routine{ID: "water", SessionID: user.GetSessionID(), Task: "Remind me to drink water", RunAt: time.Now().UTC(), IntervalS: 60}
+	manager, err := routines.Open(filepath.Join(cfg.ConfigDir, "routines", "state.json"), &scheduleTestMCU{}, r.runRoutine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	r.tools.tools["schedule"] = &ScheduleTool{runtime: r, manager: manager, now: time.Now}
+	// Both scheduling and the first reminder must finish while a GUI Worker owns the phone.
+	release, err := r.devicePermission.acquire(t.Context(), "gui-worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	task := r.TaskRequest(agenttask.KindBackground, "Remind me to drink water every minute")
+	if _, err := r.RunWorker(ctx, "set-reminder", RunRequest{Input: task.Prompt, Worker: &task}); err != nil {
+		t.Fatal(err)
+	}
+	items, _ := manager.List()
+	if len(items) != 1 || items[0].Kind != agenttask.KindBackground || items[0].SessionID != user.GetSessionID() {
+		t.Fatalf("background schedule = %+v", items)
+	}
+	routine := items[0]
 	for i, want := range []string{"Drink water!", "Time for another drink.", "Refill your bottle."} {
 		routine.LastRunAt = routine.RunAt
-		output, err := r.runRoutine(context.Background(), routine)
+		output, err := r.runRoutine(ctx, routine)
 		if err != nil || output != want {
 			t.Fatalf("output=%q err=%v", output, err)
 		}
-		if runtimeModelCallContains(model.messages[i], "<tts>") || runtimeModelCallContains(model.messages[i], "[tts]") {
+		last := model.messages[len(model.messages)-1]
+		if runtimeModelCallContains(last, "<tts>") || runtimeModelCallContains(last, "[tts]") {
 			t.Fatal("scheduled Worker inherited a speech prompt or replayed speech markup")
+		}
+		if i == 1 && !runtimeModelCallContains(last, "Drink water!") {
+			t.Fatal("repeating background schedule lost its previous result")
+		}
+		if slices.Contains(modelToolNames(model.tools[len(model.tools)-1]), "gui_only") {
+			t.Fatal("background schedule inherited the GUI tool catalog")
 		}
 		pending := q.ListPending()
 		if len(pending) != 1 {
 			t.Fatalf("pending=%+v", pending)
 		}
 		update, ok := agenttask.DecodeFinished(pending[0].Event)
-		if !ok || update.Status != agenttask.StatusCompleted || update.Result != want || update.Prompt != routine.Task {
+		if !ok || update.Kind != routine.Kind || update.Status != agenttask.StatusCompleted || update.Result != want || update.Prompt != routine.Task {
 			t.Fatalf("update=%+v", update)
 		}
 		if err := q.Ack(pending[0].ID); err != nil {
 			t.Fatal(err)
 		}
+		if i == 0 {
+			release()
+		}
 		routine.RunAt = routine.RunAt.Add(time.Minute)
+	}
+	if len(shot.inputs) != 0 {
+		t.Fatal("a reminder captured the phone screen")
+	}
+}
+
+func TestUserAgentScheduledGUIWorkerOwnsDeviceFromStart(t *testing.T) {
+	cfg := withTestConfigDir(t, Config{InputMode: "realtime", Model: ModelConfig{Provider: "fake"}})
+	model := &interruptTestModel{}
+	shot := &stubTool{name: "screenshot"}
+	tools := &ToolSet{tools: map[string]langtools.Tool{"screenshot": shot}}
+	r := NewRuntimeWithDeps(cfg, &testModelResolver{model: model}, NewMemoryManager(""), tools, NewSkillIndex())
+	defer r.Close()
+	if err := r.initializeUserAgent(); err != nil {
+		t.Fatal(err)
+	}
+	user, err := contextmanager.NewContextManager(r.executionSessionFolder(), "user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	routine := routines.Routine{ID: "display", Kind: agenttask.KindGUI, SessionID: user.GetSessionID(), Task: "Read the phone screen", RunAt: time.Now()}
+	model.generate = func(context.Context, []llms.MessageContent) (*llms.ContentResponse, error) {
+		if release, _, owner := r.devicePermission.tryAcquire("other"); release != nil || owner != routine.ID {
+			t.Fatalf("device owner before first model call = %q, want %q", owner, routine.ID)
+		}
+		return contentResponse("Checked."), nil
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if _, err := r.runRoutine(ctx, routine); err != nil {
+		t.Fatal(err)
+	}
+	if len(shot.inputs) != 1 || r.devicePermission.workerActive() {
+		t.Fatalf("captures=%d, device still held=%t", len(shot.inputs), r.devicePermission.workerActive())
 	}
 }

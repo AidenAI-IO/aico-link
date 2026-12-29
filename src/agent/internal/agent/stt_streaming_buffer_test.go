@@ -40,6 +40,30 @@ func waitForReplay(t *testing.T, ready <-chan struct{}) {
 	}
 }
 
+func TestSTTPCMPacketBufferSpansUploadsAndDrainsTailOnce(t *testing.T) {
+	b := sttPCMPacketBuffer{packetBytes: 4}
+	first := []byte{1, 2}
+	if packets, err := b.append(first); err != nil || len(packets) != 0 {
+		t.Fatalf("partial upload returned %v, %v", packets, err)
+	}
+	first[0] = 0
+	second := []byte{3, 4, 5, 6, 7, 8, 9, 10}
+	packets, err := b.append(second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second[6] = 0
+	if want := [][]byte{{1, 2, 3, 4}, {5, 6, 7, 8}}; !reflect.DeepEqual(packets, want) {
+		t.Fatalf("packets = %v, want %v", packets, want)
+	}
+	if tail := b.drain(); !bytes.Equal(tail, []byte{9, 10}) {
+		t.Fatalf("tail = %v, want [9 10]", tail)
+	}
+	if len(b.drain()) != 0 {
+		t.Fatal("second drain returned stale PCM")
+	}
+}
+
 func TestSTTPCMPreReadyBufferCopiesAndDrainsInOrder(t *testing.T) {
 	b := newSTTPCMPreReadyBuffer(16000, 1, 16)
 	first := []byte{1, 2}

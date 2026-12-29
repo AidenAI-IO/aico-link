@@ -7,7 +7,6 @@ import (
 	"io"
 	"net"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -71,12 +70,7 @@ func TestMCUHTTPLostResponsePreservesUnknownOutcome(t *testing.T) {
 	for _, op := range operations {
 		for _, failure := range failures {
 			t.Run(op.op+"/"+failure.name, func(t *testing.T) {
-				dir, err := os.MkdirTemp("/tmp", "mcu-http-")
-				if err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(func() { _ = os.RemoveAll(dir) })
-				path := filepath.Join(dir, "mcu.sock")
+				path := testSocketPath(t)
 				listener, err := net.Listen("unix", path)
 				if err != nil {
 					t.Fatal(err)

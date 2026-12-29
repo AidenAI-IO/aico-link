@@ -51,11 +51,13 @@ sidebar_position: 2
 `ring_buffer_used: 0`。非持续采集时，`latest_frame` 请求串行执行，每次采集新帧并分配新序号。
 持续采集时默认返回最新帧，传入 `since_seq` 则等待更新的帧。设置 `fresh: true` 时，帧序号必须同时
 大于 `since_seq` 和请求时的最新序号；如果驱动提供时间戳，还要求采集时间不早于请求时间。默认为 `false`。
+`latest_frame` 的 `timeout_ms` 省略或为零时，默认等待 10 秒，包含 HDMI 重新协商时间。
 
 `{"type":"request","method":"capture_session"}` 被接受后只返回一次 `OK`，不返回帧，也不保证采集已就绪。
 保持该连接，使用其他 socket 请求截图，断开连接即可释放会话。会话和视频订阅共享采集线程，
 健康检查分别报告 `active_capture_sessions` 和 `active_video_streams`。两者都结束后，线程释放最新帧并暂停采集。
-视频订阅最多八个。RK628 在相同时序下恢复时可保留连接，完整重开设备或服务停止则返回
+视频订阅最多八个。`video_stream` 的 `timeout_ms` 默认为 10000，取值范围为 1–60000 毫秒，
+不计入为限制帧率而主动等待的时间。RK628 在相同时序下恢复时可保留连接，完整重开设备或服务停止则返回
 `SERVICE_RECOVERING`；等待帧超时返回 `TIMEOUT`。
 
 `render_grounding` 接受 `width`、`height` 和 `rect_count`（1–2048）。载荷以指定数量的
@@ -98,6 +100,12 @@ JPEG `latest_frame` 也接受 `progress_v1: {}` 或带有 `tap_x`、`tap_y`（0�
 | `bytes` | 数据字节数 |
 | `planes` | 多平面元数据：offset / stride / bytes |
 | `stale` | 帧是否已过期 |
+
+H.264/H.265 视频流的可选字段 `active_x`、`active_y`、`active_width` 和 `active_height`
+表示该订阅最近一次亮度采样得到的有效区域，不一定来自当前帧。首个编码帧立即检测，
+之后检测间隔至少为 200 ms（最高 5 Hz）。采集恢复或源分辨率变化时立即重新检测。
+`active_cached: true` 表示沿用了之前的有效区域，可用于像素映射，但不能作为新的方向观测。
+重新采样时省略该标记。检测失败后省略这四个字段和标记，直到再次检测成功。
 
 CLI 会原样写出 `latest-frame` 的数据；`screenshot` 会先将帧编码为 BMP 再写出。
 

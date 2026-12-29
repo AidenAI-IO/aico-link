@@ -834,7 +834,6 @@ def test_start_job_resolves_target_and_running_environment(tmp_path: Path, monke
         name="MobileGym",
         endpoint="http://host.docker.internal:50196",
         public_endpoint="http://127.0.0.1:50196",
-        web_url="http://127.0.0.1:50197",
         status="running",
     )
     app.env_manager._environments["mg-1"] = env
@@ -850,7 +849,7 @@ def test_start_job_resolves_target_and_running_environment(tmp_path: Path, monke
     assert command[command.index("--environment-url") + 1] == "http://127.0.0.1:50196"
 
 
-def test_start_mobilegym_environment_proxies_to_benchmark_webui(tmp_path: Path, monkeypatch):
+def test_start_mobilegym_environment_uses_shared_manager(tmp_path: Path, monkeypatch):
     """SkillOpt now manages MobileGym environments directly via env_manager."""
     app = SkillOptWebApp(SkillOptWebUIConfig(runs_dir=tmp_path / "runs"))
     calls = []
@@ -864,7 +863,6 @@ def test_start_mobilegym_environment_proxies_to_benchmark_webui(tmp_path: Path, 
             name=name,
             endpoint="http://host.docker.internal:50196",
             public_endpoint="http://127.0.0.1:50196",
-            web_url="http://127.0.0.1:50197",
             status="running",
             parallel_envs=parallel_envs,
         )

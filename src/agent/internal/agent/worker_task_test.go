@@ -225,7 +225,7 @@ func TestWorkerBackgroundRunsBoundToolWithoutDevice(t *testing.T) {
 	lookup.Choices[0].ReasoningContent = "provider reasoning for lookup"
 	model := &workerReplayModel{scriptedModel: &scriptedModel{responses: []*llms.ContentResponse{lookup, contentResponse("ready")}}}
 	manager := testWorkerTasks(t, model, nil)
-	task, err := manager.Submit(agenttask.Request{Kind: agenttask.KindBackground, SystemPrompt: "Check the release.", Prompt: "Get the status.", Tools: []agenttask.Tool{agenttask.Bind(memoryTool{
+	task, err := manager.Submit(agenttask.Request{Kind: agenttask.KindBackground, SystemPrompt: "Check the release.", Prompt: "Get the status.", Tools: []agenttask.Tool{agenttask.Bind(workerTool{
 		name: "lookup", description: "Look up the release", schema: objectArgsSchema(nil),
 		call: func(ctx context.Context, _ string) (string, error) {
 			observation, _ := agenttask.TaskObservationFromContext(ctx)
@@ -268,7 +268,7 @@ func TestWorkerProgressReminderDuringToolSequence(t *testing.T) {
 			toolCallResponse("third", "lookup", `{"page":3}`), contentResponse("Finished."),
 		}}}
 		manager := testWorkerTasks(t, m, nil)
-		task, err := manager.Submit(agenttask.Request{Kind: agenttask.KindBackground, SystemPrompt: "Read the pages.", Prompt: "Check the index.", Tools: []agenttask.Tool{agenttask.Bind(memoryTool{
+		task, err := manager.Submit(agenttask.Request{Kind: agenttask.KindBackground, SystemPrompt: "Read the pages.", Prompt: "Check the index.", Tools: []agenttask.Tool{agenttask.Bind(workerTool{
 			name: "lookup", description: "Read a page", schema: objectArgsSchema(nil),
 			call: func(context.Context, string) (string, error) { return "Page found.", nil },
 		})}})
@@ -383,7 +383,7 @@ func TestBackgroundWorkerConcurrentReadToolAndNoAnthropicVisualPrompt(t *testing
 		toolCallResponse("w1", "weather", `{"city":"Hangzhou"}`),
 		contentResponse("Sunny 22C"),
 	}}
-	weatherTool := memoryTool{
+	weatherTool := workerTool{
 		name: "weather", description: "Check weather", schema: objectArgsSchema(map[string]any{"city": stringArgSchema("City")}),
 		call: func(context.Context, string) (string, error) { return "22C sunny", nil },
 	}
@@ -463,7 +463,7 @@ func TestWorkerEmitsStreamEventsAndPrunesInMemoryContext(t *testing.T) {
 		toolCallResponse("f3", "fetch", `{"q":"3"}`),
 		contentResponse("all summarized"),
 	}}
-	fetchTool := agenttask.Bind(memoryTool{
+	fetchTool := agenttask.Bind(workerTool{
 		name: "fetch", description: "Fetch a long page", schema: objectArgsSchema(map[string]any{"q": stringArgSchema("Query")}),
 		call: func(context.Context, string) (string, error) { return largeOutput, nil },
 	})
@@ -535,7 +535,7 @@ func TestWorkerRunKeepsItsModelGenerationAcrossAReload(t *testing.T) {
 	next := &ModelManager{model: second, config: ModelConfig{Provider: "fake", Model: "second", BaseURL: "https://second.example/v1", ContextWindow: 16384}}
 	plane := NewFilesystemMemoryPlane(t.TempDir(), DefaultMemoryExtractionConfig(), nil)
 	runtime := &Runtime{models: manager, config: Config{Model: manager.config}, memoryPlane: plane}
-	swap := agenttask.Bind(memoryTool{name: "swap", description: "Reload the model", schema: objectArgsSchema(nil), call: func(context.Context, string) (string, error) {
+	swap := agenttask.Bind(workerTool{name: "swap", description: "Reload the model", schema: objectArgsSchema(nil), call: func(context.Context, string) (string, error) {
 		manager.replacement.Store(next)
 		runtime.configMu.Lock()
 		runtime.config.Model = next.config
@@ -844,7 +844,7 @@ func TestWorkerReportsToolCallsThatDidNotRun(t *testing.T) {
 	model := &scriptedModel{responses: []*llms.ContentResponse{twoCalls, contentResponse("DONE")}}
 	runtime := &Runtime{models: &testModelResolver{model: model}}
 	var ran []string
-	note := memoryTool{name: "note", description: "Record a note.", schema: objectArgsSchema(map[string]any{"text": stringArgSchema("text")}, "text"),
+	note := workerTool{name: "note", description: "Record a note.", schema: objectArgsSchema(map[string]any{"text": stringArgSchema("text")}, "text"),
 		call: func(_ context.Context, input string) (string, error) { ran = append(ran, input); return "ok", nil }}
 	request := &agenttask.Request{Kind: agenttask.KindRecap, SystemPrompt: "Work.", Prompt: "work", Tools: []agenttask.Tool{agenttask.Bind(note)}}
 	if _, err := runtime.RunWorker(context.Background(), "task-calls", RunRequest{Input: "work", Worker: request}); err != nil {
@@ -868,15 +868,17 @@ func TestWorkerReportsToolCallsThatDidNotRun(t *testing.T) {
 	}
 }
 
-func TestRecapWorkerPersistsPrivateTrace(t *testing.T) {
+func TestSilentWorkerPersistsPrivateTrace(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
+		background  bool
 		answer      string
 		toolErr     error
 		missingTool bool
 		wantStatus  string
 	}{
 		{name: "confirmed", answer: "**DONE!**", wantStatus: "confirmed"},
+		{name: "silent background", background: true, answer: "DONE", wantStatus: "confirmed"},
 		{name: "unconfirmed", answer: "private final answer", toolErr: errors.New("private tool error"), wantStatus: "unconfirmed"},
 		{name: "unavailable tool", missingTool: true, wantStatus: "failed"},
 	} {
@@ -889,13 +891,17 @@ func TestRecapWorkerPersistsPrivateTrace(t *testing.T) {
 			rt := &Runtime{config: Config{ConfigDir: dir}, memoryPlane: plane, models: &testModelResolver{model: m}}
 			manager := rt.TaskManager()
 			defer manager.Close()
-			tools := []agenttask.Tool{agenttask.Bind(memoryTool{name: "inspect", schema: objectArgsSchema(map[string]any{"q": stringArgSchema("Query")}),
+			tools := []agenttask.Tool{agenttask.Bind(workerTool{name: "inspect", schema: objectArgsSchema(map[string]any{"q": stringArgSchema("Query")}),
 				call: func(context.Context, string) (string, error) { return "private tool result", tc.toolErr },
 			})}
 			if tc.missingTool {
 				tools = agenttask.NamedTools("unavailable")
 			}
-			task, err := manager.Submit(agenttask.Request{Kind: agenttask.KindRecap, Prompt: "Review pending notifications.", Material: "private material", Tools: tools})
+			req := agenttask.Request{Kind: agenttask.KindRecap, Prompt: "Review pending notifications.", Material: "private material", Tools: tools}
+			if tc.background {
+				req.Kind, req.Silent = agenttask.KindBackground, true
+			}
+			task, err := manager.Submit(req)
 			if err != nil {
 				t.Fatal(err)
 			}

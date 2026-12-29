@@ -24,9 +24,8 @@ type iosKeyboardIsolationCommand func(context.Context, string, ...string) ([]byt
 
 type iosKeyboardIsolationBatchContextKey struct{}
 
-// iosKeyboardIsolationBatch is one Agent run (or one direct tool call) that
-// owns the keyboard: the first keyboard action attaches it, later ones reuse
-// it, and the end of the scope detaches it.
+// A run or a direct composite tool owns one batch. Ordinary conversation
+// does not take the HID gate until it starts operating the device.
 type iosKeyboardIsolationBatch struct {
 	controller *iosKeyboardIsolationController
 	attached   bool
@@ -46,13 +45,8 @@ func iosKeyboardIsolationControllerFromContext(ctx context.Context) *iosKeyboard
 // iosKeyboardIsolationController attaches the USB keyboard on demand for the
 // iOS touchpad composite.
 //
-// iOS hides its software keyboard while a hardware keyboard is attached, so
-// the composite idles as media keys + touchpad + ECM. The first keyboard
-// action of a run attaches the keyboard (a USB re-enumeration); the run keeps
-// it until it ends, on success, failure, cancellation, or preemption, and the
-// final detach always runs with a context-independent timeout. Pointer and
-// media-key input never switch profiles. It also serializes access to the
-// three HID devices across profile switches.
+// iOS hides its software keyboard while a hardware keyboard is attached.
+// Hold the HID gate from GUI entry through final detach, not between inputs.
 type iosKeyboardIsolationController struct {
 	controlPath         string
 	keyboardDev         hidDeviceCloser
@@ -195,34 +189,29 @@ func (c *iosKeyboardIsolationController) batchFromContext(ctx context.Context) *
 	return batch
 }
 
-func (b *iosKeyboardIsolationBatch) attach() error {
-	if b == nil || b.controller == nil || b.attached {
-		return nil
+// beginGUI is idempotent for nested tools. The caller owns the gate until
+// batch cleanup, even if cancellation arrives during USB re-enumeration.
+func (b *iosKeyboardIsolationBatch) beginGUI(ctx context.Context) error {
+	if b.attached || ctx.Err() != nil {
+		return ctx.Err()
 	}
 	c := b.controller
+	if err := c.acquire(ctx); err != nil {
+		return err
+	}
+	if err := c.ensureDetachedLocked(); err != nil {
+		c.release()
+		return err
+	}
 	if err := c.switchProfile("attach"); err != nil {
 		// A half-done switch may have left the keyboard linked.
+		defer c.release()
 		return errors.Join(err, c.detachLocked())
 	}
-	c.needsDetach = true
 	b.attached = true
-	return nil
+	return ctx.Err()
 }
 
-func (b *iosKeyboardIsolationBatch) detach() error {
-	if b == nil || b.controller == nil || !b.attached {
-		return nil
-	}
-	err := b.controller.detachLocked()
-	if err == nil {
-		b.attached = false
-	}
-	return err
-}
-
-// withBatch scopes one Agent run. Nested composite tools reuse the outer
-// scope. The keyboard is attached lazily by the first keyboard action and the
-// scope always detaches it at the end, including cancellation and errors.
 func (c *iosKeyboardIsolationController) withBatch(ctx context.Context, action func(context.Context) error) (err error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -236,20 +225,13 @@ func (c *iosKeyboardIsolationController) withBatch(ctx context.Context, action f
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := c.acquire(ctx); err != nil {
-		return err
-	}
-	defer c.release()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := c.ensureDetachedLocked(); err != nil {
-		return err
-	}
 	batch := &iosKeyboardIsolationBatch{controller: c}
 	batchCtx := context.WithValue(ctx, iosKeyboardIsolationBatchContextKey{}, batch)
 	defer func() {
-		err = errors.Join(err, batch.detach())
+		if batch.attached {
+			defer c.release()
+			err = errors.Join(err, c.detachLocked())
+		}
 	}()
 	return action(batchCtx)
 }
@@ -271,32 +253,11 @@ func withIOSKeyboardIsolationBatchCall(
 	return output, err
 }
 
-// withKeyboard runs a keyboard action with the keyboard attached. Every
-// keyboard action needs it, with or without modifiers, so the modifier flag
-// is ignored. Outside a run the action gets its own attach/detach scope.
+// Standalone keyboard input needs its own GUI scope. Key modifiers do not
+// affect the profile on the iOS touchpad.
 func (c *iosKeyboardIsolationController) withKeyboard(ctx context.Context, _ bool, action func() error) error {
-	if c == nil {
-		return action()
-	}
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-	}
-	if batch := c.batchFromContext(ctx); batch != nil {
-		if err := batch.attach(); err != nil {
-			return err
-		}
-		// Attaching takes seconds; a run canceled meanwhile must not type.
-		if ctx != nil {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-		}
-		return action()
-	}
 	return c.withBatch(ctx, func(batchCtx context.Context) error {
-		return c.withKeyboard(batchCtx, true, action)
+		return c.withDevices(batchCtx, action)
 	})
 }
 
@@ -310,8 +271,7 @@ func (c *iosKeyboardIsolationController) withPointerCall(ctx context.Context, ac
 	return output, err
 }
 
-// withPointerAction serializes pointer input with profile switches. The
-// touchpad is linked in both profiles, so the keyboard stays as it is.
+// Standalone pointer streams can span multiple calls; never reset USB between samples.
 func (c *iosKeyboardIsolationController) withPointerAction(ctx context.Context, action func(context.Context) error) error {
 	return c.withDevices(ctx, func() error { return action(ctx) })
 }
@@ -324,11 +284,9 @@ func (c *iosKeyboardIsolationController) withDevices(ctx context.Context, action
 	if c == nil {
 		return action()
 	}
-	if c.batchFromContext(ctx) != nil {
-		if ctx != nil {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
+	if batch := c.batchFromContext(ctx); batch != nil {
+		if err := batch.beginGUI(ctx); err != nil {
+			return err
 		}
 		return action()
 	}

@@ -1199,7 +1199,7 @@
   top: var(--space-xs);
   bottom: var(--space-xs);
   left: var(--space-xs);
-  width: calc(50% - var(--space-xs) * 1.5);
+  width: calc((100% - var(--space-xs) * 4) / 3);
   border-radius: var(--radius-field);
   background-color: var(--color-card);
   box-shadow: var(--shadow-raised);
@@ -1210,6 +1210,7 @@
 .ds-segmented__item {
   position: relative;
   flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1239,6 +1240,12 @@
 .ds-segmented__check--visible {
   opacity: 1;
   transform: scale(1);
+}
+
+@media (max-width: 390px) {
+  .ds-segmented__check {
+    display: none;
+  }
 }
 
 /* Content that replaced other content, e.g. the providers of a newly chosen mode. */

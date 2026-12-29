@@ -12,20 +12,75 @@ import (
 	"image/jpeg"
 	"strings"
 	"testing"
+
+	"github.com/tmc/langchaingo/schema"
 )
 
-func TestTerminationPolicyRepeatedShellOnlyWarns(t *testing.T) {
+func TestTerminationPolicyRepeatedShellWarnsThenTerminates(t *testing.T) {
 	policy := NewTerminationPolicy(DefaultTerminationPolicyConfig())
-	warned := false
-	for i := 0; i < 12; i++ {
-		decision := policy.AfterToolCall("shell", `{"command":"device-cli swipe 500 800 500 200"}`, "(no output)", false)
-		if decision.Stop || policy.CheckBeforeIteration(context.Background(), i+1, 20).Stop {
-			t.Fatalf("iteration %d: unexpected stop: %+v", i+1, decision)
+	for i := 1; i <= 6; i++ {
+		decision := policy.AfterToolCall("shell", `{"command":"ls -la /usr/lib/aico/device-cli"}`, "-rwxr-xr-x 1 root root 6291582 /usr/lib/aico/device-cli", false)
+		switch {
+		case i == 2:
+			if decision.Stop || decision.Tier != TierSoftNotice || decision.Notice == "" {
+				t.Fatalf("iteration %d: got %+v, want soft notice", i, decision)
+			}
+		case i == 3:
+			if decision.Stop || decision.Tier != TierFinalWarning || decision.Notice == "" {
+				t.Fatalf("iteration %d: got %+v, want final warning", i, decision)
+			}
+		case i < 6:
+			if decision.Stop {
+				t.Fatalf("iteration %d: stopped too early: %+v", i, decision)
+			}
+		default:
+			if !decision.Stop || decision.Reason != StopReasonLoopDetected {
+				t.Fatalf("iteration %d: got %+v, want loop_detected stop", i, decision)
+			}
 		}
-		warned = warned || decision.Notice != ""
 	}
-	if !warned {
-		t.Fatal("expected a loop notice")
+}
+
+func TestTerminationPolicyVisualDeviceCLIResetsTextStreak(t *testing.T) {
+	unstable := false
+	for _, tc := range []struct {
+		name     string
+		progress deviceCLIProgress
+		stable   *bool
+	}{
+		{"missing frame", deviceCLIProgress{}, nil},
+		{"unstable screen", deviceCLIProgress{finalJPEG: []byte("frame")}, &unstable},
+		{"held drag", deviceCLIProgress{finalJPEG: []byte("frame"), dragHeld: true}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			policy := NewTerminationPolicy(DefaultTerminationPolicyConfig())
+			shell := func() TerminationDecision {
+				return policy.AfterToolCall("shell", `{"command":"ls /tmp"}`, "same", false)
+			}
+			for range 5 {
+				shell()
+			}
+			exec := &ToolCallExecutionResult{
+				Call: ToolCall{Spec: ToolSpec{Name: "shell"}, Input: `{"command":"device-cli swipe 500 800 500 200"}`},
+				Step: schema.AgentStep{Observation: "(no output)"},
+				Result: ToolResult{
+					deviceCalls:    []deviceCLIToolEvidence{{Tool: "touch_gesture", Input: map[string]any{"type": "swipe"}}},
+					deviceProgress: tc.progress,
+					deviceFrame:    visualScreenshotObservation{Result: postActionScreenshotResult{ScreenStable: tc.stable}},
+				},
+			}
+			for range 8 {
+				if d := policy.afterExecution(exec); d.Stop || d.Notice != "" {
+					t.Fatalf("visual call treated as repeated text: %+v", d)
+				}
+			}
+			if d := shell(); d.Stop || d.Notice != "" {
+				t.Fatalf("stale shell streak: %+v", d)
+			}
+			if d := shell(); d.Tier != TierSoftNotice || d.Notice == "" {
+				t.Fatalf("new streak missing soft notice: %+v", d)
+			}
+		})
 	}
 }
 
@@ -57,15 +112,21 @@ func TestTerminationPolicyDetectsRotatingArtifactRecoveryPaths(t *testing.T) {
 		"/userdata/agent/sessions/backend/s_1/tool-results/tr_11111111-1111-1111-1111-111111111111.data",
 		"/userdata/agent/sessions/backend/s_1/tool-results/tr_22222222-2222-2222-2222-222222222222.data",
 		"/userdata/agent/sessions/backend/s_1/tool-results/tr_33333333-3333-3333-3333-333333333333.data",
+		"/userdata/agent/sessions/backend/s_1/tool-results/tr_44444444-4444-4444-4444-444444444444.data",
+		"/userdata/agent/sessions/backend/s_1/tool-results/tr_55555555-5555-5555-5555-555555555555.data",
+		"/userdata/agent/sessions/backend/s_1/tool-results/tr_66666666-6666-6666-6666-666666666666.data",
 	}
 	for index, path := range paths {
 		input := `{"command":"cat ` + path + `"}`
 		decision := policy.AfterToolCall("shell", input, observation, false)
+		if index == 2 && (decision.Stop || decision.Notice == "") {
+			t.Fatalf("rotating artifact read 3 did not issue a warning: %#v", decision)
+		}
 		if index < len(paths)-1 && decision.Stop {
 			t.Fatalf("artifact read %d stopped too early: %#v", index+1, decision)
 		}
-		if index == len(paths)-1 && (decision.Stop || decision.Notice == "") {
-			t.Fatalf("rotating artifact reads did not issue a notice: %#v", decision)
+		if index == len(paths)-1 && (!decision.Stop || decision.Reason != StopReasonLoopDetected) {
+			t.Fatalf("rotating artifact reads did not terminate: %#v", decision)
 		}
 	}
 }
@@ -155,6 +216,7 @@ func fillScreenshotProgressGridCell(img draw.Image, bounds image.Rectangle, inde
 func TestTerminationPolicyDetectsAlternatingArtifactQueries(t *testing.T) {
 	policy := NewTerminationPolicy(DefaultTerminationPolicyConfig())
 	observation := "Error: exit status 1\nStderr:\nKeyError: 'content'"
+	warned := false
 	for i := 0; i < 12; i++ {
 		command := fmt.Sprintf("python3 -c \"import json; data=json.load(open('/userdata/tool-results/tr_original.data')); print(data['results'][0]['content'][:%d])\"", 1000*(i+1))
 		if i%2 == 1 {
@@ -162,13 +224,20 @@ func TestTerminationPolicyDetectsAlternatingArtifactQueries(t *testing.T) {
 		}
 		input, _ := json.Marshal(map[string]string{"command": command})
 		decision := policy.AfterToolCall("shell", string(input), observation, i%2 == 0)
-		if decision.Stop {
-			t.Fatalf("unexpected stop: %+v", decision)
+		if i == 2 {
+			if decision.Stop || decision.Notice == "" {
+				t.Fatalf("iteration 3: expected warning before stop, got %+v", decision)
+			}
+			warned = true
 		}
-		if (i == 2) != (decision.Notice != "") {
-			t.Fatalf("iteration %d: expected one notice at the third call, got %+v", i+1, decision)
+		if decision.Stop {
+			if !warned || decision.Reason != StopReasonLoopDetected || i < 5 {
+				t.Fatalf("iteration %d: unexpected stop %+v (warned=%t)", i+1, decision, warned)
+			}
+			return
 		}
 	}
+	t.Fatal("alternating artifact queries returning the same error did not stop")
 }
 
 func TestTerminationPolicyAllowsArtifactReadProgress(t *testing.T) {

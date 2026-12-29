@@ -13,13 +13,14 @@ device bridge.
 | `POST /api/providers/screenshot` | Return the current screen frame for pre/post capture and the agent screenshot tool. |
 | `POST /api/providers/mnk` | Execute a Go `mnk.Provider` operation for agent input. |
 | `POST /api/setup` | Initialize or reset a task route. |
+| `POST /api/prepare` | Select and verify a sparse launcher page for the active task with `mobilegym_sparse_home`. |
 | `POST /state` | Return the environment state snapshot for deterministic assertions. |
 | `POST /route` | Return the foreground app and in-app route. |
 | `POST /api/release` | Release a task route. |
 | `GET /api/concurrent` | Return bridge concurrency capacity. |
 
 MobileGym routes concurrent tasks by the `benchmark-task-id` header. The same id
-must be sent to `/api/setup`, `/api/providers/screenshot`, `/api/providers/mnk`,
+must be sent to `/api/setup`, `/api/prepare`, `/api/providers/screenshot`, `/api/providers/mnk`,
 `/state`, `/route`, and `/api/release` for a task worker.
 
 ## Tool Catalog

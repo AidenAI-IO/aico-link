@@ -72,6 +72,10 @@ Persistence uses UTC date-sharded JSONL. The shard date prefers the phone-provid
 
 `CommitProcessed` requires passing in a contiguous batch starting from the current cursor. Cleaners must call `NotificationContext` cleanup methods and cannot bypass Context to delete JSONL directly, to avoid racing with append/commit.
 
+Clearing all memory waits for the active notification batch to stop, deletes the log, and resets local cursors, retry counts, and fingerprints. The live consumer keeps its BLE generation and source cursor so it does not replay already consumed events. The next stored notification starts at `context_id=1`. Clearing only the conversation does not reset notifications.
+
+Older versions could leave a memory cursor behind a deleted prefix of the log. On load, if the first record across all shards is within the saved `stored_cursor` but beyond the next expected ID, the Agent records the missing ID range as `missing_context_prefix` and resumes at that first record. Gaps inside the log still block commits.
+
 The Agent's `shell` tool can access `/userdata/agent/memory/notifications/events/` read-only. Files are saved as `YYYY-MM-DD.jsonl` by UTC date, one raw notification record per line. Date, app, body, and count filtering use the system's existing read-only shell tools. The Agent must not modify these files through the shell.
 
 ## Notification Processor

@@ -57,7 +57,7 @@ func TestConfigMeta_Valid(t *testing.T) {
 		WidgetText: true, WidgetTextarea: true, WidgetNumber: true,
 		WidgetBoolean: true, WidgetSelect: true, WidgetList: true,
 	}
-	validOps := map[string]bool{"eq": true, "ne": true, "in": true, "notIn": true, "truthy": true, "providerType": true}
+	validOps := map[string]bool{"eq": true, "ne": true, "in": true, "notIn": true, "notPrefix": true, "truthy": true, "providerType": true}
 
 	idx := fieldIndex(t)
 	seenSections := map[string]bool{}
@@ -196,10 +196,6 @@ func TestConfigMeta_PreservesExistingFormPresentation(t *testing.T) {
 			label:  "Prompt",
 			help:   "Appended after the built-in Agent instruction. Use it for device, project, or environment-specific requirements.",
 			layout: "wide",
-		},
-		"agent.max_iterations": {
-			label: "Maximum tool-call iterations",
-			help:  "Maximum number of model and tool loops for one task. -1 allows unlimited iterations.",
 		},
 		"model.provider": {
 			label:  "Model provider",
@@ -789,7 +785,7 @@ func TestConfigMeta_ResponsesProviderScoping(t *testing.T) {
 		t.Fatal("missing model.api_mode metadata")
 	}
 	wantProviders := map[string][]string{
-		"responses":             {"openai", "openrouter", "volcengine", "deepseek"},
+		"responses":             {"openai", CodexProvider, "openrouter", "volcengine", "deepseek"},
 		"responses_stateful":    {"openai", "volcengine"},
 		"interactions":          {"gemini"},
 		"interactions_stateful": {"gemini"},
@@ -807,17 +803,18 @@ func TestConfigMeta_ResponsesProviderScoping(t *testing.T) {
 	if len(wantProviders) != 0 {
 		t.Fatalf("model.api_mode enum missing scoped options: %#v", wantProviders)
 	}
-	// The empty value means "the provider's compatible default". Gemini has no
-	// compatible transport, so offering that value would both mislabel its
-	// resolved Interactions mode and let the UI save an api_mode the config
-	// validator rejects.
+	// The empty option is labeled Chat Completions. Only offer it if the
+	// provider actually supports that transport.
 	excluded := false
 	for _, option := range field.Enum {
 		if option.Value != "" {
 			continue
 		}
-		if !reflect.DeepEqual(option.ExcludeProviders, []string{"gemini"}) {
-			t.Errorf("empty api_mode excludeProviders = %#v, want [gemini]", option.ExcludeProviders)
+		for _, provider := range modelProviderTypesForConfigUI() {
+			cfg := Config{Model: ModelConfig{Provider: provider}}
+			if slices.Contains(option.ExcludeProviders, provider) == cfg.modelProviderSupportsChatCompletions() {
+				t.Errorf("incorrect Chat Completions visibility for %q", provider)
+			}
 		}
 		excluded = true
 	}
@@ -1049,10 +1046,13 @@ providerVisible:
 		{path: "voice_model_providers.model", provider: "openai", value: realtimevoice.DefaultOpenAILiveModel},
 		{path: "voice_model_providers.model", provider: "gemini", value: "gemini-3.1-flash-live-preview"},
 		{path: "voice_model_providers.model", provider: "xai", value: "grok-voice-latest"},
+		{path: "voice_model_providers.model", provider: "stepfun", value: realtimevoice.DefaultStepFunRealtimeModel},
+		{path: "voice_model_providers.model", provider: "openrouter", value: realtimevoice.DefaultOpenRouterRealtimeModel},
 		{path: "voice_model_providers.voice", provider: "speko", value: "auto"},
 		{path: "voice_model_providers.voice", provider: "openai", value: realtimevoice.DefaultOpenAILiveVoice},
 		{path: "voice_model_providers.voice", provider: "gemini", value: "Puck"},
 		{path: "voice_model_providers.voice", provider: "xai", value: "eve"},
+		{path: "voice_model_providers.voice", provider: "stepfun", value: realtimevoice.DefaultStepFunRealtimeVoice},
 	} {
 		t.Run(tt.path+"_"+tt.provider, func(t *testing.T) {
 			field := idx[tt.path]
@@ -1063,6 +1063,45 @@ providerVisible:
 			}
 			t.Fatalf("%s missing %s placeholder %#v: %#v", tt.path, tt.provider, tt.value, field.PlaceholderWhen)
 		})
+	}
+}
+
+// Voices differ per OpenRouter model, and an unmatched placeholder falls back
+// to the field default, which is a Qwen voice.
+func TestConfigMeta_OpenRouterVoiceFollowsModel(t *testing.T) {
+	field := fieldIndex(t)["voice_model_providers.voice"]
+	matches := func(rule VisibleRule, model string) bool {
+		values := map[string]string{"voice_model_providers.type": "openrouter", "voice_model_providers.model": model}
+		for _, cond := range rule.All {
+			value := values[cond.Field]
+			if cond.Op == "eq" && value != cond.Value || cond.Op == "ne" && value == cond.Value ||
+				cond.Op == "notPrefix" && strings.HasPrefix(value, cond.Value) ||
+				cond.Op == "in" && !slices.Contains(cond.Values, value) {
+				return false
+			}
+		}
+		return true
+	}
+	for model, want := range map[string]string{
+		"":                             "marin",
+		"openai/gpt-realtime-2.1":      "marin",
+		"openai/gpt-realtime-2.1-mini": "marin",
+		"microsoft/azure-realtime":     "ava",
+		"microsoft/realtime-flash-1":   "en-US-AvaNeural",
+		"x-ai/grok-voice":              "",
+	} {
+		index := slices.IndexFunc(field.PlaceholderWhen, func(p ConditionalPlaceholder) bool { return matches(p.When, model) })
+		if index < 0 || field.PlaceholderWhen[index].Value != want {
+			t.Errorf("voice placeholder for %q: index=%d, want %q", model, index, want)
+		}
+		if !matches(*field.VisibleWhen, model) {
+			t.Errorf("voice hidden for %q", model)
+		}
+	}
+	for _, model := range []string{"openai/gpt-live-1", "openai/gpt-live-1.2", "openai/gpt-live-1.2:nitro"} {
+		if matches(*field.VisibleWhen, model) {
+			t.Errorf("voice offered for %q, which ignores it", model)
+		}
 	}
 }
 
@@ -1107,6 +1146,9 @@ func TestConfigMeta_CoversConfigFields(t *testing.T) {
 		{"audio", reflect.TypeOf(AudioConfig{}), nil},
 		{"audio_archive", reflect.TypeOf(AudioArchiveConfig{}), nil},
 		{"quick_capture", reflect.TypeOf(QuickCaptureConfig{}), nil},
+		// The source toggles are nested; they are covered below.
+		{"proactive_feed", reflect.TypeOf(ProactiveFeedConfig{}), map[string]bool{"sources": true}},
+		{"proactive_feed.sources", reflect.TypeOf(ProactiveFeedSourcesConfig{}), nil},
 		{"voice_notifications", reflect.TypeOf(VoiceNotificationsConfig{}), map[string]bool{"enabled": true, "max_pending": true, "response_tail": true, "expiration": true}},
 		{"device", reflect.TypeOf(DeviceConfig{}), map[string]bool{"backend": true}},
 		{"hid", reflect.TypeOf(HIDConfig{}), map[string]bool{"pointer_mode": true}},

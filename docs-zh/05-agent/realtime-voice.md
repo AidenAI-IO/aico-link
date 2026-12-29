@@ -19,7 +19,7 @@ sidebar_position: 17
 实时音频理解和面向用户的转写是同一个提供商会话的两路独立输出。提供商直接使用
 麦克风音频生成回复；最终的用户转写文本用于 Web 历史记录，不会作为第二条文本提示词回传。
 
-GPT-Live、Qwen、xAI、Gemini 和火山引擎使用各自提供商原生的转写路径。普通的 `[stt]` 配置只适用于
+GPT-Live、OpenRouter、Qwen、xAI、Gemini、火山引擎和阶跃使用各自提供商原生的转写路径（部分 OpenRouter alpha 路由暂不返回用户转写，详见下表）。普通的 `[stt]` 配置只适用于
 `input_mode = "stt"`，不会配置实时会话。已配置的 Agent locale 通过会话指令控制
 实时回复的语言；它不会设置或限制提供商的输入转写语言。
 
@@ -36,7 +36,7 @@ internal/agent/realtimevoice
   device/provider media negotiation, and managed resampling
               │
               ▼
-  Native: qwen.go, openai.go, xai.go, gemini.go, moss.go, volcengine.go
+  Native: qwen.go, openai.go, openrouter.go, xai.go, gemini.go, moss.go, volcengine.go, stepfun.go
   Broker: speko.go → mint credential, then delegate to Gemini Live or xAI
 ```
 
@@ -58,6 +58,7 @@ PCM 上传、归一化事件、会话信息以及关闭/错误流。
 
 | 能力 | 用途 |
 | --- | --- |
+| `KeepAliveSender` | 保持空闲连接，不请求回复 |
 | `TurnCommitter` | 在提供商要求时发送客户端侧的轮次结束标记 |
 | `ResponseInterrupter` | 在插话打断时取消/截断回复 |
 | `VideoSender` | 在协商好的发送轨道上传输 H.264 屏幕视频，与工具图片输入无关 |
@@ -79,6 +80,8 @@ PCM 上传、归一化事件、会话信息以及关闭/错误流。
 | Gemini | Gemini Live WebSocket | `setup`/`serverContent` 协议；输入/输出转写和函数响应；服务端 VAD 不提供 Aico 语音边界事件 |
 | Speko S2S | HTTP 签发 + 委托给提供商的 WebSocket | 签发一个短期有效的提供商凭据，然后使用所选的 Gemini 或 xAI 适配器；有意拒绝 OpenAI/WebRTC 路由 |
 | Moss | JSON + 二进制 WebSocket | [MOSS-Live 1.1](https://platform.moss.cn/docs/reference/moss-live)（兼容 ID `moss-live-1.0`）；16 kHz PCM 上行 / 48 kHz PCM 下行；立即确认播放数据块，使用客户端委派。仅支持语音输入（不支持 `/api/chat` 文本注入、配置 `voice` 或摄像头/屏幕帧）。 |
+| 阶跃 | JSON WebSocket | [StepAudio 3 Realtime](https://platform.stepfun.com/docs/zh/api-reference/realtime/chat)（`stepaudio-3-realtime`）；双向 24 kHz PCM16；服务端 VAD、嵌套函数工具和 `delegate` 路由。回传工具结果后需要显式 `response.create`。模态固定为文本加音频，纯文本会话会被拒绝。没有原生 Live 委派事件。 |
+| OpenRouter Realtime | JSON WebSocket | OpenRouter Realtime Alpha（`wss://openrouter.ai/api/alpha/realtime?model=<author>/<slug>`）；双向 24 kHz 单声道 PCM16。按 `model` 分发协议：对话式语音到语音模型使用带 `delegate` 工具的 **OpenAI Realtime GA** 事件协议（默认 `openai/gpt-realtime-2.1`，启用 `gpt-transcribe` 输入转写并在上游拒绝时自动回退；另支持 `openai/gpt-realtime-2.1-mini`、`x-ai/grok-voice`、`elevenlabs/realtime-v1-*`、`qwen/qwen3.8-omni-flash-realtime`、`qwen/qwen-audio-3.1-realtime-*`、提供转写、alpha 期间不支持手动取消并在回传工具结果后自动继续的 `google/gemini-*-live` / `google/gemini-live-1`、`microsoft/realtime-flash-1` / `microsoft/azure-realtime`、`fish-audio/realtime-1-mini`）；`openai/gpt-live-1` 和 `openai/gpt-live-1.2` 使用 **GPT-Live** 原生 WebSocket 协议（原生客户端委派、`openrouter-events` 会话元数据/费用事件，不支持 WebRTC 屏幕视频）。拒绝专用 STT/TTS 模型和单次延迟通道模型。 |
 
 Speko 是一个控制面适配器，而不是另一个 PCM 中继。它的租约包装器会在过期前发出
 `ErrSessionRotated`，使守护进程可以重连并重放持久化的实时上下文。
@@ -87,9 +90,9 @@ Speko 是一个控制面适配器，而不是另一个 PCM 中继。它的租约
 
 每次连接都使用相同的有界[对话快照](foreground-background-agents.md)。适配器负责传输近期文本和私有参考数据，不会因此请求回复：
 
-- GPT-Live 只把近期对话传入 `session.input`。旧对话记录、时间和任务数据放入指令，不进入委派转写上下文。
+- 原生 `openai` 适配器的 GPT-Live 只把近期对话传入 `session.input`；旧对话记录、时间和任务数据放入指令，不进入委派转写上下文。OpenRouter 上的所有模型都通过指令接收启动历史，因为各上游接受的历史条目和发送频率不同。
 - Qwen Live 和 MOSS Live 通过 `session.update` 的指令接收带引号的历史记录块。如果加入某个区块会超过 16,000 个字符，MOSS 会跳过该区块，不会截断基础指令。
-- Gemini 和 xAI 在连接后重放文本和独立的参考信息。Speko 复用上游的重放机制，不会把快照放入向代理申请凭证的请求。
+- Gemini、xAI 和 StepFun 在连接后重放文本和独立的参考信息。Speko 复用上游的重放机制，不会把快照放入向代理申请凭证的请求。
 - 火山引擎重放完整问答对。若对话包含未配对的消息，则改用参考文本传递对话，避免丢失被打断的轮次。
 
 守护进程消费与提供商无关的 `Event` 值。一个典型的音频轮次如下：
@@ -104,13 +107,20 @@ audio → speech_started → speech_stopped → input_committed → transcript_f
 因此守护进程使用本地能量门限，仅用于防止用户说话时插入后台任务更新。
 它并不替代 Gemini 服务端的轮次检测器。
 
+当回复既没有聊天请求 ID 也没有提供商回复 ID 时，守护进程会分配本地回复 ID，
+以便会话历史在没有最终转写时也能合并并保存转写增量。仅当事件流未记录该请求的
+任何助手回复片段时，聊天完成事件才会补写回复。
+如果 Gemini 在 `turnComplete` 后继续发送转写文本，会话历史会更新已完成的回复，
+而不会开启新回复。被打断的回复迟到的转写会被丢弃，直到新的输入或模型轮次开启下一条回复。
+
 用户的最终转写一到达就会追加到实时用户上下文中。助手的文本/转写只有在回复完成
 且未被抑制时才会持久化。工具调用由支持后台执行的实时工具执行器执行；工具结果通过
 `ToolResultSender` 回传，对于需要显式继续的提供商，会在该回复的所有结果都到达后
-发送一个新的 `CreateResponse`。
+发送一个新的 `CreateResponse`。如果此时另一条回复正在播放、已被请求，或用户正在说话，结果会立即回传，但不再请求继续回复，因为已受理的任务之后会自行播报结果。
+只有调用失败时，才会在那条回复结束后请求继续回复；如果下一条回复的上下文已包含该失败信息，则不再额外请求。
 
-所有 Realtime 提供商都使用客户端委派。GPT-Live、Qwen Live 和 Moss Live 使用原生事件，不提供工具。
-Gemini、xAI、Volcengine 和 Speko 仅提供 `delegate(objective, context?)` **一个函数**，
+所有 Realtime 提供商都使用客户端委派。GPT-Live（含 OpenRouter 上的 `openai/gpt-live-*`）、Qwen Live 和 Moss Live 使用原生事件，不提供工具。
+Gemini、xAI、Volcengine、Speko、StepFun 和 OpenRouter GA 模型仅提供 `delegate(objective, context?)` **一个函数**，
 两个参数均为字符串。守护进程使用提供商的调用 ID 将函数调用转换为委派。
 由辅助模型而非语音模型决定操作、目标任务和 Worker 类型。
 提供商取消函数调用只会撤回尚未执行的路由，不会停止已经派发的 Worker。
@@ -128,12 +138,18 @@ Gemini、xAI、Volcengine 和 Speko 仅提供 `delegate(objective, context?)` **
 对于新增的设备操作，辅助模型只提供新增目标。已有运行中或等待启动的 GUI 任务时，
 管理器把新目标追加到该任务中，不再排入第二个任务。Worker 保留原来的会话历史和任务 ID。
 “这些做完之后打开 B 站”会保留指定的先后顺序；“结束导航”会追加手机操作，不会取消其他工作。
-纠正原要求时则修改完整目标。被明确取消的任务不接收追加目标。如果原任务在路由期间已完成，
-则单独启动新目标。无需设备的后台查询仍独立运行。如果不需要任何变更，辅助模型可以
+纠正原要求时，如果 Worker 类型不变，就在原任务中修改完整目标。如果用户在新请求中将
+Aico 扬声器音量纠正为手机音量，辅助模型会取消后台任务并新建 GUI 目标。
+提供商已绑定任务的补充事件只能更新原任务，不能更改其类型。
+被明确取消的任务不接收追加目标。如果原任务在路由期间已完成，
+则单独启动新目标。后台查询、单独查询或调节 Aico 扬声器音量的请求，以及只涉及
+Aico App 中已连接的手机数据的请求，都独立于 GUI 任务运行。
+除非用户或上下文指明其他目标，否则辅助模型默认音量请求针对 Aico 自身的扬声器。
+手机、应用和通话音量请求由 GUI 任务处理。如果不需要任何变更，辅助模型可以
 返回 `{"actions":[]}`。此时 Live 不发送失败通知，函数调用收到 `{"status":"noop"}`。
 缺少 `actions` 字段或该字段为 null 仍属于无效响应。
 
-函数响应只确认路由结果，不等待 Worker 完成。前台空闲后，Gemini、xAI 和 Speko
+函数响应只确认路由结果，不等待 Worker 完成。前台空闲后，Gemini、xAI、Speko、StepFun 和 OpenRouter GA 模型
 仅通过 `SendText()` 接收每个运行中任务最新的待处理进展。进展只更新当前会话的上下文，
 不请求回复，不再发送函数响应，也不写入可重放的历史记录。用户或模型说话期间，
 新进展会替换待处理的旧进展。目标变更、取消任务或产生最终结果时，会撤回待处理的进展。
@@ -167,11 +183,11 @@ Live 共用的会话指令会说明设备操作能力，要求即使是打开应
 仅保持沉默或口头告别都不会关闭会话。
 
 默认情况下，GPT-Live 在[主 WebSocket](https://developers.openai.com/api/reference/resources/live/primary-websocket/)
-上发送 `session.start` 并等待 `session.started`。最近的用户与助手消息通过启动时的
-`session.input` 传入，不会当作新请求。文字输入使用 `session.thinking.append`，
+上发送 `session.start` 并等待 `session.started`。最近的用户与助手消息在原生 `openai` 适配器上通过启动时的
+`session.input` 传入（在 OpenRouter 上则通过 `session.start` 指令传入，并协商 `openrouter-events`），不会当作新请求。文字输入使用 `session.thinking.append`，
 委派 ID 为 null，并要求模型语音回复。文字聊天显示回复的转写，仍使用 Live 音频。
 
-在 `gpt-live-1.2` 的提供商记录中启用 `screen_video = true` 后，语音会话改用
+在原生 `openai` 的 `gpt-live-1.2` 提供商记录中启用 `screen_video = true` 后，语音会话改用
 [Live WebRTC](https://developers.openai.com/api/docs/guides/voice-webrtc?api=live)。
 Agent 通过 `POST /v1/live/sessions` 一次提交会话配置和 SDP offer，协商双向 Opus
 音频和仅发送的 H.264 视频。`oai-events` 数据通道传输字幕、委派和汇报，不再发送
@@ -180,8 +196,10 @@ Agent 通过 `POST /v1/live/sessions` 一次提交会话配置和 SDP offer，�
 仍然通过委派执行。采集失败时语音继续，模型会收到停止使用旧画面并委派屏幕检查的提示。
 会话结束或重连前会释放视频订阅。
 
-WebRTC 麦克风队列最多保留最近 160 毫秒的音频。采集数据突发时会丢弃最早的样本，
-而不会阻塞扬声器播放。会话结束时，Agent 日志记录麦克风队列峰值和丢弃时长；
+GPT-Live 和 Skydive 会为 WebRTC 连接期间浏览器采集的麦克风音频预留空间（最长 10 秒）。
+每个发送周期最多发送三个 20 毫秒的音频包，追上实时进度后队列最多保留 160 毫秒的音频。
+采集数据突发时会丢弃最早的样本，而不会阻塞扬声器播放。麦克风静音会清空 WebRTC 队列。
+会话结束时，Agent 日志记录麦克风队列峰值和丢弃时长；
 收到音频时还会记录下行 RTP 包数、丢包数和抖动，便于区分本地积压与网络问题。
 
 OpenAI 的[客户端委派](https://developers.openai.com/api/docs/guides/live-delegation)
@@ -307,6 +325,27 @@ Moss Live 每条消息最多 2,000 个 Unicode 字符。进展只包含
 因此 `web` 对话结束时不会打开开发板麦克风。在 `text` 会话期间，说出唤醒词、双击设备按键或
 点击 Web UI 语音按钮会结束该会话，并改为打开所请求的语音路由；对话历史会延续下来。
 当提供商限制了会话时长时，守护进程会重连，对话在同一路由上以相同的静音状态继续。
+
+GUI Worker 运行期间，守护进程会保留当前连接。连续 30 秒没有麦克风音频或回复结束事件后，
+守护进程会在对话轮次之间检查适配器是否需要发送保活消息。文字聊天不会因此打开麦克风，
+也不会添加用户消息。仅有排队中的任务或后台 Worker 时，不会触发保活。
+
+- [Gemini Live](https://ai.google.dev/gemini-api/docs/live-api/session-management#inactivity-timeout)
+  的 120 秒客户端空闲计时器不会因 WebSocket Ping/Pong 而重置，因此适配器会发送 100 毫秒的静音 PCM，
+  这可能产生音频输入费用。xAI、StepFun 和非双工 Qwen 也使用各自采样率的静音音频，不提交轮次。
+  Speko 沿用上游适配器的方式。
+- [Moss Live](https://platform.moss.cn/docs/reference/moss-live) 使用 `ping` 事件。
+  [GPT-Live](https://developers.openai.com/api/docs/guides/live-conversations)
+  和[双工 Qwen](https://help.aliyun.com/zh/model-studio/qwen-audio-live-go-sdk) 已自行维持音频时钟。
+  [Seed](https://docs.volcengine.com/docs/zh/doubao-voice/seedrealtime.md) 在采集停止和恢复时发送静音和取消静音事件。
+
+如果提供商在 GUI 任务运行期间仍因空闲关闭会话，且用户未主动结束对话，守护进程会尝试重连。
+重连期间音频可能中断。未发送的聊天请求会转交新连接；已发送的请求会报告中断，不会自动重发。
+Live 委托 ID 只在原连接有效。尚未绑定的进度会保留到重新绑定、被替换或撤回为止；
+最终结果仍可通过会话级通知送达。
+
+GUI 任务运行期间，如果只有本地麦克风检测到声音，而提供商始终没有确认该轮输入，
+60 秒看门狗超时后只会解除输入等待，不会结束对话。实际请求或回复停滞时仍会超时。
 
 Classic（`input_mode = "stt"`）会话使用相同的 Web UI 语音模式和端点，但只有
 `device` 和 `web` 两种路由；Classic 会话在各路由上的行为请参见

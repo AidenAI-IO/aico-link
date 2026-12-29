@@ -1,3 +1,0 @@
-[submodule "benchmark/mobilegym/vendor/mobilegym"]
-	path = benchmark/mobilegym/vendor/mobilegym
-	url = https://github.com/AidenAI-IO/mobilegym.git
