@@ -72,8 +72,8 @@ without a connecting pulse.
 In Realtime voice mode, a soft pulse repeats on the selected speaker while
 Wi-Fi resumes and the provider connects. A rising tone replaces it once the
 session is ready. The device starts microphone capture after the tone.
-A browser can already buffer microphone audio while connecting. The session
-keeps that audio if the capture formats match.
+A browser can buffer microphone audio while connecting. If the capture
+formats match, the session keeps up to the most recent 10 seconds of audio.
 
 Cancelling or failing to connect stops the pulse without a ready tone.
 Provider reconnections within the same conversation do not replay either cue.
