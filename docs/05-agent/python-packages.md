@@ -184,7 +184,7 @@ On a board, verify the complete path with:
 
 1. `python3 -m pip --version`.
 2. Install an exact wheel through Agent Shell and run `pip check`.
-3. Import the package with `/usr/bin/python3` and invoke any CLI with scoped
+3. Import the package with `python3` and invoke any CLI with scoped
    `PATH`.
 4. Restart the Agent and confirm the package remains available.
 5. Confirm normal/force cleanup preserves packages and Emergency cleanup clears

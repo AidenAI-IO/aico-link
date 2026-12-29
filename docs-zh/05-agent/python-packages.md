@@ -135,7 +135,7 @@ StorageMonitor 注册了 `python_userbase` 清理器。
 
 1. `python3 -m pip --version`。
 2. 通过 Agent Shell 安装一个精确版本的 wheel，并运行 `pip check`。
-3. 用 `/usr/bin/python3` 导入该软件包，并在限定范围的 `PATH` 下调用其命令行工具。
+3. 用 `python3` 导入该软件包，并在限定范围的 `PATH` 下调用其命令行工具。
 4. 重启 Agent，确认该软件包仍然可用。
 5. 确认普通/强制清理会保留软件包，而紧急清理会清除它们，并留下一个空的 user base 目录以便重新安装。
 
