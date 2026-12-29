@@ -343,8 +343,12 @@ USB 客户端无需密码即可配对，未设置密码时所有可达的客户�
 `GET /api/security/lan-access` 永远不会返回密码或其哈希：
 
 ```json
-{"ok": true, "enabled": false, "password_set": false, "via_usb": true, "min_length": 6}
+{"ok": true, "enabled": false, "password_set": false, "via_usb": true, "min_length": 6,
+ "addresses": [{"interface": "wlan0", "ip": "192.168.1.23"}]}
 ```
+
+`addresses` 列出开发板当前在局域网中的 IPv4 地址，无论 LAN 访问是否开启。它不包含回环地址、USB 链路、
+Tailscale 等点对点隧道以及链路本地地址；未连接网络时为空。
 
 已设置设备密码时，`PUT /api/security/lan-access` 接受来自任何已获准客户端的请求；未设置密码时，只接受通过
 USB 的请求（否则返回 `403`），因此局域网客户端无法通过设置第一个密码来占有开发板。它也只接受同源请求。
