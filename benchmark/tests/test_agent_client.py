@@ -775,7 +775,7 @@ def test_submit_worker_chat_tracks_request_id_on_incomplete_read(monkeypatch):
     assert exc_info.value.request_id in client._pending_chat_request_ids
 
 
-@pytest.mark.parametrize("name", ["报告.pdf", 'report "final".pdf'])
+@pytest.mark.parametrize("name", ["résumé.pdf", 'report "final".pdf'])
 def test_upload_shared_file_sends_a_parseable_filename(name):
     from email.parser import BytesParser
     from email.policy import HTTP

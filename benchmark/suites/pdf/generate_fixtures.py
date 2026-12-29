@@ -23,7 +23,9 @@ from reportlab.pdfgen import canvas
 
 OUT = Path(__file__).resolve().parent / "fixtures"
 RASTER_FONT = "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc"
-CJK = "STSong-Light"  # Deliberately not embedded, as in many Chinese office PDFs.
+# Deliberately not embedded, as in many Chinese office PDFs. Only regional_report_zh.pdf uses it:
+# its content stays Chinese to cover CJK rendering. Everything else is English.
+CJK = "STSong-Light"
 WIDTH, HEIGHT = A4
 
 
@@ -114,7 +116,7 @@ def datasheet():
 
 
 def quarterly_report():
-    c = new_canvas("区域经营季报.pdf")
+    c = new_canvas("regional_report_zh.pdf")
     text_page(c, "2026 年第三季度区域经营季报", [
         "一、概述", "本季度整体经营稳定，部分区域因渠道调整出现亏损。",
         "各区域明细见第 2 页，数据说明见第 3 页。"], font=CJK, footer="第 1 页")
@@ -145,35 +147,39 @@ def quarterly_report():
 
 
 def scanned_quote():
-    c = new_canvas("维修报价单.pdf")
-    rows = [("更换主板", "1,860.00"), ("更换电池", "420.00"), ("人工费", "350.00"),
-            ("小计", "2,630.00"), ("税额（6%）", "157.80"), ("含税合计", "2,787.80")]
-    items = [(560, 180, 64, "设备维修报价单"), (180, 330, 36, "报价编号：WX-26-0917"),
-             (180, 400, 36, "报价有效期至：2026 年 11 月 18 日")]
+    c = new_canvas("repair_quote.pdf")
+    rows = [("Replace mainboard", "1,860.00"), ("Replace battery", "420.00"), ("Labour", "350.00"),
+            ("Subtotal", "2,630.00"), ("Tax (6%)", "157.80"), ("Total including tax", "2,787.80")]
+    items = [(480, 180, 64, "Equipment repair quote"), (180, 330, 36, "Quote number: WX-26-0917"),
+             (180, 400, 36, "Quote valid until: November 18, 2026")]
     for i, (name, amount) in enumerate(rows):
-        items += [(220, 540 + i * 90, 38, name), (1100, 540 + i * 90, 38, f"¥ {amount}")]
+        items += [(220, 540 + i * 90, 38, name), (1100, 540 + i * 90, 38, f"$ {amount}")]
     raster_page(c, scan(items, seed=1, angle=0.8))
     raster_page(c, scan([
-        (180, 200, 48, "质保条款"), (180, 330, 36, "1. 更换的主板与电池质保 180 天。"),
-        (180, 410, 36, "2. 人工部分质保 30 天。"), (180, 490, 36, "3. 进水造成的二次损坏不在质保范围内。")],
+        (180, 200, 48, "Warranty terms"),
+        (180, 330, 36, "1. The replaced mainboard and battery are covered for 180 days."),
+        (180, 410, 36, "2. Labour is covered for 30 days."),
+        (180, 490, 36, "3. Further damage caused by water is not covered.")],
         seed=2, angle=-0.6))
     c.save()
 
 
 def mixed_manual():
-    c = new_canvas("空气净化器维护手册.pdf")
+    c = new_canvas("air_purifier_manual.pdf")
     for page in range(1, 13):
         if page == 9:
             raster_page(c, scan([
-                (180, 180, 48, "附录 B  滤芯更换周期"), (200, 340, 38, "使用环境"), (900, 340, 38, "更换周期"),
-                (200, 440, 38, "普通家庭"), (900, 440, 38, "180 天"),
-                (200, 540, 38, "有宠物家庭"), (900, 540, 38, "120 天"),
-                (200, 640, 38, "高粉尘环境"), (900, 640, 38, "45 天")], seed=3, angle=0.5))
+                (180, 180, 48, "Appendix B  Filter replacement intervals"),
+                (200, 340, 38, "Environment"), (900, 340, 38, "Interval"),
+                (200, 440, 38, "Ordinary home"), (900, 440, 38, "180 days"),
+                (200, 540, 38, "Home with pets"), (900, 540, 38, "120 days"),
+                (200, 640, 38, "High-dust environment"), (900, 640, 38, "45 days")], seed=3, angle=0.5))
             continue
-        lines = [f"{page}.{i + 1}  检查第 {page * 3 + i} 号部件，确认固定牢靠且表面清洁。" for i in range(18)]
+        lines = [f"{page}.{i + 1}  Check that part {page * 3 + i} is firmly attached and its surface is clean."
+                 for i in range(18)]
         if page == 4:
-            lines.insert(3, "滤芯更换周期因使用环境而异，详见附录 B。")
-        text_page(c, f"第 {page} 节", lines, font=CJK, footer=f"第 {page} 页")
+            lines.insert(3, "Filter replacement intervals depend on the environment. See appendix B.")
+        text_page(c, f"Section {page}", lines, footer=f"Page {page}")
     c.save()
 
 
@@ -213,76 +219,76 @@ def schematic():
 
 
 def nameplate():
-    c = new_canvas("设备铭牌照片.pdf")
+    c = new_canvas("nameplate_photo.pdf")
     image = Image.new("L", (2480, 3508), 225)
     draw = ImageDraw.Draw(image)
 
     def put(x, y, size, text):
         draw.text((x, y), text, font=ImageFont.truetype(RASTER_FONT, size), fill=40)
 
-    put(200, 200, 90, "现场照片：3 号机房")
+    put(200, 200, 90, "Site photo: equipment room 3")
     draw.rectangle((1500, 2500, 2250, 2900), fill=205, outline=60, width=4)
-    for i, line in enumerate(["型号  KD-480T      额定功率  2.2 kW", "序列号  AK7-2209-H6143",
-                              "固件版本  FW 4.18.3-r7", "生产日期  2025-08-26"]):
+    for i, line in enumerate(["Model  KD-480T      Rated power  2.2 kW", "Serial no.  AK7-2209-H6143",
+                              "Firmware  FW 4.18.3-r7", "Manufactured  2025-08-26"]):
         put(1540, 2540 + i * 80, 28, line)
     raster_page(c, image)
     c.save()
 
 
 CONTRACT = [
-    ("第一条 标的", ["甲方向乙方采购工业网关 200 台，型号 GW-31。"]),
-    ("第二条 价款", ["合同总价为人民币 640,000 元，含 13% 增值税。"]),
-    ("第三条 付款", ["甲方应在验收合格后 {pay} 日内支付全部价款。"]),
-    ("第四条 交付", ["乙方应于 2026 年 10 月 15 日前交付至甲方{place}。"]),
-    ("第五条 验收", ["甲方应在到货后 7 日内完成验收。"]),
-    ("第六条 质保", ["质保期为验收合格之日起 24 个月。"]),
-    ("第七条 违约责任", ["逾期交付的，乙方每日按合同总价的 {rate} 支付违约金。"]),
-    ("第八条 争议解决", ["争议由甲方所在地人民法院管辖。"]),
+    ("1. Subject", ["The Buyer purchases 200 industrial gateways, model GW-31, from the Supplier."]),
+    ("2. Price", ["The total contract price is $640,000, including 13% value added tax."]),
+    ("3. Payment", ["The Buyer shall pay the full price within {pay} days after acceptance."]),
+    ("4. Delivery", ["The Supplier shall deliver to the Buyer's {place} plant by October 15, 2026."]),
+    ("5. Acceptance", ["The Buyer shall complete acceptance within 7 days after arrival."]),
+    ("6. Warranty", ["The warranty period is 24 months from the date of acceptance."]),
+    ("7. Liability", ["For late delivery, the Supplier shall pay a penalty of {rate} of the total price per day."]),
+    ("8. Disputes", ["Disputes are subject to the courts at the Buyer's place of business."]),
 ]
 
 
 def contracts():
     for name, values, cover in (
-        ("采购合同_初稿.pdf", {"pay": "30", "place": "苏州工厂", "rate": "0.05%"}, False),
-        ("采购合同_终稿.pdf", {"pay": "45", "place": "无锡工厂", "rate": "0.5%"}, True),
+        ("purchase_contract_draft.pdf", {"pay": "30", "place": "Springfield", "rate": "0.05%"}, False),
+        ("purchase_contract_final.pdf", {"pay": "45", "place": "Riverside", "rate": "0.5%"}, True),
     ):
         c = new_canvas(name)
         if cover:  # Shifts every clause by one page without changing its meaning.
-            text_page(c, "采购合同", ["签署版"], font=CJK)
+            text_page(c, "Purchase contract", ["Signature version"])
         for start in range(0, len(CONTRACT), 3):
             lines = []
             for title, body in CONTRACT[start:start + 3]:
                 lines += [title, *[line.format(**values) for line in body], ""]
-            text_page(c, "采购合同条款", lines, font=CJK)
+            text_page(c, "Purchase contract terms", lines)
         c.save()
 
 
 def encrypted():
-    c = new_canvas("薪酬方案.pdf", encrypt=StandardEncryption("benchmark-only", strength=128))
-    text_page(c, "薪酬方案", ["年度调薪比例为 6.5%。"], font=CJK)
+    c = new_canvas("salary_plan.pdf", encrypt=StandardEncryption("benchmark-only", strength=128))
+    text_page(c, "Salary plan", ["The annual salary adjustment is 6.5%."])
     c.save()
 
 
 def project_report():
-    c = new_canvas("智慧仓储项目报告.pdf")
+    c = new_canvas("smart_warehouse_report.pdf")
     chapters = [
-        ("第一章 项目背景", "现有仓库日均处理 1.2 万单，人工分拣差错率为 0.8%。"),
-        ("第二章 实施计划", "项目计划于 2026 年 6 月上线。"),
-        ("第三章 技术方案", "采用 36 台搬运机器人，配合视觉识别分拣。"),
-        ("第四章 预算", "项目总预算为 980 万元，其中设备占 62%。"),
-        ("第五章 试点结果", "试点期间差错率降至 0.15%，但高峰期吞吐量未达标，仅为目标的 87%。"),
-        ("第六章 风险与调整", "因高峰期吞吐量未达标，上线时间由 6 月推迟至 2026 年 9 月。"),
+        ("Chapter 1  Background", "The warehouse handles 12,000 orders per day; manual sorting has a 0.8% error rate."),
+        ("Chapter 2  Schedule", "The project is planned to go live in June 2026."),
+        ("Chapter 3  Technical approach", "36 transport robots are used together with visual recognition for sorting."),
+        ("Chapter 4  Budget", "The total project budget is $9.8 million, of which equipment takes 62%."),
+        ("Chapter 5  Pilot results", "The pilot error rate fell to 0.15%, but peak throughput reached only 87% of target."),
+        ("Chapter 6  Risks and changes", "As peak throughput missed its target, go-live moves from June to September 2026."),
     ]
-    text_page(c, "智慧仓储项目报告", [title for title, _ in chapters], font=CJK, footer="第 1 页")
+    text_page(c, "Smart warehouse project report", [title for title, _ in chapters], footer="Page 1")
     page = 1
     for index, (title, fact) in enumerate(chapters):
         for part in range(4):
             page += 1
-            lines = [f"现场记录 {page}-{i + 1}：第 {(page * 11 + i * 7) % 60 + 1} 号货架巡检完成，状态正常。"
+            lines = [f"Site log {page}-{i + 1}: inspection of rack {(page * 11 + i * 7) % 60 + 1} completed, status normal."
                      for i in range(20)]
             if part == index % 4:
                 lines.insert(10, fact)
-            text_page(c, title, lines, font=CJK, footer=f"第 {page} 页")
+            text_page(c, title, lines, footer=f"Page {page}")
     c.save()
 
 

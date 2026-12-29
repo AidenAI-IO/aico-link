@@ -1344,15 +1344,15 @@ class SharedFilesClient:
 
 def test_shared_files_setup_uploads_once_relative_to_the_suite(tmp_path):
     (tmp_path / "fixtures").mkdir()
-    (tmp_path / "fixtures" / "报告.pdf").write_bytes(b"pdf")
+    (tmp_path / "fixtures" / "résumé.pdf").write_bytes(b"pdf")
     client = SharedFilesClient()
-    setup = {"type": "shared_files", "files": ["fixtures/报告.pdf"]}
+    setup = {"type": "shared_files", "files": ["fixtures/résumé.pdf"]}
 
     per_task_setup(client, setup, suite_dir=tmp_path)
     per_task_setup(client, [setup], suite_dir=tmp_path)
 
-    assert client.stored == {"报告.pdf": b"pdf"}
-    assert client.uploads == ["报告.pdf"]
+    assert client.stored == {"résumé.pdf": b"pdf"}
+    assert client.uploads == ["résumé.pdf"]
 
 
 def test_shared_files_setup_never_replaces_a_different_file(tmp_path):
