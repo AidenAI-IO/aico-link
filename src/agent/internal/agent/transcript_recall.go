@@ -141,9 +141,10 @@ type journalText struct {
 	role    messages.MessageRole
 	content string
 	at      time.Time
+	paths   []string
 }
 
-// Copy only public text while holding the journal lock. Sorting, matching,
+// Copy only public text and shared paths while holding the journal lock. Sorting, matching,
 // and any reads of legacy files run outside the publisher's critical section.
 func (s *conversationStore) recallSnapshot(boundary recallBoundary, query ChunkRecallQuery) (string, []journalText, time.Time) {
 	s.mu.Lock()
@@ -168,7 +169,15 @@ func (s *conversationStore) recallSnapshot(boundary recallBoundary, query ChunkR
 		if !include || row.Status == "streaming" || row.IsError {
 			continue
 		}
-		list = append(list, journalText{messages.MessageRole(row.Type), row.Content, row.Timestamp})
+		entry := journalText{role: messages.MessageRole(row.Type), content: row.Content, at: row.Timestamp}
+		if row.Type == "user" {
+			for _, attachment := range row.Attachments {
+				if _, err := sharedRelativePath(attachment.Path); err == nil {
+					entry.paths = append(entry.paths, attachment.Path)
+				}
+			}
+		}
+		list = append(list, entry)
 	}
 	return s.sessionID, list, first
 }
@@ -194,6 +203,12 @@ func (r *recalledTurns) readHistory(ctx context.Context, s *MultiSessionChunkSto
 				return err
 			}
 			r.add(id, "conversation", messages.Message{Role: row.role, Content: row.content, Timestamp: row.at})
+			// Keep the turn ID based on the original text, even for older bookmarks.
+			if r.turn.ChunkID != "" {
+				for _, path := range row.paths {
+					r.text = append(r.text, "attachment: "+path)
+				}
+			}
 		}
 		r.finish()
 		// Only revisions predating the presentation journal can add older
