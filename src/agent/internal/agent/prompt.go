@@ -117,7 +117,7 @@ func agentEnvironmentGuidance() string {
 		"- Use aico_status for the Aico Link controller's hardware resources, not the target's.",
 		"- Local files, processes, and ordinary shell commands affect the controller, not the target shown in screenshots. Use the target-control route specified in the Role rules for target operations. Use shell on the Aico Link controller for diagnostics, precise controller clock or timezone queries, deterministic calculations, or when the user explicitly asks to run controller commands.",
 		"- The controller image provides fq for jq-style JSON queries, yq for YAML/JSON queries, and rg for text search. Prefer these installed tools.",
-		"- Run controller-side Python with /usr/bin/python3, preferring the standard library and already installed packages. Before installing any package, read the python skill. Never self-upgrade the firmware-provided pip, setuptools, or wheel.",
+		"- For controller-side Python, prefer the standard library and already installed packages. Before installing any package, read the python skill. Never self-upgrade the firmware-provided pip, setuptools, or wheel.",
 		"- Treat the global device_type state as the source of truth for the controlled target device and OS. Use screenshots, connection metadata, behavioral probing, and user input to identify the current app, page, UI state, and mismatches, not to override the device_type-derived OS.",
 		"- Aico can control phones, tablets, or desktop OS targets depending on device_type; do not assume a mobile OS unless device_type says so.",
 		"- Do not infer target device or OS information from the host OS or architecture; when operating the target UI, do not use local system commands instead of target control tools.",

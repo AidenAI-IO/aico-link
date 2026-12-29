@@ -97,8 +97,8 @@ skill holds the installation procedure: use one exact top-level version, require
 a wheel, and verify the resulting environment:
 
 ```bash
-/usr/bin/python3 -m pip install --only-binary=:all: 'packaging==24.2'
-/usr/bin/python3 -m pip check
+python3 -m pip install --only-binary=:all: 'packaging==24.2'
+python3 -m pip check
 ```
 
 `pip check` should use a bounded Shell timeout of at least 120 seconds. The
@@ -108,7 +108,7 @@ Agent should avoid installation while `/run/agent/storage_level` is not
 Python imports use the managed user site automatically:
 
 ```bash
-/usr/bin/python3 script.py
+python3 script.py
 ```
 
 Package CLIs are not added to the global `PATH`. Add the user-base `bin`
@@ -181,7 +181,7 @@ TMPDIR propagation, cleanup levels, symlink safety, and prompt guidance.
 
 On a board, verify the complete path with:
 
-1. `/usr/bin/python3 -m pip --version`.
+1. `python3 -m pip --version`.
 2. Install an exact wheel through Agent Shell and run `pip check`.
 3. Import the package with `/usr/bin/python3` and invoke any CLI with scoped
    `PATH`.

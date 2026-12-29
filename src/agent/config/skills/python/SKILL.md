@@ -8,8 +8,8 @@ metadata:
 
 # Python on Aico Link
 
-Run Python with `/usr/bin/python3`. Prefer the standard library and packages that
-are already installed; install a package only when neither covers the task.
+Prefer the standard library and packages that are already installed; install a
+package only when neither covers the task.
 
 ## Install a package
 
@@ -23,13 +23,13 @@ are already installed; install a package only when neither covers the task.
 2. **Install one exact top-level version, wheels only:**
 
    ```bash
-   /usr/bin/python3 -m pip install --only-binary=:all: 'NAME==VERSION'
+   python3 -m pip install --only-binary=:all: 'NAME==VERSION'
    ```
 
 3. **Verify with a shell timeout of at least 120 seconds:**
 
    ```bash
-   /usr/bin/python3 -m pip check
+   python3 -m pip check
    ```
 
    If it times out, retry once with a longer bounded timeout. Do not claim the
