@@ -136,7 +136,8 @@ func (v *RealtimeVoiceSession) StartWakeupPrompt() {
 	if audio == nil {
 		return
 	}
-	ctx, cancel := context.WithCancel(v.stopCtx)
+	// Limit only the feedback, not Wi-Fi recovery or provider setup.
+	ctx, cancel := context.WithTimeout(v.stopCtx, connectingPromptLimit)
 	done := make(chan struct{})
 	v.stopWakeup = func() {
 		cancel()
@@ -144,15 +145,9 @@ func (v *RealtimeVoiceSession) StartWakeupPrompt() {
 	}
 	go func() {
 		defer close(done)
-		// Finalize each pulse (local playback needs a complete WAV) and
-		// use the normal drain and settle delay as the pause between pulses.
-		for ctx.Err() == nil {
-			if err := playPromptSound(ctx, audio, promptSoundConnecting, true); err != nil {
-				if ctx.Err() == nil {
-					logging.Warnf("agent", "audio", "Wakeup prompt failed: %v", err)
-				}
-				return
-			}
+		defer cancel()
+		if err := playConnectingPrompt(ctx, audio); err != nil && ctx.Err() == nil {
+			logging.Warnf("agent", "audio", "Wakeup prompt failed: %v", err)
 		}
 	}()
 }

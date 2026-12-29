@@ -69,9 +69,14 @@ Runs the Classic continuous voice session alongside the HTTP server and Web UI
 Classic plays the same rising ready tone as Realtime when recording starts,
 without a connecting pulse.
 
-In Realtime voice mode, a soft pulse repeats on the selected speaker while
-Wi-Fi resumes and the provider connects. A rising tone replaces it once the
-session is ready. The device starts microphone capture after the tone.
+In Realtime voice mode, connections that take less than 500 ms play only the
+rising ready tone. If Wi-Fi recovery or provider setup takes longer, a soft
+pulse starts after 500 ms and repeats every 1.33 seconds on the selected
+speaker. It stops when the session is ready or 15 seconds after wakeup,
+whichever comes first. This limit silences only the pulse: a later successful
+connection still plays the ready tone.
+
+The device starts microphone capture after the ready tone.
 A browser can buffer microphone audio while connecting. If the capture
 formats match, the session keeps up to the most recent 10 seconds of audio.
 

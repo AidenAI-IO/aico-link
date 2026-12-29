@@ -28,6 +28,10 @@ const (
 	promptSoundDrainTimeout = 2 * time.Second
 	promptSoundSettleDelay  = 450 * time.Millisecond
 	promptSoundRetryDelay   = 150 * time.Millisecond
+
+	connectingPromptDelay    = 500 * time.Millisecond
+	connectingPromptInterval = 1330 * time.Millisecond // 630 ms pulse + 700 ms pause
+	connectingPromptLimit    = 15 * time.Second
 )
 
 // FunnyDude, blipUI5.wav (CC0), filtered and pitched down with a soft
@@ -50,6 +54,38 @@ var sessionReadyPromptPCM []byte
 //go:embed prompt_sounds/session_end.pcm
 var sessionEndPromptPCM []byte
 
+// playConnectingPrompt keeps one stream open until cancellation. The local
+// player only plays finalized WAV files, so it still needs one file per pulse.
+func playConnectingPrompt(ctx context.Context, audio tts.AudioServiceBackend) error {
+	if err := sleepWithContext(ctx, connectingPromptDelay); err != nil {
+		return err
+	}
+	_, local := unwrapVoiceSessionPlayback(audio).(*localAudioPlaybackBackend)
+	var id uint64
+	if !local {
+		var err error
+		id, err = openPromptPlayback(ctx, audio, promptSoundConnecting)
+		if err != nil {
+			return err
+		}
+		defer audio.StopPlayback(id)
+	}
+	for ctx.Err() == nil {
+		next := time.Now().Add(connectingPromptInterval)
+		if local {
+			if err := playPromptSound(ctx, audio, promptSoundConnecting, true); err != nil {
+				return err
+			}
+		} else if err := writePromptPCM(ctx, audio, id, promptSoundPCM(promptSoundConnecting)); err != nil {
+			return err
+		}
+		if err := sleepWithContext(ctx, time.Until(next)); err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
+}
+
 func playPromptSound(ctx context.Context, audio tts.AudioServiceBackend, kind promptSoundKind, wait bool) error {
 	if audio == nil {
 		return nil
@@ -57,37 +93,9 @@ func playPromptSound(ctx context.Context, audio tts.AudioServiceBackend, kind pr
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-
-	pcm := promptSoundPCM(kind)
-	format := AudioFormat{
-		SampleRate: promptSoundSampleRate,
-		Channels:   promptSoundChannels,
-		BitWidth:   promptSoundBitWidth,
-	}
-	playbackFormat := tts.AudioFormat{
-		SampleRate: int(format.SampleRate),
-		Channels:   int(format.Channels),
-		BitWidth:   int(format.BitWidth),
-	}
-	playbackID, err := startPromptPlayback(audio, playbackFormat, true)
-	if err != nil && ctx.Err() == nil && retryablePromptStartPlaybackError(err) {
-		timer := time.NewTimer(promptSoundRetryDelay)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return ctx.Err()
-		case <-timer.C:
-			playbackID, err = startPromptPlayback(audio, playbackFormat, false)
-		}
-	}
+	playbackID, err := openPromptPlayback(ctx, audio, kind)
 	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return ctxErr
-		}
-		return fmt.Errorf("start prompt playback: %w", err)
+		return err
 	}
 
 	stopPlayback := true
@@ -97,19 +105,7 @@ func playPromptSound(ctx context.Context, audio tts.AudioServiceBackend, kind pr
 		}
 	}()
 
-	for off := 0; off < len(pcm); off += playbackChunkBytes {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		end := off + playbackChunkBytes
-		if end > len(pcm) {
-			end = len(pcm)
-		}
-		if err := audio.WritePlayChunk(playbackID, pcm[off:end], false); err != nil {
-			return fmt.Errorf("write prompt playback: %w", err)
-		}
-	}
-	if err := ctx.Err(); err != nil {
+	if err := writePromptPCM(ctx, audio, playbackID, promptSoundPCM(kind)); err != nil {
 		return err
 	}
 	if err := audio.WritePlayChunk(playbackID, nil, true); err != nil {
@@ -126,6 +122,41 @@ func playPromptSound(ctx context.Context, audio tts.AudioServiceBackend, kind pr
 	}
 	stopPlayback = false
 	return nil
+}
+
+func writePromptPCM(ctx context.Context, audio tts.AudioServiceBackend, id uint64, pcm []byte) error {
+	for chunk := range slices.Chunk(pcm, playbackChunkBytes) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := audio.WritePlayChunk(id, chunk, false); err != nil {
+			return fmt.Errorf("write prompt playback: %w", err)
+		}
+	}
+	return ctx.Err()
+}
+
+func openPromptPlayback(ctx context.Context, audio tts.AudioServiceBackend, kind promptSoundKind) (uint64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	format := tts.AudioFormat{SampleRate: promptSoundSampleRate, Channels: promptSoundChannels, BitWidth: promptSoundBitWidth}
+	id, err := startPromptPlayback(audio, format, true)
+	if err != nil && retryablePromptStartPlaybackError(err) {
+		if err := sleepWithContext(ctx, promptSoundRetryDelay); err != nil {
+			return 0, err
+		}
+		// The ready cue waits for the connection loop to exit. Never put
+		// that loop in audio_service's long, non-cancellable busy retry.
+		id, err = startPromptPlayback(audio, format, kind == promptSoundConnecting)
+	}
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return 0, ctxErr
+		}
+		return 0, fmt.Errorf("start prompt playback: %w", err)
+	}
+	return id, nil
 }
 
 func startPromptPlayback(audio tts.AudioServiceBackend, format tts.AudioFormat, once bool) (uint64, error) {
@@ -160,19 +191,11 @@ func waitPromptPlayback(ctx context.Context, audio tts.AudioServiceBackend, kind
 		}
 	}
 
-	// No microphone follows the end cue, so there is no echo to settle.
-	if kind == promptSoundSessionEnd {
+	// No microphone follows an individual pulse or the end cue.
+	if kind == promptSoundConnecting || kind == promptSoundSessionEnd {
 		return nil
 	}
-	timer := time.NewTimer(promptSoundSettleDelay)
-	defer timer.Stop()
-
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	}
+	return sleepWithContext(ctx, promptSoundSettleDelay)
 }
 
 func retryablePromptStartPlaybackError(err error) bool {

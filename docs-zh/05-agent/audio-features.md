@@ -64,7 +64,9 @@ Classic（`stt`）会预加载选定的 Silero VAD 后端。设置
 
 Classic 在开始录音时播放与 Realtime 相同的上行就绪音，不播放连接等待音。
 
-在 Realtime 语音模式下，唤醒后，当前会话的扬声器会在等待 Wi-Fi 恢复和连接服务商期间循环播放轻柔的脉冲音。会话就绪时，脉冲音切换为一声上行音。设备端在就绪音结束后才开始采集麦克风音频。浏览器则可以在连接期间提前缓存麦克风音频。如果采集格式匹配，会话最多保留最近 10 秒的音频。
+在 Realtime 语音模式下，如果连接耗时不到 500 毫秒，只播放上行就绪音。如果仍在等待 Wi-Fi 恢复或连接服务商，当前会话的扬声器会在唤醒 500 毫秒后开始播放轻柔的脉冲音，每 1.33 秒重复一次。会话就绪或唤醒满 15 秒时，脉冲音停止。这个时限只影响等待音，不会中断连接；之后连接成功仍会播放就绪音。
+
+设备端在就绪音结束后才开始采集麦克风音频。浏览器则可以在连接期间提前缓存麦克风音频。如果采集格式匹配，会话最多保留最近 10 秒的音频。
 
 取消或连接失败时，脉冲音停止，不播放就绪音。同一会话内的服务商重连不会重播这两种提示音。脉冲音改编自 [FunnyDude 的 5 Blip UI](https://opengameart.org/content/5-blip-ui-sound-effects)，就绪音改编自 [Kenney 的 Interface Sounds](https://opengameart.org/content/interface-sounds)。两套素材均采用 [CC0](https://creativecommons.org/publicdomain/zero/1.0/) 许可。
 

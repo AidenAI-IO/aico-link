@@ -40,16 +40,30 @@ func (r *scriptedRecording) StopRecording(uint64) error { return nil }
 type recordedPlayback struct {
 	mu     sync.Mutex
 	writes [][]byte
+	starts int
+	stops  int
 }
 
-func (p *recordedPlayback) StartPlayback(tts.AudioFormat) (uint64, error) { return 1, nil }
+func (p *recordedPlayback) StartPlayback(tts.AudioFormat) (uint64, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.starts++
+	return uint64(p.starts), nil
+}
+
 func (p *recordedPlayback) WritePlayChunk(_ uint64, data []byte, _ bool) error {
 	p.mu.Lock()
 	p.writes = append(p.writes, append([]byte(nil), data...))
 	p.mu.Unlock()
 	return nil
 }
-func (p *recordedPlayback) StopPlayback(uint64) error { return nil }
+
+func (p *recordedPlayback) StopPlayback(uint64) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.stops++
+	return nil
+}
 
 func (p *recordedPlayback) snapshot() [][]byte {
 	p.mu.Lock()
@@ -67,22 +81,38 @@ func (a scriptedWebAudio) Recording() AudioRecordingBackend  { return a.recordin
 func (a scriptedWebAudio) Playback() tts.AudioServiceBackend { return a.playback }
 func (scriptedWebAudio) Close(string)                        {}
 
+func TestRealtimeFastConnectionPlaysOnlyReadyCue(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		playback := &recordedPlayback{}
+		voice := NewRealtimeVoiceSession(deviceRealtimeAudio{playback: playback})
+		voice.StartWakeupPrompt()
+		time.Sleep(connectingPromptDelay / 2)
+		if err := voice.PlaySessionReadyPrompt(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if playback.starts != 1 || !bytes.Equal(bytes.Join(playback.snapshot(), nil), sessionReadyPromptPCM) {
+			t.Fatal("a fast connection should never open a waiting stream")
+		}
+	})
+}
+
 func TestRealtimeWakeupRepeatsUntilSessionReady(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		playback := &recordedPlayback{}
 		voice := NewRealtimeVoiceSession(deviceRealtimeAudio{playback: playback})
 		voice.StartWakeupPrompt()
 		defer voice.StopWakeupPrompt()
+		time.Sleep(connectingPromptDelay)
 		synctest.Wait()
 		first := bytes.Join(playback.snapshot(), nil)
-		if len(first) == 0 {
+		if !bytes.Equal(first, connectingPromptPCM) {
 			t.Fatal("no feedback before provider connection")
 		}
-		time.Sleep(2 * time.Second)
+		time.Sleep(connectingPromptInterval)
 		synctest.Wait()
 		pulses := bytes.Join(playback.snapshot(), nil)
-		if len(pulses) <= len(first) {
-			t.Fatal("wakeup did not repeat while connecting")
+		if playback.starts != 1 || !bytes.Equal(pulses, bytes.Repeat(first, 2)) {
+			t.Fatal("want two evenly spaced pulses on the same playback stream")
 		}
 		// A provider rotation reuses this conversation and its speaker.
 		for range 2 {
@@ -96,8 +126,30 @@ func TestRealtimeWakeupRepeatsUntilSessionReady(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := bytes.Join([][]byte{pulses, sessionReadyPromptPCM, sessionEndPromptPCM}, nil)
-		if bytes.Equal(first, sessionReadyPromptPCM) || !bytes.Equal(bytes.Join(playback.snapshot(), nil), want) {
+		if playback.stops != 1 || bytes.Equal(first, sessionReadyPromptPCM) || !bytes.Equal(bytes.Join(playback.snapshot(), nil), want) {
 			t.Fatal("want the pulses to stop before one distinct ready cue and one end cue")
+		}
+	})
+}
+
+func TestRealtimeWakeupLimitReleasesSpeakerWithoutStoppingConnection(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		playback := &recordedPlayback{}
+		voice := NewRealtimeVoiceSession(deviceRealtimeAudio{playback: playback})
+		voice.StartWakeupPrompt()
+		defer voice.StopWakeupPrompt()
+		time.Sleep(connectingPromptLimit)
+		synctest.Wait()
+		if playback.starts != 1 || playback.stops != 1 || voice.Stopped() {
+			t.Fatal("the pulse limit should close only the waiting stream")
+		}
+		before := bytes.Join(playback.snapshot(), nil)
+		time.Sleep(2 * connectingPromptInterval)
+		if err := voice.PlaySessionReadyPrompt(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(bytes.Join(playback.snapshot(), nil), append(before, sessionReadyPromptPCM...)) {
+			t.Fatal("a late connection should still play the ready cue")
 		}
 	})
 }
@@ -108,6 +160,7 @@ func TestRealtimeStopWhileConnectingSilencesPrompts(t *testing.T) {
 		voice := NewRealtimeVoiceSession(scriptedWebAudio{playback: playback})
 		voice.StartWakeupPrompt()
 		defer voice.StopWakeupPrompt()
+		time.Sleep(connectingPromptDelay)
 		synctest.Wait()
 		before := playback.snapshot()
 		voice.RequestStop()
@@ -118,7 +171,7 @@ func TestRealtimeStopWhileConnectingSilencesPrompts(t *testing.T) {
 		if err := voice.PlaySessionEndPrompt(); err != nil {
 			t.Fatal(err)
 		}
-		if len(before) == 0 || len(playback.snapshot()) != len(before) {
+		if len(before) == 0 || len(playback.snapshot()) != len(before) || playback.stops != 1 {
 			t.Fatal("want browser wakeup audio and no more prompts after cancellation")
 		}
 	})
