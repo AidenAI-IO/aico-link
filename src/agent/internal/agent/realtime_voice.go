@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"aico-agent/internal/agent/tts"
+	"aico-agent/internal/logging"
 )
 
 // RealtimeAudioRoute names where a realtime voice session captures and plays
@@ -82,16 +83,19 @@ func (textRealtimeAudio) Close(string)                      {}
 // carry over. A nil *RealtimeVoiceSession is a device conversation without
 // Web UI controls, as the loop runs without an agent server.
 type RealtimeVoiceSession struct {
-	audio         RealtimeAudioIO
-	ready         atomic.Bool
-	wakeupHandled atomic.Bool
-	muted         atomic.Bool
-	silenced      atomic.Bool
+	audio    RealtimeAudioIO
+	ready    atomic.Bool
+	muted    atomic.Bool
+	silenced atomic.Bool
 	// muteChanged wakes the session loop after a mute change, so it can act
 	// on audio that is already queued.
 	muteChanged chan struct{}
-	stop        chan struct{}
-	stopOnce    sync.Once
+	stopCtx     context.Context
+	requestStop context.CancelFunc
+
+	// Only the daemon's conversation loop drives the startup cues.
+	stopWakeup     func()
+	startupHandled bool
 }
 
 // NewRealtimeVoiceSession returns a conversation on audio that no server
@@ -101,7 +105,8 @@ func NewRealtimeVoiceSession(audio RealtimeAudioIO) *RealtimeVoiceSession {
 }
 
 func newRealtimeVoiceSession(audio RealtimeAudioIO) *RealtimeVoiceSession {
-	return &RealtimeVoiceSession{audio: audio, muteChanged: make(chan struct{}, 1), stop: make(chan struct{})}
+	ctx, cancel := context.WithCancel(context.Background())
+	return &RealtimeVoiceSession{audio: audio, muteChanged: make(chan struct{}, 1), stopCtx: ctx, requestStop: cancel}
 }
 
 // Route reports where this session captures and plays audio.
@@ -121,20 +126,65 @@ func (v *RealtimeVoiceSession) Audio() RealtimeAudioIO {
 	return v.audio
 }
 
-// PlayWakeupPrompt plays the Classic wakeup cue on this conversation's speaker
-// before provider playback opens. Provider rotations reuse the conversation
-// and must not replay the cue.
-func (v *RealtimeVoiceSession) PlayWakeupPrompt(ctx context.Context) error {
-	if v == nil || v.Route() == RealtimeAudioRouteText || !v.wakeupHandled.CompareAndSwap(false, true) || v.SpeakerMuted() {
+// StartWakeupPrompt pulses on the selected speaker while Wi-Fi and the
+// provider connect. Never hold up the connection waiting for playback.
+func (v *RealtimeVoiceSession) StartWakeupPrompt() {
+	if v == nil || !v.voice() || v.Stopped() || v.stopWakeup != nil || v.startupHandled {
+		return
+	}
+	audio := voicePlayback(v, v.audio.Playback())
+	if audio == nil {
+		return
+	}
+	ctx, cancel := context.WithCancel(v.stopCtx)
+	done := make(chan struct{})
+	v.stopWakeup = func() {
+		cancel()
+		<-done
+	}
+	go func() {
+		defer close(done)
+		// Finalize each pulse (local playback needs a complete WAV) and
+		// use the normal drain and settle delay as the pause between pulses.
+		for ctx.Err() == nil {
+			if err := playPromptSound(ctx, audio, promptSoundConnecting, true); err != nil {
+				if ctx.Err() == nil {
+					logging.Warnf("agent", "audio", "Wakeup prompt failed: %v", err)
+				}
+				return
+			}
+		}
+	}()
+}
+
+// StopWakeupPrompt releases the speaker before another cue or teardown.
+func (v *RealtimeVoiceSession) StopWakeupPrompt() {
+	if v != nil && v.stopWakeup != nil {
+		v.stopWakeup()
+		v.stopWakeup = nil
+	}
+}
+
+// PlaySessionReadyPrompt replaces the wakeup pulse once, not on provider rotations.
+func (v *RealtimeVoiceSession) PlaySessionReadyPrompt(ctx context.Context) error {
+	v.StopWakeupPrompt()
+	if v == nil || !v.voice() || v.startupHandled || v.Stopped() {
 		return nil
 	}
-	return playPromptSound(ctx, voicePlayback(v, v.audio.Playback()), promptSoundRecordingStart, true)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	v.startupHandled = true
+	if v.SpeakerMuted() {
+		return nil
+	}
+	return playPromptSound(ctx, voicePlayback(v, v.audio.Playback()), promptSoundSessionReady, true)
 }
 
 // PlaySessionEndPrompt runs after the last provider disconnects, never on
 // rotation or when a conversation was cancelled before reaching audio startup.
 func (v *RealtimeVoiceSession) PlaySessionEndPrompt() error {
-	if v == nil || !v.wakeupHandled.Load() {
+	if v == nil || !v.startupHandled {
 		return nil
 	}
 	return v.playSessionEndPrompt(v.audio.Playback())
@@ -182,30 +232,22 @@ func (v *RealtimeVoiceSession) MuteChanged() <-chan struct{} {
 // StopRequested is closed when the conversation is asked to end: the user
 // pressed End, or the browser that carries its audio disconnected.
 func (v *RealtimeVoiceSession) StopRequested() <-chan struct{} {
-	if v == nil {
+	if v == nil || v.stopCtx == nil {
 		return nil
 	}
-	return v.stop
+	return v.stopCtx.Done()
 }
 
 // Stopped reports whether the conversation was asked to end.
 func (v *RealtimeVoiceSession) Stopped() bool {
-	if v == nil {
-		return false
-	}
-	select {
-	case <-v.stop:
-		return true
-	default:
-		return false
-	}
+	return v != nil && v.stopCtx != nil && v.stopCtx.Err() != nil
 }
 
 // RequestStop asks the conversation to end. It is safe to call more than
 // once and after the conversation has ended.
 func (v *RealtimeVoiceSession) RequestStop() {
-	if v != nil {
-		v.stopOnce.Do(func() { close(v.stop) })
+	if v != nil && v.requestStop != nil {
+		v.requestStop()
 	}
 }
 

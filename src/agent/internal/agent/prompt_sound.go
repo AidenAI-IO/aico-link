@@ -16,8 +16,9 @@ import (
 type promptSoundKind int
 
 const (
-	promptSoundRecordingStart promptSoundKind = iota
+	promptSoundSessionReady promptSoundKind = iota
 	promptSoundAgentSend
+	promptSoundConnecting
 	promptSoundSessionEnd
 
 	promptSoundSampleRate = 16000
@@ -29,15 +30,24 @@ const (
 	promptSoundRetryDelay   = 150 * time.Millisecond
 )
 
-// Wakeup cue in 16 kHz mono s16le.
+// FunnyDude, blipUI5.wav (CC0), filtered and pitched down with a soft
+// attack and a short reverb tail. Converted to 16 kHz mono s16le.
+// https://opengameart.org/content/5-blip-ui-sound-effects
 //
-//go:embed wakeup.pcm
-var wakeupPromptPCM []byte
+//go:embed prompt_sounds/connecting.pcm
+var connectingPromptPCM []byte
 
-// Kenney Interface Sounds, Audio/minimize_006.ogg (CC0), trimmed and resampled.
+// Kenney Interface Sounds (CC0), converted to 16 kHz mono s16le.
 // https://opengameart.org/content/interface-sounds
 //
-//go:embed session_end.pcm
+// Audio/maximize_006.ogg, pitched up and trimmed.
+//
+//go:embed prompt_sounds/session_ready.pcm
+var sessionReadyPromptPCM []byte
+
+// Audio/minimize_006.ogg, trimmed.
+//
+//go:embed prompt_sounds/session_end.pcm
 var sessionEndPromptPCM []byte
 
 func playPromptSound(ctx context.Context, audio tts.AudioServiceBackend, kind promptSoundKind, wait bool) error {
@@ -172,6 +182,10 @@ func retryablePromptStartPlaybackError(err error) bool {
 
 func promptSoundPCM(kind promptSoundKind) []byte {
 	switch kind {
+	case promptSoundConnecting:
+		return connectingPromptPCM
+	case promptSoundSessionReady:
+		return sessionReadyPromptPCM
 	case promptSoundSessionEnd:
 		return sessionEndPromptPCM
 	case promptSoundAgentSend:
@@ -181,7 +195,7 @@ func promptSoundPCM(kind promptSoundKind) []byte {
 			{frequency: 980, duration: 70 * time.Millisecond},
 		})
 	default:
-		return wakeupPromptPCM
+		return nil
 	}
 }
 

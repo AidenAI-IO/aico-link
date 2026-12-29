@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"aico-agent/internal/agent/tts"
 )
@@ -65,30 +67,61 @@ func (a scriptedWebAudio) Recording() AudioRecordingBackend  { return a.recordin
 func (a scriptedWebAudio) Playback() tts.AudioServiceBackend { return a.playback }
 func (scriptedWebAudio) Close(string)                        {}
 
-func TestRealtimeWakeupPromptPlaysOncePerConversation(t *testing.T) {
-	playback := &recordedPlayback{}
-	voice := NewRealtimeVoiceSession(deviceRealtimeAudio{playback: playback})
-	// A cancelled connection that never opened audio has no end cue.
-	if err := voice.PlaySessionEndPrompt(); err != nil {
-		t.Fatal(err)
-	}
-	// A provider reconnect calls the startup path again on the same voice.
-	for range 2 {
-		if err := voice.PlayWakeupPrompt(t.Context()); err != nil {
+func TestRealtimeWakeupRepeatsUntilSessionReady(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		playback := &recordedPlayback{}
+		voice := NewRealtimeVoiceSession(deviceRealtimeAudio{playback: playback})
+		voice.StartWakeupPrompt()
+		defer voice.StopWakeupPrompt()
+		synctest.Wait()
+		first := bytes.Join(playback.snapshot(), nil)
+		if len(first) == 0 {
+			t.Fatal("no feedback before provider connection")
+		}
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		pulses := bytes.Join(playback.snapshot(), nil)
+		if len(pulses) <= len(first) {
+			t.Fatal("wakeup did not repeat while connecting")
+		}
+		// A provider rotation reuses this conversation and its speaker.
+		for range 2 {
+			if err := voice.PlaySessionReadyPrompt(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		time.Sleep(2 * time.Second)
+		voice.RequestStop()
+		if err := voice.PlaySessionEndPrompt(); err != nil {
 			t.Fatal(err)
 		}
-	}
-	played := bytes.Join(playback.snapshot(), nil)
-	if len(played) == 0 || !bytes.Equal(played, promptSoundPCM(promptSoundRecordingStart)) {
-		t.Fatalf("played %d PCM bytes, want one Classic wakeup cue (%d bytes)", len(played), len(wakeupPromptPCM))
-	}
-	voice.RequestStop()
-	if err := voice.PlaySessionEndPrompt(); err != nil {
-		t.Fatal(err)
-	}
-	if got := bytes.Join(playback.snapshot(), nil); !bytes.Equal(got, append(played, sessionEndPromptPCM...)) {
-		t.Fatal("want the wakeup cue followed by the session end cue")
-	}
+		want := bytes.Join([][]byte{pulses, sessionReadyPromptPCM, sessionEndPromptPCM}, nil)
+		if bytes.Equal(first, sessionReadyPromptPCM) || !bytes.Equal(bytes.Join(playback.snapshot(), nil), want) {
+			t.Fatal("want the pulses to stop before one distinct ready cue and one end cue")
+		}
+	})
+}
+
+func TestRealtimeStopWhileConnectingSilencesPrompts(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		playback := &recordedPlayback{}
+		voice := NewRealtimeVoiceSession(scriptedWebAudio{playback: playback})
+		voice.StartWakeupPrompt()
+		defer voice.StopWakeupPrompt()
+		synctest.Wait()
+		before := playback.snapshot()
+		voice.RequestStop()
+		time.Sleep(2 * time.Second)
+		if err := voice.PlaySessionReadyPrompt(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if err := voice.PlaySessionEndPrompt(); err != nil {
+			t.Fatal(err)
+		}
+		if len(before) == 0 || len(playback.snapshot()) != len(before) {
+			t.Fatal("want browser wakeup audio and no more prompts after cancellation")
+		}
+	})
 }
 
 func TestClassicSessionEndPromptFollowsSpeaker(t *testing.T) {

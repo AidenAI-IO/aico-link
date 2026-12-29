@@ -462,7 +462,7 @@ func (d *AudioDialog) StartRecording() error {
 	d.recordActive = true
 
 	// Play the cue tone immediately so the user gets fast feedback.
-	d.playPromptSoundAsync(promptSoundRecordingStart, "recording")
+	d.playPromptSoundAsync(promptSoundSessionReady, "recording")
 
 	// Warmup connections in the background during the recording gap
 	// This saves TLS handshake time for the upcoming LLM/STT/TTS requests
@@ -1188,7 +1188,7 @@ func (d *AudioDialog) TTSOutputActive() bool {
 	return false
 }
 
-// PlaySessionEndPrompt uses the same route as the Classic wakeup cue, even
+// PlaySessionEndPrompt uses the same route as the Classic ready cue, even
 // when the device is running without a Web UI controller.
 func (d *AudioDialog) PlaySessionEndPrompt() error {
 	return d.voiceSession().playSessionEndPrompt(d.devicePlaybackBackend())
@@ -1958,7 +1958,7 @@ func (d *AudioDialog) playPromptSoundAsyncWithWait(kind promptSoundKind, label s
 }
 
 func (d *AudioDialog) playPromptSound(kind promptSoundKind, label string, wait bool) error {
-	if kind == promptSoundRecordingStart {
+	if kind == promptSoundSessionReady {
 		d.playPromptSoundUninterruptible(kind, label, wait)
 		return nil
 	}

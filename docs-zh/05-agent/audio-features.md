@@ -62,6 +62,10 @@ Classic（`stt`）会预加载选定的 Silero VAD 后端。设置
 5. TTS 合成回复，同时麦克风保持开启以支持插话打断；
 6. 会话在以下情况结束：监听超时、达到最大轮数、空闲监听时按下监听按钮、在告别/待机意图之后成功调用 `wait_for_wakeup`，或进程停止。只是口头告别而没有调用该工具不会结束会话。
 
+Classic 在开始录音时播放与 Realtime 相同的上行就绪音，不播放连接等待音。
+
+在 Realtime 语音模式下，唤醒后，当前会话的扬声器会在等待 Wi-Fi 恢复和连接服务商期间循环播放轻柔的脉冲音。会话就绪时，脉冲音切换为一声上行音，随后开始采集麦克风音频。取消或连接失败时，脉冲音停止，不播放就绪音。同一会话内的服务商重连不会重播这两种提示音。脉冲音改编自 [FunnyDude 的 5 Blip UI](https://opengameart.org/content/5-blip-ui-sound-effects)，就绪音改编自 [Kenney 的 Interface Sounds](https://opengameart.org/content/interface-sounds)。两套素材均采用 [CC0](https://creativecommons.org/publicdomain/zero/1.0/) 许可。
+
 Classic 连续语音会话和 Realtime 语音会话正常返回待机时，会通过当前会话的扬声器播放一声短促的下行音。扬声器静音时不播放。单轮对话结束、插话打断、服务商重连和纯文本会话都不会触发该音效。
 
 #### Web UI 语音模式
