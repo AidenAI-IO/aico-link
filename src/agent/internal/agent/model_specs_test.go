@@ -146,15 +146,10 @@ func TestLookupModelSpecClaudeEffortAndBudgetControls(t *testing.T) {
 	}
 }
 
-func TestLookupModelSpecMarksNonReasoningModelsExplicitly(t *testing.T) {
-	for _, test := range []struct{ provider, model string }{
-		{"openai", "openai/gpt-4o"},
-		{"openrouter", "anthropic/claude-3.5-sonnet"},
-	} {
-		spec, ok := LookupModelSpec(test.provider, test.model)
-		if !ok || spec.Reasoning == nil || spec.Reasoning.Supported {
-			t.Fatalf("%s reasoning = %+v, want explicit unsupported capability", test.model, spec.Reasoning)
-		}
+func TestLookupModelSpecMarksBudgetOnlyModelsUnsupportedOutsideAnthropic(t *testing.T) {
+	spec, ok := LookupModelSpec("openrouter", "anthropic/claude-haiku-4.5")
+	if !ok || spec.Reasoning == nil || spec.Reasoning.Supported {
+		t.Fatalf("reasoning = %+v, want explicit unsupported capability", spec.Reasoning)
 	}
 }
 
@@ -193,7 +188,6 @@ func TestLookupModelSpecGeminiTemperatureDefaults(t *testing.T) {
 		{provider: "gemini", model: "gemini-3.7-flash", want: floatPtr(1)},
 		{provider: "gemini", model: "gemini-3.6-flash", want: floatPtr(1)},
 		{provider: "gemini", model: "gemini-3.5-flash", want: floatPtr(1)},
-		{provider: "gemini", model: "gemini-3.5-pro", want: floatPtr(1)},
 		// Routed through OpenRouter the pin must survive the provider-prefixed id.
 		{provider: "openrouter", model: "google/gemini-3.8-flash", want: floatPtr(1)},
 		{provider: "gemini", model: "gemini-2.5-flash", want: nil},

@@ -109,8 +109,8 @@ func realtimeVoicePlaceholders() []ConditionalPlaceholder {
 // unset and keeps the resolve-at-load contract in applyModelTemperatureDefault
 // instead of baking a value into agent.toml.
 //
-// Ids are grouped by pinned value so one condition covers every spelling the
-// registry holds (bare name and provider-prefixed). The registry stays the
+// Ids are grouped by pinned value so one condition covers every bare model name
+// the registry holds. The registry stays the
 // single source of truth: pinning a new model in model_specs.go extends this
 // automatically.
 func modelTemperaturePlaceholders() []ConditionalPlaceholder {

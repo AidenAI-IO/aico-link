@@ -152,9 +152,9 @@ func TestGetLocalizedModelsForProvider(t *testing.T) {
 }
 
 func TestLocalizedModelIncludesProviderScopedReasoningCapability(t *testing.T) {
-	item := ModelDisplayInfo{ID: "gpt-4o"}.localized("openai", localeEnglishUS)
-	if item.Spec == nil || item.Spec.Provider != "openai" || item.Spec.Reasoning == nil || item.Spec.Reasoning.Supported {
-		t.Fatalf("gpt-4o spec = %+v, want provider-scoped spec with reasoning unsupported", item.Spec)
+	item := ModelDisplayInfo{ID: "anthropic/claude-haiku-4.5"}.localized("openrouter", localeEnglishUS)
+	if item.Spec == nil || item.Spec.Provider != "openrouter" || item.Spec.Reasoning == nil || item.Spec.Reasoning.Supported {
+		t.Fatalf("claude-haiku-4.5 spec = %+v, want provider-scoped spec with reasoning unsupported", item.Spec)
 	}
 }
 

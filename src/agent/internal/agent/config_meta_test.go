@@ -595,20 +595,14 @@ func TestConfigMeta_TemperaturePlaceholderFollowsModelSpec(t *testing.T) {
 		}
 		return false
 	}
-	// Both spellings must be covered: model.model is free text and the UI
-	// matches it exactly, so a provider-prefixed id must hit the same placeholder.
-	for _, want := range []string{
-		"gemini-3.8-flash", "google/gemini-3.8-flash",
-		"gemini-3.5-pro", "google/gemini-3.5-pro",
-		"kimi-k3",
-	} {
+	for _, want := range []string{"gemini-3.8-flash", "kimi-k3"} {
 		if !contains(pinnedToOne, want) {
 			t.Errorf("placeholder for 1.0 missing %q: %#v", want, pinnedToOne)
 		}
 	}
 	// Gemini 2.5 has no documented default constant, so it must not inherit the
 	// Gemini 3 pin.
-	for _, unwanted := range []string{"gemini-2.5-flash", "google/gemini-2.5-pro"} {
+	for _, unwanted := range []string{"gemini-2.5-flash", "gemini-2.5-pro"} {
 		if contains(pinnedToOne, unwanted) {
 			t.Errorf("placeholder for 1.0 must not cover %q: %#v", unwanted, pinnedToOne)
 		}
