@@ -2575,9 +2575,9 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 			if err := userContext.AppendMessage(agent.RealtimeUserMessage(userContext, command.request.Message, attachments)); err != nil {
 				return fmt.Errorf("persist realtime chat: %w", err)
 			}
-			delegations.attachments = agent.RealtimeDelegationAttachments(attachments)
-			delegations.attachmentTurn = command.request.RequestID
 		}
+		delegations.attachments = agent.RealtimeDelegationAttachments(attachments)
+		delegations.attachmentTurn = currentTurnID
 		acceptsImages := session.ImageTextSender != nil && realtimevoice.SupportsImageInput(providerName, cfg.VoiceModel.Model)
 		text, images := agent.RealtimeChatInput(command.request.Message, attachments, acceptsImages)
 		send := func() error { return textSession.SendText(command.ctx, text) }

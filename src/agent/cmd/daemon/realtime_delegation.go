@@ -68,8 +68,7 @@ type realtimeDelegations struct {
 	// Only the latest request can end the session. Re-engagement while
 	// the router is running invalidates a close, not ordinary task work.
 	latestRequest string
-	// attachments are the files of the latest message that had any, sent in
-	// attachmentTurn. A later request can still refer to them.
+	// Only delegations originating in this typed turn inherit its files.
 	attachments    []realtimevoice.DelegationAttachment
 	attachmentTurn string
 }
@@ -162,8 +161,9 @@ func (d *realtimeDelegations) enqueue(ctx context.Context, wg *sync.WaitGroup, e
 		d.latestRequest = id
 		// Bind the files now: a newer message can replace them while this
 		// request waits for an earlier decision.
-		event.Delegation.Attachments = d.attachments
-		event.Delegation.AttachmentsInTurn = event.Delegation.TurnID != "" && event.Delegation.TurnID == d.attachmentTurn
+		if event.Delegation.TurnID != "" && event.Delegation.TurnID == d.attachmentTurn {
+			event.Delegation.Attachments = d.attachments
+		}
 	} else {
 		// A withdrawn request must not start work when its decision arrives.
 		if d.boundTaskID(id) == "" && slices.ContainsFunc(d.pending, func(queued pendingDelegation) bool {
@@ -459,9 +459,7 @@ func (d *realtimeDelegations) dispatch(ctx context.Context, event realtimevoice.
 		default:
 			return agenttask.Task{}, errInvalidDelegationPlan
 		}
-		if request.AttachmentsInTurn {
-			next.Prompt = withAttachmentPaths(next.Prompt, request.Attachments)
-		}
+		next.Prompt = withAttachmentPaths(next.Prompt, request.Attachments)
 		next.Cause = agenttask.Cause{TurnID: request.TurnID, ResponseID: event.ResponseID, ItemID: event.ItemID, CallID: request.ID}
 	}
 	if withdrawal && len(stops) == 1 {

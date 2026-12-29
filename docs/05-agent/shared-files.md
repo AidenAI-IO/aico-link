@@ -101,10 +101,14 @@ save is logged and does not stop the turn.
 
 Turns sent while a realtime voice session handles chat accept the same
 attachments. A voice model that accepts images (currently Gemini 3.8 Live) sees
-them directly. Any other voice model receives only the saved paths and delegates
-the request, and a background Worker opens the image with `read_image`, so that
-Worker's model must accept images. Other files always go to a Worker by path,
-so upload them through `POST /api/files` first; inline data is rejected.
+them directly. The voice model is asked to delegate only when the request
+requires a file it cannot see. A background Worker can open images with
+`read_image` if its model accepts images. Upload other files through
+`POST /api/files` first; inline data is rejected.
+
+Only files sent in the current turn are automatically attached to a delegation.
+For follow-ups about earlier files, a background Worker can look up the shared
+path in conversation history with `recall_session_chunks`.
 
 `GET /api/files` advertises `max_upload_bytes`, `available_upload_bytes` (free
 space after a 128 MiB reserve), and `reserved_storage_bytes`. The App checks
