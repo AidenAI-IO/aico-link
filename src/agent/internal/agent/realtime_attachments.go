@@ -20,7 +20,8 @@ func RealtimeUserMessage(manager *contextmanager.ContextManager, input string, a
 func RealtimeChatInput(input string, attachments []InputAttachment, acceptsImages bool) (string, []realtimevoice.Image) {
 	text := attachmentAwarePrompt(input, attachments, nil)
 	var images []realtimevoice.Image
-	unseen, unsaved := false, false
+	var workerPaths []string
+	unsaved := false
 	for _, attachment := range attachments {
 		if attachment.Kind == AttachmentKindImage && acceptsImages && len(attachment.Data) > 0 {
 			images = append(images, realtimevoice.Image{MIMEType: attachmentMIMETypeOrDefault(attachment), Data: attachment.Data})
@@ -29,12 +30,12 @@ func RealtimeChatInput(input string, attachments []InputAttachment, acceptsImage
 		if attachment.Path == "" {
 			unsaved = true
 		} else {
-			unseen = true
+			workerPaths = append(workerPaths, attachment.Path)
 		}
 	}
 	var notes []string
-	if unseen {
-		notes = append(notes, "You cannot see the content of the attached files listed with a path. If the request depends on it, delegate now and include the request and the paths. Do not guess the content.")
+	if len(workerPaths) > 0 {
+		notes = append(notes, "If the request depends on any of the following files, delegate now with the request and the relevant paths. You cannot see their content. Do not guess.\n- "+strings.Join(workerPaths, "\n- "))
 	}
 	if unsaved {
 		notes = append(notes, "An image without a path could not be saved, so nobody can open it. Ask the user to send it again.")

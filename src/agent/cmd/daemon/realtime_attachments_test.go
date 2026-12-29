@@ -61,9 +61,13 @@ func TestRealtimeImageGoesToAWorkerWhenTheVoiceModelCannotSee(t *testing.T) {
 		if err := json.Unmarshal([]byte(input), &state); err != nil {
 			t.Error(err)
 		}
-		// A follow-up still offers the photo to the helper.
-		if len(state.Request.Attachments) != 1 || state.Request.Attachments[0].Path != testPhotoPath {
-			t.Errorf("helper input = %s", input)
+		files := state.Request.Attachments
+		if state.Request.Objective == "describe it" {
+			if len(files) != 1 || files[0].Path != testPhotoPath {
+				t.Errorf("missing photo: %s", input)
+			}
+		} else if len(files) != 0 {
+			t.Errorf("unrelated request inherited files: %s", input)
 		}
 		return `{"actions":[{"action":"create","kind":"background","task":"` + state.Request.Objective + `"}]}`
 	}}
@@ -125,10 +129,10 @@ func TestRealtimeDelegationKeepsItsAttachmentsWhileQueued(t *testing.T) {
 	followUp := &realtimevoice.Delegation{ID: "follow-up", TurnID: "third", Objective: "describe it"}
 	d.enqueue(t.Context(), nil, realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated, Delegation: followUp})
 
-	if !queued.AttachmentsInTurn || len(queued.Attachments) != 1 || queued.Attachments[0].Path != "/share/report.csv" {
+	if len(queued.Attachments) != 1 || queued.Attachments[0].Path != "/share/report.csv" {
 		t.Fatalf("queued request = %+v", queued)
 	}
-	if followUp.AttachmentsInTurn || len(followUp.Attachments) != 1 || followUp.Attachments[0].Path != "/share/new.jpg" {
+	if len(followUp.Attachments) != 0 {
 		t.Fatalf("follow-up = %+v", followUp)
 	}
 	// A longer name in the goal must not hide the attached file.

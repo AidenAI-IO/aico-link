@@ -268,6 +268,16 @@ func TestRealtimeChatForwardsAttachments(t *testing.T) {
 	}
 }
 
+func TestRealtimeChatMixedAttachments(t *testing.T) {
+	photo := InputAttachment{Kind: AttachmentKindImage, Path: "/share/photo.jpg", Data: []byte("jpeg")}
+	report := InputAttachment{Kind: "file", Path: "/share/report.csv"}
+	text, images := RealtimeChatInput("Compare them", []InputAttachment{photo, report}, true)
+	_, note, ok := strings.Cut(text, "\n\n[")
+	if len(images) != 1 || !ok || !strings.Contains(note, report.Path) || strings.Contains(note, photo.Path) {
+		t.Fatalf("images = %v, prompt = %q", images, text)
+	}
+}
+
 func TestRealtimeChatRejectsInlineFiles(t *testing.T) {
 	t.Setenv("AICO_SHARE_DIR", t.TempDir())
 	server := newHistoryPageTestServer(t, 0)

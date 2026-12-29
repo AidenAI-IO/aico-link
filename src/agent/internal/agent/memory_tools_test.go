@@ -1136,6 +1136,7 @@ func TestRecallJournalExcludesCurrentVoiceItem(t *testing.T) {
 }
 
 func TestRecallJournalPagesAndActiveTurn(t *testing.T) {
+	t.Setenv("AICO_SHARE_DIR", "/share")
 	store := NewMultiSessionChunkStore(t.TempDir())
 	store.transcriptFolder = store.sessionFolders[0]
 	journal := newConversationStore("", nil)
@@ -1144,7 +1145,15 @@ func TestRecallJournalPagesAndActiveTurn(t *testing.T) {
 	for i := 0; i < 12; i++ {
 		at := start.Add(time.Duration(i) * time.Hour)
 		req := fmt.Sprint(i)
-		journal.appendMessage(Message{Type: "user", RequestID: req, Content: "topic " + req, Timestamp: at})
+		user := Message{Type: "user", RequestID: req, Content: "topic " + req, Timestamp: at}
+		if i == 11 {
+			user.Attachments = []MessageAttachment{
+				{Kind: "image", Name: "photo.png", Path: "/share/photo-a1b2.png", Data: "inline-data"},
+				{Kind: "file", Path: "/share/report.csv"},
+				{Kind: "audio", Path: "/private/recording.wav"},
+			}
+		}
+		journal.appendMessage(user)
 		answer := "answer"
 		if i == 3 {
 			answer = strings.Repeat("长", 1700) + "Cedar"
@@ -1169,6 +1178,15 @@ func TestRecallJournalPagesAndActiveTurn(t *testing.T) {
 	latest := call(`{"limit":1}`)
 	if len(latest.Results) != 1 || !strings.Contains(latest.Results[0].Summary, "topic 11") {
 		t.Fatalf("current request leaked: %+v", latest)
+	}
+	photo := call(`{"tags":["photo-a1b2"]}`)
+	if len(photo.Results) != 1 || photo.Results[0].ChunkID != latest.Results[0].ChunkID {
+		t.Fatalf("attachment lookup = %+v", photo)
+	}
+	summary := photo.Results[0].Summary
+	if !strings.Contains(summary, "/share/photo-a1b2.png") || !strings.Contains(summary, "/share/report.csv") ||
+		strings.Contains(summary, "inline-data") || strings.Contains(summary, "recording.wav") {
+		t.Fatalf("unexpected recalled attachments: %s", summary)
 	}
 	day := `{"start_time":"2026-12-12T00:00:00Z","end_time":"2026-12-13T00:00:00Z","offset":%d}`
 	first := call(fmt.Sprintf(day, 0))

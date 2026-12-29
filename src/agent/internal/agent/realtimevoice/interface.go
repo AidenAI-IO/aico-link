@@ -388,12 +388,8 @@ type Delegation struct {
 	Objective  string              `json:"objective,omitempty"`
 	Reason     string              `json:"reason,omitempty"`
 	Context    []DelegationMessage `json:"context,omitempty"`
-	// Attachments are the files of the user's latest message that had any. The
-	// client adds them for the router; providers never send them.
+	// The client supplies only the files sent with this turn.
 	Attachments []DelegationAttachment `json:"attachments,omitempty"`
-	// AttachmentsInTurn marks attachments sent with this request's own message,
-	// not with an earlier one it may refer to.
-	AttachmentsInTurn bool `json:"-"`
 }
 
 type DelegationAttachment struct {
