@@ -55,8 +55,9 @@ Before downloading partition assets, the updater:
 
 1. Selects only the assets needed for the inactive slot.
 2. Skips target partitions whose recorded hash already matches.
-3. Removes stale cache entries while preserving verified assets and valid
-   resumable `.part` files.
+3. Keeps verified assets and partial downloads named `<asset>.<sha256>.part`
+   using the archive SHA-256 from the signed manifest. It removes stale
+   partials, including older `<asset>.part` files without a digest.
 4. Subtracts bytes already present in valid partial downloads.
 5. Reads `statfs(...).Bavail` from the dedicated OTA filesystem.
 6. Rejects the update before the first asset request when available bytes are
