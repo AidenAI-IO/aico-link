@@ -31,6 +31,8 @@ CLUSTER = object_schema({"title": STRING, "cause": STRING,
                               "pattern": STRING}),
     "targets": STRINGS, "source_paths": STRINGS, "evidence": STRINGS})
 DIAGNOSIS = object_schema({"summary": STRING, "clusters": {"type": "array", "items": CLUSTER},
+    "insufficient_evidence": {"type": "array", "items": object_schema({
+        "task": STRING, "detail_file": STRING, "reason": STRING})},
     # Failures attributed to grading or setup; they are never agent findings.
     "evaluation_issues": {"type": "array", "items": object_schema({
         "task": STRING, "kind": {"type": "string", "enum": ["evaluator", "environment"]},
@@ -135,8 +137,8 @@ def ask(workspace: Path, prompt: str, schema: dict, *, timeout: float = 900) -> 
         raise ValueError("AUTO_IMPROVE_REVIEW_MAX_TURNS must be between 8 and 100")
     prompt += (f"\nYou have at most {max_turns} turns including tool calls and final output. "
                "Batch independent reads where possible. Finish with the requested structured output "
-               "before exhausting this budget; mark unresolved cases insufficient_evidence rather "
-               "than continuing an open-ended investigation.")
+               "before exhausting this budget. Distinguish cases examined with insufficient evidence "
+               "from tasks you never reviewed.")
     if agent in ("opencode", "chat-completions"):
         if agent == "opencode":
             from ci.auto_improve import opencode_review as backend

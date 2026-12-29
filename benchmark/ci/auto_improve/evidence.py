@@ -10,6 +10,10 @@ from ci.plan import load_catalog
 from runner.analysis import AnalysisConfig, redact_text
 from runner.metrics import status_fields
 
+# Keep individual values readable in one tool response. Oversized fields
+# remain intact in the per-task file, with a pointer in the index.
+INDEX_FIELD_CHARS = 1600
+
 
 def sanitize(value: Any) -> Any:
     if isinstance(value, dict):
@@ -53,8 +57,9 @@ def catalog_tasks(root: Path) -> dict[str, dict]:
 
 
 def source_failures_window(artifact: Path, sources: list[tuple[str, str]],
-                           tasks: dict[str, dict], *, empty: frozenset[str] = frozenset()) -> tuple[list[dict], list[str]]:
-    """Aggregate each task's observations across every daily run in the selected window."""
+                           tasks: dict[str, dict], *, empty: frozenset[str] = frozenset(),
+                           excluded_judge_errors: dict[str, int] | None = None) -> tuple[list[dict], list[str]]:
+    """Group observations by task, excluding only attempts the benchmark could not judge."""
     prefixes = {f"ci-{source_id}-{attempt}-": f"{source_id}-{attempt}" for source_id, attempt in sources}
     grouped: dict[str, list[dict]] = {}
     warnings = []
@@ -78,6 +83,10 @@ def source_failures_window(artifact: Path, sources: list[tuple[str, str]],
             warnings.append(f"{run_dir.name}: results unavailable: {exc}")
             continue
         for row in rows:
+            if str(row.get("status", "")).strip().lower() == "judge_error":
+                if excluded_judge_errors is not None:
+                    excluded_judge_errors[source_identity] = excluded_judge_errors.get(source_identity, 0) + 1
+                continue
             task_id = row.get("task_id")
             if (not isinstance(task_id, str) or not task_id or Path(task_id).name != task_id
                     or task_id in {".", ".."} or "\\" in task_id):
@@ -91,12 +100,13 @@ def source_failures_window(artifact: Path, sources: list[tuple[str, str]],
                 warnings.append(f"{run_dir.name}:{task_id}: invalid attempt identity")
                 continue
             key = f"{case_id}:{task_id}"
-            success, failure_class, eligible = status_fields(row)
+            _, failure_class, eligible = status_fields(row)
             item = {"key": key, "source": source_identity, "status": row.get("status"),
                     "failure_class": failure_class, "agent_eligible": eligible, "repeat": repeat,
                     "metrics": row.get("metrics"), "rubric": row.get("rubric"),
                     "hard_assertion_failures": row.get("hard_assertion_failures"),
-                    "final_response": row.get("final_response"), "task": source_tasks.get(task_id),
+                    "task_prompt": row.get("task_prompt"), "final_response": row.get("final_response"),
+                    "task": source_tasks.get(task_id),
                     "current_task": tasks.get(key, {}).get("task"),
                     "manifest": {k: manifest.get(k) for k in ("git_sha", "agent_model", "judge_config",
                                   "suite_sha256", "target_platform", "execution_environment")}}
@@ -129,6 +139,59 @@ def source_failures_window(artifact: Path, sources: list[tuple[str, str]],
         warnings.append("No completed suite manifests in source window")
     return failures, warnings
 
+
+def _tool_label(call: dict) -> str:
+    """Show the operation and exceptional flags, keeping arguments and results in the trace."""
+    flags = []
+    if call.get("is_error"):
+        flags.append("error")
+    if call.get("has_result") is False:
+        flags.append("no result")
+    if call.get("not_dispatched"):
+        flags.append("not dispatched")
+    return str(call.get("tool") or "?") + (f" [{', '.join(flags)}]" if flags else "")
+
+
+def _tool_sequence(calls: list[dict]) -> list[str]:
+    sequence = []
+    for call in calls:
+        label = _tool_label(call)
+        nested = call.get("device_cli_calls")
+        if isinstance(nested, list) and nested:
+            label += " (" + ", ".join(_tool_label(c) for c in nested if isinstance(c, dict)) + ")"
+        sequence.append(f"{call.get('step', '?')}: {label}")
+    return sequence
+
+
+def index_observation(record: dict) -> dict:
+    """Expose recorded outcomes without copying tool inputs, results or conversation history."""
+    entry = {k: record[k] for k in ("source", "repeat", "status", "failure_class", "agent_eligible") if k in record}
+    if status_fields(record)[0] is True:
+        return entry
+    metrics = record["metrics"] if isinstance(record.get("metrics"), dict) else {}
+    judge = record["judge"] if isinstance(record.get("judge"), dict) else {}
+    trace = record["trace"] if isinstance(record.get("trace"), dict) else {}
+    fields = {
+        "task_prompt": record.get("task_prompt") or (record.get("task") or {}).get("prompt"),
+        "hard_assertion_failures": record.get("hard_assertion_failures"),
+        "rubric": record.get("rubric") or judge.get("verdicts"),
+        "judge_notes": judge.get("overall_notes"),
+        "error": metrics.get("error"),
+        "first_failure_stage": metrics.get("first_failure_stage"),
+        "final_response": (record["final_response"] if record.get("final_response") is not None
+                           else trace.get("final_response")),
+    }
+    calls = trace.get("tool_calls")
+    if isinstance(calls, list) and all(isinstance(call, dict) for call in calls):
+        fields["tool_sequence"] = _tool_sequence(calls)
+    for key, value in fields.items():
+        if value is None or (value == [] and key != "tool_sequence"):
+            continue
+        if len(json.dumps(value, ensure_ascii=False)) > INDEX_FIELD_CHARS:
+            entry.setdefault("detail_only", []).append(key)
+        else:
+            entry[key] = value
+    return entry
 
 
 def source_identity(source_id: str, attempt: str) -> str:

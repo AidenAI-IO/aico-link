@@ -48,6 +48,31 @@ def test_window_keeps_each_days_outcome_and_exact_task_definition(tmp_path):
         ("41-1", "failed", ["41"]), ("42-1", "passed", ["42"])]
 
 
+def test_exclude_judge_errors_per_attempt_before_loading_evidence(tmp_path):
+    for number in (41, 42):
+        run = tmp_path / f"benchmark/runs/ci-{number}-1-case"
+        run.mkdir(parents=True)
+        (run / "manifest.json").write_text("{}")
+        rows = [{"task_id": task, "status": "judge_error"} for task in ("only", "mixed", "passed")]
+        if number == 42:
+            rows.extend([{"task_id": "mixed", "attempt": 2, "status": "failed",
+                          "metrics": {"error": "request judge failed"}},
+                         {"task_id": "passed", "attempt": 2, "status": "passed"}])
+        (run / "results.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+        detail = run / "tasks/mixed/attempt_1"
+        detail.mkdir(parents=True)
+        (detail / "trace.json").write_text("invalid JSON must never be loaded")
+    excluded = {}
+    failures, warnings = evidence.source_failures_window(
+        tmp_path, [("41", "1"), ("42", "1")], {}, excluded_judge_errors=excluded)
+    assert not warnings and excluded == {"41-1": 3, "42-1": 3}
+    [failure] = failures
+    assert (failure["key"], failure["failure_count"], failure["run_count"]) == ("case:mixed", 1, 1)
+    [attempt] = failure["observations"]
+    assert attempt["repeat"] == 2 and attempt["metrics"]["error"] == "request judge failed"
+    assert policy.failing_runs(failures, ["case:mixed"]) == 1
+
+
 def test_tool_error_symptom_matches_only_failed_tool_results():
     symptom = {"kind": "tool_error", "pattern": "socket"}
     ok = {"content": json.dumps({"ok": True, "text": "socket ready"})}
@@ -412,7 +437,7 @@ def test_chat_review_retains_task_when_older_evidence_expires(chat_review, monke
     stage, replies, requests = chat_review
     (stage / "trace").write_text("a" * 1000)
     (stage / "details").write_text("b" * 1000)
-    result = {"summary": "no finding", "clusters": [], "evaluation_issues": []}
+    result = {"summary": "no finding", "clusters": [], "evaluation_issues": [], "insufficient_evidence": []}
     replies.extend([{"requests": [{"read": "trace"}]}, {"requests": [{"read": "details"}]}, result])
     assert review.ask(stage, "diagnose", review.DIAGNOSIS) == result
     last = requests[-1]["messages"]
@@ -502,17 +527,30 @@ def test_cost_reporting_distinguishes_missing_prices_from_zero(costs, total, mea
 
 
 def test_diagnosis_index_keeps_large_evidence_in_addressable_files(tmp_path):
-    payload = {"failures": [{"key": "a:one", "status": "failed", "failure_class": "agent",
-                            "agent_eligible": True, "rubric": [{"id": "saved", "verdict": "no", "reason": "missing"}],
-                            "history": {"messages": ["detail " * 10000]},
-                            "task": {"prompt": "Save the note"}}],
+    failed = {**observation("41-1"), "repeat": 1, "task_prompt": "Save the note",
+              "metrics": {"error": "long " * 2000},
+              "rubric": [{"id": "saved", "verdict": "no", "reason": "missing"}],
+              "judge": {"overall_notes": "Nothing saved"}, "history": {"messages": ["detail " * 10000]},
+              "hard_assertion_failures": [{"id": "required_tools", "actual": "no save"}],
+              "trace": {"final_response": "I forgot", "tool_calls": [
+                  {"step": 1, "tool": "read", "input": {"data": "inner " * 10000}},
+                  {"step": 2, "tool": "shell", "is_error": True, "device_cli_calls": [
+                      {"tool": "screenshot"}, {"tool": "touch_gesture", "not_dispatched": True}]}]}}
+    payload = {"failures": [{"key": "a:one", "failure_count": 1, "run_count": 2,
+                             "observations": [failed, observation("42-1", success=True)]}],
                "history": {"runs": [{"id": i, "details": "history " * 1000} for i in range(100)]},
                "feedback": [], "configuration": {"model": "test"}}
     stage = driver.workspace(tmp_path, "diagnosis", tmp_path, payload, include_code=False)
     index = json.loads((stage / "input.json").read_text())
     assert (stage / "input.json").stat().st_size < 10000
     entry = index["failures"][0]
-    assert entry["key"] == "a:one" and entry["rubric"] == payload["failures"][0]["rubric"]
+    first, second = entry["observations"]
+    assert first["rubric"] == failed["rubric"] and first["judge_notes"] == "Nothing saved"
+    assert first["hard_assertion_failures"] == failed["hard_assertion_failures"]
+    assert first["detail_only"] == ["error"] and "error" not in first
+    assert first["task_prompt"] == "Save the note" and first["final_response"] == "I forgot"
+    assert first["tool_sequence"] == ["1: read", "2: shell [error] (screenshot, touch_gesture [not dispatched])"]
+    assert second["status"] == "passed" and "tool_sequence" not in second
     assert json.loads((stage / entry["detail_file"]).read_text()) == payload["failures"][0]
     assert json.loads((stage / index["history"]["detail_file"]).read_text()) == payload["history"]
 
@@ -686,7 +724,7 @@ def observation(source, success=False, eligible=True):
 
 
 def analyze(tmp_path, monkeypatch, clusters, *, outcome="failed", audit=None, feedback=(), evaluation_issues=(),
-            failing_runs=2, eligible=True, run_error=None, max_issues=None):
+            failing_runs=2, eligible=True, run_error=None, max_issues=None, insufficient=None, daily_statuses=None):
     """Run the driver on a synthetic two-day window with mocked model sessions and task runs."""
     for kind in ("AGENT", "JUDGE"):
         for field in ("MODEL", "PROVIDER", "BASE_URL", "API_KEY"):
@@ -704,7 +742,8 @@ def analyze(tmp_path, monkeypatch, clusters, *, outcome="failed", audit=None, fe
     keys = sorted({"a:one", *(t for c in clusters for t in c["targets"] if not t.startswith("z:"))})
     tasks = {k: {"case_id": k.split(":")[0], "environment": "isolated", "runnable": True,
                  "suite": "suites/memory_v1.json", "task": {"id": k.split(":")[1]}} for k in keys}
-    failures = [{"key": k, "observations": [observation(s, eligible=eligible) for s in ("41-1", "42-1")[:failing_runs]]
+    failures = [{"key": k, "run_count": 2,
+                 "observations": [observation(s, eligible=eligible) for s in ("41-1", "42-1")[:failing_runs]]
                  + [observation(s, success=True) for s in ("41-1", "42-1")[failing_runs:]]} for k in keys]
     runs = []
     analyze.rejudge = []
@@ -720,8 +759,13 @@ def analyze(tmp_path, monkeypatch, clusters, *, outcome="failed", audit=None, fe
         return {**status, "task_id": key.split(":")[1], "evidence": str(directory / "evidence")}
     def ask(_out, name, _repo, payload, *args, **kwargs):
         if name == "diagnosis":
-            return {"summary": "Window summary", "clusters": clusters, "evaluation_issues": [
-                {"task": t, "kind": "evaluator", "reason": "r", "evidence": []} for t in evaluation_issues]}
+            accounted = {t for c in clusters for t in c["targets"]} | set(evaluation_issues)
+            rest = [{"task": t, "reason": "No common cause", "detail_file": f"details/failure-{i:03d}.json"}
+                    for i, t in enumerate(keys, 1) if t not in accounted]
+            return {"summary": "Window summary", "clusters": clusters,
+                    "insufficient_evidence": rest if insufficient is None else insufficient,
+                    "evaluation_issues": [{"task": t, "kind": "evaluator", "reason": "r",
+                                           "evidence": ["details/failure-001.json"]} for t in evaluation_issues]}
         if callable(audit):
             return audit(payload)
         # Like a real auditor, cite the staged fresh attempt and a historical detail file.
@@ -734,7 +778,14 @@ def analyze(tmp_path, monkeypatch, clusters, *, outcome="failed", audit=None, fe
     monkeypatch.setattr(driver, "git", lambda *a: "0123456789abcdef")
     monkeypatch.setattr(driver, "tracked_files", lambda _repo: {"src/agent/memory.go", "benchmark/runner/judge.py"})
     monkeypatch.setattr(driver.evidence, "catalog_tasks", lambda _repo: tasks)
-    monkeypatch.setattr(driver.evidence, "source_failures_window", lambda *a, **k: (failures, []))
+    if daily_statuses is None:
+        monkeypatch.setattr(driver.evidence, "source_failures_window", lambda *a, **k: (failures, []))
+    else:
+        for number, status in enumerate(daily_statuses, 41):
+            run = source / f"benchmark/runs/ci-{number}-1-a"
+            run.mkdir(parents=True)
+            (run / "manifest.json").write_text("{}")
+            (run / "results.jsonl").write_text(json.dumps({"task_id": "one", "status": status}) + "\n")
     monkeypatch.setattr(driver, "ask", ask)
     monkeypatch.setattr(driver.execution, "prepare", lambda *a, **k: None)
     monkeypatch.setattr(driver.execution, "remove_images", lambda images: None)
@@ -742,6 +793,41 @@ def analyze(tmp_path, monkeypatch, clusters, *, outcome="failed", audit=None, fe
     state = driver.run(repo, source, out)
     drafts = json.loads((out / "issues.json").read_text()) if (out / "issues.json").is_file() else []
     return state, drafts, runs, out
+
+
+@pytest.mark.parametrize("other", ["judge_error", "passed", "failed"])
+def test_only_retained_daily_runs_appear_in_issues(tmp_path, monkeypatch, other):
+    state, drafts, runs, out = analyze(tmp_path, monkeypatch, [cluster()], daily_statuses=["judge_error", other])
+    assert sum(state["excluded_judge_errors"].values()) == (2 if other == "judge_error" else 1)
+    if other == "failed":
+        [draft] = drafts
+        assert "| 1/1 | yes |" in draft["body"] and "failed in 1/1 daily runs" in draft["observation"]
+        assert state["diagnosis_coverage"]["reviewed"] == 1
+    else:
+        assert state["status"] == "no_failures" and not drafts and not runs
+        assert not (out / "diagnosis.json").exists()
+
+
+@pytest.mark.parametrize("clusters,insufficient", [
+    ([], []),
+    ([cluster(targets=["a:two"])], []),
+    ([], [{"task": "a:one", "reason": "Unclear", "detail_file": "details/failure-002.json"}]),
+    ([cluster()], [{"task": "z:invented", "reason": "Unclear", "detail_file": "details/failure-001.json"}]),
+    ([cluster(source_paths=[])], []),
+])
+def test_incomplete_diagnosis_cannot_publish_or_settle(tmp_path, monkeypatch, clusters, insufficient):
+    state, drafts, runs, _ = analyze(tmp_path, monkeypatch, clusters, insufficient=insufficient)
+    assert state["status"] == "blocked" and not runs and not drafts
+    coverage = state["diagnosis_coverage"]
+    assert coverage["missing"] == ["a:one"] or coverage["unexpected"] == ["z:invented"]
+    assert not policy.processed_marker("refs/heads/main", "41-1", state["status"], publish=True)
+
+
+@pytest.mark.parametrize("evaluation", [[], ["a:one"]])
+def test_fully_reviewed_window_can_have_zero_findings(tmp_path, monkeypatch, evaluation):
+    state, drafts, runs, _ = analyze(tmp_path, monkeypatch, [], evaluation_issues=evaluation)
+    assert state["status"] == "completed" and not runs and not drafts
+    assert state["diagnosis_coverage"]["reviewed"] == 1
 
 
 def test_reproduced_and_audited_finding_becomes_one_issue_for_a_coding_agent(tmp_path, monkeypatch):

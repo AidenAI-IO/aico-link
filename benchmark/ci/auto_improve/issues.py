@@ -111,7 +111,7 @@ def body(finding: dict, manifest: dict, run_url: str) -> str:
         reproduced = finding.get("reproduction", {}).get(target)
         state = ("yes" if reproduced["reproduced"] else f"no ({clean(reproduced['reason'], 120)})") if reproduced else "not run"
         lines.append(f"| `{target}` | {tasks.get(target, {}).get('environment', 'unknown')} | "
-                     f"{finding['failures_by_target'].get(target, 0)}/{finding['window_runs']} | {state} |")
+                     f"{finding['failures_by_target'][target]}/{finding['runs_by_target'][target]} | {state} |")
     lines += ["", "## Reproduce"]
     runnable = [t for t in key["targets"] if t in tasks and tasks[t].get("suite")]
     if runnable:
@@ -149,7 +149,7 @@ def observation(finding: dict, manifest: dict, run_url: str) -> str:
     lines = [f"<!-- auto-improve-observation:{manifest['source']} -->",
              f"Still observed in {window(manifest)}, analyzed on {revision(manifest)}.", ""]
     for target in finding["key"]["targets"]:
-        lines.append(f"- `{target}`: failed in {finding['failures_by_target'].get(target, 0)}/{finding['window_runs']} "
+        lines.append(f"- `{target}`: failed in {finding['failures_by_target'][target]}/{finding['runs_by_target'][target]} "
                      f"daily runs" + ("; reproduced" if target in reproduced else "; not reproduced"))
     lines += ["", f"Daily outcomes: `finding-{finding['number']}/daily-observations.json` in the evidence artifact."]
     if run_url:

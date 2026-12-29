@@ -42,9 +42,17 @@ flowchart TD
    run that failed before any task ran (its artifact holds only the dashboard)
    stays in the window as an empty source. Discovery also loads the repository's
    existing auto-improve issues and how people resolved them.
-2. **Diagnosis.** A read-only review session examines all failures with their
-   traces, judge reasons, screenshots and source code, and groups failures that
-   share one root cause into findings. Each finding has a domain:
+   Before grouping attempts, the driver excludes daily results with status
+   `judge_error` and records the excluded count per run in `manifest.json`.
+   Other attempts of the same task stay in the window. A tool reporting a
+   judge error during a failed task still counts as a failure. Each task's
+   failure ratio uses only days with at least one retained attempt.
+2. **Diagnosis.** One read-only session scans the task index in `input.json`
+   before investigating likely causes. It compares outcomes across days,
+   failed assertions, rubric verdicts, judge notes, replies and ordered tool
+   calls. Fields listed in `detail_only` are available in full in the linked
+   task detail. The reviewer checks the original evidence, relevant screenshots
+   and source code before grouping tasks that share one root cause. Each finding has a domain:
    - `agent`: agent Go code, prompts, tool descriptions or skills;
    - `benchmark`: evaluation defects in the runner, task definitions, grading or
      environment, with an observable symptom such as a setup failure, judge error,
@@ -58,7 +66,12 @@ flowchart TD
    observed failing in the window, cites no existing repository source file, or
    has no evidence. Agent findings must target agent-eligible failures that the
    diagnosis did not itself attribute to the evaluator or environment. Benchmark
-   findings need a valid symptom.
+   findings need a valid symptom. Every indexed task needs a screened finding,
+   an evaluation or environment explanation citing its detail file, or a reason
+   for insufficient evidence tied to that file. The driver records coverage
+   in `manifest.json`. Missing or unexpected task keys block the run before
+   reproduction, publication or marking the window processed. A complete
+   review can still produce zero issues.
 4. **Reproduction.** Findings whose tasks this runner can execute (`isolated` and
    `mobilegym`) run each target task once on current `main`, in a fresh daemon. An agent finding reproduces
    when the attempt fails and is evaluable; a judge error or environment failure

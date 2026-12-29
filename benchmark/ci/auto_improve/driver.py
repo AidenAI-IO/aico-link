@@ -25,10 +25,10 @@ def progress(stage: str) -> None:
     print(f"[auto-improve] {stage}", flush=True)
 
 
-def write(path: Path, value) -> None:
+def write(path: Path, value, *, indent: int = 2) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_suffix(".tmp")
-    temp.write_text(json.dumps(evidence.sanitize(value), indent=2, ensure_ascii=False) + "\n")
+    temp.write_text(json.dumps(evidence.sanitize(value), indent=indent, ensure_ascii=False) + "\n")
     temp.replace(path)
 
 
@@ -45,6 +45,10 @@ def trusted_authors() -> set[str]:
     """Accounts whose issue metadata the pipeline trusts: the workflow token's bot and an optional bot user."""
     extra = os.environ.get("AUTO_IMPROVE_ISSUE_AUTHOR", "")
     return {"github-actions[bot]", *(name.strip() for name in extra.split(",") if name.strip())}
+
+
+def detail_file(number: int) -> str:
+    return f"details/failure-{number:03d}.json"
 
 
 def workspace(out: Path, name: str, repo: Path, payload: dict, *, include_code: bool = True,
@@ -91,12 +95,10 @@ def workspace(out: Path, name: str, repo: Path, payload: dict, *, include_code: 
         details.mkdir()
         indexed = []
         for number, failure in enumerate(staged["failures"], 1):
-            detail_file = f"details/failure-{number:03d}.json"
-            write(path / detail_file, failure)
-            summary = {key: failure.get(key) for key in
-                       ("key", "failure_count", "run_count", "status", "failure_class", "agent_eligible", "rubric",
-                        "hard_assertion_failures", "final_response") if key in failure}
-            summary["detail_file"] = detail_file
+            write(path / detail_file(number), failure)
+            summary = {k: failure[k] for k in ("key", "failure_count", "run_count", "agent_eligible") if k in failure}
+            summary["observations"] = [evidence.index_observation(o) for o in failure["observations"]]
+            summary["detail_file"] = detail_file(number)
             indexed.append(summary)
         staged["failures"] = indexed
         history = staged.get("history")
@@ -104,7 +106,7 @@ def workspace(out: Path, name: str, repo: Path, payload: dict, *, include_code: 
             history_file = "details/history.json"
             write(path / history_file, history)
             staged["history"] = {"detail_file": history_file}
-    write(path / "input.json", staged)
+    write(path / "input.json", staged, indent=0)
     return path
 
 
@@ -116,8 +118,7 @@ def ask(out: Path, name: str, repo: Path, payload: dict, prompt: str, schema: di
     progress(f"review start: {name}")
     stage = workspace(out, name, repo, payload, image_root=image_root)
     try:
-        result = review.ask(stage, "Read input.json and source-files.json (exact available code paths), then relevant source/evidence files. " + prompt, schema,
-                            timeout=min(900, remaining))
+        result = review.ask(stage, prompt, schema, timeout=min(900, remaining))
         write(out / f"{name}.json", result)
         progress(f"review completed: {name}")
         return result
@@ -147,18 +148,25 @@ def compact_issues(feedback: list[dict], trusted: set[str]) -> list[dict]:
 
 
 DIAGNOSIS_PROMPT = (
-    "Read input.json first. It indexes ALL failures; detail_file points to the full task, trace, judge and "
-    "image references. Inspect relevant detail files and screenshots when the index alone cannot support a "
-    "conclusion. Historical data is optional and on demand. Review every failure and its judge evidence, "
-    "cluster supported common root causes, and copy each target verbatim from a failure's `key` in input.json; "
+    "Read the entire input.json index first, paging if needed. Compare outcomes across days and group similar "
+    "symptoms before opening files. Benchmark judge_error attempts have been excluded. Start with the failed "
+    "assertions, rubric verdicts, actual answers and ordered tool calls in observations. A field in detail_only "
+    "is available in detail_file. For promising groups and ambiguous cases, inspect the relevant original "
+    "traces, judge evidence and screenshots there. Check source-files.json for exact paths as needed. "
+    "Account for every task. Use clusters only for supported findings with valid source paths and evidence. "
+    "For grading or setup problems include the exact detail_file as an entry in evaluation_issues.evidence. "
+    "For other examined tasks use insufficient_evidence with the exact task key, its detail_file and a "
+    "concrete reason tied to the evidence. "
+    "Omit tasks you did not examine, including when out of turns. Never classify them as insufficient_evidence. "
+    "Cluster supported common root causes and copy each target verbatim from a failure's `key` in input.json; "
     "never invent or abbreviate one. Each cluster "
     "becomes at most one issue for a developer, so only group failures that share one root cause. "
-    "Inspect source code before claiming a root cause; source_paths must contain exact existing repository "
-    "source files, never details/trace/history files. Use source_paths=[] and fix_target=unknown if the cause "
-    "is not established. Inspect supplied images for visual claims; absent images or unresolved "
+    "Inspect original task evidence and source before claiming a root cause. source_paths must contain "
+    "existing repository source files, never details/trace/history files. "
+    "Inspect supplied images for visual claims; absent images or unresolved "
     "coordinate/fixture alternatives mean insufficient_evidence. Attribute grading or setup problems to the "
     "benchmark (benchmark_code/task_definition) and list those tasks in evaluation_issues; they are never agent "
-    "defects. For a benchmark finding, name an observable symptom: setup_failure, judge_error, "
+    "defects. For a benchmark finding, name an observable symptom: setup_failure, "
     "environment_failure, tool_error (matching failed tool result text), hard_assertion (matching id/actual), "
     "or error_text (matching metrics error), with a short literal pattern: text matched case-insensitively, "
     "with | separating alternatives (no regular expressions). For agent or external_code "
@@ -172,7 +180,8 @@ DIAGNOSIS_PROMPT = (
     "and mark a cluster supported only when the evidence establishes its cause. Do not propose code edits.")
 
 AUDIT_PROMPT = (
-    "You are the independent auditor deciding whether this finding becomes a GitHub issue. A wrong issue "
+    "Read input.json and source-files.json for exact paths. You are the independent auditor deciding "
+    "whether this finding becomes a GitHub issue. A wrong issue "
     "costs more than a missed one, so try to refute it first. reproduction holds ONE fresh attempt per target "
     "on current main: its classification, a result summary, and `evidence`, the attempt's directory under "
     "attempts/ (evidence-index.json lists every file; tasks/<task_id>/trace.json and history.json hold the tool "
@@ -227,6 +236,7 @@ def rescope(finding: dict, targets: list[str], failures: list[dict], feedback: l
     finding.update({"key": key, "signature": policy.digest(key)[:24],
                     "failing_runs": policy.failing_runs(failures, targets),
                     "failures_by_target": {t: finding["failures_by_target"][t] for t in targets},
+                    "runs_by_target": {t: finding["runs_by_target"][t] for t in targets},
                     "tasks": {t: finding["tasks"][t] for t in targets if t in finding["tasks"]},
                     "reproduction": {t: r for t, r in finding.get("reproduction", {}).items() if t in targets},
                     "reproduced_targets": [t for t in finding.get("reproduced_targets", []) if t in targets],
@@ -261,7 +271,7 @@ def cite_artifacts(verdict: dict, finding: dict, out: Path) -> dict:
         if directory:
             replacements["attempts/" + policy.digest(directory)[:20]] = Path(directory).relative_to(out).as_posix()
     for index, target in enumerate(finding["key"]["targets"], 1):
-        replacements[f"details/failure-{index:03d}.json"] = f"daily-run observations of {target}"
+        replacements[detail_file(index)] = f"daily-run observations of {target}"
     def rewrite(value):
         if isinstance(value, str):
             for staged, cited in replacements.items():
@@ -290,9 +300,27 @@ def screen(cluster: dict, failures: list[dict], evaluation_issues: dict, tracked
     paths = [p for p in dict.fromkeys(cluster["source_paths"]) if policy.source_path(p) and p in tracked]
     if not paths:
         raise policy.InvalidFinding("Finding cites no existing repository source file")
-    if not cluster["evidence"]:
+    if not any(ref.strip() for ref in cluster["evidence"]):
         raise policy.InvalidFinding("Finding cites no evidence")
     return {"domain": domain, "targets": targets, "source_paths": paths}
+
+
+def diagnosis_coverage(failures: list[dict], diagnosis: dict, findings: list[dict]) -> dict:
+    """Only screened candidates and explicit evidence-based dispositions count."""
+    details = {f["key"]: detail_file(i) for i, f in enumerate(failures, 1)}
+    mentioned = {t for cluster in diagnosis["clusters"] for t in cluster["targets"]}
+    reviewed = {t for finding in findings if "key" in finding for t in finding["key"]["targets"]}
+    for item in diagnosis["evaluation_issues"]:
+        mentioned.add(item["task"])
+        path = details.get(item["task"])
+        if path and item["reason"].strip() and path in item["evidence"]:
+            reviewed.add(item["task"])
+    for item in diagnosis["insufficient_evidence"]:
+        mentioned.add(item["task"])
+        if item["reason"].strip() and details.get(item["task"]) == item["detail_file"]:
+            reviewed.add(item["task"])
+    return {"total": len(details), "reviewed": len(reviewed & details.keys()),
+            "missing": sorted(details.keys() - reviewed), "unexpected": sorted(mentioned - details.keys())}
 
 
 def run(repo: Path, source_dir: Path, out: Path) -> dict:
@@ -314,8 +342,10 @@ def run(repo: Path, source_dir: Path, out: Path) -> dict:
         raise ValueError("Missing benchmark configuration: " + ", ".join(missing))
     deadline = time.monotonic() + int(os.environ.get("AUTO_IMPROVE_TIMEOUT_SECONDS", "7200"))
     tasks = evidence.catalog_tasks(repo)
+    excluded_judge_errors = {}
     failures, warnings = evidence.source_failures_window(
         source_dir, [tuple(i.split("-")) for i in identities], tasks,
+        excluded_judge_errors=excluded_judge_errors,
         empty=frozenset(source.get("empty_artifacts", [])))
     # Agent eligibility comes from failed observations only: a passing day says nothing
     # about whether the failing ones were the agent's fault.
@@ -336,6 +366,7 @@ def run(repo: Path, source_dir: Path, out: Path) -> dict:
              "repository_url": (f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/"
                                 f"{os.environ['GITHUB_REPOSITORY']}" if os.environ.get("GITHUB_REPOSITORY") else ""),
              "warnings": warnings, "findings": [], "status": "running", "max_new_issues": max_new,
+             "excluded_judge_errors": excluded_judge_errors,
              "empty_sources": source.get("empty_artifacts", []),
              "configuration": {k: v for k, v in execution.benchmark_environment().items()
                                if k.endswith(("_MODEL", "_BASE_URL", "_PROVIDER"))}}
@@ -372,6 +403,7 @@ def run(repo: Path, source_dir: Path, out: Path) -> dict:
             key = policy.finding_key(checked["domain"], checked["targets"])
             finding.update({"key": key, "source_paths": checked["source_paths"], "signature": policy.digest(key)[:24],
                             "failing_runs": policy.failing_runs(failures, key["targets"]), "window_runs": window_runs,
+                            "runs_by_target": {t: observed[t]["run_count"] for t in key["targets"]},
                             "failures_by_target": {t: policy.failing_runs(failures, [t]) for t in key["targets"]},
                             "tasks": {t: {k: tasks[t].get(k) for k in
                                           ("suite", "environment", "case_id", "execution_mode", "target_platform")}
@@ -389,6 +421,12 @@ def run(repo: Path, source_dir: Path, out: Path) -> dict:
             if not runnable and finding["failing_runs"] < policy.PERSISTENT_RUNS:
                 finding.update({"status": "not_persistent",
                                 "reason": f"Cannot run on main and failed in only {finding['failing_runs']} daily run(s)"})
+        coverage = diagnosis_coverage(failures, diagnosis, findings)
+        state["diagnosis_coverage"] = coverage
+        if coverage["missing"] or coverage["unexpected"]:
+            state["status"] = "blocked"
+            state["error"] = "Incomplete diagnosis. Check diagnosis_coverage in manifest.json."
+            return state
         # One fresh attempt per target on current main, sharing one image build.
         pending = [f for f in findings if f["status"] == "reproduce"]
         attempts: dict[tuple[str, bool], dict] = {}
@@ -537,6 +575,11 @@ def summarize(state: dict, out: Path) -> None:
              f"Execution status: **{state['status']}**. New issues: "
              f"{sum(f['status'] == 'issue_ready' for f in state['findings'])}; updates: "
              f"{sum(f['status'] == 'update_ready' for f in state['findings'])}.", ""]
+    excluded = sum(state.get("excluded_judge_errors", {}).values())
+    lines.append(f"Excluded benchmark judge errors: {excluded} attempts.")
+    if coverage := state.get("diagnosis_coverage"):
+        lines.append(f"Diagnosis coverage: {coverage['reviewed']}/{coverage['total']} tasks.")
+    lines.append("")
     cost = state.get("review_cost") or {}
     if cost.get("total_sessions"):
         estimate = f"${cost['estimated_cost_usd']:.3f}" if cost["estimated_cost_usd"] is not None else "unavailable"
