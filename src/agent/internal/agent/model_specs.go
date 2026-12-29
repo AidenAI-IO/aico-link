@@ -18,17 +18,17 @@ import (
 // Only models that support both image input and tool/function calling are
 // listed here, since those are the capabilities the agent relies on.
 var modelSpecRegistry = map[string]model.ModelSpec{
-	// OpenAI GPT-5.x family (vision + tool calling). ContextWindow is the total
-	// advertised window; MaxOutput is reserved from it only when the request
-	// sends it as the output limit (see defaultOutputReservation).
-	// GPT-6.x. Astra and Sol reject a custom temperature, so pin the API default
-	// of 1 instead of letting the global fallback apply.
+	// OpenAI GPT-5.x and GPT-6.x families (vision + tool calling). ContextWindow
+	// is the total advertised window; MaxOutput is reserved from it only when the
+	// request sends it as the output limit (see defaultOutputReservation).
+	// Astra, Sol, and GPT-5.5 Pro reject a custom temperature, so pin the API
+	// default of 1 instead of letting the global fallback apply.
 	"gpt-6.3-astra": {ContextWindow: 1_050_000, MaxOutput: 128_000, DefaultTemperature: floatPtr(1), Reasoning: effortReasoning([]string{"low", "medium", "high", "xhigh", "max"}, false)},
 	"gpt-6.2-sol":   {ContextWindow: 1_050_000, MaxOutput: 128_000, DefaultTemperature: floatPtr(1), Reasoning: effortReasoning([]string{"low", "medium", "high", "xhigh", "max"}, false)},
 	"gpt-6.1-terra": {ContextWindow: 1_050_000, MaxOutput: 128_000, Reasoning: effortReasoning([]string{"none", "low", "medium", "high", "xhigh", "max"}, true)},
 	"gpt-6-luna":    {ContextWindow: 1_050_000, MaxOutput: 128_000, Reasoning: effortReasoning([]string{"none", "low", "medium", "high", "xhigh", "max"}, true)},
 	"gpt-5.5":       {ContextWindow: 1_050_000, MaxOutput: 128_000, Reasoning: effortReasoning([]string{"none", "low", "medium", "high", "xhigh"}, true)},
-	"gpt-5.5-pro":   {ContextWindow: 1_050_000, MaxOutput: 128_000, Reasoning: effortReasoning([]string{"medium", "high", "xhigh"}, true)},
+	"gpt-5.5-pro":   {ContextWindow: 1_050_000, MaxOutput: 128_000, DefaultTemperature: floatPtr(1), Reasoning: effortReasoning([]string{"medium", "high", "xhigh"}, false)},
 	"gpt-5.4":       {ContextWindow: 1_050_000, MaxOutput: 128_000, Reasoning: effortReasoning([]string{"none", "low", "medium", "high", "xhigh"}, true)},
 	"gpt-5.4-mini":  {ContextWindow: 400_000, MaxOutput: 128_000, Reasoning: effortReasoning([]string{"none", "low", "medium", "high", "xhigh"}, true)},
 
@@ -51,12 +51,12 @@ var modelSpecRegistry = map[string]model.ModelSpec{
 	// official model cards. The effort lists mirror the thinking_level values
 	// each model accepts: Gemini 4 Carbon, 3.8, 3.7, and the 2.5 models take
 	// low/medium/high; Neon and Hydrogen add xhigh; 3.6, 3.5 Flash, and 3.5
-	// Flash-Lite add minimal; Helium adds both. No Gemini
-	// model here can disable thinking, so none set CanDisable. Pin low on the
-	// current Flash models to keep voice interactions responsive.
+	// Flash-Lite add minimal; Helium adds both. No Gemini model here can
+	// disable thinking, so none set CanDisable. Pin low on Gemini 4, Helium, and
+	// the current Flash models to keep voice interactions responsive.
 	//
-	// The Gemini 3 and newer models pin DefaultTemperature to their documented default of
-	// 1.0. Google strongly recommends leaving temperature there for all Gemini 3
+	// The Gemini 3 and newer models pin DefaultTemperature to their documented
+	// default of 1.0. Google strongly recommends leaving temperature there for all Gemini 3
 	// models, warning that setting it below 1.0 may cause looping or degraded
 	// performance on complex reasoning and math tasks. Without this pin the
 	// global defaultModelTemperature (0.2) applies, so every request would ship

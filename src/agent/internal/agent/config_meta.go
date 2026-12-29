@@ -110,9 +110,8 @@ func realtimeVoicePlaceholders() []ConditionalPlaceholder {
 // instead of baking a value into agent.toml.
 //
 // Ids are grouped by pinned value so one condition covers every bare model name
-// the registry holds. The registry stays the
-// single source of truth: pinning a new model in model_specs.go extends this
-// automatically.
+// the registry holds. The registry stays the single source of truth: pinning a
+// new model in model_specs.go extends this automatically.
 func modelTemperaturePlaceholders() []ConditionalPlaceholder {
 	grouped := map[float64][]string{}
 	for id, spec := range modelSpecRegistry {
@@ -368,7 +367,7 @@ func ConfigMeta() ConfigMetadata {
 							{Value: "low", Label: "low"},
 							{Value: "medium", Label: "medium"},
 							{Value: "high", Label: "high"},
-							{Value: "xhigh", Label: "xhigh", Providers: []string{"anthropic", "openrouter", "openai", CodexProvider, "kimi", "kimi-cn", "volcengine"}},
+							{Value: "xhigh", Label: "xhigh", Providers: []string{"anthropic", "openrouter", "openai", CodexProvider, "kimi", "kimi-cn", "volcengine", "gemini"}},
 							{Value: "max", Label: "max", Providers: []string{"anthropic", "openrouter", "openai", "kimi", "kimi-cn", "volcengine", "deepseek"}},
 						},
 						Default: defaults.Model.ReasoningEffort},

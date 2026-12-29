@@ -867,7 +867,7 @@ func interactionContentText(content []interactionContent) string {
 
 func normalizeInteractionsThinkingLevel(value string) string {
 	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "minimal", "low", "medium", "high":
+	case "minimal", "low", "medium", "high", "xhigh":
 		return strings.ToLower(strings.TrimSpace(value))
 	default:
 		return ""

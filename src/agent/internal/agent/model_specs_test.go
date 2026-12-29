@@ -101,6 +101,7 @@ func TestDeepSeekV41OmitsRejectedReasoningEfforts(t *testing.T) {
 func TestFixedTemperatureModelsPinDefault(t *testing.T) {
 	for _, id := range [][2]string{
 		{"openai", "gpt-6.2-sol"},
+		{"openai", "gpt-5.5-pro"},
 		{"anthropic", "claude-sonnet-5-5"},
 		{"anthropic", "claude-opus-5"},
 		{"kimi", "kimi-k3.1-pro"},
