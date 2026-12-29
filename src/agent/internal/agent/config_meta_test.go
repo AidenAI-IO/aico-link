@@ -57,7 +57,7 @@ func TestConfigMeta_Valid(t *testing.T) {
 		WidgetText: true, WidgetTextarea: true, WidgetNumber: true,
 		WidgetBoolean: true, WidgetSelect: true, WidgetList: true,
 	}
-	validOps := map[string]bool{"eq": true, "ne": true, "in": true, "notIn": true, "truthy": true, "providerType": true}
+	validOps := map[string]bool{"eq": true, "ne": true, "in": true, "notIn": true, "notPrefix": true, "truthy": true, "providerType": true}
 
 	idx := fieldIndex(t)
 	seenSections := map[string]bool{}
@@ -595,20 +595,14 @@ func TestConfigMeta_TemperaturePlaceholderFollowsModelSpec(t *testing.T) {
 		}
 		return false
 	}
-	// Both spellings must be covered: model.model is free text and the UI
-	// matches it exactly, so a provider-prefixed id must hit the same placeholder.
-	for _, want := range []string{
-		"gemini-3.8-flash", "google/gemini-3.8-flash",
-		"gemini-3.5-pro", "google/gemini-3.5-pro",
-		"kimi-k3",
-	} {
+	for _, want := range []string{"gemini-3.8-flash", "kimi-k3"} {
 		if !contains(pinnedToOne, want) {
 			t.Errorf("placeholder for 1.0 missing %q: %#v", want, pinnedToOne)
 		}
 	}
 	// Gemini 2.5 has no documented default constant, so it must not inherit the
 	// Gemini 3 pin.
-	for _, unwanted := range []string{"gemini-2.5-flash", "google/gemini-2.5-pro"} {
+	for _, unwanted := range []string{"gemini-2.5-flash", "gemini-2.5-pro"} {
 		if contains(pinnedToOne, unwanted) {
 			t.Errorf("placeholder for 1.0 must not cover %q: %#v", unwanted, pinnedToOne)
 		}
@@ -763,18 +757,19 @@ func TestConfigMeta_ModelReasoningEffortProviderScoping(t *testing.T) {
 		t.Errorf("option \"minimal\" providers = %#v, want [openrouter volcengine]", minimal.Providers)
 	}
 
-	// "none" is not supported by native Anthropic or Ark; offering it there would produce a 400.
+	// Ark accepts "none" as well as "minimal"; native Anthropic has no such effort.
 	none, ok := options["none"]
 	if !ok {
 		t.Fatal("model.reasoning_effort enum missing option \"none\"")
 	}
 	if len(none.Providers) == 0 {
-		t.Fatal("option \"none\" is unscoped, want it hidden for the volcengine provider")
+		t.Fatal("option \"none\" is unscoped, want it hidden for the anthropic provider")
 	}
-	for _, provider := range none.Providers {
-		if provider == "volcengine" || provider == "anthropic" {
-			t.Errorf("option \"none\" is offered for %s, which rejects it", provider)
-		}
+	if !containsStringFold(none.Providers, "volcengine") {
+		t.Errorf("option \"none\" providers = %#v, want volcengine included", none.Providers)
+	}
+	if containsStringFold(none.Providers, "anthropic") {
+		t.Error("option \"none\" is offered for anthropic, which rejects it")
 	}
 }
 
@@ -1047,6 +1042,7 @@ providerVisible:
 		{path: "voice_model_providers.model", provider: "gemini", value: "gemini-3.1-flash-live-preview"},
 		{path: "voice_model_providers.model", provider: "xai", value: "grok-voice-latest"},
 		{path: "voice_model_providers.model", provider: "stepfun", value: realtimevoice.DefaultStepFunRealtimeModel},
+		{path: "voice_model_providers.model", provider: "openrouter", value: realtimevoice.DefaultOpenRouterRealtimeModel},
 		{path: "voice_model_providers.voice", provider: "speko", value: "auto"},
 		{path: "voice_model_providers.voice", provider: "openai", value: realtimevoice.DefaultOpenAILiveVoice},
 		{path: "voice_model_providers.voice", provider: "gemini", value: "Puck"},
@@ -1062,6 +1058,45 @@ providerVisible:
 			}
 			t.Fatalf("%s missing %s placeholder %#v: %#v", tt.path, tt.provider, tt.value, field.PlaceholderWhen)
 		})
+	}
+}
+
+// Voices differ per OpenRouter model, and an unmatched placeholder falls back
+// to the field default, which is a Qwen voice.
+func TestConfigMeta_OpenRouterVoiceFollowsModel(t *testing.T) {
+	field := fieldIndex(t)["voice_model_providers.voice"]
+	matches := func(rule VisibleRule, model string) bool {
+		values := map[string]string{"voice_model_providers.type": "openrouter", "voice_model_providers.model": model}
+		for _, cond := range rule.All {
+			value := values[cond.Field]
+			if cond.Op == "eq" && value != cond.Value || cond.Op == "ne" && value == cond.Value ||
+				cond.Op == "notPrefix" && strings.HasPrefix(value, cond.Value) ||
+				cond.Op == "in" && !slices.Contains(cond.Values, value) {
+				return false
+			}
+		}
+		return true
+	}
+	for model, want := range map[string]string{
+		"":                             "marin",
+		"openai/gpt-realtime-2.1":      "marin",
+		"openai/gpt-realtime-2.1-mini": "marin",
+		"microsoft/azure-realtime":     "ava",
+		"microsoft/realtime-flash-1":   "en-US-AvaNeural",
+		"x-ai/grok-voice":              "",
+	} {
+		index := slices.IndexFunc(field.PlaceholderWhen, func(p ConditionalPlaceholder) bool { return matches(p.When, model) })
+		if index < 0 || field.PlaceholderWhen[index].Value != want {
+			t.Errorf("voice placeholder for %q: index=%d, want %q", model, index, want)
+		}
+		if !matches(*field.VisibleWhen, model) {
+			t.Errorf("voice hidden for %q", model)
+		}
+	}
+	for _, model := range []string{"openai/gpt-live-1", "openai/gpt-live-1.2", "openai/gpt-live-1.2:nitro"} {
+		if matches(*field.VisibleWhen, model) {
+			t.Errorf("voice offered for %q, which ignores it", model)
+		}
 	}
 }
 

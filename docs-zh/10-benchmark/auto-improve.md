@@ -131,9 +131,9 @@ issue 元数据是正文中的一段隐藏注释。只有由工作流机器人�
 | 名称 | 类型 | 用途 |
 | --- | --- | --- |
 | `AUTO_IMPROVE_ENABLED` | Variable | 选择启用定时执行；默认禁用 |
-| `AUTO_IMPROVE_REVIEW_AGENT` | Variable | 诊断和审计共用的审阅器，可选 `chat-completions`（默认）或 `claude-code` |
+| `AUTO_IMPROVE_REVIEW_AGENT` | Variable | 诊断和审计共用的审阅器，可选 `opencode`（默认）、`chat-completions` 或 `claude-code` |
 | `AUTO_IMPROVE_REVIEW_MODEL` | Variable | 所选网关接受的模型 ID |
-| `AUTO_IMPROVE_REVIEW_BASE_URL` | Variable | Chat Completions 必填的 API 基础地址，或 Claude Code 可选的 Anthropic Messages 基础地址 |
+| `AUTO_IMPROVE_REVIEW_BASE_URL` | Variable | OpenCode 和 Chat Completions 必填的 API 基础地址，或 Claude Code 可选的 Anthropic Messages 基础地址 |
 | `AUTO_IMPROVE_REVIEW_API_KEY` | Secret | 审阅模型凭据；只提供给审阅会话 |
 | `AUTO_IMPROVE_REVIEW_MAX_TURNS` | Variable | 每个审阅会话的轮数，默认 48，范围 8-100 |
 | `AUTO_IMPROVE_MAX_ISSUES` | Variable | 每次运行的新 issue 数，默认 3；在已有 issue 上的评论不计入 |
@@ -141,21 +141,31 @@ issue 元数据是正文中的一段隐藏注释。只有由工作流机器人�
 | `AUTO_IMPROVE_ISSUE_AUTHOR` | Variable | 该机器人 token 的登录名，使其创建的 issue 在去重时被信任 |
 | `AUTO_IMPROVE_DELAY_HOURS` | Variable | 每日运行完成后的最短等待时间；默认 3 |
 
-内置的 Chat Completions 审阅器会在基础地址（例如 `https://gateway.example/v1`）后追加
-`/chat/completions`，并将审阅密钥作为 Bearer token。请选择支持 JSON 对象模式和截图输入的模型。
-审阅器在本地解析 JSON 请求，支持读取文件、按字面文本搜索和按通配符匹配路径。模型无需支持原生工具调用。
+工作流默认安装固定版本的 OpenCode CLI。基础地址填写兼容 OpenAI 的 API 根地址
+（例如 `https://gateway.example/v1`）。网关需要支持流式 Chat Completions、原生工具调用和截图输入。
+OpenCode 原样使用配置的模型 ID，并将审阅密钥作为 Bearer token。诊断和独立审计各自使用全新的会话，
+仅允许在暂存工作区内使用 `read`、`grep` 和 `glob`。OpenCode 在会话预算内预留两轮。
+当 JSON 解析或字段校验失败时，它会在同一会话中关闭工具并请求修正结果。只有这次请求的输出
+被截断或仍请求调用工具时，才使用第二轮。CLI 自动续跑也算一轮。运行清单会记录每次格式修正的
+结束原因。驱动程序会拒绝未完成、未通过字段校验或修改了已有有效审计结论的结果。
+即使 JSON 对象前后有说明文字，格式修正也必须保留原有结论。如果其中多个对象的有效结论
+互相冲突，审计会在格式修正前失败。
+
+如果网关不支持原生工具调用，可以选择 `chat-completions`，使用内置的 JSON 审阅器。
+它使用相同的 API 根地址，需要网关支持 JSON 对象模式。
 
 如果现有部署使用 Anthropic Messages，请在下次运行前将 `AUTO_IMPROVE_REVIEW_AGENT` 设为
 `claude-code`。只有这个选项会安装 Claude Code。CLI 通过 `ANTHROPIC_BASE_URL` 接收去掉末尾
 `/v1` 的基础地址，通过 `ANTHROPIC_API_KEY` 接收审阅密钥。
 
-[行业机会分析周报](../../.github/workflows/industry-analysis-weekly.yml)共用审阅器、模型、基础地址和
-审阅密钥。周报会话不使用工具。手动运行时设置 `dry_run=true` 即可预览报告，不会发布。
+[行业机会分析周报](../../.github/workflows/industry-analysis-weekly.yml)共用模型、基础地址和审阅密钥。
+选择 OpenCode 后，周报仍直接调用 Chat Completions，不使用工具。手动运行时设置
+`dry_run=true` 即可预览报告，不会发布。
 
-两个工作流都会请求 DeepSeek 模型关闭思考模式，为 JSON 留出更多输出空间。如果网关报告达到长度上限，
-自动改进会提高输出上限并重试当前轮次一次，行业分析会请求一次更短的报告。两个工作流都会拒绝截断的结果。
+OpenCode 和内置审阅器都会请求 DeepSeek 模型关闭思考模式。如果输出被截断，内置审阅器会提高输出上限
+并重试当前轮次一次，行业分析会请求一次更短的报告。两个工作流都会拒绝截断的结果。
 
-两种审阅器都只能读取暂存的证据和源代码，输出都必须通过同一套校验。复现使用独立的
+所有审阅器都只能读取暂存的证据和源代码，输出都必须通过同一套校验。复现使用独立的
 `BENCHMARK_AGENT_*` 和 `BENCHMARK_JUDGE_*` 凭据。只有发布作业可以写入 issue。
 
 每个审阅会话默认 48 轮，限时 15 分钟。驱动程序总预算两小时，作业上限 150 分钟。

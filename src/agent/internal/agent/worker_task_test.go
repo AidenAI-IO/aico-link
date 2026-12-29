@@ -195,7 +195,8 @@ func TestWorkerProgressReplaysNativeHistoryOnlyOnSameModel(t *testing.T) {
 		manager := NewModelManager(ModelConfig{Provider: "fake", Model: "main", HelperModel: id}, ProxyConfig{})
 		target := &workerReplayModel{scriptedModel: &scriptedModel{responses: []*llms.ContentResponse{contentResponse("summary")}}}
 		if id == "helper" {
-			configuredHelper(manager).model = target
+			// Progress summaries use the low-latency helper generation.
+			configuredFastHelper(manager).model = target
 		} else {
 			manager.model = target
 		}

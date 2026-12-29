@@ -131,17 +131,18 @@ func TestRolePromptConstrainsArtifactRecoveryReads(t *testing.T) {
 // uppercase FILE-style operand, a pipe, or end of line — plus membership in a
 // slash-separated tool list (dd/jq/fq). It deliberately does not match English
 // prose such as "evaluates jq expressions", "; jq is absent", or "a jq command
-// fails", so guidance can still explain why jq must not be invoked.
+// fails", so guidance can still mention jq without invoking it.
 //
 // Note it must catch jq inside a comma-separated example list ("count=4096,
 // jq -c FILE") and inside a slash-separated tool list, since those are the two
 // forms the original guidance actually used.
 var jqCommandFormPattern = regexp.MustCompile(`/jq\b|\bjq(?:[ \t]+(?:-{1,2}[a-zA-Z]|['".$]|[A-Z_]{2,})|[ \t]*(?:$|\||/))`)
 
-// findJqCommandForms reports every jq invocation in text. The board rootfs
-// ships fq/yq/rg but no jq, so guidance must never hand the model a jq
-// command: it fails with "not found" and the model then falls back to python3
-// with an ever-growing slice bound, looping on one artifact.
+// findJqCommandForms reports every jq invocation in text. Current images
+// ship jq, but boards on an older rootfs may lack it while fq is present, so
+// guidance must never hand the model a jq command: where jq is missing, the
+// model falls back to python3 with an ever-growing slice bound, looping on one
+// artifact.
 func findJqCommandForms(text string) []string {
 	var found []string
 	for _, match := range jqCommandFormPattern.FindAllString(text, -1) {
@@ -150,10 +151,10 @@ func findJqCommandForms(text string) []string {
 	return found
 }
 
-func TestRolePromptDoesNotSuggestUninstalledJqBinary(t *testing.T) {
+func TestRolePromptPrefersFqOverJqCommands(t *testing.T) {
 	profile := testPromptProfile(AgentConfig{})
 	if forms := findJqCommandForms(profile.SystemPrompt); len(forms) > 0 {
-		t.Fatalf("system prompt invokes uninstalled jq binary %v; use fq, which evaluates jq expressions:\n%s", forms, profile.SystemPrompt)
+		t.Fatalf("system prompt invokes jq %v, which older images lack; use fq, which evaluates jq expressions:\n%s", forms, profile.SystemPrompt)
 	}
 	for _, want := range []string{
 		"inspect the actual structure",

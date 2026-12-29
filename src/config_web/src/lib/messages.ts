@@ -36,6 +36,21 @@ export const messages: Record<string, Record<string, string>> = {
     'connection.disconnected_title': 'Aico Link disconnected',
     'connection.disconnected_help':
       'This page is no longer available. Go back and reconnect Aico Link.',
+    'connection.rebooting_title': 'Aico Link is restarting',
+    'connection.rebooting_help':
+      'The connection drops while it restarts. This page reloads once it is back, usually in about a minute.',
+    'connection.agent_restarting_title': 'Agent is restarting',
+    'connection.agent_restarting_help':
+      'The connection drops for a few seconds. This page reloads once it is back.',
+    'connection.updating_title': 'Updating. Aico Link will restart',
+    'connection.updating_help':
+      'The device restarts during the update, so losing the connection is expected. Keep it powered and connected; this page reloads once it is back, usually within 1 to 3 minutes.',
+    'connection.resetting_title': 'Aico Link is resetting',
+    'connection.resetting_help':
+      'The device erases its data and restarts, so the connection drops. Reconnect and set it up again once it is back.',
+    'connection.recovery_title': 'Aico Link is entering recovery mode',
+    'connection.recovery_help':
+      'The device stays in USB Loader mode, so settings are unavailable. This page reloads once it boots normally.',
     'storage.full_backup_caption': 'Full data backup',
     'backup.browser_required': 'Open this page in a computer browser to create a full backup.',
     'action.reboot': 'Restart device',
@@ -788,6 +803,7 @@ export const messages: Record<string, Record<string, string>> = {
     'config.fields.voice_model_providers.type.options.stepfun': 'StepFun · StepAudio Realtime',
     'config.fields.voice_model_providers.type.options.volcengine':
       'Volcengine · Doubao Seed Realtime',
+    'config.fields.voice_model_providers.type.options.openrouter': 'OpenRouter Realtime',
     'config.fields.voice_model_providers.upstream_provider.label': 'Realtime engine',
     'config.fields.voice_model_providers.upstream_provider.options.google': 'Google Gemini Live',
     'config.fields.voice_model_providers.upstream_provider.options.xai': 'xAI Grok Voice',
@@ -996,6 +1012,8 @@ export const messages: Record<string, Record<string, string>> = {
     'ui.retry': 'Retry',
     'ui.request_timeout': 'The request timed out. Please try again.',
     'ui.network_error': 'Could not connect. Check your network connection and try again.',
+    'ui.agent_unreachable':
+      'The Agent is not running or is restarting, so this cannot be loaded right now. Try again in a moment.',
     'wifi.connection_timeout': 'The Wi-Fi connection timed out. Please try again.',
     'basic.language_title': 'Language & Time Zone',
     'basic.language_description':
@@ -1017,6 +1035,8 @@ export const messages: Record<string, Record<string, string>> = {
       'Backups can be restored in the app; to create one, open this page in a computer browser.',
     'storage.full_backup_intro':
       'Back up all Agent data and settings (memory, sessions, device identity and more) to this computer or phone, or restore an Aico Link backup.',
+    'storage.full_backup_intro_embedded':
+      'Back up all Agent data and settings (memory, sessions, device identity and more) to a computer, or restore an Aico Link backup.',
     'storage.config_backup_caption': 'Agent configuration only (.toml)',
     'memory.screen_enabled': 'Screen memory',
     'memory.screen_enabled_help':
@@ -1032,10 +1052,15 @@ export const messages: Record<string, Record<string, string>> = {
     'advanced.reboot_recovery_body':
       'Entering USB Loader mode does not erase data. Settings will be unavailable until the device boots normally again.',
     'advanced.reboot_recovery_started':
-      'Recovery requested. Reload this page after the device boots normally.',
+      'Recovery requested. This page reloads after the device boots normally.',
     'lan.title': 'LAN access',
     'lan.on': 'On',
     'lan.off': 'Off',
+    'lan.addresses': 'Addresses',
+    'lan.addresses_help':
+      'Open these addresses in a browser on a device on the same local network.',
+    'lan.addresses_none': 'Not connected to a local network',
+    'lan.interface_wired': 'Ethernet',
     'lan.help':
       'When on, devices on the same local network can also reach the settings page (ports 80 and 443) and the Agent (ports 8080 and 8443), and SSH and the web terminal once a device password is set. When off, only the USB connection can. MCP uses its own tokens and is not affected.',
     'lan.no_password_warning':
@@ -1512,6 +1537,19 @@ export const messages: Record<string, Record<string, string>> = {
     'action.confirm': '确认',
     'connection.disconnected_title': 'Aico Link 已断开连接',
     'connection.disconnected_help': '当前页面无法继续操作。请返回并重新连接 Aico Link。',
+    'connection.rebooting_title': 'Aico Link 正在重启',
+    'connection.rebooting_help':
+      '重启期间连接会暂时断开，恢复后页面会自动刷新，通常需要 1 分钟左右。',
+    'connection.agent_restarting_title': 'Agent 正在重启',
+    'connection.agent_restarting_help': '连接会断开几秒，恢复后页面会自动刷新。',
+    'connection.updating_title': '正在更新，Aico Link 会重启',
+    'connection.updating_help':
+      '更新过程中设备会重启，连接暂时断开是正常的。请保持供电和 USB 连接，恢复后页面会自动刷新，通常需要 1～3 分钟。',
+    'connection.resetting_title': 'Aico Link 正在恢复出厂设置',
+    'connection.resetting_help': '设备会清除数据并重启，连接会断开。完成后请重新连接并设置。',
+    'connection.recovery_title': 'Aico Link 正在进入恢复模式',
+    'connection.recovery_help':
+      '设备会停在 USB 刷机模式（Loader），期间无法访问设置页面。正常启动后，页面会自动刷新。',
     'storage.full_backup_caption': '完整数据备份',
     'backup.browser_required': '请在电脑浏览器中打开此页面以创建完整备份。',
     'action.reboot': '重启设备',
@@ -2198,6 +2236,7 @@ export const messages: Record<string, Record<string, string>> = {
     'config.fields.voice_model_providers.type.options.xai': 'xAI Grok Voice',
     'config.fields.voice_model_providers.type.options.stepfun': '阶跃 · StepAudio Realtime',
     'config.fields.voice_model_providers.type.options.volcengine': '火山引擎 · 豆包 Seed Realtime',
+    'config.fields.voice_model_providers.type.options.openrouter': 'OpenRouter Realtime',
     'config.fields.voice_model_providers.upstream_provider.label': '实时语音引擎',
     'config.fields.voice_model_providers.upstream_provider.options.google': 'Google Gemini Live',
     'config.fields.voice_model_providers.upstream_provider.options.xai': 'xAI Grok Voice',
@@ -2398,6 +2437,7 @@ export const messages: Record<string, Record<string, string>> = {
     'ui.retry': '重试',
     'ui.request_timeout': '请求超时，请稍后重试。',
     'ui.network_error': '无法连接，请检查网络后重试。',
+    'ui.agent_unreachable': 'Agent 未运行或正在重启，暂时无法读取，请稍后重试。',
     'wifi.connection_timeout': '连接 Wi-Fi 超时，请稍后重试。',
     'basic.language_title': '语言与时区',
     'basic.language_description':
@@ -2418,6 +2458,8 @@ export const messages: Record<string, Record<string, string>> = {
     'storage.backup_app_hint': '在 App 中可以恢复备份；创建备份需要在电脑浏览器中打开本页。',
     'storage.full_backup_intro':
       '将 Agent 数据和设置（记忆、会话、设备身份等）完整备份到当前电脑或手机，或从 Aico Link 备份恢复。',
+    'storage.full_backup_intro_embedded':
+      '将 Agent 数据和设置（记忆、会话、设备身份等）完整备份到电脑，或从 Aico Link 备份恢复。',
     'storage.config_backup_caption': '仅 Agent 配置（.toml）',
     'memory.screen_enabled': '屏幕记忆',
     'memory.screen_enabled_help':
@@ -2430,10 +2472,14 @@ export const messages: Record<string, Record<string, string>> = {
     'advanced.reboot_recovery_hint': '通过 USB 刷写固件（Loader 模式）',
     'advanced.reboot_recovery_body':
       '设备将进入 USB 刷机模式（Loader），不会清除数据。重新正常启动前，设置页面将无法访问。',
-    'advanced.reboot_recovery_started': '已请求进入恢复模式。正常启动后请刷新页面。',
+    'advanced.reboot_recovery_started': '已请求进入恢复模式。正常启动后，页面会自动刷新。',
     'lan.title': '局域网访问',
     'lan.on': '已开启',
     'lan.off': '已关闭',
+    'lan.addresses': '访问地址',
+    'lan.addresses_help': '在同一局域网的设备上，用浏览器打开这些地址。',
+    'lan.addresses_none': '未连接到局域网',
+    'lan.interface_wired': '有线网络',
     'lan.help':
       '开启后，同一局域网内的设备也能访问设置页（80 和 443 端口）和 Agent（8080 和 8443 端口）；设置了设备密码时还能用 SSH 和网页终端。关闭时只有 USB 连接可以访问。MCP 使用单独的令牌，不受这个开关影响。',
     'lan.no_password_warning':

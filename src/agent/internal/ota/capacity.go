@@ -26,6 +26,12 @@ type plannedDownloadAsset struct {
 	remainingBytes  int64
 }
 
+// Releases reuse filenames. Only the signed archive digest identifies the
+// bytes we can resume, even when two archives unpack to the same image.
+func (p plannedDownloadAsset) partialPath() string {
+	return p.path + "." + p.asset.SHA256 + ".part"
+}
+
 // buildDownloadPlan reuses matching target partitions and verified archives,
 // while calculating the remaining download space needed for all other assets.
 func (u *Updater) buildDownloadPlan(assets map[string]ManifestAsset, state State, target Slot) (downloadPlan, error) {
@@ -51,7 +57,7 @@ func (u *Updater) buildDownloadPlan(assets map[string]ManifestAsset, state State
 		}
 
 		planned.remainingBytes = asset.Size
-		info, err := os.Stat(planned.path + ".part")
+		info, err := os.Stat(planned.partialPath())
 		if err == nil {
 			if info.Size() <= asset.Size {
 				planned.partialPresent = true

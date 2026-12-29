@@ -232,16 +232,18 @@ export function ModelsPage(props: PageProps) {
         >
           <span className="ds-row__value-with-mark">
             {record && <ProviderMark type={record.type} />}
-            <Text
-              value={
-                name
-                  ? [recordLabel(name, record), saver.config.model?.model]
-                      .filter(Boolean)
-                      .join(' · ')
-                  : msg('model.not_set', '未设置')
-              }
-              className="ds-row__value"
-            />
+            {name ? (
+              // Provider over model, each on its own line: a wrapped
+              // "provider · model" kept the full width and left a gap by the mark.
+              <span className="ds-row__value-stack">
+                <Text value={recordLabel(name, record)} className="ds-row__value" />
+                {saver.config.model?.model && (
+                  <Text value={saver.config.model.model} className="ds-row__value" />
+                )}
+              </span>
+            ) : (
+              <Text value={msg('model.not_set', '未设置')} className="ds-row__value" />
+            )}
           </span>
         </Row>
       </Group>
@@ -595,7 +597,8 @@ export function ProviderForm({
   existingName?: string;
   mode?: VoiceMode;
   back: string;
-  onSaved?: (name: string) => Promise<void>;
+  /** `complete`: every secret this provider asks for is typed or stored. */
+  onSaved?: (name: string, complete: boolean) => Promise<void>;
   afterSavePath?: (name: string) => string;
   actions?: ReactNode;
 }) {
@@ -674,7 +677,12 @@ export function ProviderForm({
     setBusy(true);
     try {
       if (await saveRecord(name, record)) {
-        await onSaved?.(name);
+        await onSaved?.(
+          name,
+          shown.every(
+            (field) => !field.secret || record[field.key] || existing?.[`has_${field.key}`],
+          ),
+        );
         props.navigate(afterSavePath?.(name) || back, { replace: true });
       }
     } finally {
@@ -769,6 +777,7 @@ export function ProviderForm({
                       : fieldLabel(recordSection, field)
                 }
                 secret={field.secret}
+                revealed
                 value={String(value)}
                 disabled={busy}
                 placeholder={

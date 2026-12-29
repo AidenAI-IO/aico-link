@@ -500,7 +500,7 @@ func (u *Updater) checkOnceLocked(ctx context.Context) (UpdateResult, error) {
 				return UpdateResult{}, err
 			}
 			logging.Infof("ota", "updater", "ota download: %s start size=%s url=%s dst=%s", asset.Name, formatBytes(asset.Size), sanitizeURLForLog(assetURL), dst)
-			if err := u.downloadFileWithToken(ctx, assetURL, dst, asset.Size, assetToken); err != nil {
+			if err := u.downloadFileWithToken(ctx, assetURL, planned, assetToken); err != nil {
 				u.recordError("download", err)
 				return UpdateResult{}, err
 			}
@@ -1371,14 +1371,14 @@ func (u *Updater) fetchBytesWithTokenLimit(parent context.Context, url string, t
 	return data, describeTimeout(parent, err, "manifest request", u.httpTimeout())
 }
 
-func (u *Updater) downloadFileWithToken(parent context.Context, url string, dst string, expectedSize int64, token string) error {
+func (u *Updater) downloadFileWithToken(parent context.Context, url string, planned plannedDownloadAsset, token string) error {
 	ctx, cancel := u.downloadContext(parent)
 	defer cancel()
-	err := DownloadFileWithOptions(ctx, url, dst, expectedSize, DownloadOptions{
+	err := downloadFileWithPartial(ctx, url, planned.path, planned.partialPath(), planned.asset.Size, DownloadOptions{
 		BearerToken: token,
 		Progress:    u.logDownloadProgress,
 	})
-	return describeTimeout(parent, err, "download of "+filepath.Base(dst), u.downloadTimeout())
+	return describeTimeout(parent, err, "download of "+planned.asset.Name, u.downloadTimeout())
 }
 
 func (u *Updater) githubToken() string {
@@ -1423,7 +1423,7 @@ func (u *Updater) cleanupOldDownloadCache(plan downloadPlan) error {
 			keepFiles[planned.asset.Name] = true
 		}
 		if planned.partialPresent {
-			keepFiles[planned.asset.Name+".part"] = true
+			keepFiles[filepath.Base(planned.partialPath())] = true
 		}
 	}
 

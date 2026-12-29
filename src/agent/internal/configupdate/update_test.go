@@ -2218,3 +2218,48 @@ func TestUpdateConfigFileWritesProactiveFeedUnderMemorySettings(t *testing.T) {
 		t.Fatal("an invalid notification frequency was accepted")
 	}
 }
+
+// Each model behind OpenRouter has its own voices, so a saved voice must not
+// follow the record to another model. Other providers keep one voice catalog.
+func TestUpdateOpenRouterRealtimeModelResetsVoice(t *testing.T) {
+	const source = `[voice_settings.realtime.providers.demo]
+type = %q
+model = "openai/gpt-realtime-2.1"
+voice = "marin"
+[voice_settings.realtime]
+provider = "demo"
+`
+	for _, tc := range []struct {
+		name, provider, record, want string
+	}{
+		{"model changed", "openrouter", `{"model":"x-ai/grok-voice"}`, ""},
+		{"model cleared to the same default", "openrouter", `{"model":""}`, "marin"},
+		{"routing variant", "openrouter", `{"model":"openai/gpt-realtime-2.1:nitro"}`, "marin"},
+		{"same model", "openrouter", `{"model":"openai/gpt-realtime-2.1"}`, "marin"},
+		{"voice chosen with model", "openrouter", `{"model":"microsoft/azure-realtime","voice":"ava"}`, "ava"},
+		{"unrelated edit", "openrouter", `{"endpoint":"wss://example.com/realtime"}`, "marin"},
+		{"single catalog provider", "xai", `{"model":"grok-voice-latest"}`, "marin"},
+		{"type and model changed", "xai", `{"type":"openrouter","model":"google/gemini-4-live"}`, ""},
+		{"only type changed", "openrouter", `{"type":"xai"}`, ""},
+		{"same type resubmitted", "openrouter", `{"type":"openrouter"}`, "marin"},
+		{"voice chosen with type", "xai", `{"type":"gemini","model":"","voice":"Puck"}`, "Puck"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "agent.toml")
+			if err := os.WriteFile(path, []byte(fmt.Sprintf(source, tc.provider)), 0600); err != nil {
+				t.Fatal(err)
+			}
+			patch := fmt.Sprintf(`{"config":{"voice_model_providers":{"demo":%s}}}`, tc.record)
+			if _, err := NewService().Update(path, []byte(patch)); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := agent.LoadResolvedConfig(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := cfg.VoiceModelProviders["demo"].Voice; got != tc.want {
+				t.Fatalf("voice = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

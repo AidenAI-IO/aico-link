@@ -186,8 +186,15 @@ func TestOpenAILiveDelegationRequiresFreshCallerInput(t *testing.T) {
 	timeline.typed++
 	timeline.append(liveFragment{role: "user", text: "next", typed: timeline.typed})
 	check(first, "open maps")
+	if !first.event.Delegation.CallerPartial {
+		t.Fatal("trailing continuation fragment in same turn must mark CallerPartial")
+	}
 	check(second, "stop")
-	check(request(1300), "next")
+	typed := request(1300)
+	check(typed, "next")
+	if typed.event.Delegation.CallerPartial {
+		t.Fatal("typed command must not be marked CallerPartial")
+	}
 	check(request(1400), "")
 
 	// A caption arriving after an empty delegation expired is history only.
@@ -201,7 +208,18 @@ func TestOpenAILiveDelegationRequiresFreshCallerInput(t *testing.T) {
 	}
 	timeline.record(Event{Role: "user", Text: "don't ", AudioStartMS: 1750, AudioEndMS: 1800})
 	timeline.record(Event{Role: "user", Text: "open maps", AudioStartMS: 1850, AudioEndMS: 2100})
-	check(request(2200), "open maps")
+	truncated := request(2200)
+	check(truncated, "open maps")
+	if !truncated.event.Delegation.CallerPartial {
+		t.Fatal("mid-utterance bound fragment after skipped prefix must mark CallerPartial")
+	}
+	// A later clean turn after a full silence gap stays complete (non-partial).
+	timeline.record(Event{Role: "user", Text: "go home", AudioStartMS: 3200, AudioEndMS: 3500})
+	complete := request(3600)
+	check(complete, "go home")
+	if complete.event.Delegation.CallerPartial {
+		t.Fatal("clean standalone turn must not be marked CallerPartial")
+	}
 }
 
 func TestOpenAILiveAppendPreservesLongMultilingualResult(t *testing.T) {

@@ -38,7 +38,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
-      AUTO_IMPROVE_REVIEW_AGENT: ${{ vars.AUTO_IMPROVE_REVIEW_AGENT || 'chat-completions' }}
+      # Weekly reports use no tools. Keep direct Chat Completions for OpenCode gateways.
+      AUTO_IMPROVE_REVIEW_AGENT: >-
+        ${{ vars.AUTO_IMPROVE_REVIEW_AGENT == 'opencode' && 'chat-completions' ||
+            vars.AUTO_IMPROVE_REVIEW_AGENT || 'chat-completions' }}
       PREVIEW: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
       # A literal path keeps the report outside the checkout and readable to workflow checks.
       WORK_DIR: /tmp/industry-analysis

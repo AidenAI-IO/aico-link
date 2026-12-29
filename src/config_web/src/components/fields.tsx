@@ -45,6 +45,7 @@ export function FieldInput({
   value,
   onChange,
   secret = false,
+  revealed = false,
   multiline = false,
   placeholder = '',
   disabled = false,
@@ -54,13 +55,15 @@ export function FieldInput({
   value: string;
   onChange: (value: string) => void;
   secret?: boolean;
+  /** Start a secret in plain text, for keys the user pastes and has to check. */
+  revealed?: boolean;
   multiline?: boolean;
   placeholder?: string;
   disabled?: boolean;
   action?: string;
 }) {
   const id = useId();
-  const [reveal, setReveal] = useState(false);
+  const [reveal, setReveal] = useState(revealed);
   const common = {
     id,
     className: multiline ? 'ds-textarea' : 'ds-input',
@@ -128,6 +131,7 @@ export function ValueField({
   onCommit: (value: JsonValue) => Promise<SaveOutcome | void>;
   parse?: (value: string) => JsonValue | undefined;
   description?: TextSpec;
+  /** An API key: typed in plain text so it can be checked, never read back. */
   secret?: boolean;
   multiline?: boolean;
   placeholder?: string;
@@ -247,7 +251,7 @@ export function ValueField({
       ref={input}
       aria-label={resolve(label)}
       inputMode={inputMode}
-      type={secret ? 'password' : 'text'}
+      type="text"
       role={suggestions ? 'combobox' : undefined}
       aria-autocomplete={suggestions ? 'list' : undefined}
       aria-expanded={suggestions ? expanded : undefined}
@@ -314,7 +318,11 @@ export function ValueField({
     </div>
   );
   const fieldStatus = status && (
-    <p id={`${id}-status`} role="status" className="ds-field__error">
+    <p
+      id={`${id}-status`}
+      role="status"
+      className={`ds-field__error${inline ? ' ds-value-field__error ds-value-field__error--inline' : ''}`}
+    >
       <Text value={status} />
     </p>
   );
@@ -371,6 +379,8 @@ export function ConfigField({
   label: labelOverride,
   description,
   suggestions,
+  status,
+  showAllOnFocus,
 }: {
   section: string;
   field: Field;
@@ -381,6 +391,8 @@ export function ConfigField({
   label?: TextSpec;
   description?: TextSpec;
   suggestions?: ModelOption[];
+  status?: TextSpec;
+  showAllOnFocus?: boolean;
 }) {
   const [draft, setDraft] = useState<JsonValue | undefined>(undefined);
   const [busy, setBusy] = useState(false);
@@ -467,6 +479,8 @@ export function ConfigField({
       }
       onCommit={save}
       suggestions={suggestions}
+      status={status}
+      showAllOnFocus={showAllOnFocus}
     />
   );
 }
