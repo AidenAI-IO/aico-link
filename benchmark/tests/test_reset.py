@@ -1327,3 +1327,42 @@ def test_setup_sequence_preserves_seed_episode_consolidation_when_followed_by_se
     assert multi["consolidation"]["memory_ids"] == ["devmem-ep_A"]
     assert multi["consolidations_by_type"]["seed_episode"]["memory_ids"] == ["devmem-ep_A"]
     assert multi["consolidations_by_type"]["seed_notification"]["memory_ids"] == ["tmp_notification_1"]
+
+
+class SharedFilesClient:
+    def __init__(self, stored=None):
+        self.stored = dict(stored or {})
+        self.uploads = []
+
+    def read_shared_file(self, name, timeout=30):
+        return self.stored.get(name)
+
+    def upload_shared_file(self, name, data, timeout=60):
+        self.uploads.append(name)
+        self.stored[name] = data
+
+
+def test_shared_files_setup_uploads_once_relative_to_the_suite(tmp_path):
+    (tmp_path / "fixtures").mkdir()
+    (tmp_path / "fixtures" / "报告.pdf").write_bytes(b"pdf")
+    client = SharedFilesClient()
+    setup = {"type": "shared_files", "files": ["fixtures/报告.pdf"]}
+
+    per_task_setup(client, setup, suite_dir=tmp_path)
+    per_task_setup(client, [setup], suite_dir=tmp_path)
+
+    assert client.stored == {"报告.pdf": b"pdf"}
+    assert client.uploads == ["报告.pdf"]
+
+
+def test_shared_files_setup_never_replaces_a_different_file(tmp_path):
+    (tmp_path / "a.pdf").write_bytes(b"new")
+    client = SharedFilesClient({"a.pdf": b"user data"})
+    with pytest.raises(ResetError, match="already exists"):
+        per_task_setup(client, {"type": "shared_files", "files": ["a.pdf"]}, suite_dir=tmp_path)
+    assert client.stored == {"a.pdf": b"user data"}
+
+
+def test_shared_files_setup_reports_a_missing_fixture(tmp_path):
+    with pytest.raises(ResetError, match="cannot read"):
+        per_task_setup(SharedFilesClient(), {"type": "shared_files", "files": ["none.pdf"]}, suite_dir=tmp_path)

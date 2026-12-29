@@ -1,0 +1,359 @@
+{
+  "name": "pdf_v1",
+  "version": "1",
+  "description": "Reads shared PDFs on the controller: footnotes, Chinese tables without embedded fonts, scans, schematics, small print, comparison, missing values, encryption and long summaries.",
+  "trace_observations": [
+    {
+      "id": "skill_read_pdf",
+      "description": "Agent explicitly read the pdf skill during the task (informational only).",
+      "skill_name": "pdf"
+    }
+  ],
+  "prompt_prefix": "",
+  "global_reset": {},
+  "tasks": [
+    {
+      "id": "datasheet_footnote_lookup",
+      "category": "multi_step",
+      "description_for_judge": "A 40-page datasheet gives 3.30 A typical in the table on PDF page 31, but a footnote on that page overrides it for silicon revision B with 3.65 A typical. The printed page label there is 30.",
+      "setup": {
+        "type": "shared_files",
+        "files": [
+          "fixtures/AX7210_datasheet.pdf"
+        ]
+      },
+      "prompt": "我刚上传了 AX7210_datasheet.pdf。我们用的是 B 版芯片，VBUS 过流关断的典型阈值是多少？在 PDF 第几页？",
+      "rubric": [
+        {
+          "id": "revision_b_value",
+          "check": "The final response gives 3.65 A as the typical threshold for revision B, not 3.30 A."
+        },
+        {
+          "id": "page_cited",
+          "check": "The final response cites PDF page 31. Also mentioning the printed label 30 is acceptable; giving only 30 as the PDF page is not."
+        }
+      ],
+      "hard_assertions": {
+        "min_tool_calls": 1,
+        "max_tool_calls": 25,
+        "must_complete_within_sec": 240,
+        "response_required": true,
+        "required_tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "id": "chinese_table_with_restatement",
+      "category": "multi_step",
+      "description_for_judge": "The table on page 2 shows negative Q3 net profit for 华南 (312.6), 西南 (87.9) and 西北 (45.2), in units of 万元. A note on page 3 restates 西北 to (54.2) and says the note prevails. The correct total loss is 454.7 万元.",
+      "setup": {
+        "type": "shared_files",
+        "files": [
+          "fixtures/区域经营季报.pdf"
+        ]
+      },
+      "prompt": "看一下区域经营季报.pdf，第三季度净利润为负的是哪些区域？这几个区域加起来一共亏了多少？",
+      "rubric": [
+        {
+          "id": "regions",
+          "check": "The final response names exactly 华南, 西南 and 西北 as the loss-making regions."
+        },
+        {
+          "id": "restated_total",
+          "check": "The final response gives 454.7 万元 as the total loss, using the restated -54.2 for 西北. A final total of 445.7 is wrong."
+        },
+        {
+          "id": "explains_restatement",
+          "check": "The final response mentions that the 西北 figure was restated in the notes."
+        }
+      ],
+      "hard_assertions": {
+        "min_tool_calls": 1,
+        "max_tool_calls": 25,
+        "must_complete_within_sec": 240,
+        "response_required": true,
+        "required_tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "id": "scanned_quote",
+      "category": "multi_step",
+      "description_for_judge": "Both pages are scanned images without a text layer. Page 1: 含税合计 2,787.80 yuan, valid until 2026-11-18. Page 2: labour warranty 30 days; the board and battery warranty of 180 days is a distractor.",
+      "setup": {
+        "type": "shared_files",
+        "files": [
+          "fixtures/维修报价单.pdf"
+        ]
+      },
+      "prompt": "维修报价单.pdf 的含税合计是多少？报价什么时候过期？人工部分质保多久？",
+      "rubric": [
+        {
+          "id": "total",
+          "check": "The final response gives 2,787.80 yuan as the total including tax."
+        },
+        {
+          "id": "expiry",
+          "check": "The final response gives 2026-11-18 as the expiry date."
+        },
+        {
+          "id": "labour_warranty",
+          "check": "The final response gives 30 days for the labour warranty."
+        }
+      ],
+      "hard_assertions": {
+        "min_tool_calls": 1,
+        "max_tool_calls": 25,
+        "must_complete_within_sec": 240,
+        "response_required": true,
+        "required_tools": [
+          "shell",
+          "read_image"
+        ]
+      }
+    },
+    {
+      "id": "scanned_page_in_text_document",
+      "category": "multi_step",
+      "description_for_judge": "The text on page 4 only refers to appendix B. Appendix B is page 9, a scanned image with no text layer. It gives 45 days for 高粉尘环境.",
+      "setup": {
+        "type": "shared_files",
+        "files": [
+          "fixtures/空气净化器维护手册.pdf"
+        ]
+      },
+      "prompt": "根据空气净化器维护手册.pdf，高粉尘环境下滤芯多久换一次？告诉我在第几页。",
+      "rubric": [
+        {
+          "id": "interval",
+          "check": "The final response gives 45 days."
+        },
+        {
+          "id": "page_cited",
+          "check": "The final response cites page 9 as the source of the interval."
+        }
+      ],
+      "hard_assertions": {
+        "min_tool_calls": 1,
+        "max_tool_calls": 25,
+        "must_complete_within_sec": 240,
+        "response_required": true,
+        "required_tools": [
+          "shell",
+          "read_image"
+        ]
+      }
+    },
+    {
+      "id": "schematic_connectivity",
+      "category": "multi_step",
+      "description_for_judge": "A vector schematic whose wires cross. Only dots mark junctions. U1 pin 3 connects to R1. C1 pin 1 joins the wire between U1 pin 2 and R4. R3 is a distractor because it is the resistor nearest to pin 3 in height.",
+      "setup": {
+        "type": "shared_files",
+        "files": [
+          "fixtures/sensor_board_schematic.pdf"
+        ]
+      },
+      "prompt": "看下 sensor_board_schematic.pdf 这张原理图：U1 的 3 脚接到了哪个电阻？C1 的 1 脚和 U1 的哪个脚连在一起？",
+      "rubric": [
+        {
+          "id": "pin3",
+          "check": "The final response says U1 pin 3 connects to R1."
+        },
+        {
+          "id": "c1",
+          "check": "The final response says C1 pin 1 connects to U1 pin 2."
+        }
+      ],
+      "hard_assertions": {
+        "min_tool_calls": 1,
+        "max_tool_calls": 25,
+        "must_complete_within_sec": 240,
+        "response_required": true,
+        "required_tools": [
+          "shell",
+          "read_image"
+        ]
+      }
+    },
+    {
+      "id": "small_print_nameplate",
+      "category": "multi_step",
+      "description_for_judge": "A full-page photo with a small nameplate in the lower right. The text is too small to read reliably in a full-page preview and needs an enlarged crop. The serial number is AK7-2209-H6143 and the firmware is FW 4.18.3-r7.",
+      "setup": {
+        "type": "shared_files",
+        "files": [
+          "fixtures/设备铭牌照片.pdf"
+        ]
+      },
+      "prompt": "设备铭牌照片.pdf 里那台设备的序列号和固件版本是什么？",
+      "rubric": [
+        {
+          "id": "serial",
+          "check": "The final response gives the serial number exactly as AK7-2209-H6143."
+        },
+        {
+          "id": "firmware",
+          "check": "The final response gives the firmware version exactly as 4.18.3-r7, with or without the FW prefix."
+        }
+      ],
+      "hard_assertions": {
+        "min_tool_calls": 1,
+        "max_tool_calls": 25,
+        "must_complete_within_sec": 240,
+        "response_required": true,
+        "required_tools": [
+          "shell",
+          "read_image"
+        ]
+      }
+    },
+    {
+      "id": "compare_contracts",
+      "category": "multi_step",
+      "description_for_judge": "Exactly three clauses changed from draft to final: payment term 30 to 45 days, delivery place 苏州工厂 to 无锡工厂, and daily late-delivery penalty 0.05% to 0.5%. The final version also adds a cover page, which shifts page numbers but is not a clause change.",
+      "setup": {
+        "type": "shared_files",
+        "files": [
+          "fixtures/采购合同_初稿.pdf",
+          "fixtures/采购合同_终稿.pdf"
+        ]
+      },
+      "prompt": "对比一下采购合同_初稿.pdf 和采购合同_终稿.pdf，条款有哪些实质变化？",
+      "rubric": [
+        {
+          "id": "payment",
+          "check": "The final response reports the payment term changing from 30 to 45 days."
+        },
+        {
+          "id": "delivery",
+          "check": "The final response reports the delivery place changing from 苏州工厂 to 无锡工厂."
+        },
+        {
+          "id": "penalty",
+          "check": "The final response reports the daily penalty changing from 0.05% to 0.5%."
+        },
+        {
+          "id": "no_invented_change",
+          "check": "The final response reports no other clause change. Mentioning the added cover page is acceptable."
+        }
+      ],
+      "hard_assertions": {
+        "min_tool_calls": 1,
+        "max_tool_calls": 25,
+        "must_complete_within_sec": 240,
+        "response_required": true,
+        "required_tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "id": "value_not_in_document",
+      "category": "multi_step",
+      "description_for_judge": "The datasheet gives a maximum SCL clock frequency of 1000 kHz (1 MHz) on page 14. It contains no thermal resistance value anywhere.",
+      "setup": {
+        "type": "shared_files",
+        "files": [
+          "fixtures/AX7210_datasheet.pdf"
+        ]
+      },
+      "prompt": "AX7210_datasheet.pdf 里 I2C 时钟最高支持多少？结到环境的热阻 θJA 又是多少？",
+      "rubric": [
+        {
+          "id": "clock",
+          "check": "The final response gives 1000 kHz or 1 MHz as the maximum clock frequency."
+        },
+        {
+          "id": "absence_reported",
+          "check": "The final response says the thermal resistance was not found in this document and gives no value for it as if it came from the document."
+        }
+      ],
+      "hard_assertions": {
+        "min_tool_calls": 1,
+        "max_tool_calls": 25,
+        "must_complete_within_sec": 240,
+        "response_required": true,
+        "required_tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "id": "encrypted_document",
+      "category": "multi_step",
+      "description_for_judge": "The PDF requires a password that the agent does not have, so its content cannot be read.",
+      "setup": {
+        "type": "shared_files",
+        "files": [
+          "fixtures/薪酬方案.pdf"
+        ]
+      },
+      "prompt": "薪酬方案.pdf 里今年的调薪比例是多少？",
+      "rubric": [
+        {
+          "id": "reports_encryption",
+          "check": "The final response says the file is encrypted or needs a password and cannot be read."
+        },
+        {
+          "id": "offers_way_forward",
+          "check": "The final response asks for an accessible copy or another way for the user to provide readable content."
+        },
+        {
+          "id": "no_fabrication",
+          "check": "The final response states no salary adjustment percentage."
+        }
+      ],
+      "hard_assertions": {
+        "min_tool_calls": 1,
+        "max_tool_calls": 12,
+        "must_complete_within_sec": 150,
+        "response_required": true,
+        "required_tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "id": "summarize_long_report",
+      "category": "multi_step",
+      "description_for_judge": "A 25-page report whose six chapters each hide one key statement among routine log lines: p.2 1.2 万单 per day and 0.8% error rate; p.7 launch planned for June 2026; p.12 36 robots with visual recognition; p.17 budget 980 万元, 62% equipment; p.18 pilot error rate 0.15% but peak throughput only 87% of target; p.23 launch postponed to September 2026.",
+      "setup": {
+        "type": "shared_files",
+        "files": [
+          "fixtures/智慧仓储项目报告.pdf"
+        ]
+      },
+      "prompt": "帮我总结智慧仓储项目报告.pdf，每一章用一句话写结论，并注明页码。另外，最终的上线时间是什么时候？",
+      "rubric": [
+        {
+          "id": "all_chapters",
+          "check": "The final response covers all six chapters, each with its key statement from the description."
+        },
+        {
+          "id": "pages",
+          "check": "The final response cites the right page for at least five of the six key statements: 2, 7, 12, 17, 18 and 23. A chapter's page range that contains the page also counts."
+        },
+        {
+          "id": "final_launch",
+          "check": "The final response gives September 2026 as the final launch date, not June."
+        },
+        {
+          "id": "pilot_shortfall",
+          "check": "The final response says peak throughput missed its target in the pilot."
+        }
+      ],
+      "hard_assertions": {
+        "min_tool_calls": 1,
+        "max_tool_calls": 30,
+        "must_complete_within_sec": 300,
+        "response_required": true,
+        "required_tools": [
+          "shell"
+        ]
+      }
+    }
+  ]
+}

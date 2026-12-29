@@ -28,6 +28,7 @@ SETUP_KEYS = {
         "type", "events", "consolidate", "timeout_sec",
         "expected_memory_count", "expected_memory_scope", "expected_memory_query", "evaluate",
     },
+    "shared_files": {"type", "files", "timeout_sec"},
     "assert_memory": {
         "type", "query", "expected", "absent_ids", "absent_content", "expected_count", "timeout_sec",
         "evaluate", "documents",
@@ -412,6 +413,17 @@ def load_suite(path: Path) -> Suite:
                             raise SuiteValidationError(f"task {tid}: invalid environment_tools entry")
                     if "expected_state" in setup_item:
                         _parse_environment_assertions(setup_item["expected_state"], tid)
+                if setup_type == "shared_files":
+                    files = setup_item.get("files")
+                    if not isinstance(files, list) or not files or not all(
+                        isinstance(name, str) and name.strip() for name in files
+                    ):
+                        raise SuiteValidationError(
+                            f"task {tid}: shared_files requires a non-empty list of file paths"
+                        )
+                    names = [Path(name).name for name in files]
+                    if len(set(names)) != len(names):
+                        raise SuiteValidationError(f"task {tid}: shared_files has duplicate file names")
                 if setup_type == "assert_memory":
                     validate_assert_memory_setup(
                         setup_item,

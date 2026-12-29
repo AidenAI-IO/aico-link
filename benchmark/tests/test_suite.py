@@ -1720,3 +1720,19 @@ def test_consolidation_procedure_steps_are_a_positive_contract():
     for empty in ({"allow_empty_memory": True}, {"max_memory_ids": 0}):
         with pytest.raises(SuiteValidationError):
             _parse_consolidation_expectation({"required_procedure_steps": expected, **empty}, "path")
+
+
+@pytest.mark.parametrize("files", [None, [], [""], ["a/x.pdf", "b/x.pdf"]])
+def test_load_suite_rejects_invalid_shared_files(tmp_path: Path, files):
+    fixture = {**FIXTURE, "tasks": [{**FIXTURE["tasks"][0], "setup": {"type": "shared_files", "files": files}}]}
+    path = tmp_path / "suite.json"
+    path.write_text(json.dumps(fixture), encoding="utf-8")
+    with pytest.raises(SuiteValidationError, match="shared_files"):
+        load_suite(path)
+
+
+def test_pdf_suite_fixtures_exist():
+    path = Path(__file__).resolve().parents[1] / "suites" / "pdf" / "pdf_v1.json"
+    for task in load_suite(path).tasks:
+        for name in task.setup["files"]:
+            assert (path.parent / name).read_bytes().startswith(b"%PDF-"), name
