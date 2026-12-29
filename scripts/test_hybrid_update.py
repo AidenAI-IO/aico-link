@@ -97,11 +97,24 @@ sys.exit(worker["main"]())
         import runpy
         with mock.patch.dict(os.environ, self.env):
             worker = runpy.run_path(str(WORKER))
-        with worker["ota_maintenance"]():
-            owner = self.root / "maintenance.lock.ota"
-            with owner.open() as probe:
-                with self.assertRaises(BlockingIOError):
-                    fcntl.flock(probe, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        owner = self.root / "maintenance.lock.ota"
+        gate = self.root / "maintenance.lock.owner"
+        flock = fcntl.flock
+
+        def check_publication(lock, operation):
+            if str(lock.name) == str(owner):
+                with gate.open("r+b") as probe:
+                    with self.assertRaises(BlockingIOError):
+                        flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return flock(lock, operation)
+
+        with mock.patch.object(fcntl, "flock", side_effect=check_publication):
+            with worker["ota_maintenance"]():
+                with gate.open("r+b") as probe:
+                    flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                with owner.open() as probe:
+                    with self.assertRaises(BlockingIOError):
+                        flock(probe, fcntl.LOCK_SH | fcntl.LOCK_NB)
         with owner.open() as probe:
             fcntl.flock(probe, fcntl.LOCK_SH | fcntl.LOCK_NB)
 

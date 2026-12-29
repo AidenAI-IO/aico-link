@@ -161,6 +161,28 @@ func TestBackupArchiveMaintenanceConflict(t *testing.T) {
 	}
 }
 
+func TestBackupCreationMaintenanceConflict(t *testing.T) {
+	for operation, code := range map[string]string{
+		"ota":     "ota_in_progress",
+		"restore": "maintenance_in_progress",
+	} {
+		t.Run(operation, func(t *testing.T) {
+			server := newRestoreTestServer(t, t.TempDir())
+			token, csrf := createRestoreTestSession(t, server)
+			lease, err := server.maintenance.begin(operation, "active-job", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer lease.Release()
+			resp := serveRestoreTestRequest(server, http.MethodPost, "/api/backup/jobs", []byte(`{"format_version":1}`), token, csrf, true)
+			body := decodeJSON(t, resp)
+			if resp.Code != http.StatusLocked || body["error"] != code || body["retryable"] != true {
+				t.Fatalf("creation status=%d body=%v", resp.Code, body)
+			}
+		})
+	}
+}
+
 func TestMaintenanceConflictKeepsOTAOwnerAfterRelease(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "maintenance.lock")
 	other := newMaintenanceController(path)

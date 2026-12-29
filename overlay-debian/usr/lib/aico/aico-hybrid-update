@@ -2,7 +2,7 @@
 """Check signed OTA/APT sources and install available updates, OTA first."""
 
 import fcntl
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import json
 import os
 from pathlib import Path
@@ -85,11 +85,20 @@ def exclusive_lock(path):
 
 @contextmanager
 def ota_maintenance():
-    # Match Config Web: advertise OTA only while holding maintenance.
-    with exclusive_lock(MAINTENANCE_LOCK):
-        with Path(str(MAINTENANCE_LOCK) + ".ota").open("a") as owner:
-            fcntl.flock(owner, fcntl.LOCK_EX)
-            yield
+    # Match Config Web: publish and clear the OTA owner under the same
+    # gate readers use to check maintenance and its owner.
+    MAINTENANCE_LOCK.parent.mkdir(parents=True, exist_ok=True)
+    gate_path = str(MAINTENANCE_LOCK) + ".owner"
+    with os.fdopen(os.open(gate_path, os.O_CREAT | os.O_RDWR, 0o600), "r+b") as gate:
+        fcntl.flock(gate, fcntl.LOCK_EX)
+        with ExitStack() as locks:
+            locks.enter_context(exclusive_lock(MAINTENANCE_LOCK))
+            locks.enter_context(exclusive_lock(Path(str(MAINTENANCE_LOCK) + ".ota")))
+            fcntl.flock(gate, fcntl.LOCK_UN)
+            try:
+                yield
+            finally:
+                fcntl.flock(gate, fcntl.LOCK_EX)
 
 
 def ota_lock_path():
