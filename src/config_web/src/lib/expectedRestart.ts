@@ -9,11 +9,13 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
  * - `update`: a firmware or business-package update, which restarts the device
  *   or its services on its own schedule.
  * - `reset`: a factory reset, after which the device restarts into setup.
+ * - `recovery`: a reboot into USB Loader mode, where the device stays until it is
+ *   flashed or booted normally.
  *
  * A page reload clears it. Each kind also expires on its own, so a restart that
  * never comes back falls back to the plain "disconnected" guard.
  */
-export type RestartKind = 'reboot' | 'agent' | 'update' | 'reset';
+export type RestartKind = 'reboot' | 'agent' | 'update' | 'reset' | 'recovery';
 
 /** Longer than each flow waits itself (see apply.ts), plus margin. */
 const LIMIT_MS: Record<RestartKind, number> = {
@@ -21,6 +23,7 @@ const LIMIT_MS: Record<RestartKind, number> = {
   agent: 2 * 60_000,
   update: 15 * 60_000,
   reset: 5 * 60_000,
+  recovery: 30 * 60_000,
 };
 
 interface Expected {

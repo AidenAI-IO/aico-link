@@ -771,6 +771,7 @@ export function ProviderForm({
                       : fieldLabel(recordSection, field)
                 }
                 secret={field.secret}
+                revealed
                 value={String(value)}
                 disabled={busy}
                 placeholder={

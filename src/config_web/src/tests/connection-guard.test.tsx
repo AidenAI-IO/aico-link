@@ -172,6 +172,7 @@ it.each([
   ['agent', 'Agent is restarting'],
   ['update', 'Updating. Aico Link will restart'],
   ['reset', 'Aico Link is resetting'],
+  ['recovery', 'Aico Link is entering recovery mode'],
 ] as const)('says a %s the page asked for is a restart, not a disconnect', (kind, title) => {
   render(<ConnectionGuard />);
   act(() => expectRestart(kind));

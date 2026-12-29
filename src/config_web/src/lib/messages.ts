@@ -48,6 +48,9 @@ export const messages: Record<string, Record<string, string>> = {
     'connection.resetting_title': 'Aico Link is resetting',
     'connection.resetting_help':
       'The device erases its data and restarts, so the connection drops. Reconnect and set it up again once it is back.',
+    'connection.recovery_title': 'Aico Link is entering recovery mode',
+    'connection.recovery_help':
+      'The device stays in USB Loader mode, so settings are unavailable. This page reloads once it boots normally.',
     'storage.full_backup_caption': 'Full data backup',
     'backup.browser_required': 'Open this page in a computer browser to create a full backup.',
     'action.reboot': 'Restart device',
@@ -1047,7 +1050,7 @@ export const messages: Record<string, Record<string, string>> = {
     'advanced.reboot_recovery_body':
       'Entering USB Loader mode does not erase data. Settings will be unavailable until the device boots normally again.',
     'advanced.reboot_recovery_started':
-      'Recovery requested. Reload this page after the device boots normally.',
+      'Recovery requested. This page reloads after the device boots normally.',
     'lan.title': 'LAN access',
     'lan.on': 'On',
     'lan.off': 'Off',
@@ -1537,6 +1540,9 @@ export const messages: Record<string, Record<string, string>> = {
       '更新过程中设备会重启，连接暂时断开是正常的。请保持供电和 USB 连接，恢复后页面会自动刷新，通常需要 1～3 分钟。',
     'connection.resetting_title': 'Aico Link 正在恢复出厂设置',
     'connection.resetting_help': '设备会清除数据并重启，连接会断开。完成后请重新连接并设置。',
+    'connection.recovery_title': 'Aico Link 正在进入恢复模式',
+    'connection.recovery_help':
+      '设备会停在 USB 刷机模式（Loader），期间无法访问设置页面。正常启动后，页面会自动刷新。',
     'storage.full_backup_caption': '完整数据备份',
     'backup.browser_required': '请在电脑浏览器中打开此页面以创建完整备份。',
     'action.reboot': '重启设备',
@@ -2458,7 +2464,7 @@ export const messages: Record<string, Record<string, string>> = {
     'advanced.reboot_recovery_hint': '通过 USB 刷写固件（Loader 模式）',
     'advanced.reboot_recovery_body':
       '设备将进入 USB 刷机模式（Loader），不会清除数据。重新正常启动前，设置页面将无法访问。',
-    'advanced.reboot_recovery_started': '已请求进入恢复模式。正常启动后请刷新页面。',
+    'advanced.reboot_recovery_started': '已请求进入恢复模式。正常启动后，页面会自动刷新。',
     'lan.title': '局域网访问',
     'lan.on': '已开启',
     'lan.off': '已关闭',

@@ -1,4 +1,12 @@
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  within,
+} from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { Provider } from 'jotai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -20,6 +28,7 @@ import { ApplicationStatus } from '../components/ApplicationStatus';
 import { SwipeRow } from '../components/SwipeRow';
 import { OverlayHost } from '../components/overlays';
 import * as apply from '../lib/apply';
+import { clearExpectedRestart, useExpectedRestart } from '../lib/expectedRestart';
 import * as wifiAPI from '../api/wifi';
 
 vi.mock('../api/wifi', async (original) => ({
@@ -279,9 +288,13 @@ describe('live React views', () => {
       fireEvent.click(dialog.getByRole('button', { name: 'Reboot into recovery' }));
       await act(flush);
     }
+    const expected = renderHook(() => useExpectedRestart());
     await confirmRecovery();
     expect(screen.getByText('Update in progress')).toBeTruthy();
+    expect(expected.result.current).toBeNull();
     await confirmRecovery();
+    expect(expected.result.current).toBe('recovery');
+    act(() => clearExpectedRestart());
     expect(restart).toHaveBeenCalledTimes(1);
     expect(send).toHaveBeenCalledTimes(2);
     expect(send).toHaveBeenLastCalledWith('/api/device/reboot-recovery', { method: 'POST' });

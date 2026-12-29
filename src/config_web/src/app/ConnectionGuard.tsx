@@ -57,6 +57,13 @@ const COPY: Record<RestartKind | 'disconnected', { title: TextSpec; help: TextSp
       '设备会清除数据并重启，连接会断开。完成后请重新连接并设置。',
     ),
   },
+  recovery: {
+    title: msg('connection.recovery_title', 'Aico Link 正在进入恢复模式'),
+    help: msg(
+      'connection.recovery_help',
+      '设备会停在 USB 刷机模式（Loader），期间无法访问设置页面。正常启动后，页面会自动刷新。',
+    ),
+  },
 };
 
 export function ConnectionGuard({ reloadPage = reloadDocument }: { reloadPage?: () => void }) {

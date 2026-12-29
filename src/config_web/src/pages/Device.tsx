@@ -10,7 +10,7 @@ import { toast } from '../components/overlays';
 import { APPLY_REBOOT, performRestart } from '../lib/apply';
 import { isEmbedded } from '../lib/environment';
 import { postToHost } from '../lib/host';
-import { expectRestart } from '../lib/expectedRestart';
+import { clearExpectedRestart, expectRestart } from '../lib/expectedRestart';
 import { LOCAL_ITEMS } from '../app/navItems';
 import { terminalUrl } from './Advanced';
 import { ChoiceRow } from '../components/choices';
@@ -132,10 +132,12 @@ export function AdvancedPage(props: PageProps) {
     });
     if (!confirmed) return;
     setRebootState('sending');
+    expectRestart('recovery');
     try {
       await model.send('/api/device/reboot-recovery', { method: 'POST' });
       setRebootState('scheduled');
     } catch (error) {
+      clearExpectedRestart('recovery');
       setRebootState('idle');
       report(error);
     }
@@ -271,7 +273,7 @@ export function AdvancedPage(props: PageProps) {
               rebootState === 'scheduled'
                 ? msg(
                     'advanced.reboot_recovery_started',
-                    '已请求进入恢复模式。正常启动后请刷新页面。',
+                    '已请求进入恢复模式。正常启动后，页面会自动刷新。',
                   )
                 : msg('advanced.reboot_recovery_hint', '通过 USB 刷写固件（Loader 模式）')
             }
