@@ -1214,13 +1214,13 @@ func TestFastHelperModelMinimizesReasoning(t *testing.T) {
 		},
 		{
 			name:       "unknown openai-compatible model starts adaptive ladder at none",
-			cfg:        ModelConfig{Provider: "openai", Model: "gpt-6.1-terra"},
-			wantHelper: true, wantModel: "gpt-6.1-terra", wantEffort: "none",
+			cfg:        ModelConfig{Provider: "openai", Model: "unregistered-test-model"},
+			wantHelper: true, wantModel: "unregistered-test-model", wantEffort: "none",
 		},
 		{
 			name:       "unknown gemini model starts adaptive ladder at minimal",
-			cfg:        ModelConfig{Provider: "gemini", Model: "gemini-4-hydrogen"},
-			wantHelper: true, wantModel: "gemini-4-hydrogen", wantEffort: "minimal",
+			cfg:        ModelConfig{Provider: "gemini", Model: "gemini-unregistered-test-model"},
+			wantHelper: true, wantModel: "gemini-unregistered-test-model", wantEffort: "minimal",
 		},
 		{
 			name:       "already non-thinking model without helper reuses main",
@@ -1400,7 +1400,7 @@ func TestAdaptiveFastHelperStepsDownAndCachesEffort(t *testing.T) {
 
 	mgr := NewModelManager(ModelConfig{
 		Provider: "openai", BaseURL: server.URL + "/v1", APIKey: "test-key",
-		Model: "gpt-6.1-terra", APIMode: "chat_completions",
+		Model: "unregistered-test-model", APIMode: "chat_completions",
 	}, ProxyConfig{})
 	rt := &Runtime{models: mgr, tools: &ToolSet{tools: map[string]langtools.Tool{"shell": &ShellTool{}}}}
 	ev := realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated, Delegation: &realtimevoice.Delegation{Objective: "check what is on screen"}}
@@ -1439,7 +1439,7 @@ func TestAdaptiveFastHelperStepsDownAndCachesEffort(t *testing.T) {
 	defer retryServer.Close()
 	retryMgr := NewModelManager(ModelConfig{
 		Provider: "openai", BaseURL: retryServer.URL + "/v1", APIKey: "test-key",
-		Model: "gpt-6.1-terra", APIMode: "chat_completions",
+		Model: "unregistered-test-model", APIMode: "chat_completions",
 	}, ProxyConfig{})
 	retryRT := &Runtime{models: retryMgr, tools: &ToolSet{tools: map[string]langtools.Tool{"shell": &ShellTool{}}}}
 	retryActions, err := retryRT.DecideRealtimeDelegation(t.Context(), ev, nil)
