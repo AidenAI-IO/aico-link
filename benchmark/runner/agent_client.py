@@ -233,11 +233,12 @@ class AgentClient:
 
     def upload_shared_file(self, name: str, data: bytes, timeout: int = 60) -> dict[str, Any]:
         """Share a file with the Agent through the same endpoint as the Web UI."""
-        if any(char in name for char in '"\\\r\n'):
+        if any(char in name for char in "\\\r\n"):
             raise ValueError(f"unsupported shared file name: {name!r}")
+        quoted = name.replace('"', '\\"')
         boundary = uuid.uuid4().hex
         body = b"".join((
-            f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\n'
+            f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{quoted}"\r\n'
             "Content-Type: application/octet-stream\r\n\r\n".encode("utf-8"),
             data,
             f"\r\n--{boundary}--\r\n".encode("ascii"),

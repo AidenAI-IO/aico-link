@@ -414,6 +414,11 @@ def load_suite(path: Path) -> Suite:
                     if "expected_state" in setup_item:
                         _parse_environment_assertions(setup_item["expected_state"], tid)
                 if setup_type == "shared_files":
+                    if raw.get("input_screenshot"):
+                        raise SuiteValidationError(
+                            f"task {tid}: shared_files cannot be combined with input_screenshot, "
+                            "which skips task setup"
+                        )
                     files = setup_item.get("files")
                     if not isinstance(files, list) or not files or not all(
                         isinstance(name, str) and name.strip() for name in files

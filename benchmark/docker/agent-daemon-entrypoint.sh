@@ -5,9 +5,6 @@ source_config_dir="${AICO_SOURCE_CONFIG_DIR:-/config}"
 runtime_config_dir="${AICO_RUNTIME_CONFIG_DIR:-/tmp/aico-config}"
 config_file="$runtime_config_dir/agent.toml"
 
-# Slots restart the same container for unrelated tasks; drop the last one's files.
-find /share -mindepth 1 -delete
-
 rm -rf "$runtime_config_dir"
 mkdir -p "$runtime_config_dir"
 cp -a "$source_config_dir"/. "$runtime_config_dir"/

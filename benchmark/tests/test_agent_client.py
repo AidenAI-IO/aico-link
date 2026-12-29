@@ -1,7 +1,7 @@
 import json
 import socket
 import time
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -773,3 +773,25 @@ def test_submit_worker_chat_tracks_request_id_on_incomplete_read(monkeypatch):
         client.submit_worker_chat("quiz", timeout_sec=5)
     assert exc_info.value.request_id
     assert exc_info.value.request_id in client._pending_chat_request_ids
+
+
+@pytest.mark.parametrize("name", ["报告.pdf", 'report "final".pdf'])
+def test_upload_shared_file_sends_a_parseable_filename(name):
+    from email.parser import BytesParser
+    from email.policy import HTTP
+
+    seen = {}
+
+    def urlopen(req, timeout=None):
+        seen["raw"] = f"Content-Type: {req.get_header('Content-type')}\r\n\r\n".encode() + req.data
+        response = MagicMock(status=201)
+        response.read.return_value = json.dumps({"name": name}).encode()
+        response.__enter__.return_value = response
+        return response
+
+    with patch("urllib.request.urlopen", urlopen):
+        AgentClient(base_url="http://test").upload_shared_file(name, b"%PDF-1.4\r\n")
+
+    (part,) = BytesParser(policy=HTTP).parsebytes(seen["raw"]).iter_parts()
+    assert part.get_filename() == name
+    assert part.get_payload(decode=True) == b"%PDF-1.4\r\n"

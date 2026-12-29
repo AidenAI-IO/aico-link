@@ -1736,3 +1736,12 @@ def test_pdf_suite_fixtures_exist():
     for task in load_suite(path).tasks:
         for name in task.setup["files"]:
             assert (path.parent / name).read_bytes().startswith(b"%PDF-"), name
+
+
+def test_load_suite_rejects_shared_files_with_input_screenshot(tmp_path: Path):
+    task = {**FIXTURE["tasks"][0], "input_screenshot": "a.jpg",
+            "setup": {"type": "shared_files", "files": ["a.pdf"]}}
+    path = tmp_path / "suite.json"
+    path.write_text(json.dumps({**FIXTURE, "tasks": [task]}), encoding="utf-8")
+    with pytest.raises(SuiteValidationError, match="input_screenshot"):
+        load_suite(path)
