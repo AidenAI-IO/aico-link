@@ -1454,7 +1454,7 @@ were called or which environment executed the task:
 | Visual grounding | `perception_v1` | Identify and locate visual targets |
 | UI operation | `mobilegym_basic`, `mobilegym_scroll_regression`, `mobilegym_scroll_sweep`, `phone_control_v1`, `adb_android_basic`, `adb_android_text_editing`, `adb_android_builtin_apps`, `vphone_ios_basic`, `app_workflow_v1`, `quick_action_v1` | Complete interface and application tasks |
 | Device integration | `aico_app_connection_capabilities_v1`, `aico_app_phone_bridge_data_policy_v1`, `aico_app_notes_entry_policy_v1` | Device interfaces, connection behavior, and routing policies |
-| Shell utilities | `shell_utility_v1` | Time, timezone, and deterministic shell calculations |
+| Shell utilities | `shell_utility_v1`, `python_v1` | Time, timezone, deterministic shell calculations, and Python package handling |
 | Document reading | `pdf_v1` | Find, extract, compare, and cite content in shared PDFs |
 
 For focused workflow checks, select a task with `--task-id`.
