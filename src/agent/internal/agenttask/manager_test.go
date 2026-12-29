@@ -143,7 +143,7 @@ func TestManagerDelegatedGUIUsesLatestGoalWithoutAnotherQueueSlot(t *testing.T) 
 	m := newManager(&fakeRunner{}, 2, time.Now)
 	defer m.Close()
 	m.Suspend()
-	gui, err := m.ApplyDelegation(nil, "", &Request{Prompt: "update address"})
+	gui, err := m.ApplyDelegation(nil, "", &Request{Prompt: "update address", FirstStep: &DeviceStep{Command: "device-cli home"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,6 +163,9 @@ func TestManagerDelegatedGUIUsesLatestGoalWithoutAnotherQueueSlot(t *testing.T) 
 	}
 	wg.Wait()
 	current, _ := m.Query(gui.ID)
+	if current.FirstStep != nil {
+		t.Fatal("a combined goal retained an input planned for the original goal")
+	}
 	if current.GoalRevision != 3 || !strings.HasPrefix(current.Prompt, gui.Prompt) ||
 		strings.Count(current.Prompt, "end navigation") != 1 || strings.Count(current.Prompt, "open messages") != 1 {
 		t.Fatalf("lost or duplicated a goal: %+v", current)
@@ -1076,5 +1079,35 @@ func TestFinishedTaskDropsItsSystemPrompt(t *testing.T) {
 		if got.SystemPrompt != "" || got.Material != "" || got.Prompt != "open settings" || len(got.Tools) != 1 || got.Tools[0].Name() != "shell" {
 			t.Fatalf("finished task kept execution details or lost its goal: %+v", got.Request)
 		}
+	}
+}
+
+// A command that means the same on every page waits behind running work. One
+// that refers to the current page must not run later on a different page.
+func TestDeviceStepBehindGUIWork(t *testing.T) {
+	for _, anyScreen := range []bool{true, false} {
+		m := NewManager(nil)
+		m.Suspend()
+		first, err := m.ApplyDelegation(nil, "", &Request{Kind: KindGUI, Prompt: "long goal"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		step := &DeviceStep{Command: "device-cli step", AnyScreen: anyScreen}
+		second, err := m.ApplyDelegation(nil, "", &Request{Kind: KindGUI, Prompt: "step", FirstStep: step})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if anyScreen {
+			if second.ID == first.ID || second.FirstStep != step {
+				t.Fatalf("command was not queued on its own: %+v", second)
+			}
+		} else if second.ID != first.ID || second.FirstStep != nil || !strings.Contains(second.Prompt, "step") {
+			t.Fatalf("page-dependent input was kept for later: %+v", second)
+		}
+		third, err := m.ApplyDelegation(nil, "", &Request{Kind: KindGUI, Prompt: "then search"})
+		if err != nil || third.ID != second.ID {
+			t.Fatalf("a later goal changed the order: %+v err=%v", third, err)
+		}
+		m.Close()
 	}
 }

@@ -243,7 +243,7 @@ export function VoicePage(props: PageProps) {
         </Group>
       )}
       {preview && (mode !== 'skydive' || ready) && (
-        <p className="ds-group__note" role="status">
+        <p className="ds-group__note ds-group__note--page" role="status">
           <Text
             value={
               ready
@@ -478,10 +478,13 @@ export function VoiceProviderEdit(props: PageProps) {
           </>
         ) : undefined
       }
-      onSaved={async (name) => {
+      onSaved={async (name, complete) => {
         const current = props.model.store.get(props.model.config) || {};
         const selected = section(current, spec.ref).provider;
-        if (!selected || selected === name) await chooseRecord(saver, kind, name, mode, current);
+        // Adding a provider is choosing it, unless it still lacks its key.
+        // Editing one that is not in use leaves the selection alone.
+        if (!selected || selected === name || (!existing && complete))
+          await chooseRecord(saver, kind, name, mode, current);
       }}
     />
   );

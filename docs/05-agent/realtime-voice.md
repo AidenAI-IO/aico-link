@@ -19,8 +19,8 @@ the adapter package must not be treated as an OpenAI-compatible wire protocol.
 
 Realtime audio understanding and user-facing transcription are separate
 outputs of the same provider session. The provider consumes microphone audio
-directly to produce a response; the final user transcript is used for Web
-history and is not sent back as a second text prompt.
+directly to produce a response. The client uses the final user transcript for
+Web history and local phone shortcuts without sending a second text prompt.
 
 GPT-Live, OpenRouter, Qwen, xAI, Gemini, Volcengine, and StepFun use their provider-native transcription paths (some OpenRouter alpha routes omit caller transcripts; see the table below). The
 ordinary `[stt]` configuration applies only to `input_mode = "stt"` and does
@@ -152,34 +152,154 @@ All Realtime providers use client delegation. GPT-Live (including
 without tools. Gemini, xAI, Volcengine, Speko, StepFun and OpenRouter GA models
 expose **one function**, `delegate(objective, context?)`. Both arguments are strings.
 The daemon converts the call into a delegation using the provider call ID.
-The helper chooses the actions, targets and Worker kind, not the voice model.
+The client routes both forms through the same ordered queue.
 A provider cancelling a function call withdraws only pending routing, never
 a Worker already dispatched.
 
-One objective can stop several tasks and optionally create or revise one goal.
-For example, “stop the search and open Maps instead” produces a cancellation
-followed by a create, not an edit of the search. The helper returns an ordered
-`actions` array. The daemon validates the whole plan against the candidate
-list, and the task manager checks live state and queue capacity under one
-lock before applying changes. An unknown, duplicate or finished target rejects
+All realtime audio providers share the same local rules for Simplified
+Chinese, Traditional Chinese, English and mixed speech. The reply language
+does not affect matching. A confirmed final user transcript can start a
+single phone action before the provider delegates.
+
+Qwen and GPT-Live send incremental captions without a confirmed end of
+speech. The adapter groups captions on the first reply caption or after
+a 900 ms gap for Web history and turn matching. Partial, synthesized and
+disconnect-flushed transcripts cannot trigger actions. The router checks
+the local rules when a delegation arrives. Typed chat, screen-dependent
+actions and multi-step goals also require a delegation.
+
+During a spoken tap or long press, the client can start one plain read-only
+screenshot while captions arrive. App launches, navigation and ordinary
+conversation skip this capture. A new utterance, a conflicting clause or a
+canceled conversation discards the preview before any UI Grounding runs. Only
+a matching visual delegation within six seconds grounds and sends the preview
+to the helper. The Worker still checks a fresh frame before input.
+
+The first matching request owns the action. A later native delegation for
+the same command can receive the running Worker's result. A matching
+`delegate` call receives its normal acknowledgement. Neither starts another
+Worker. Duplex providers associate captions by audio turn. Where that ID
+is unavailable, the client pairs a matching command once within five seconds.
+A fresh utterance can repeat the same command.
+
+An unmatched transcript never calls the helper on its own. For a new
+delegation that is not a supplement, the router checks the objective against
+the same rules. A match starts a GUI task and skips the helper request and
+the Worker's first planning turn. While the phone is busy, only a complete
+command that does not depend on the current page waits in the queue and then
+runs directly: opening an app, going home or opening a system panel. Back and
+swipes refer to the page the user saw, so they join the current task and the
+Worker looks at the screen before acting.
+
+Local shortcuts cover system navigation, system panels, single swipes and
+app launches. Chinese phrases such as "向下滑" and "往下滑" ask for content
+further down. They describe finger travel only when the caller names the
+finger, and the Worker follows the same rule. For `open_app`, it matches the complete app name against built-in
+aliases or a unique available name from the current Phone Bridge inventory.
+The client does not enumerate installed apps. Unknown names require planning.
+If a delegated goal starts with a clear app launch, the Worker can launch
+the app while retrieving relevant memories, then check the screen and
+continue with the remaining steps.
+
+Background lookups can run alongside independent phone operations. The
+helper sees background tasks for corrections and cancellations. For a
+self-contained phone command, the GUI Worker receives only the current
+objective. The router preserves explicit dependencies on earlier work.
+
+Pending handoffs can outlive a conversation. Both transcript and delegation
+routing check the pending questions and option labels. While a choice or an
+approval is pending, possible answers go to the helper to continue or dismiss
+the original task. Unrelated shortcuts can run locally and leave the handoff
+pending. A phone command never answers a request for the user to operate the
+phone, such as restoring the picture or signing in, so shortcuts still work.
+
+Live models are asked to preserve short commands verbatim. For matching and
+deduplication, the router can ignore a recognized verification or reporting
+clause that the provider appends to a single action. Any direction or target
+in that clause must agree with the action. The router keeps the caller's
+own instructions intact, and the Worker still verifies the result. When a
+finished command agrees with the summary, the caller's words are used.
+
+A caller caption received within the last two seconds can veto a local or helper step if a
+provider summary changes the target or drops part of the request. Questions,
+alternatives and compound actions require normal planning, except for a safe
+initial app launch. A delegation can proceed before the final transcript.
+If the transcript confirmed next is a complete local command matching the pending
+delegation, the client cancels a helper request still in progress and runs the
+command, as it does when the transcript arrives first. If the confirmed transcript
+contradicts a captionless pending delegation from the same turn, the router
+re-evaluates with the caller's caption. New speech never settles an earlier
+delegation.
+For a single tap or long press, the router can treat a leading Chinese
+description of the current screen as context. It checks the full request
+for safety constraints before using the gesture.
+
+For other requests the [helper model](configuration.md#model_settingsmodel)
+chooses the actions, targets and Worker kind. It defaults to the main model and
+automatically disables or minimizes reasoning effort during delegation routing
+to reduce first-action latency.
+The optional fixed-choice decision model has no delegation role. If the
+helper times out, a self-contained single phone action becomes an ordinary
+GUI task with the original objective, unless a choice or approval is
+pending. For an
+independent GUI request the helper can include one optional `operation` in
+its create action. The client validates the operation and builds the device
+command locally. Corrections, cancellations and supplements use ordinary
+routing. Known negations, alternatives, repeated inputs and sensitive actions
+such as submitting a payment are excluded from direct input.
+
+For a tap or long press, the router can send a **phone screenshot to the helper**
+even when the voice provider receives no video. The screenshot includes
+numbered boxes when
+[UI Grounding](ui-grounding.md) is available and enabled. The helper selects
+the visible target by its actual box ID or by a point in the 0–1000 coordinate
+range. A list position does not identify a box. If capture is unavailable or
+the helper rejects the image, routing continues with text within the same
+timeout. Missing or invalid operations leave the full task with the Worker.
+
+The Worker owns the device during input. Before a tap or long press it checks
+the device, screenshot geometry, layout and target region against a fresh
+frame. A changed target or a routed observation older than 15 seconds triggers
+fresh inspection and normal planning. A goal change discards the proposed
+input. A launch confirmed by Phone Bridge or system search completes without
+another model call. After a single navigation or swipe gesture, the board
+checks locally for a screen change for up to 1.5 seconds. It does not call
+the model or hold the phone when there is no picture. If no change is seen,
+the task still ends and says that the effect is unconfirmed. Visual taps and
+unconfirmed launches still require model verification. After a single
+non-launch input, the Worker can only observe the screen with `look` and `wait`. App launches retain the
+full recovery path, including system search.
+
+On iOS with keyboard isolation, the Worker reserves exclusive HID access
+before checking a planned step. A direct bridge launch or pointer gesture
+can run without a USB profile switch. The keyboard attaches on demand for
+text input.
+
+A delegation can cancel several tasks before creating or revising one goal.
+The helper returns an ordered `actions` array. The daemon validates the
+whole plan against the candidate list. The task manager checks live state
+and queue capacity under one lock before applying changes.
+An unknown, duplicate or finished target rejects
 the batch. Only the surviving goal owns the delegation's progress and result
 channel. Independent new goals require separate delegations.
 
-For each new or revised goal, the helper is prompted to state in `task`
-what evidence is enough to stop and what to report. For example, “a few
-recent posts” can mean three distinct posts, or fewer if the list ends.
-An explicit count takes precedence. The Worker can use recorded findings
-rather than scrolling back to confirm the same items.
+If the helper returns a single update after its GUI target completed normally,
+the daemon checks the latest independent command against the local rules.
+For example, “go back” can run once if the phone is now idle. The daemon
+uses the original request, skips a second helper call and logs
+`delegation_guard reason=completed_gui_step`. This recovery excludes
+supplements, handoffs and conflicting or partial transcripts.
 
-For a new device goal, the helper supplies only the added work. If a GUI
-task is running or waiting to start, the manager appends the goal to that
-task instead of queuing a second one. The Worker keeps its history and task
-ID. “After that, open Bilibili” preserves the requested order; “end navigation”
-adds a phone action without cancelling unrelated work. A correction revises
-the complete goal in place if the worker kind stays the same. If a new user
-request corrects Aico speaker volume to phone volume, the helper cancels the
-background task and creates a GUI goal instead. A bound provider supplement
-can only update its original task, not change its kind.
+For each new or revised goal, the helper specifies the stopping condition
+and reporting requirements in `task`. Explicit counts take precedence.
+The Worker can reuse recorded findings to avoid repeating observations.
+
+The helper supplies only the added work for a new device goal. If a GUI
+task is running or queued, the manager appends the goal to that task
+and preserves its history, ID and any explicit ordering constraints.
+A correction updates the complete goal in place if the Worker kind stays
+the same. A change of kind requires cancellation and a new task. A bound
+provider supplement can only update the original task within its kind.
 Explicitly cancelled tasks cannot receive additions.
 If the previous task finished during routing, the new goal starts on its own.
 Background lookups, standalone Aico speaker volume requests and work that needs
@@ -190,10 +310,20 @@ the helper can return `{"actions":[]}`. Live sends
 no failure commentary and function calls receive `{"status":"noop"}`.
 Missing or null `actions` is still an invalid response.
 
-The function response acknowledges routing, not completion. It does not wait
-for the Worker. Once the foreground is idle, Gemini, xAI, Speko, StepFun and
-OpenRouter GA models receive the latest pending milestone for each running task
-through `SendText()` alone.
+During device voice sessions, the board can play a short local cue if a
+`delegate` function call is still pending after 350 ms and the provider has
+yet to speak. The cue indicates receipt only. Look for `delegation_cue queued=true`
+in `agent.log`. The function response reports the actual routing decision.
+For an app launch, navigation or swipe that can run at once, the client waits
+up to three seconds and returns the outcome as
+`{"status":"finished","result":"..."}` instead of announcing it separately.
+Every provider that uses function calls then knows the current state. Actions
+that are queued, time out, need model verification or fail return `accepted`
+first, and their results are reported as usual.
+
+Once the foreground is idle, Gemini, xAI, Speko, StepFun and OpenRouter GA
+models receive the latest pending milestone for each running task through
+`SendText()` alone.
 This updates the current session without requesting a reply, sending another
 function response or adding progress to replayable history. While the user
 or model is speaking, a newer milestone replaces the pending one. A goal
@@ -212,29 +342,38 @@ voice model without backend-only memory tool instructions.
 
 The shared Live instructions describe the connected device and require
 delegation even for a single action such as opening an app. A transcript
-alone does not start a Worker or end the session. For Moss, check `agent.log` for
+alone never ends the session. For Moss, check `agent.log` for
 `Moss Live session.delegation.created` to distinguish a request received
 by the adapter from a spoken reply without a delegation.
 
-Look for `delegation_route` in `agent.log` to see the delegation ID,
-candidate count, helper latency (`helper_ms`), action names and routing
+Look for `delegation_route` in `agent.log`. The `route` field identifies a
+local match (`local`), a validated helper operation (`helper_step`) or
+ordinary routing (`helper`). It records the selection before Worker checks.
+For transcript shortcuts, look for `route=local reason=transcript` and the
+task ID. A matching provider echo logs `delegation_guard reason=transcript_echo`.
+A later transcript that completes routing logs `transcript_settled`, and a
+timeout that becomes an ordinary task logs `helper_timeout`.
+`helper_request` records the duration and error of a helper request, and
+`direct_step` records whether the effect of a single action was confirmed.
+For delegated requests, the event includes the delegation ID, candidate count, elapsed routing time
+(`helper_ms`, including any screenshot capture), action names and routing
 outcome (`applied`, `noop`, `ignored` or `failed`). The `reason` field
 distinguishes provider errors, timeouts, empty or truncated replies,
 malformed JSON, invalid schemas, invalid plans and task manager rejections.
 These events omit conversation text, task goals and raw model responses.
+Look for `delegation_preview reused=true` and `age_ms` to verify preview reuse.
+Check `delegation_guard` for a conflicting caption (`caption_mismatch`),
+a changed device or backend (`phone_changed`, `platform_changed`, `tools_changed`)
+or a failed screen check (`visual_unverified`). The Worker logs
+`delegation_step fallback=look` when it discards a planned input and inspects the screen.
 A failed submission says nothing about the outcome of earlier work;
 the Worker reports its own result separately.
-
-The [helper model](configuration.md#model_settingsmodel) makes all Live routing
-decisions. It defaults to the main model, not the optional fixed-choice
-decision model. Selecting a different helper does not change Worker execution.
 
 All Realtime providers delegate a request to end the current conversation
 separately from task work. Only a new delegation routed to
 `end_conversation` can trigger this [return to standby](foreground-background-agents.md#ending-a-conversation).
 It requires no farewell, creates no Worker and does not cancel existing work.
-For an explicit exit such as “结束对话”, a silent reply or a spoken goodbye
-without that delegation leaves the session open.
+Without this delegation, the session stays open even after a spoken farewell.
 
 By default, GPT-Live sends `session.start` on the [primary WebSocket](https://developers.openai.com/api/reference/resources/live/primary-websocket/)
 and waits for `session.started`. Recent user and assistant messages go in
@@ -278,7 +417,7 @@ Typed input uses its own sequence, independent of audio offsets.
 Qwen requests `delegation: {"type":"client"}` in `session.update` and waits for
 `session.updated` before streaming. Moss uses `attach_session` and checks
 `session_attached.data.delegation`.
-For `session.delegation.created`, the helper model reads the objective, recent
+For `session.delegation.created`, the router reads the objective, recent
 conversation, and editable goals. It can stop selected tasks, create a Worker
 or update one with a complete replacement goal. For `session.delegation.cancelled`
 (also accepted as `session.delegation.cancel`), it selects outstanding work to

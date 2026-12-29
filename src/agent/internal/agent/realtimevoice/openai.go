@@ -289,6 +289,7 @@ type liveTranscript struct {
 }
 
 type liveFragment struct {
+	audioTurn  uint64
 	role, text string
 	start, end int
 	typed      int
@@ -314,44 +315,61 @@ func (t *liveTranscript) append(f liveFragment) {
 	t.fragments = append(t.fragments, f)
 }
 
-func (t *liveTranscript) record(e Event) {
+// Report late input already covered by a previous delegation's offset.
+func (t *liveTranscript) record(e Event) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.append(liveFragment{role: e.Role, text: e.Text, start: e.AudioStartMS, end: e.AudioEndMS})
+	t.append(liveFragment{role: e.Role, text: e.Text, start: e.AudioStartMS, end: e.AudioEndMS, audioTurn: e.AudioTurn})
+	return e.Role == "user" && t.boundThroughMS > 0 && e.AudioStartMS <= t.boundThroughMS
 }
 
-func (t *liveTranscript) bind(pending pendingLiveDelegation) {
+func (t *liveTranscript) bind(pending pendingLiveDelegation) uint64 {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	e := pending.event
 	history := append([]DelegationMessage(nil), t.initial...)
-	var previous, lastCaller *liveFragment
+	var previous, lastCaller, prevUser *liveFragment
 	var caller strings.Builder
+	partial := false
 	for i := range t.fragments {
 		f := &t.fragments[i]
 		// Late captions can still belong to this request. Text submitted
 		// during the grace period cannot: it has no audio timestamp.
 		if f.typed > pending.typed || (e.AudioStartMS > 0 && f.start > e.AudioStartMS) {
+			if f.role == "user" && lastCaller != nil && lastCaller.typed == 0 && !f.startsTurn(lastCaller) {
+				partial = true
+			}
 			continue
 		}
 		if f.startsTurn(previous) {
 			history = append(history, DelegationMessage{Role: f.role})
 		}
 		history[len(history)-1].Content += f.text
-		if f.role == "user" && !f.used && (f.typed != 0 || t.boundThroughMS == 0 || f.start > t.boundThroughMS) {
-			// The assistant may speak while a caller is mid-sentence.
-			if f.startsTurn(lastCaller) {
-				caller.Reset()
+		if f.role == "user" {
+			if !f.used && (f.typed != 0 || t.boundThroughMS == 0 || f.start > t.boundThroughMS) {
+				// The assistant may speak while a caller is mid-sentence.
+				if f.startsTurn(lastCaller) {
+					caller.Reset()
+					partial = f.typed == 0 && prevUser != nil && !f.startsTurn(prevUser)
+				}
+				caller.WriteString(f.text)
+				lastCaller = f
+				f.used = true
 			}
-			caller.WriteString(f.text)
-			lastCaller = f
-			f.used = true
+			prevUser = f
 		}
 		previous = f
 	}
 	t.boundThroughMS = max(t.boundThroughMS, e.AudioStartMS)
 	e.Delegation.Objective = strings.TrimSpace(caller.String())
 	e.Delegation.Context = history[max(0, len(history)-16):]
+	if partial {
+		e.Delegation.CallerPartial = true
+	}
+	if lastCaller != nil {
+		return lastCaller.audioTurn
+	}
+	return 0
 }
 
 func (f liveFragment) startsTurn(previous *liveFragment) bool {
