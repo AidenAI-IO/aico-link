@@ -597,7 +597,8 @@ export function ProviderForm({
   existingName?: string;
   mode?: VoiceMode;
   back: string;
-  onSaved?: (name: string) => Promise<void>;
+  /** `complete`: every secret this provider asks for is typed or stored. */
+  onSaved?: (name: string, complete: boolean) => Promise<void>;
   afterSavePath?: (name: string) => string;
   actions?: ReactNode;
 }) {
@@ -676,7 +677,12 @@ export function ProviderForm({
     setBusy(true);
     try {
       if (await saveRecord(name, record)) {
-        await onSaved?.(name);
+        await onSaved?.(
+          name,
+          shown.every(
+            (field) => !field.secret || record[field.key] || existing?.[`has_${field.key}`],
+          ),
+        );
         props.navigate(afterSavePath?.(name) || back, { replace: true });
       }
     } finally {

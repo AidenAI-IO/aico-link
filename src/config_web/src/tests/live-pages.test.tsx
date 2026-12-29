@@ -769,6 +769,62 @@ describe('live React views', () => {
       expect(send.mock.calls.filter(([, options]) => options?.method === 'PATCH')).toHaveLength(2);
     },
   );
+  it.each([
+    { name: 'a new provider with its key', query: 'type=openai', key: 'new-key', switches: true },
+    { name: 'a new provider without a key', query: 'type=openai', url: 'https://x.example' },
+    { name: 'a saved provider that is not in use', query: 'name=spare', key: 'new-key' },
+  ])('switches to a voice provider only when it is added: $name', async (test) => {
+    const config = {
+      agent: { input_mode: 'realtime' },
+      voice_model: { provider: 'demo' },
+      voice_model_providers: {
+        demo: { type: 'qwen', has_api_key: true },
+        spare: { type: 'gemini', has_api_key: true },
+      } as Record<string, Record<string, unknown>>,
+    };
+    const patches: Record<string, unknown>[] = [];
+    const value = model(async (path, options) => {
+      if (path === '/api/config/plan') return { apply: 'live' };
+      if (path === '/api/config/schema')
+        return {
+          sections: [
+            {
+              name: 'voice_model_providers',
+              fields: [{ key: 'api_key', secret: true }, { key: 'base_url' }],
+            },
+          ],
+        };
+      if (options?.method === 'PATCH') {
+        const patch = JSON.parse(String(options.body)).config;
+        patches.push(patch);
+        for (const [name, record] of Object.entries(patch.voice_model_providers || {})) {
+          const { api_key, ...rest } = record as Record<string, unknown>;
+          config.voice_model_providers[name] = {
+            has_api_key: false,
+            ...config.voice_model_providers[name],
+            ...rest,
+            ...(api_key ? { has_api_key: true } : {}),
+          };
+        }
+        if (patch.voice_model) config.voice_model = patch.voice_model;
+        return { config: { ...config }, state: 'applied', apply: 'live' };
+      }
+      if (path === '/api/config') return { config, config_valid: true };
+      return { state: 'applied' };
+    });
+    window.history.replaceState({}, '', `/voice/providers/edit?kind=realtime&${test.query}`);
+    mount(value, <App model={value} />);
+    await act(flush);
+    const [key, url] = document.querySelectorAll<HTMLInputElement>('.ds-form-card input');
+    if (test.key) fireEvent.change(key, { target: { value: test.key } });
+    if (test.url) fireEvent.change(url, { target: { value: test.url } });
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    await act(flush);
+    await act(flush);
+    expect(patches[0]).toHaveProperty('voice_model_providers');
+    expect(patches.some((patch) => 'voice_model' in patch)).toBe(!!test.switches);
+    expect(config.voice_model.provider).toBe(test.switches ? 'openai' : 'demo');
+  });
   it('uses the system proxy by default and restores focus when dismissing the join sheet', async () => {
     const value = model();
     value.publishWiFi(wifi('Home'));
