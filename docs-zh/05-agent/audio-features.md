@@ -64,7 +64,9 @@ Classic（`stt`）会预加载选定的 Silero VAD 后端。设置
 
 Classic 在开始录音时播放与 Realtime 相同的上行就绪音，不播放连接等待音。
 
-在 Realtime 语音模式下，唤醒后，当前会话的扬声器会在等待 Wi-Fi 恢复和连接服务商期间循环播放轻柔的脉冲音。会话就绪时，脉冲音切换为一声上行音，随后开始采集麦克风音频。取消或连接失败时，脉冲音停止，不播放就绪音。同一会话内的服务商重连不会重播这两种提示音。脉冲音改编自 [FunnyDude 的 5 Blip UI](https://opengameart.org/content/5-blip-ui-sound-effects)，就绪音改编自 [Kenney 的 Interface Sounds](https://opengameart.org/content/interface-sounds)。两套素材均采用 [CC0](https://creativecommons.org/publicdomain/zero/1.0/) 许可。
+在 Realtime 语音模式下，唤醒后，当前会话的扬声器会在等待 Wi-Fi 恢复和连接服务商期间循环播放轻柔的脉冲音。会话就绪时，脉冲音切换为一声上行音。设备端在就绪音结束后才开始采集麦克风音频。浏览器则可以在连接期间提前缓存麦克风音频。如果采集格式匹配，会话会保留这段音频。
+
+取消或连接失败时，脉冲音停止，不播放就绪音。同一会话内的服务商重连不会重播这两种提示音。脉冲音改编自 [FunnyDude 的 5 Blip UI](https://opengameart.org/content/5-blip-ui-sound-effects)，就绪音改编自 [Kenney 的 Interface Sounds](https://opengameart.org/content/interface-sounds)。两套素材均采用 [CC0](https://creativecommons.org/publicdomain/zero/1.0/) 许可。
 
 Classic 连续语音会话和 Realtime 语音会话正常返回待机时，会通过当前会话的扬声器播放一声短促的下行音。扬声器静音时不播放。单轮对话结束、插话打断、服务商重连和纯文本会话都不会触发该音效。
 

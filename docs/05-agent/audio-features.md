@@ -71,9 +71,13 @@ without a connecting pulse.
 
 In Realtime voice mode, a soft pulse repeats on the selected speaker while
 Wi-Fi resumes and the provider connects. A rising tone replaces it once the
-session is ready, before microphone capture starts. Cancelling or failing
-to connect stops the pulse without a ready tone. Provider reconnections
-within the same conversation do not replay either cue. The pulse is adapted
+session is ready. The device starts microphone capture after the tone.
+A browser can already buffer microphone audio while connecting. The session
+keeps that audio if the capture formats match.
+
+Cancelling or failing to connect stops the pulse without a ready tone.
+Provider reconnections within the same conversation do not replay either cue.
+The pulse is adapted
 from [FunnyDude's 5 Blip UI](https://opengameart.org/content/5-blip-ui-sound-effects)
 and the ready tone from [Kenney's Interface Sounds](https://opengameart.org/content/interface-sounds).
 Both sources are [CC0](https://creativecommons.org/publicdomain/zero/1.0/).
