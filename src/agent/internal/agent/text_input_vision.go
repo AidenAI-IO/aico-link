@@ -615,7 +615,7 @@ func (v *llmTextInputVision) visionJSONWithScreenshots(ctx context.Context, oper
 
 func (v *llmTextInputVision) generateContent(ctx context.Context, operation string, messages []llms.MessageContent, options ...llms.CallOption) (*llms.ContentResponse, error) {
 	finish := beginTextInputVLLMCall(ctx, operation)
-	response, err := workflowModel(v.models).GenerateContent(ctx, messages, options...)
+	response, err := fastHelperModel(v.models).GenerateContent(ctx, messages, options...)
 	finish(err)
 	return response, err
 }

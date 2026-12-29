@@ -545,17 +545,39 @@ func TestRuntimeDoesNotForceDeviceMemoryRecallForRelevantQuestion(t *testing.T) 
 	}
 }
 
-// A GUI Worker attaches the keyboard before running any tools,
-// keeps it for nested composite tools, and detaches it when the run ends,
-// also when the run is canceled (the user stops the task).
+// A GUI Worker reserves HID without attaching the keyboard up front, attaches
+// on demand for keyboard tools, keeps it for nested composite tools, and
+// detaches it when the run ends (including on cancellation).
 func TestRuntimeIOSKeyboardAttachedForWholeRun(t *testing.T) {
+	t.Run("touch_only_skips_keyboard_switch", func(t *testing.T) {
+		events := []string{}
+		controller := newCancellationSensitiveIOSKeyboardIsolationController(&events)
+		runtime := &Runtime{tools: &ToolSet{iosKeyboardIsolation: controller}}
+
+		_, err := runtime.withIOSKeyboardIsolationRun(context.Background(), &agenttask.Request{Kind: agenttask.KindGUI}, func(runCtx context.Context) (RunResult, error) {
+			events = append(events, "start")
+			if err := controller.withPointerAction(runCtx, func(context.Context) error {
+				events = append(events, "tap")
+				return nil
+			}); err != nil {
+				return RunResult{}, err
+			}
+			return RunResult{}, nil
+		})
+		if err != nil {
+			t.Fatalf("withIOSKeyboardIsolationRun() error = %v", err)
+		}
+		if want := []string{"start", "tap"}; !slices.Equal(events, want) {
+			t.Fatalf("events = %v, want %v", events, want)
+		}
+	})
 	for _, canceled := range []bool{false, true} {
 		events := []string{}
 		controller := newCancellationSensitiveIOSKeyboardIsolationController(&events)
 		runtime := &Runtime{tools: &ToolSet{iosKeyboardIsolation: controller}}
 		ctx, cancel := context.WithCancel(context.Background())
 
-		_, err := runtime.withIOSKeyboardIsolationRun(ctx, true, func(runCtx context.Context) (RunResult, error) {
+		_, err := runtime.withIOSKeyboardIsolationRun(ctx, &agenttask.Request{Kind: agenttask.KindGUI}, func(runCtx context.Context) (RunResult, error) {
 			events = append(events, "start")
 			if err := controller.withKeyboard(runCtx, false, keyboardAction(&events, "type")); err != nil {
 				return RunResult{}, err
@@ -577,7 +599,7 @@ func TestRuntimeIOSKeyboardAttachedForWholeRun(t *testing.T) {
 		if canceled != errors.Is(err, context.Canceled) {
 			t.Fatalf("canceled=%t: error = %v", canceled, err)
 		}
-		if want := []string{"attach", "start", "type", "shortcut", "detach"}; !slices.Equal(events, want) {
+		if want := []string{"start", "attach", "type", "shortcut", "detach"}; !slices.Equal(events, want) {
 			t.Fatalf("canceled=%t: events = %v, want %v", canceled, events, want)
 		}
 	}

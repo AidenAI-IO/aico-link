@@ -96,6 +96,8 @@ type Message struct {
 	// outside any user turn. Providers see an ordinary assistant message;
 	// clients render it as a proactive message.
 	Proactive bool `json:"proactive,omitempty"`
+	// Preplanned skips the initial planning observation on this append only.
+	Preplanned bool `json:"-"`
 }
 
 // Usage is the provider-neutral token usage recorded for an LLM response.

@@ -91,10 +91,11 @@ MCP, memory, scheduling, and configuration tools that are available on the
 current platform. This catalog is resolved by `Runtime.runTools()` so hardware
 and bridge changes are reflected at the next run.
 
-All Realtime providers delegate through the helper model. GPT-Live (including
-`openai/gpt-live-*` on OpenRouter), Qwen Live and Moss Live use native events
-with no foreground tools. Gemini, xAI, Volcengine, Speko, StepFun and
-OpenRouter GA models receive only the `delegate` function.
+All Realtime providers share the [client delegation router](realtime-voice.md).
+It checks local phone commands before calling the helper model. GPT-Live
+(including `openai/gpt-live-*` on OpenRouter), Qwen Live and Moss Live use
+native events with no foreground tools. Gemini, xAI, Volcengine, Speko, StepFun
+and OpenRouter GA models receive only the `delegate` function.
 
 Classic adds current state and relevant memory to each user turn. For a
 fresh screenshot before the first device command, Classic briefly acquires
