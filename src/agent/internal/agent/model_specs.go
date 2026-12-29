@@ -102,9 +102,11 @@ var modelSpecRegistry = map[string]model.ModelSpec{
 	// overrides. Ark places no constraint on temperature, so no default is set.
 	// Other dated releases need their own entry, keyed by the exact Ark model id.
 	"doubao-seed-2-1-pro-260628": {ContextWindow: 262_144, MaxOutput: 131_072, DefaultReasoningEffort: stringPtr("low"), Reasoning: effortReasoning([]string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}, true)},
-	// Newer Doubao releases. Seed 2.2 Turbo rejects a custom temperature.
+	// Newer Doubao releases. Seed 2.2 Turbo rejects a custom temperature. The Pro
+	// 260915 efforts were verified against the live Ark API, which accepts more
+	// values than models.dev lists.
 	"doubao-seed-2-2-turbo-261215": {ContextWindow: 1_048_576, MaxOutput: 262_144, DefaultTemperature: floatPtr(1), DefaultReasoningEffort: stringPtr("low"), Reasoning: effortReasoning([]string{"none", "low", "high", "max"}, true)},
-	"doubao-seed-2-1-pro-260915":   {ContextWindow: 1_048_576, MaxOutput: 262_144, DefaultReasoningEffort: stringPtr("low"), Reasoning: effortReasoning([]string{"none", "low", "medium", "high"}, true)},
+	"doubao-seed-2-1-pro-260915":   {ContextWindow: 1_048_576, MaxOutput: 262_144, DefaultReasoningEffort: stringPtr("low"), Reasoning: effortReasoning([]string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}, true)},
 	"doubao-seed-2-1-lite-260915":  {ContextWindow: 1_048_576, MaxOutput: 262_144, DefaultReasoningEffort: stringPtr("low"), Reasoning: effortReasoning([]string{"none", "low", "medium", "high"}, true)},
 
 	// DeepSeek Flash supports vision and tool calling.
