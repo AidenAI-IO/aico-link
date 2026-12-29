@@ -458,8 +458,14 @@ board by its IP address; a hostname such as an mDNS `.local` name is refused.
 `GET /api/security/lan-access` never returns the password or its hash:
 
 ```json
-{"ok": true, "enabled": false, "password_set": false, "via_usb": true, "min_length": 6}
+{"ok": true, "enabled": false, "password_set": false, "via_usb": true, "min_length": 6,
+ "addresses": [{"interface": "wlan0", "ip": "192.168.1.23"}]}
 ```
+
+`addresses` lists the board's current IPv4 addresses on local networks, whether
+or not LAN access is on. It leaves out loopback, the USB link, point-to-point
+tunnels such as Tailscale, and link-local addresses, and is empty when no
+network is connected.
 
 `PUT /api/security/lan-access` is accepted from any admitted client while a
 device password is set, and only over USB while none is (`403` otherwise), so a

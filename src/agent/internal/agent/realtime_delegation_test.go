@@ -1183,6 +1183,9 @@ func (*blockedModel) GenerateContent(ctx context.Context, _ []llms.MessageConten
 	return nil, ctx.Err()
 }
 
+// Keep the adaptive fallback tests independent of additions to the model catalog.
+const uncatalogedHelperModel = "test-uncataloged-helper"
+
 func TestFastHelperModelMinimizesReasoning(t *testing.T) {
 	codexLogin := codexAccount{path: "/tmp/agent.toml.codex.json", record: "personal"}
 	for _, tc := range []struct {
@@ -1214,13 +1217,13 @@ func TestFastHelperModelMinimizesReasoning(t *testing.T) {
 		},
 		{
 			name:       "unknown openai-compatible model starts adaptive ladder at none",
-			cfg:        ModelConfig{Provider: "openai", Model: "unregistered-test-model"},
-			wantHelper: true, wantModel: "unregistered-test-model", wantEffort: "none",
+			cfg:        ModelConfig{Provider: "openai", Model: uncatalogedHelperModel},
+			wantHelper: true, wantModel: uncatalogedHelperModel, wantEffort: "none",
 		},
 		{
 			name:       "unknown gemini model starts adaptive ladder at minimal",
-			cfg:        ModelConfig{Provider: "gemini", Model: "gemini-unregistered-test-model"},
-			wantHelper: true, wantModel: "gemini-unregistered-test-model", wantEffort: "minimal",
+			cfg:        ModelConfig{Provider: "gemini", Model: uncatalogedHelperModel},
+			wantHelper: true, wantModel: uncatalogedHelperModel, wantEffort: "minimal",
 		},
 		{
 			name:       "already non-thinking model without helper reuses main",
@@ -1400,7 +1403,7 @@ func TestAdaptiveFastHelperStepsDownAndCachesEffort(t *testing.T) {
 
 	mgr := NewModelManager(ModelConfig{
 		Provider: "openai", BaseURL: server.URL + "/v1", APIKey: "test-key",
-		Model: "unregistered-test-model", APIMode: "chat_completions",
+		Model: uncatalogedHelperModel, APIMode: "chat_completions",
 	}, ProxyConfig{})
 	rt := &Runtime{models: mgr, tools: &ToolSet{tools: map[string]langtools.Tool{"shell": &ShellTool{}}}}
 	ev := realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated, Delegation: &realtimevoice.Delegation{Objective: "check what is on screen"}}
@@ -1439,7 +1442,7 @@ func TestAdaptiveFastHelperStepsDownAndCachesEffort(t *testing.T) {
 	defer retryServer.Close()
 	retryMgr := NewModelManager(ModelConfig{
 		Provider: "openai", BaseURL: retryServer.URL + "/v1", APIKey: "test-key",
-		Model: "unregistered-test-model", APIMode: "chat_completions",
+		Model: uncatalogedHelperModel, APIMode: "chat_completions",
 	}, ProxyConfig{})
 	retryRT := &Runtime{models: retryMgr, tools: &ToolSet{tools: map[string]langtools.Tool{"shell": &ShellTool{}}}}
 	retryActions, err := retryRT.DecideRealtimeDelegation(t.Context(), ev, nil)

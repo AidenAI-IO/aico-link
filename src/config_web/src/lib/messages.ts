@@ -1054,6 +1054,11 @@ export const messages: Record<string, Record<string, string>> = {
     'lan.title': 'LAN access',
     'lan.on': 'On',
     'lan.off': 'Off',
+    'lan.addresses': 'Addresses',
+    'lan.addresses_help':
+      'Open these addresses in a browser on a device on the same local network.',
+    'lan.addresses_none': 'Not connected to a local network',
+    'lan.interface_wired': 'Ethernet',
     'lan.help':
       'When on, devices on the same local network can also reach the settings page (ports 80 and 443) and the Agent (ports 8080 and 8443), and SSH and the web terminal once a device password is set. When off, only the USB connection can. MCP uses its own tokens and is not affected.',
     'lan.no_password_warning':
@@ -2468,6 +2473,10 @@ export const messages: Record<string, Record<string, string>> = {
     'lan.title': '局域网访问',
     'lan.on': '已开启',
     'lan.off': '已关闭',
+    'lan.addresses': '访问地址',
+    'lan.addresses_help': '在同一局域网的设备上，用浏览器打开这些地址。',
+    'lan.addresses_none': '未连接到局域网',
+    'lan.interface_wired': '有线网络',
     'lan.help':
       '开启后，同一局域网内的设备也能访问设置页（80 和 443 端口）和 Agent（8080 和 8443 端口）；设置了设备密码时还能用 SSH 和网页终端。关闭时只有 USB 连接可以访问。MCP 使用单独的令牌，不受这个开关影响。',
     'lan.no_password_warning':
