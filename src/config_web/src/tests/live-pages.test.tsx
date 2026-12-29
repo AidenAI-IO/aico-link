@@ -20,6 +20,7 @@ import { RequireConfig } from '../pages/Settings';
 import { ValueField } from '../components/fields';
 import { App } from '../app/App';
 import { applyLocale } from '../lib/data';
+import { APIError } from '../api/client';
 import { AgentLogsPage } from '../pages/Advanced';
 import { VoicePage } from '../pages/Voice';
 import { SecurityPage } from '../pages/Security';
@@ -260,7 +261,7 @@ describe('live React views', () => {
     const send = vi
       .fn()
       .mockResolvedValueOnce({ ota_update_running: false })
-      .mockRejectedValueOnce(new Error('Update in progress'))
+      .mockRejectedValueOnce(Object.assign(new APIError('Update in progress'), { status: 409 }))
       .mockResolvedValue({});
     const value = model(send);
     mount(
@@ -301,6 +302,40 @@ describe('live React views', () => {
     expect(reboot.getAttribute('aria-disabled')).toBe('true');
     expect(recovery.getAttribute('aria-disabled')).toBe('true');
     expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it.each([
+    { name: 'accepted', error: null, expected: 'reset' },
+    { name: 'without a reply', error: new Error('Failed to fetch'), expected: 'reset' },
+    {
+      name: 'already pending',
+      error: Object.assign(new APIError('queued'), { status: 409, reset_pending: true }),
+      expected: 'reset',
+    },
+    {
+      name: 'refused',
+      error: Object.assign(new APIError('busy'), { status: 409 }),
+      expected: null,
+    },
+  ])('expects a restart after a factory reset unless it is refused: $name', async (test) => {
+    applyLocale('en-US', false);
+    const value = model(async (path) => {
+      if (path === '/api/config/reset' && test.error) throw test.error;
+      return {};
+    });
+    mount(
+      value,
+      <>
+        <AdvancedPage {...props(value, '/advanced')} />
+        <OverlayHost />
+      </>,
+    );
+    const expected = renderHook(() => useExpectedRestart());
+    fireEvent.click(document.querySelector('[data-action="reset-config"]')!);
+    fireEvent.click(within(screen.getByRole('dialog')).getAllByRole('button')[0]);
+    await act(flush);
+    expect(expected.result.current).toBe(test.expected);
+    act(() => clearExpectedRestart());
   });
 
   it('only opens the terminal while a device password is confirmed', () => {

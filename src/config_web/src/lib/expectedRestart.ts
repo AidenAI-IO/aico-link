@@ -1,4 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
+import { apiError } from '../api/client';
 
 /**
  * A restart this page asked for (or is watching), so the connection guard can
@@ -45,6 +46,16 @@ export function clearExpectedRestart(kind?: RestartKind) {
   if (!current || (kind && current.kind !== kind)) return;
   current = null;
   emit();
+}
+
+/**
+ * Clear the expectation after its request failed, if the device refused it. A
+ * request without a reply may have been accepted: the restart itself can cut
+ * the connection first, so the expectation stays until it expires.
+ */
+export function restartRequestFailed(kind: RestartKind, error: unknown) {
+  const { status, reset_pending: pending } = apiError(error);
+  if (status && !pending) clearExpectedRestart(kind);
 }
 
 function subscribe(listener: () => void) {

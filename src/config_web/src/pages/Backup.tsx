@@ -6,7 +6,7 @@ import { createBackupEngine, errorText, formatBytes } from '../lib/backup';
 import type { BackupView } from '../lib/backup';
 import { isEmbedded } from '../lib/environment';
 import { postToHost } from '../lib/host';
-import { clearExpectedRestart, expectRestart } from '../lib/expectedRestart';
+import { expectRestart, restartRequestFailed } from '../lib/expectedRestart';
 import { downloadBlob } from '../lib/download';
 import { apiError } from '../api/client';
 import { msg, t } from '../lib/i18n';
@@ -271,7 +271,7 @@ export function BackupPanel({ model }: { model: DeviceState }) {
               try {
                 await model.send('/api/device/reboot', { method: 'POST' });
               } catch (error) {
-                clearExpectedRestart('reboot');
+                restartRequestFailed('reboot', error);
                 throw error;
               }
             }}
