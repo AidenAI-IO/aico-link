@@ -757,18 +757,19 @@ func TestConfigMeta_ModelReasoningEffortProviderScoping(t *testing.T) {
 		t.Errorf("option \"minimal\" providers = %#v, want [openrouter volcengine]", minimal.Providers)
 	}
 
-	// "none" is not supported by native Anthropic or Ark; offering it there would produce a 400.
+	// Ark accepts "none" as well as "minimal"; native Anthropic has no such effort.
 	none, ok := options["none"]
 	if !ok {
 		t.Fatal("model.reasoning_effort enum missing option \"none\"")
 	}
 	if len(none.Providers) == 0 {
-		t.Fatal("option \"none\" is unscoped, want it hidden for the volcengine provider")
+		t.Fatal("option \"none\" is unscoped, want it hidden for the anthropic provider")
 	}
-	for _, provider := range none.Providers {
-		if provider == "volcengine" || provider == "anthropic" {
-			t.Errorf("option \"none\" is offered for %s, which rejects it", provider)
-		}
+	if !containsStringFold(none.Providers, "volcengine") {
+		t.Errorf("option \"none\" providers = %#v, want volcengine included", none.Providers)
+	}
+	if containsStringFold(none.Providers, "anthropic") {
+		t.Error("option \"none\" is offered for anthropic, which rejects it")
 	}
 }
 

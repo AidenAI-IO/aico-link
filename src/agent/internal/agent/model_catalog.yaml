@@ -96,23 +96,18 @@ providers:
           zh-CN: "Kimi K3.1 Pro"
 
   volcengine:
-    default: doubao-seed-2-1-pro-260628
+    default: doubao-seed-2-1-pro-260915
     models:
-      - id: doubao-seed-2-1-pro-260628
-        recommended: false
-        descriptions:
-          en-US: "Doubao Seed 2.1 Pro"
-          zh-CN: "豆包 Seed 2.1 Pro"
-      - id: doubao-seed-2-2-turbo-261215
-        recommended: true
-        descriptions:
-          en-US: "Doubao Seed 2.2 Turbo"
-          zh-CN: "豆包 Seed 2.2 Turbo"
       - id: doubao-seed-2-1-pro-260915
         recommended: true
         descriptions:
           en-US: "Doubao Seed 2.1 Pro (260915)"
           zh-CN: "豆包 Seed 2.1 Pro（260915）"
+      - id: doubao-seed-2-2-turbo-261215
+        recommended: true
+        descriptions:
+          en-US: "Doubao Seed 2.2 Turbo"
+          zh-CN: "豆包 Seed 2.2 Turbo"
 
   deepseek:
     default: deepseek-flash

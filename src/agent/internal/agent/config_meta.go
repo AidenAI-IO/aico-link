@@ -355,7 +355,7 @@ func ConfigMeta() ConfigMetadata {
 						Default: defaults.Model.LogRawHTTP},
 					// Reasoning levels differ per provider: "minimal" is supported by
 					// OpenRouter and Volcengine Ark; "none" is the OpenAI-style off
-					// switch that Ark does not recognize. Scope each to the providers
+					// switch, which native Anthropic does not accept. Scope each to the providers
 					// that accept it so the UI cannot save a value the endpoint
 					// rejects; auto plus low/medium/high stay unscoped.
 					{Key: "reasoning_effort", Label: "Reasoning effort", Widget: WidgetSelect,
@@ -363,7 +363,7 @@ func ConfigMeta() ConfigMetadata {
 						Enum: []EnumOption{
 							{Value: "", Label: "auto (default)"},
 							{Value: "minimal", Label: "minimal (no reasoning)", Providers: []string{"openrouter", "volcengine"}},
-							{Value: "none", Label: "none", Providers: []string{"openrouter", "openai", CodexProvider, "kimi", "kimi-cn", "deepseek", "ollama", "fake"}},
+							{Value: "none", Label: "none", Providers: []string{"openrouter", "openai", CodexProvider, "kimi", "kimi-cn", "volcengine", "deepseek", "ollama", "fake"}},
 							{Value: "low", Label: "low"},
 							{Value: "medium", Label: "medium"},
 							{Value: "high", Label: "high"},

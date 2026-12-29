@@ -280,17 +280,19 @@ reasoning_effort = "low"  # gemini-3.8-flash: low/medium/high
 ```
 
 **Gemini 模型**：
-- `gemini-3.8-flash`：能力最强的 Flash 模型，适合复杂任务
-- `gemini-3.7-flash`、`gemini-3.6-flash`、`gemini-3.5-flash`：较早的 Flash 世代
+- `gemini-3.8-flash`：能力最强的 Flash 模型，适合复杂任务（默认）
+- `gemini-helium`、`gemini-4-hydrogen`、`gemini-4-neon`、`gemini-4-carbon`：较新的 Gemini 模型
+- `gemini-3.7-flash`、`gemini-3.6-flash`、`gemini-3.5-flash`、`gemini-3.5-flash-lite`：较早的 Flash 世代
 - `gemini-2.5-flash`、`gemini-2.5-pro`：Gemini 2.5 系列模型
 
-**思考/推理**：Gemini 3.x 和 2.5 模型通过 `reasoning_effort` 支持内部推理：
-- `minimal`：最快，推理最少；Gemini 3.6 和 3.5 Flash 支持
+**思考/推理**：Gemini 模型通过 `reasoning_effort` 支持内部推理：
+- `minimal`：最快，推理最少；Gemini Helium、3.6 Flash、3.5 Flash 和 3.5 Flash-Lite 支持
 - `low`：速度与质量平衡（语音的默认值）
 - `medium`：更充分的推理
-- `high`：最大推理深度
+- `high`：深度推理
+- `xhigh`：最大推理深度；Gemini Helium、4 Hydrogen 和 4 Neon 支持
 
-在原生 Interactions 模式下，Gemini 3.8 Flash、3.7 Flash 和 Gemini 2.5 模型使用 `low`、`medium` 或 `high`。Gemini 3 模型和 Gemini 2.5 Pro 无法关闭思考。
+在原生 Interactions 模式下，Gemini 4 Carbon、3.8 Flash、3.7 Flash 和 Gemini 2.5 模型使用 `low`、`medium` 或 `high`。Gemini 3 及更新的模型和 Gemini 2.5 Pro 无法关闭思考。
 
 **API key**：从 [Google AI Studio](https://aistudio.google.com/apikey) 获取
 
@@ -558,8 +560,8 @@ model = "gpt-5.5"
 | `responses_context_edit_clear_thinking` | 为 true 时，添加方舟的 `clear_thinking` 编辑，删除之前的思考轮次。 |
 | `responses_truncation` | 兼容 OpenAI 的 Responses 截断策略。空值/`disabled` 保持 API 默认行为；`auto` 允许 OpenAI 或 OpenRouter 丢弃最旧的输入。该字段不会发送给方舟或 DeepSeek。 |
 | `responses_include` | 可选的数组，包含提供商支持的 Responses include 值。在无状态推理模式下，如果支持，请使用 `reasoning.encrypted_content`，以便 Aico 重放完整的不透明推理项。DeepSeek 不支持 `include`；其纯文本推理项会被直接重放。Aico 使用 `previous_response_id` 实现提供商管理的串联，并有意不暴露单独的 `conversation` 资源 ID：本地会话记录始终是权威来源，不能被意外地跨会话共享。 |
-| `temperature`             | 采样温度。未设置时，默认值取决于模型。Kimi K3 使用其要求的值，Gemini 3 模型使用 Google 文档中的默认值 `1.0`，其他非 Gemini 提供商回退到 `0.2`。没有注册默认值的原生 Gemini 模型会省略 `generation_config.temperature`，由 Google 选择模型默认值。显式设置的值通常优先，并会转发给 Gemini；Google 提醒，将 Gemini 3 的温度从 `1.0` 调低可能导致复杂推理和数学任务出现循环或性能下降。DeepSeek 思考模式不使用温度，因此只要 `reasoning_effort` 不是 `none`，Aico 就会省略它。 |
-| `reasoning_effort`        | 推理强度。未设置表示自动。原生 Anthropic 将支持的强度值映射到自适应思考的 `output_config.effort`，并在工具调用轮次之间保留带签名的思考块。Gemini 将共享的、按模型区分的强度值映射到原生 Interactions 的 `generation_config.thinking_level`；Gemini 3.8/3.7 和 Gemini 2.5 接受 `low`、`medium` 或 `high`。OpenRouter、火山方舟和部分 Gemini 3 模型支持 `minimal`。OpenRouter、OpenAI、Kimi、DeepSeek、Ollama 和 fake 提供商支持 `none`，但原生 Anthropic、方舟和 Gemini Interactions 不支持。DeepSeek 默认使用 `none` 以加快设备交互；显式设置 `low`、`high` 或 `max` 会启用思考并重放 `reasoning_content`。其他模型也可能在 `model_specs.go` 中固定一个较轻的默认值；显式设置的值始终优先。 |
+| `temperature`             | 采样温度。未设置时，默认值取决于模型。Gemini 3 及更新的模型使用 Google 文档中的默认值 `1.0`；不接受自定义温度的模型（例如 Kimi K3、Claude Opus 4.8、Claude 5 和 GPT-6.2 Sol）使用 `1`；其他非 Gemini 模型回退到 `0.2`。没有注册默认值的原生 Gemini 模型会省略 `generation_config.temperature`，由 Google 选择模型默认值。显式设置的值通常优先，并会转发给 Gemini；Google 提醒，将 Gemini 3 的温度从 `1.0` 调低可能导致复杂推理和数学任务出现循环或性能下降。DeepSeek 思考模式不使用温度，因此只要 `reasoning_effort` 不是 `none`，Aico 就会省略它。 |
+| `reasoning_effort`        | 推理强度。未设置表示自动。原生 Anthropic 将支持的强度值映射到自适应思考的 `output_config.effort`，并在工具调用轮次之间保留带签名的思考块。Gemini 将共享的、按模型区分的强度值映射到原生 Interactions 的 `generation_config.thinking_level`；所有 Gemini 模型都接受 `low`、`medium` 和 `high`，部分模型还支持 `minimal` 或 `xhigh`。OpenRouter 和火山方舟也支持 `minimal`。OpenRouter、OpenAI、Kimi、火山方舟、DeepSeek、Ollama 和 fake 提供商支持 `none`，但原生 Anthropic 和 Gemini Interactions 不支持。DeepSeek 默认使用 `none` 以加快设备交互；显式设置 `low`、`high` 或 `max` 会启用思考并重放 `reasoning_content`。其他模型也可能在 `model_specs.go` 中固定一个较轻的默认值；显式设置的值始终优先。 |
 | `reasoning_budget_tokens` | 对于提供数值预算的模型，可选的精确推理 token 预算。`0` 表示使用模型默认值或强度预设。目前只会转换为 Anthropic 原生的 `thinking.budget_tokens` 字段。 |
 | `max_response_tokens`     | 请求时传给模型的最大输出 token 数。默认 `0` 不发送任何限制，由提供商应用其模型默认值；原生 Anthropic 要求 `max_tokens`，因此使用模型公布的输出上限（未知时为 `8192`），输入预算也会预留同样的值。 |
 | `context_window`          | 可选的总上下文窗口覆盖值（单位为 token）。未设置或为 `0` 时使用内置注册表；注册表没有值时使用提供商元数据（OpenRouter、Ollama，其他受支持的提供商使用 models.dev）；再没有则使用内存回退值。 |
@@ -634,7 +636,7 @@ api_key = "MOONSHOT_API_KEY"
 ```toml
 [model_settings.model]
 provider = "volcengine"
-model = "doubao-seed-2-1-pro-260628"
+model = "doubao-seed-2-1-pro-260915"
 api_key = "ARK_API_KEY"
 ```
 
@@ -649,14 +651,14 @@ api_key = "$ARK_API_KEY"
 
 [model_settings.model]
 provider = "ark"
-model = "doubao-seed-2-1-pro-260628"
+model = "doubao-seed-2-1-pro-260915"
 ```
 
 方舟还在 `/api/compatible` 提供了 Anthropic 协议端点。本 Agent 始终使用 OpenAI 兼容协议，因此请使用上面的 `/api/v3` 路径。
 
-`reasoning_effort` 接受 `minimal`（无推理）、`low`、`medium` 和 `high`。方舟将省略的值视为 `high`，这会让第一个流式 token 延迟数秒；因此内置注册表为 `doubao-seed-2-1-pro-260628` 固定了默认值 `low`，以保持语音回复的响应速度。显式设置该字段即可覆盖。注意 `none` 不是方舟的等级——请使用 `minimal`。
+对于 Doubao Seed 2.1 Pro 模型，`reasoning_effort` 接受 `none` 或 `minimal`（无推理）、`low`、`medium`、`high`、`xhigh` 和 `max`。方舟将省略的值视为 `high`，这会让第一个流式 token 延迟数秒；因此内置注册表为已注册的豆包模型固定了默认值 `low`，以保持语音回复的响应速度。显式设置该字段即可覆盖。
 
-`doubao-seed-2-1-pro-260628` 的上下文窗口和最大输出已在内置注册表中，因此元数据覆盖项可以保持未设置。其他带日期的版本没有注册；对于这些版本，请显式设置 `context_window` 和 `model_max_output_tokens`，或者添加一个以确切方舟模型 ID 为键的注册表条目。
+`doubao-seed-2-1-pro-260915` 的上下文窗口和最大输出已在内置注册表中，因此元数据覆盖项可以保持未设置。注册表还包含 `doubao-seed-2-2-turbo-261215`、`doubao-seed-2-1-pro-260628`、`doubao-seed-2-1-lite-260915` 和 `deepseek-v4-1-flash-261214`。其他带日期的版本没有注册；对于这些版本，请显式设置 `context_window` 和 `model_max_output_tokens`，或者添加一个以确切方舟模型 ID 为键的注册表条目。
 
 `[voice_settings.classic.tts]` 小节中有一个同样名为 `volcengine` 的无关提供商。它使用独立的 WebSocket 协议，有自己的主机和凭据，因此方舟的 API key 和 Base URL 不能用于它。
 
