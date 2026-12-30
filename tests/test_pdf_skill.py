@@ -20,6 +20,8 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "src/agent/config/skills/pdf/scripts/pdf.py"
 FIXTURES = ROOT / "benchmark/suites/pdf/fixtures"
+# Set by generate_fixtures.py for salary_plan.pdf.
+PASSWORD = "benchmark-only"
 
 
 # The skill directory is packaged as is, so importing must not add a cache to it.
@@ -33,8 +35,8 @@ def load_script():
     return module
 
 
-def make_pdf(path: Path, pages: list[list[str]], *, rotate: int = 0) -> Path:
-    """Write a minimal PDF with one Helvetica line per string."""
+def make_pdf(path: Path, pages: list[list[str]], *, rotate: int = 0, outline: list[tuple[str, int]] = ()) -> Path:
+    """Write a minimal PDF with one Helvetica line per string and optional (title, page) bookmarks."""
     objects = ["<< /Type /Catalog /Pages 2 0 R >>", "", "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
     kids = []
     for lines in pages:
@@ -46,6 +48,15 @@ def make_pdf(path: Path, pages: list[list[str]], *, rotate: int = 0) -> Path:
             f"/Resources << /Font << /F1 3 0 R >> >> /Contents {len(objects)} 0 R >>"
         )
         kids.append(f"{len(objects)} 0 R")
+    if outline:
+        root = len(objects) + 1
+        last = root + len(outline)
+        objects[0] = f"<< /Type /Catalog /Pages 2 0 R /Outlines {root} 0 R >>"
+        objects.append(f"<< /Type /Outlines /First {root + 1} 0 R /Last {last} 0 R /Count {len(outline)} >>")
+        for number, (title, page) in enumerate(outline, root + 1):
+            links = f"/Prev {number - 1} 0 R " if number > root + 1 else ""
+            links += f"/Next {number + 1} 0 R " if number < last else ""
+            objects.append(f"<< /Title ({title}) /Parent {root} 0 R {links}/Dest [{kids[page - 1]} /Fit] >>")
     objects[1] = f"<< /Type /Pages /Kids [{' '.join(kids)}] /Count {len(kids)} >>"
     out = "%PDF-1.4\n"
     offsets = []
@@ -171,7 +182,91 @@ class PDFSkillTest(unittest.TestCase):
         self.assertIn('"needle": pages 1-2, 5', out)
         self.assertIn("complete: false", out)
 
+    def test_search_includes_the_full_text_of_pages_found_by_a_rare_term(self):
+        pages = [["common filler"] for _ in range(30)]
+        pages[11] = ["common table", "Limit 3.30 A (1)", *["row"] * 20, "(1) Revision B: 3.65 A"]
+        out = self.ok("search", make_pdf(self.dir / "a.pdf", pages), "limit", "common")
+        self.assertIn("(1) Revision B: 3.65 A", out)
+        self.assertEqual(re.findall(r"^p\.(\d+) \(lines", out, re.M), ["12"])
+        # Other pages still get an excerpt; page 12 does not need one.
+        self.assertRegex(out, r'(?m)^p\.1 "common"')
+        self.assertNotRegex(out, r'(?m)^p\.12 "')
+
+    def test_search_never_cuts_an_included_page(self):
+        path = make_pdf(self.dir / "a.pdf", [["needle", *["x" * 90] * 50, "last line"]] * 3)
+        out = self.ok("search", path, "needle")
+        self.assertTrue(fits_inline(out))
+        self.assertEqual(out.count("last line"), len(re.findall(r"^p\.\d+ \(lines", out, re.M)))
+        self.assertIn('"needle": pages 1-3', out)
+        for page in (1, 2, 3):
+            self.assertRegex(out, rf"(?m)^p\.{page} ")
+
+    def test_search_concludes_only_when_the_whole_document_was_searched(self):
+        text = make_pdf(self.dir / "text.pdf", [["filler"]] * 3)
+        scan = make_pdf(self.dir / "scan.pdf", [["filler"], [], ["filler"]])
+        self.assertIn("not found:", self.ok("search", text, "torque"))
+        self.assertRegex(self.ok("search", scan, "torque"), r"not found:.*without text")
+        self.assertNotIn("not found:", self.ok("search", text, "torque", "--pages", "1-2"))
+        self.assertNotIn("not found:", self.ok("search", text, "filler"))
+
+    def test_search_accepts_many_terms_and_ignores_case_duplicates(self):
+        path = make_pdf(self.dir / "a.pdf", [["needle29"]])
+        out = self.ok("search", path, "Torque", "torque", *[f"needle{i}" for i in range(30)])
+        self.assertIn('"needle29": pages 1', out)
+        self.assertEqual(out.lower().count('"torque": no match'), 1)
+
+    def test_search_names_terms_it_had_no_room_for(self):
+        path = make_pdf(self.dir / "a.pdf", [["filler"]])
+        terms = [f"{i:03d}" + "x" * 70 for i in range(100)]
+        out = self.ok("search", path, *terms)
+        self.assertTrue(fits_inline(out))
+        searched = out.count(": no match")
+        self.assertGreater(searched, 10)
+        self.assertIn(f"terms not searched: {100 - searched}, starting with \"{terms[searched]}\"", out)
+
     # read
+
+    def test_read_without_pages_starts_with_an_overview(self):
+        path = make_pdf(self.dir / "a.pdf", [["one"], [], ["three"]], outline=[("Intro", 1), ("Limits & notes", 3)])
+        out = self.ok("read", path)
+        self.assertIn("(3 pages)", out)
+        self.assertRegex(out, r"pages without text: 2\b")
+        self.assertRegex(out, r"(?m)^ *Intro, p\.1$")
+        self.assertRegex(out, r"(?m)^ *Limits & notes, p\.3$")
+        self.assertRegex(out, r"(?s)p\.1 \(lines.*one.*p\.3 \(lines.*three")
+
+    def test_overview_of_a_long_document_is_bounded_and_continues(self):
+        outline = [(f"Chapter {page} " + "x" * 60, page) for page in range(1, 201)]
+        path = make_pdf(self.dir / "a.pdf", [["word " * 18] * 40 if page % 2 else [] for page in range(200)], outline=outline)
+        out = self.ok("read", path)
+        self.assertTrue(fits_inline(out))
+        self.assertIn("more entries", out)
+        self.assertRegex(out, r"continue with: --pages \d+-200 --from-line \d+")
+
+    def test_overview_scan_that_runs_out_of_time_still_reads(self):
+        path = make_pdf(self.dir / "a.pdf", [["one"], ["two"]])
+        module = load_script()
+        real = module.page_texts
+
+        def slow_scan(pdf, first, last, mode):
+            if mode == "flow":
+                raise module.OutOfTime
+            return real(pdf, first, last, mode)
+
+        out = io.StringIO()
+        with mock.patch.object(module, "page_texts", slow_scan), contextlib.redirect_stdout(out):
+            self.assertEqual(module.main(["read", str(path)]), 0)
+        self.assertIn("two", out.getvalue())
+        self.assertIn("not checked for text: 1-2", out.getvalue())
+
+    def test_pages_past_the_end_are_dropped_with_a_note(self):
+        path = make_pdf(self.dir / "a.pdf", [["one"], ["two"], ["three"]])
+        out = self.ok("read", path, "--pages", "2-10")
+        self.assertEqual(re.findall(r"^p\.(\d)", out, re.M), ["2", "3"])
+        self.assertIn("the file ends at page 3", out)
+        out = self.ok("search", path, "three", "--pages", "1-10")
+        self.assertIn("the file ends at page 3", out)
+        self.assertIn("complete: true", out)
 
     def test_read_labels_pages_including_blank_ones(self):
         path = make_pdf(self.dir / "a.pdf", [["one"], [], ["three"]])
@@ -288,9 +383,20 @@ class PDFSkillTest(unittest.TestCase):
                 self.assertIn("password-protected", result.stderr)
                 self.assertIn("unlocked copy", result.stderr)
 
+    def test_password_from_the_user_opens_the_file(self):
+        path = FIXTURES / "salary_plan.pdf"
+        self.assertRegex(self.ok("read", path, "--password", PASSWORD), r"p\.1 \(lines")
+        self.assertIn("complete: true", self.ok("search", path, "x", "--password", PASSWORD))
+        self.render(path, "--page", "1", "--password", PASSWORD)
+
+    def test_wrong_password_is_reported_as_such(self):
+        result = self.cli("read", FIXTURES / "salary_plan.pdf", "--password", "wrong")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("password was not accepted", result.stderr)
+
     def test_page_out_of_range_names_the_page_count(self):
         path = make_pdf(self.dir / "a.pdf", [["x"]] * 3)
-        for args in (["read", path, "--pages", "4"], ["render", path, "--page", "0"], ["search", path, "x", "--pages", "2-9"]):
+        for args in (["read", path, "--pages", "4"], ["render", path, "--page", "0"], ["search", path, "x", "--pages", "5-9"]):
             with self.subTest(command=args[0]):
                 result = self.cli(*args)
                 self.assertEqual(result.returncode, 1)

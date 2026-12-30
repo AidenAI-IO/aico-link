@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Search, read and render local PDFs with Poppler, within fixed output limits.
 
+  pdf.py read   FILE [--pages A-B,C] [--mode layout|flow|tsv] [--from-line N]
   pdf.py search FILE TERM [TERM ...] [--pages A-B,C]
-  pdf.py read   FILE --pages A-B,C [--mode layout|flow|tsv] [--from-line N]
   pdf.py render FILE --page N [--crop X,Y,W,H] [--png]
 
+Every command takes --password for a file whose password the user has given.
 Pages are 1-based positions in the file. Exit code 1 means the request could
 not be carried out; the reason is on stderr.
 """
@@ -12,6 +13,8 @@ not be carried out; the reason is on stderr.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import html
 import math
 import os
 import re
@@ -31,9 +34,15 @@ TIME_LIMIT = 24.0
 # continue (tool_result_policy.go). The rest is room for headers.
 TEXT_BUDGET = 7_000
 MAX_LINE = 2_000
-MAX_TERMS = 10
 MAX_TERM = 80
+# Room for the search terms, which are repeated in the output.
+TERMS_BUDGET = 2_400
 SEARCH_BATCH = 25
+# A term on at most this many pages is specific enough to include their text.
+RARE_PAGES = 3
+OUTLINE_BUDGET = 1_200
+# Limit for each step of the overview, so that time is left to read.
+SCAN_TIME = 8.0
 SNIPPET_CONTEXT = 80
 
 # read_image only opens files under /tmp and /share.
@@ -56,6 +65,18 @@ class OutOfTime(PDFError):
         super().__init__("Poppler ran out of time; request fewer pages")
 
 
+@contextlib.contextmanager
+def time_limit(seconds: float):
+    """Give the enclosed work less time than the command has left."""
+    global deadline
+    previous = deadline
+    deadline = min(previous, time.monotonic() + seconds)
+    try:
+        yield
+    finally:
+        deadline = previous
+
+
 def cost(text: str) -> int:
     """Size in bytes, or in quarter tokens for CJK text, whichever is larger."""
     return sum(4 if re.match(CJK, char) else len(char.encode()) for char in text)
@@ -76,26 +97,39 @@ def run(args: list[str]) -> str:
     if result.returncode != 0:
         message = result.stderr.decode("utf-8", "replace").strip()
         if "Incorrect password" in message:
-            raise PDFError("the file is password-protected. Stop here and ask the user for an unlocked copy")
+            if "-upw" in args:
+                raise PDFError("the password was not accepted. Stop here and ask the user to check it")
+            raise PDFError("the file is password-protected. Stop here and ask the user for the password "
+                           "or an unlocked copy")
         reason = message.splitlines()[-1] if message else f"exit code {result.returncode}"
         raise PDFError(f"{args[0]} failed: {reason}")
     return result.stdout.decode("utf-8", "replace")
 
 
 class PDF:
-    def __init__(self, path: str):
+    def __init__(self, path: str, password: str | None = None):
         # An absolute path also keeps names starting with "-" from being options.
         self.path = os.path.abspath(path)
         self.name = os.path.basename(path)
         if not os.path.isfile(self.path):
             raise PDFError(f"file not found: {path}")
-        match = re.search(r"^Pages:\s+(\d+)", run(["pdfinfo", self.path]), re.M)
+        # The user may not know which of the two passwords they have.
+        self.password = ["-opw", password, "-upw", password] if password else []
+        match = re.search(r"^Pages:\s+(\d+)", self.run("pdfinfo"), re.M)
         if not match or int(match.group(1)) < 1:
             raise PDFError("the file has no readable pages")
         self.pages = int(match.group(1))
 
+    def run(self, tool: str, *options: str, output: tuple[str, ...] = ()) -> str:
+        """Run a Poppler tool on this file."""
+        return run([tool, *self.password, *options, self.path, *output])
+
     def parse_pages(self, value: str | None) -> list[int]:
-        """Return the pages named by "A-B,C" in order, or every page."""
+        """Return the pages named by "A-B,C" in order, or every page.
+
+        Ranges that run past the end are cut, since the caller may not know
+        the page count yet.
+        """
         if value is None:
             return list(range(1, self.pages + 1))
         pages: set[int] = set()
@@ -105,14 +139,16 @@ class PDF:
                 raise PDFError(f"invalid pages {value!r}; use for example 3, 3-5 or 3-5,8")
             first = int(match.group(1))
             last = int(match.group(2) or first)
-            if not 1 <= first <= last <= self.pages:
+            if not 1 <= first <= last or first > self.pages:
                 raise PDFError(f"pages {part} are invalid; the file has {self.pages} pages")
-            pages.update(range(first, last + 1))
+            if last > self.pages:
+                print(f"note: {part} was cut; the file ends at page {self.pages}")
+            pages.update(range(first, min(last, self.pages) + 1))
         return sorted(pages)
 
     def preview_size(self, page: int) -> tuple[int, int]:
         """Size of the uncropped image, as pdftoppm computes it."""
-        info = run(["pdfinfo", "-f", str(page), "-l", str(page), self.path])
+        info = self.run("pdfinfo", "-f", str(page), "-l", str(page))
         size = re.search(r"^Page\s+\d+ size:\s+([\d.]+) x ([\d.]+)", info, re.M)
         if not size:
             raise PDFError(f"cannot determine the size of page {page}")
@@ -123,11 +159,26 @@ class PDF:
         scale = IMAGE_EDGE / max(width, height)
         return (min(IMAGE_EDGE, math.ceil(width * scale)), min(IMAGE_EDGE, math.ceil(height * scale)))
 
+    def outline(self) -> list[str]:
+        """Return the bookmarks as indented "title, p.N" lines."""
+        # The outline covers the whole file even if one page is converted.
+        xml = self.run("pdftohtml", "-xml", "-i", "-stdout", "-f", "1", "-l", "1")
+        _, found, xml = xml.partition("\n<outline>")
+        lines = []
+        depth = 0
+        for tag, page, title in re.findall(r'(</?outline>)|<item(?: page="(\d+)")?>(.*?)</item>', xml if found else "", re.S):
+            if tag:
+                depth += 1 if tag == "<outline>" else -1
+            else:
+                title = " ".join(html.unescape(title).split())
+                lines.append("  " * depth + title + (f", p.{page}" if page else ""))
+        return lines
+
 
 def page_texts(pdf: PDF, first: int, last: int, mode: str) -> list[str]:
     """Return the text of each page in the range, one entry per page."""
     flags = {"layout": ["-layout"], "flow": [], "tsv": ["-tsv"]}[mode]
-    out = run(["pdftotext", "-enc", "UTF-8", *flags, "-f", str(first), "-l", str(last), pdf.path, "-"])
+    out = pdf.run("pdftotext", "-enc", "UTF-8", *flags, "-f", str(first), "-l", str(last), output=("-",))
     if first == last:
         return [out.replace("\f", "")]
     # Every page ends with a form feed, so blank pages keep their position.
@@ -192,17 +243,38 @@ def batches(pages: list[int]) -> list[tuple[int, int]]:
     return ranges
 
 
-def search(args: argparse.Namespace) -> None:
-    pdf = PDF(args.file)
-    pages = pdf.parse_pages(args.pages)
-    terms = list(dict.fromkeys(term for term in args.terms if normalize(term)))
+def select_terms(values: list[str]) -> tuple[list[str], list[str]]:
+    """Drop duplicates and split the terms into those with room and the rest."""
+    terms = list({normalize(term).casefold(): term for term in reversed(values) if normalize(term)}.values())[::-1]
     if not terms:
         raise PDFError("give at least one search term")
-    if len(terms) > MAX_TERMS or any(len(term) > MAX_TERM for term in terms):
-        raise PDFError(f"use at most {MAX_TERMS} terms of up to {MAX_TERM} characters")
+    if any(len(term) > MAX_TERM for term in terms):
+        raise PDFError(f"use terms of up to {MAX_TERM} characters")
+    room = TERMS_BUDGET
+    for index, term in enumerate(terms):
+        room -= cost(term) + len('"": no match\n')
+        if room < 0:
+            return terms[:index], terms[index:]
+    return terms, []
+
+
+def specific_pages(hits: dict[str, list[int]]) -> list[int]:
+    """Return pages found by a rare term, those matching the most first."""
+    score: dict[int, float] = {}
+    for found in hits.values():
+        for page in found:
+            score[page] = score.get(page, 0) + 1 / len(found)
+    rare = {page for found in hits.values() if len(found) <= RARE_PAGES for page in found}
+    return sorted(rare, key=lambda page: (-score[page], page))
+
+
+def search(args: argparse.Namespace) -> None:
+    pdf = PDF(args.file, args.password)
+    pages = pdf.parse_pages(args.pages)
+    terms, skipped = select_terms(args.terms)
 
     hits: dict[str, list[int]] = {term: [] for term in terms}
-    snippets: list[str] = []
+    snippets: list[tuple[int, str]] = []
     no_text: list[int] = []
     done: list[int] = []
     for first, last in batches(pages):
@@ -221,10 +293,11 @@ def search(args: argparse.Namespace) -> None:
                 snippet = find_term(term, raw)
                 if snippet is not None:
                     hits[term].append(page)
-                    snippets.append(f'p.{page} "{term}": {snippet}')
+                    snippets.append((page, f'p.{page} "{term}": {snippet}'))
 
+    complete = len(done) == pdf.pages
     lines = [f"file: {pdf.name}", f"searched: pages {page_list(done, 300)} of {pdf.pages}"]
-    if len(done) == pdf.pages:
+    if complete:
         lines.append("complete: true (the whole document was searched; do not repeat these terms)")
     elif len(done) < len(pages):
         lines.append(f"complete: false (out of time; continue with: --pages {page_argument(pages[len(done):])})")
@@ -232,23 +305,47 @@ def search(args: argparse.Namespace) -> None:
         lines.append("complete: false (only the requested pages were searched)")
     for term, found in hits.items():
         lines.append(f'"{term}": ' + (f"pages {page_list(found, 1500 // len(terms))}" if found else "no match"))
+    if skipped:
+        lines.append(f'terms not searched: {len(skipped)}, starting with "{skipped[0]}" (too many at once)')
     if no_text:
         lines.append(f"pages without text: {page_list(no_text, 300)} (not searchable; use render to look at them)")
+    if complete and not all(hits.values()):
+        where = "the text of this document"
+        if no_text:
+            where += "; only the pages without text could still have them"
+        lines.append(f"not found: the terms with no match are not in {where}")
     print("\n".join(lines))
 
-    # Page lists matter most, so excerpts get the room that is left.
     room = TEXT_BUDGET - cost("\n".join(lines))
-    shown = 0
-    for snippet in snippets:
+    shown: set[int] = set()
+    specific = specific_pages(hits)
+    for page in specific[:RARE_PAGES]:
+        # Other pages found by a rare term must at least keep their excerpts.
+        waiting = set(specific) - shown - {page}
+        reserved = sum(cost(text) + 1 for other, text in snippets if other in waiting)
+        try:
+            text = page_lines(page_texts(pdf, page, page, "layout")[0], "layout")
+        except OutOfTime:
+            break
+        block = "\n".join([f"\np.{page} (lines 1-{len(text)} of {len(text)}, the full page)", *text])
+        if cost(block) + 1 > room - reserved:
+            continue
+        print(block)
+        room -= cost(block) + 1
+        shown.add(page)
+
+    rest = [text for page, text in snippets if page not in shown]
+    count = 0
+    for snippet in rest:
         room -= cost(snippet) + 1
         if room < 0:
             break
-        if shown == 0:
-            print("\nFirst match on each page:")
+        if count == 0:
+            print("\nFirst match on each other page:" if shown else "\nFirst match on each page:")
         print(snippet)
-        shown += 1
-    if shown < len(snippets):
-        print(f"[{len(snippets) - shown} more excerpts omitted; the page lists above include them]")
+        count += 1
+    if count < len(rest):
+        print(f"[{len(rest) - count} more excerpts omitted; the page lists above include them]")
 
 
 # read
@@ -283,13 +380,48 @@ def page_lines(text: str, mode: str) -> list[str]:
     return lines
 
 
+def overview(pdf: PDF) -> list[str]:
+    """Describe the document: its bookmarks and the pages without text."""
+    lines = []
+    try:
+        with time_limit(SCAN_TIME):
+            outline = pdf.outline()
+    except PDFError:
+        outline = []  # Bookmarks are a convenience; the text is still readable.
+    if outline:
+        lines.append("outline:")
+        room = OUTLINE_BUDGET
+        for index, entry in enumerate(outline):
+            room -= cost(entry) + 1
+            if room < 0:
+                lines.append(f"  [{len(outline) - index} more entries]")
+                break
+            lines.append(entry)
+    no_text: list[int] = []
+    checked = 0
+    with contextlib.suppress(OutOfTime), time_limit(SCAN_TIME):
+        for first, last in batches(list(range(1, pdf.pages + 1))):
+            texts = page_texts(pdf, first, last, "flow")
+            no_text += [page for page, text in enumerate(texts, first) if not text.strip()]
+            checked = last
+    if no_text:
+        lines.append(f"pages without text: {page_list(no_text, 300)} (use render to look at them)")
+    if checked < pdf.pages:
+        lines.append(f"not checked for text: {page_list(list(range(checked + 1, pdf.pages + 1)))}")
+    return lines
+
+
 def read(args: argparse.Namespace) -> None:
-    pdf = PDF(args.file)
+    pdf = PDF(args.file, args.password)
     pages = pdf.parse_pages(args.pages)
     if args.from_line < 1:
         raise PDFError("--from-line starts at 1")
     print(f"file: {pdf.name} ({pdf.pages} pages)")
     used = 0
+    if args.pages is None:
+        for line in overview(pdf):
+            print(line)
+            used += cost(line) + 1
     start = args.from_line
     for index, page in enumerate(pages):
         resume = f"--pages {page_argument(pages[index:])} --from-line"
@@ -355,13 +487,13 @@ def parse_crop(value: str, width: int, height: int) -> tuple[int, int, int, int]
 
 
 def render(args: argparse.Namespace) -> None:
-    pdf = PDF(args.file)
+    pdf = PDF(args.file, args.password)
     if not 1 <= args.page <= pdf.pages:
         raise PDFError(f"page {args.page} does not exist; the file has {pdf.pages} pages")
     width, height = pdf.preview_size(args.page)
     page = str(args.page)
     # preview_size and viewers use the crop box, so render the same area.
-    command = ["pdftoppm", "-f", page, "-l", page, "-singlefile", "-cropbox"]
+    command = ["-f", page, "-l", page, "-singlefile", "-cropbox"]
     if args.crop:
         x, y, w, h = parse_crop(args.crop, width, height)
         edge = round(IMAGE_EDGE * min(MAX_ZOOM, IMAGE_EDGE / max(w, h)))
@@ -380,7 +512,7 @@ def render(args: argparse.Namespace) -> None:
     root = os.path.join(IMAGE_DIR, f"p{page}-{uuid.uuid4().hex[:12]}")
     image = root + (".png" if args.png else ".jpg")
     try:
-        run([*command, pdf.path, root])
+        pdf.run("pdftoppm", *command, output=(root,))
         if not os.path.isfile(image) or os.path.getsize(image) == 0:
             raise PDFError(f"page {page} produced no image")
     except BaseException:
@@ -405,7 +537,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     command = commands.add_parser("read", help="print the text of pages")
     command.add_argument("file")
-    command.add_argument("--pages", required=True, help="for example 3, 3-5 or 3-5,8")
+    command.add_argument("--pages", help="for example 3, 3-5 or 3-5,8; default is an overview, then the text from page 1")
     command.add_argument("--mode", choices=("layout", "flow", "tsv"), default="layout",
                          help="layout keeps columns, flow follows reading order, tsv adds word positions")
     command.add_argument("--from-line", type=int, default=1, help="line of the first page to start at")
@@ -417,6 +549,9 @@ def build_parser() -> argparse.ArgumentParser:
     command.add_argument("--crop", help="X,Y,W,H in pixels of the uncropped image")
     command.add_argument("--png", action="store_true", help="lossless, for fine line art")
     command.set_defaults(func=render)
+
+    for command in commands.choices.values():
+        command.add_argument("--password", help="only a password the user gave for this file")
     return parser
 
 
