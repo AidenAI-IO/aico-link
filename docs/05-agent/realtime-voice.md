@@ -495,10 +495,14 @@ results from earlier sessions are session-level commentary. GPT-Live requires
 an explicit `delegation_id: null` for session context. It limits each append
 to 500 tokens; the adapter splits long text at UTF-8 boundaries using a
 conservative 500-byte limit. GPT-Live, Qwen Live and
-Moss Live use `session.thinking.append` for silent progress and reserve
+Moss Live use `session.thinking.append` for quiet `<progress>` updates and
 `session.commentary.append` for results and reminders. Moss Live limits each
-message to 2,000 Unicode characters. A milestone contains only the text inside `<progress>...</progress>`
-and never settles a final result. A request for help is a final answer.
+message to 2,000 Unicode characters.
+
+GPT-Live also accepts [multiple updates for one client delegation](https://developers.openai.com/api/docs/guides/live-delegation#receive-a-client-delegation).
+Each Worker `<commentary>` sends the enclosed text via `session.commentary.append`
+with the same `delegation_id` and a fresh `event_id` per append. This does not
+close the delegation or settle its final result. A request for help is a final answer.
 
 Other providers wait for an idle session. Text providers send a private item
 followed by a response request. Their notification responses are private
@@ -589,8 +593,9 @@ If the provider still closes an idle session during GUI work, the daemon
 reconnects unless the user stopped the conversation. Audio can be interrupted
 while reconnecting. Unsent chats carry over; a sent request is reported as
 interrupted, never automatically repeated. Live delegation IDs are valid only
-on their original connection. Unbound progress stays pending until rebound,
-replaced or withdrawn; final results can still use session-wide commentary.
+on their original connection. Running tasks wait for a new binding to send
+progress. If a task finishes without one, GPT-Live receives queued commentary
+and then the result as session-wide updates.
 
 If only the local microphone detected speech and the provider never confirms
 that turn, the 60-second watchdog releases the pending input instead of ending

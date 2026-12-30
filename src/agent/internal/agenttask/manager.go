@@ -103,6 +103,8 @@ type Task struct {
 	Result   string `json:"result,omitempty"`
 	Progress string `json:"progress,omitempty"`
 	Error    string `json:"error,omitempty"`
+	// AnnounceProgress distinguishes a spoken milestone from quiet context.
+	AnnounceProgress bool `json:"-"`
 	// Takeover is set when the run completed by handing over to the user.
 	Takeover *Takeover `json:"takeover,omitempty"`
 	// Err keeps the runner's error so in-process producers can classify a
@@ -118,13 +120,14 @@ type Task struct {
 // Step is one entry in a task's observer timeline. Tool steps are keyed by
 // their call ID so a result updates the step that announced the call.
 type Step struct {
-	ID      string    `json:"id,omitempty"`
-	At      time.Time `json:"at"`
-	Kind    string    `json:"kind"`
-	Title   string    `json:"title"`
-	Detail  string    `json:"detail,omitempty"`
-	Status  string    `json:"status,omitempty"`
-	IsError bool      `json:"is_error,omitempty"`
+	ID       string    `json:"id,omitempty"`
+	At       time.Time `json:"at"`
+	Kind     string    `json:"kind"`
+	Title    string    `json:"title"`
+	Detail   string    `json:"detail,omitempty"`
+	Status   string    `json:"status,omitempty"`
+	IsError  bool      `json:"is_error,omitempty"`
+	Announce bool      `json:"-"`
 }
 
 // ProgressStep bounds the same user-facing text for live and saved timelines.
@@ -310,6 +313,7 @@ type entry struct {
 	goalRevision    uint64
 	appliedRevision uint64
 	progressID      string
+	commentaryIDs   map[string]bool
 	pendingSteer    *SteerMessage
 	steerSignal     chan struct{}
 	previews        []Preview // Result cards, until the finish is queued.
@@ -470,18 +474,19 @@ type DeviceStep struct {
 // Request is one task handed to the generic worker.
 // SystemPrompt and Tools are the agent definition. Prompt is the task description.
 type Request struct {
-	FirstStep     *DeviceStep   `json:"-"`
-	Kind          Kind          `json:"kind,omitempty"`
-	Material      string        `json:"-"`
-	MaxIterations int           `json:"-"`
-	MaxTokens     int           `json:"-"`
-	Timeout       time.Duration `json:"-"`
-	SystemPrompt  string        `json:"-"`
-	Tools         []Tool        `json:"tools,omitempty"`
-	Prompt        string        `json:"prompt"`
-	Cause         Cause         `json:"-"`
-	Silent        bool          `json:"-"`
-	Resume        *Resume       `json:"resume,omitempty"`
+	FirstStep       *DeviceStep   `json:"-"`
+	Kind            Kind          `json:"kind,omitempty"`
+	Material        string        `json:"-"`
+	MaxIterations   int           `json:"-"`
+	MaxTokens       int           `json:"-"`
+	Timeout         time.Duration `json:"-"`
+	SystemPrompt    string        `json:"-"`
+	Tools           []Tool        `json:"tools,omitempty"`
+	Prompt          string        `json:"prompt"`
+	Cause           Cause         `json:"-"`
+	Silent          bool          `json:"-"`
+	AllowCommentary bool          `json:"-"` // The foreground accepts spoken intermediate updates.
+	Resume          *Resume       `json:"resume,omitempty"`
 }
 
 func (m *Manager) Submit(req Request) (Task, error) {
@@ -677,10 +682,13 @@ func (m *Manager) recordStep(taskID string, step Step) {
 			return
 		}
 		text := limitText(step.Detail, maxProgressRunes)
-		if text == "" || text == item.task.Progress {
+		announce := step.Announce && item.task.AllowCommentary
+		duplicateQuiet := !announce && !item.task.AnnounceProgress && text == item.task.Progress
+		if text == "" || duplicateQuiet {
 			return
 		}
 		item.task.Progress = text
+		item.task.AnnounceProgress = announce
 		item.task.UpdatedAt = m.now().UTC()
 		m.publishProgressLocked(item)
 	}
@@ -1048,6 +1056,7 @@ func (m *Manager) applyTaskChanges(stopIDs []string, updateID string, next *Requ
 		}
 	}
 	if update != nil {
+		update.task.AllowCommentary = next.AllowCommentary
 		task = m.updateLocked(update, goal, addition, next.Cause)
 	} else if next != nil {
 		task = m.enqueueLocked(task, false)
@@ -1110,6 +1119,9 @@ func (m *Manager) CancelAll() []Task {
 		if item.task.Silent {
 			continue
 		}
+		// A finish still retrying its write has no queued result yet, but
+		// its spoken findings must also be withdrawn on voice stop.
+		m.clearProgressLocked(item)
 		if item.suspended {
 			// The next queue must not resume it either.
 			item.suspended, item.silent = false, true
@@ -1576,7 +1588,12 @@ func (m *Manager) finishLocked(item *entry, status Status, result, taskError str
 	if item.finishing {
 		return
 	}
-	m.clearProgressLocked(item)
+	// A fast finish must not overtake already queued spoken findings.
+	if status == StatusCancelled || item.silent {
+		m.clearProgressLocked(item)
+	} else {
+		m.clearQuietProgressLocked(item)
+	}
 	now := m.now().UTC()
 	task := item.task
 	task.Status = status

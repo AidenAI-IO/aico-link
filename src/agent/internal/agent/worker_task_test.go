@@ -21,6 +21,7 @@ import (
 	"aico-agent/internal/agent/messages"
 	"aico-agent/internal/agent/model"
 	"aico-agent/internal/agenttask"
+	"aico-agent/internal/eventqueue"
 	"aico-agent/internal/stream"
 	"aico-agent/internal/useragent"
 	"github.com/tmc/langchaingo/llms"
@@ -255,6 +256,47 @@ func TestWorkerBackgroundRunsBoundToolWithoutDevice(t *testing.T) {
 		}
 	}
 	t.Fatal("the tool call did not retain both the finding and the provider's reasoning")
+}
+
+func TestWorkerCommentarySurvivesFastFinish(t *testing.T) {
+	model := &scriptedModel{responses: []*llms.ContentResponse{
+		contentResponse("<commentary>Order shipped.</commentary>"),
+		contentResponse("<progress>Checking delivery.</progress><commentary>Arrives Friday.</commentary>\nDone."),
+	}}
+	manager := testWorkerTasks(t, model, nil)
+	queue, err := eventqueue.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.SetDeliveryQueue(queue); err != nil {
+		t.Fatal(err)
+	}
+	task, err := manager.Submit(agenttask.Request{Kind: agenttask.KindBackground, Prompt: "Check my order.", AllowCommentary: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	got, err := manager.Wait(ctx, task.ID)
+	if err != nil || got.Result != "Done." || got.Progress != "" {
+		t.Fatalf("final task: %+v, %v", got, err)
+	}
+	pending := queue.ListPending()
+	if len(pending) != 3 || pending[2].ID != agenttask.FinishedEventID(task.ID) {
+		t.Fatalf("expected two findings before the result: %+v", pending)
+	}
+	for i, want := range []string{"Order shipped.", "Arrives Friday."} {
+		update, ok := manager.ResolveProgress(pending[i].Event)
+		if !ok || !update.AnnounceProgress || update.Progress != want {
+			t.Fatalf("finding %d: %+v, %v", i, update, ok)
+		}
+		if err := manager.AckDelivery(queue, pending[i].ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := manager.ResolveProgress(pending[i].Event); ok {
+			t.Fatal("acknowledged finding still deliverable")
+		}
+	}
 }
 
 func TestWorkerProgressReminderDuringToolSequence(t *testing.T) {

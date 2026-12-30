@@ -16,11 +16,20 @@ import (
 	"github.com/tmc/langchaingo/llms"
 )
 
-const workerReportInstructions = `## Reporting to the user
+func workerReportInstructions(commentary bool) string {
+	instructions := `## Reporting to the user
 For multi-step work, report the first useful finding while work is still underway. When another tool is needed, put one short update in your visible assistant text immediately before that tool call. For example, after locating an order and before checking its shipment: <progress>I found your order and am checking the shipping status.</progress>
 Use the user's language. Report a confirmed milestone or a real obstacle, especially before a slow operation. Do not put the tag in reasoning, tool arguments or shell output. Skip updates for quick tasks, routine actions, repeated information, or when there is no confirmed progress. Never include secrets, internal identifiers or private reasoning. No extra tool call is needed to report progress.
 If a goal is added during execution, preserve unfinished work and respect the requested order. Do not repeat completed actions. Report the outcome of each goal before finishing.
 End the task with a plain final answer outside the tags, without speech markup or a separate spoken summary. If blocked on the user, stop operating the device. State exactly what the user needs to do on the device, what remains unfinished, and any confirmed effects. Never ask for private credentials or codes in chat. Do not wait for a reply or claim that unfinished work succeeded.`
+	if commentary {
+		instructions += `
+Use <progress> for quiet background updates. When a verified partial result, completed subtask, or unexpected delay is worth hearing now, use <commentary>...</commentary> instead. For example: <commentary>The first order has shipped. I'm checking the second one.</commentary>
+If the user asks for spoken updates as you go, put each verified finding itself (including requested values) in <commentary> before the next tool call. The foreground handles speech. You cannot check playback: never claim an update was spoken, ask someone to read it, or stop to wait for speech. Continue the remaining work in the same task.
+Keep each update short and self-contained. Choose only one tag per tool turn, prefer quiet progress when unsure, and include important outcomes in the final answer.`
+	}
+	return instructions
+}
 
 const workerProgressReminder = `If more work remains and you have a confirmed finding or blocker, include <progress>one short update</progress> in the visible text accompanying your next tool call. Otherwise continue normally. If finished, give the final answer now.`
 
@@ -34,7 +43,7 @@ func (l *AgentLoop) remindWorkerProgress(ctx context.Context) error {
 	return l.contextManager.AppendMessage(messages.Message{Role: messages.MessageRoleNotice, Content: workerProgressReminder})
 }
 
-var workerProgressTag = regexp.MustCompile(`(?s)<progress>(.*?)</progress>`)
+var workerProgressTag = regexp.MustCompile(`(?s)<progress>(.*?)</progress>|<commentary>(.*?)</commentary>`)
 
 // A copied conversation may still contain older Classic responses. Prefer
 // the written answer. A spoken-only final reply is still useful as text,
@@ -57,7 +66,8 @@ func (l *AgentLoop) workerOutput(ctx context.Context, resp *llms.ContentResponse
 	}
 	record := agenttask.StepRecorderFromContext(ctx)
 	for _, match := range matches {
-		step := agenttask.ProgressStep(match[1])
+		step := agenttask.ProgressStep(match[1] + match[2])
+		step.Announce = match[2] != ""
 		if step.Detail == "" {
 			continue
 		}

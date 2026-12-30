@@ -902,6 +902,9 @@ func (d *realtimeDelegations) dispatch(ctx context.Context, event realtimevoice.
 		task, _, err := d.executor.tasks.Cancel(stops[0])
 		return task, err
 	}
+	if next != nil {
+		_, next.AllowCommentary = d.session.(realtimevoice.ProgressCommentarySender)
+	}
 	task, err := d.executor.tasks.ApplyDelegation(stops, updateID, next, settled...)
 	if !errors.Is(err, agenttask.ErrTaskFinished) || updateID == "" || len(result.actions) != 1 ||
 		request.Supplement || request.ID != d.latestRequest || ctx.Err() != nil {
@@ -928,7 +931,8 @@ func (d *realtimeDelegations) dispatch(ctx context.Context, event realtimevoice.
 		return task, err
 	}
 	task, err = d.executor.tasks.SubmitIfIdle(agenttask.Request{
-		Kind: agenttask.KindGUI, Prompt: action.Task, FirstStep: action.Step, Cause: next.Cause,
+		Kind: agenttask.KindGUI, Prompt: action.Task, FirstStep: action.Step,
+		Cause: next.Cause, AllowCommentary: next.AllowCommentary,
 	})
 	if err == nil {
 		// SubmitIfIdle ruled out another GUI owner. Use the new action and
@@ -953,14 +957,22 @@ func withAttachmentPaths(goal string, files []realtimevoice.DelegationAttachment
 	return goal
 }
 
-// Only the active delegation can receive a milestone. Unlike a result,
-// progress never falls back to a session-wide announcement.
+// Running milestones need an active binding. After reconnect, a finished
+// task's queued findings follow the same session-wide route as its result.
 func (d *realtimeDelegations) reportProgress(ctx context.Context, task agenttask.Task) (bool, error) {
 	id := d.byTask[task.ID]
-	if id == "" || d.closed[id] || d.cancelling(id) {
-		// Delegation IDs belong to a single provider session. Leave the
-		// milestone pending until rebound, superseded or withdrawn.
+	if d.cancelling(id) {
 		return false, nil
+	}
+	if d.closed[id] {
+		id = ""
+	}
+	if id == "" && (!task.AnnounceProgress || task.Status == agenttask.StatusRunning) {
+		return false, nil
+	}
+	if sender, ok := d.session.(realtimevoice.ProgressCommentarySender); ok && task.AnnounceProgress {
+		err := sender.SendProgressCommentary(ctx, task.Progress, id)
+		return err == nil, err
 	}
 	_, err := d.session.SendCommentary(ctx, task.Progress, "in_progress", id)
 	return err == nil, err
