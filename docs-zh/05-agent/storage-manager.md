@@ -324,7 +324,7 @@ type StorageCleaner interface {
 }
 ~~~
 
-清理器按 Priority 升序运行。非强制检查通常会先调用 EstimateReclaimable，估算为零时跳过该清理器。清理器还可以额外实现 EmergencyClean，用于只有在有效等级为 Emergency 时才安全的行为。
+清理器按 Priority 升序运行。非强制检查通常会跳过只读的 `EstimateReclaimable` 返回零的清理器。还需要维护元数据的清理器可以实现 `needsCleanup` 来替代这项判断。例如，即使没有可回收的空间，`chat_images` 也会在校时后的首次清理检查中，为校时前保存的图片启动 30 天保留期。清理器还可以额外实现 EmergencyClean，用于只有在有效等级为 Emergency 时才安全的行为。
 
 #### 默认阶段
 
