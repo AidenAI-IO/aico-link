@@ -331,7 +331,7 @@ func normalize(in Item, now time.Time) (Item, error) {
 	item := Item{
 		Title:               strings.TrimSpace(in.Title),
 		Body:                strings.TrimSpace(in.Body),
-		Emoji:               singleEmoji(in.Emoji),
+		Emoji:               SingleEmoji(in.Emoji),
 		Kind:                strings.TrimSpace(in.Kind),
 		Priority:            strings.TrimSpace(in.Priority),
 		DedupeKey:           strings.TrimSpace(in.DedupeKey),

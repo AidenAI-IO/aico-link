@@ -91,11 +91,42 @@ func saveChatImage(name, mimeType string, data []byte) (sharedFile, error) {
 	if err != nil {
 		return sharedFile{}, err
 	}
-	published, err := publishSharedUpload(root, temp, path.Join(chatImagesDir, stem+suffix))
+	published, err := publishChatImage(root, temp, stem, suffix)
 	if err != nil {
 		return sharedFile{}, err
 	}
 	return userSharedFile(root, published)
+}
+
+// Record the destination before linking: even if interrupted, no visible
+// image can escape retention. Never reserve a path occupied by another file.
+func publishChatImage(root *os.Root, temp, stem, suffix string) (string, error) {
+	sharedUploadsMu.Lock()
+	defer sharedUploadsMu.Unlock()
+	uploads, err := loadSharedUploads(root)
+	if err != nil {
+		return "", err
+	}
+	for attempt := 0; attempt < 9; attempt++ {
+		rel := path.Join(chatImagesDir, stem+suffix)
+		if _, err := root.Lstat(rel); err == nil {
+			// Keep the digest at the end so reuse can still find this copy.
+			stem = uuid.NewString()
+			continue
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		uploads[rel] = true
+		if err := writeSharedUploads(root, uploads); err != nil {
+			return "", err
+		}
+		if err := root.Link(temp, rel); err != nil {
+			delete(uploads, rel)
+			return "", errors.Join(err, writeSharedUploads(root, uploads))
+		}
+		return rel, nil
+	}
+	return "", os.ErrExist
 }
 
 func userSharedFile(root *os.Root, rel string) (sharedFile, error) {
@@ -197,21 +228,14 @@ func (c *ChatImageCleaner) Name() string  { return "chat_images" }
 func (c *ChatImageCleaner) Priority() int { return c.priority }
 
 func (c *ChatImageCleaner) EstimateReclaimable(ctx context.Context) (uint64, error) {
-	return c.run(ctx, func(*os.Root, chatImage) error { return nil })
+	return c.run(ctx, false)
 }
 
 func (c *ChatImageCleaner) Clean(ctx context.Context) (uint64, error) {
-	return c.run(ctx, func(root *os.Root, image chatImage) error {
-		if err := removeSharedEntry(root, image.rel); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		forgetSharedUploadLocked(root, image.rel)
-		return nil
-	})
+	return c.run(ctx, true)
 }
 
-// run passes every image due for deletion to remove and returns their size.
-func (c *ChatImageCleaner) run(ctx context.Context, remove func(*os.Root, chatImage) error) (uint64, error) {
+func (c *ChatImageCleaner) run(ctx context.Context, clean bool) (uint64, error) {
 	root, err := os.OpenRoot(sharedFilesDir())
 	if errors.Is(err, os.ErrNotExist) {
 		return 0, nil
@@ -238,21 +262,23 @@ func (c *ChatImageCleaner) run(ctx context.Context, remove func(*os.Root, chatIm
 		if err := ctx.Err(); err != nil {
 			return freed, err
 		}
-		if image.modified.Before(chatImageClockFloor) && now.After(chatImageClockFloor) {
-			// Saved before the clock was set: count its retention from now.
-			if err := root.Chtimes(image.rel, now, now); err != nil {
+		reset := image.modified.Before(chatImageClockFloor) && now.After(chatImageClockFloor)
+		// Count the whole newest prefix, even when one image no longer fits.
+		kept += image.size
+		if (reset || image.modified.After(cutoff)) && kept <= c.maxBytes {
+			if clean && reset {
+				if err := root.Chtimes(image.rel, now, now); err != nil {
+					failures = append(failures, err)
+				}
+			}
+			continue
+		}
+		if clean {
+			if err := removeSharedEntry(root, image.rel); err != nil && !errors.Is(err, os.ErrNotExist) {
 				failures = append(failures, err)
 				continue
 			}
-			image.modified = now
-		}
-		if image.modified.After(cutoff) && kept+image.size <= c.maxBytes {
-			kept += image.size
-			continue
-		}
-		if err := remove(root, image); err != nil {
-			failures = append(failures, err)
-			continue
+			forgetSharedUploadLocked(root, image.rel)
 		}
 		freed += uint64(image.size)
 	}

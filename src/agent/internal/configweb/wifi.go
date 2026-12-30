@@ -352,6 +352,11 @@ func (s *Server) observeWiFiStatusContext(ctx context.Context, probeTimeout, add
 			}
 		}
 	}
+	// Without supplicant status, association alone cannot distinguish a
+	// disabled interface from an enabled one waiting for a network.
+	if iface, err := net.InterfaceByName(s.options.WiFiInterface); err == nil {
+		status["enabled"] = iface.Flags&net.FlagUp != 0
+	}
 	if commandExists("iw") {
 		result := runCommandContext(ctx, probeTimeout, nil, nil, "iw", "dev", s.options.WiFiInterface, "link")
 		status["observed_at_unix_us"] = time.Now().UnixMicro()

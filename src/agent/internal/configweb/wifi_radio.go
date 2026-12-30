@@ -55,8 +55,8 @@ func (s *Server) handleWiFiRadio(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for deadline := time.Now().Add(wifiRadioSettleTimeout); ; {
-		status, observed := s.observeWiFiStatusContext(ctx, time.Second, 250*time.Millisecond)
-		if observed && status["enabled"] == *request.Enabled {
+		status, _ := s.observeWiFiStatusContext(ctx, time.Second, 250*time.Millisecond)
+		if enabled, known := status["enabled"].(bool); known && enabled == *request.Enabled {
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "wifi_status": status})
 			return
 		}

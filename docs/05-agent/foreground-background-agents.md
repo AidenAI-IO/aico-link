@@ -327,7 +327,7 @@ reorder, and inspect them through these endpoints:
 | `GET /api/agent-tasks/history` | Finished tasks, newest first, 20 per page. Pass `next_cursor` as `before` for the next page. |
 | `GET /api/agent-tasks/history/{id}` | One finished task with its result and steps. |
 | `POST /api/agent-tasks/history/{id}/resume` | Continues a stopped, failed or interrupted background task when `can_resume` is true. Returns the queued attempt ID; history groups attempts under the original ID. A missing checkpoint or an unresolved tool call prevents continuation (`409`). |
-| `DELETE /api/agent-tasks/history/{id}` | Deletes a finished task's record and answers `204`. An execution that an active memory cites as evidence is hidden instead, until retention removes it. |
+| `DELETE /api/agent-tasks/history/{id}` | Removes a finished task from history and answers `204`. Execution records remain on disk until normal retention removes them, protecting memory evidence. |
 | `PUT /api/agent-tasks/order` | `{"task_ids": [...]}` sets the order of queued tasks. The list must name exactly the tasks queued now; otherwise the request answers `409` and nothing changes. |
 | `POST /api/agent-tasks/{id}/takeover` | `{"option_id": "..."}` answers a finished task that waits for the user and, unless declined, queues the follow-up task. |
 

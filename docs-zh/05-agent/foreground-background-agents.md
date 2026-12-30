@@ -145,7 +145,7 @@ Web UI 检查器会列出未完成的后台任务，并可以通过以下端点�
 | `GET /api/agent-tasks/history` | 已结束的任务，最新的在前，每页 20 条。将 `next_cursor` 作为 `before` 传入以获取下一页。 |
 | `GET /api/agent-tasks/history/{id}` | 单个已结束任务的结果和步骤。 |
 | `POST /api/agent-tasks/history/{id}/resume` | 当 `can_resume` 为 true 时，继续已停止、失败或中断的后台任务。返回新执行实例的 ID，历史记录按原任务 ID 合并。缺少进度记录或工具调用结果未确认时不能继续（`409`）。 |
-| `DELETE /api/agent-tasks/history/{id}` | 删除已结束任务的记录，返回 `204`。如果某次执行仍被有效记忆引用为证据，则只在历史中隐藏，直到保留策略将其删除。 |
+| `DELETE /api/agent-tasks/history/{id}` | 从历史中移除已结束的任务，返回 `204`。为保护记忆证据，执行记录保留在磁盘上，直到由常规保留策略清理。 |
 | `PUT /api/agent-tasks/order` | `{"task_ids": [...]}` 设置排队任务的顺序。列表必须恰好包含当前排队的任务；否则请求返回 `409`，且不做任何更改。 |
 | `POST /api/agent-tasks/{id}/takeover` | 用 `{"option_id": "..."}` 回应等待用户的已完成任务；除非用户拒绝，否则会排入后续任务。 |
 

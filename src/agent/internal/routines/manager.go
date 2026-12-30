@@ -833,9 +833,6 @@ func (m *Manager) worker() {
 			m.mu.Unlock()
 			result, err := m.run(ctx, r)
 			shutdown := m.ctx.Err() != nil
-			if ctx.Err() != nil && err == nil {
-				err = ctx.Err()
-			}
 			stop()
 			for {
 				if saveErr := m.finish(r.ID, result, err, shutdown); saveErr == nil {
@@ -871,11 +868,13 @@ func (m *Manager) finish(id string, result string, runErr error, shutdown bool) 
 		return nil
 	}
 	current.Result, current.Error, current.Status = limitText(result), "", "completed"
+	// A late stop request must not overwrite a successful result.
+	stopped := m.runStopped && errors.Is(runErr, context.Canceled)
 	if shutdown {
 		current.Error, current.Status = "Agent stopped during execution; inspect the session before rescheduling", "interrupted"
-	} else if m.runStopped && current.IntervalS == 0 {
+	} else if stopped && current.IntervalS == 0 {
 		current.Status = "cancelled"
-	} else if runErr != nil && !m.runStopped {
+	} else if runErr != nil && !stopped {
 		current.Error, current.Status = runErr.Error(), "failed"
 	} else if current.IntervalS > 0 {
 		current.RunAt = nextOccurrence(*current, m.now())

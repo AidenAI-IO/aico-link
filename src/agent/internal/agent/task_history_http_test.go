@@ -261,10 +261,9 @@ func TestAgentTaskHistoryDelete(t *testing.T) {
 	if len(page.Tasks) != 1 || page.Tasks[0].ID != "task_other" {
 		t.Fatalf("history after delete = %+v", page.Tasks)
 	}
-	for id, want := range map[string]bool{"ep_first": false, "ep_cited": true, "ep_other": true} {
-		_, err := os.Stat(filepath.Join(store.rootDir, "2026", id))
-		if (err == nil) != want {
-			t.Fatalf("episode %s kept = %t, want %t", id, err == nil, want)
+	for _, id := range []string{"ep_first", "ep_cited", "ep_other"} {
+		if _, err := os.Stat(filepath.Join(store.rootDir, "2026", id, "episode.yaml")); err != nil {
+			t.Fatal(err)
 		}
 	}
 }

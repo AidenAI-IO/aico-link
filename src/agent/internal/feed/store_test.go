@@ -533,6 +533,7 @@ func TestDueNotificationsPutDiscoveriesLast(t *testing.T) {
 func TestPublishKeepsOneEmoji(t *testing.T) {
 	s, _, _ := newTestStore(t)
 	for in, want := range map[string]string{
+		"1️⃣": "1️⃣", "™️": "™️", "ℹ️": "ℹ️", "1": "", "⣿": "",
 		" 🎧 ": "🎧", "✈️": "✈️", "🇯🇵": "🇯🇵", "👩🏽‍⚕️": "👩🏽‍⚕️", "🏴󠁧󠁢󠁥󠁮󠁧󠁿": "🏴󠁧󠁢󠁥󠁮󠁧󠁿",
 		"": "", "🎧🎸": "", "🇯🇵🇫🇷": "", "plane": "", "✈️ trip": "", "机": "", "👩\u200d": "",
 	} {

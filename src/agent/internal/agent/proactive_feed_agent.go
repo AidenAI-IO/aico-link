@@ -271,7 +271,7 @@ func (w *feedAgentRun) remove(args feedAgentAction) string {
 
 func (w *feedAgentRun) publish(args feedAgentAction) string {
 	item := feed.Item{
-		Title: args.Title, Body: args.Body, Emoji: args.Emoji, Kind: strings.TrimSpace(args.Kind), Priority: strings.TrimSpace(args.Priority),
+		Title: args.Title, Body: args.Body, Emoji: feed.SingleEmoji(args.Emoji), Kind: strings.TrimSpace(args.Kind), Priority: strings.TrimSpace(args.Priority),
 		DedupeKey: strings.TrimSpace(args.DedupeKey), RefreshBeforeNotify: args.RefreshBeforeNotify,
 	}
 	for _, source := range args.Sources {
@@ -327,6 +327,9 @@ func (w *feedAgentRun) publish(args feedAgentAction) string {
 		return "Rejected: the user deleted the item with this dedupe_key. Do not publish this matter again."
 	}
 	if index := slices.IndexFunc(w.staged, func(old feed.Item) bool { return old.DedupeKey == item.DedupeKey }); index >= 0 {
+		if item.Emoji == "" {
+			item.Emoji = w.staged[index].Emoji
+		}
 		w.staged[index] = item
 		w.unstageRemoval(item.DedupeKey)
 		return fmt.Sprintf("Replaced staged item %d of %d.", index+1, feedMaxItemsPerRun)
