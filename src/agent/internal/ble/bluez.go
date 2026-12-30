@@ -376,7 +376,7 @@ func (b *blueZBackend) exportObjects() error {
 			// The value handle; BlueZ places the declaration one below it.
 			"Handle": {Value: wakeCharValueHandle, Writable: true, Emit: prop.EmitFalse},
 			// Keep the pairing probe encrypted, but use a standard notification
-			// subscription. BlueZ 5.65 on the board rejects encrypt-notify CCCD
+			// subscription. Older BlueZ 5.65 images rejected encrypt-notify CCCD
 			// writes even for the bonded phone; Wake carries only a poll hint.
 			"Flags":       {Value: wakeCharacteristicFlags(), Emit: prop.EmitConst},
 			"Descriptors": {Value: []dbus.ObjectPath{}, Emit: prop.EmitConst},

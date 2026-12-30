@@ -95,9 +95,10 @@ App 只报告实时连接状态。绑定只是重连缓存，不能证明 App Wa
 | Wake 服务 | `a1de0001-7c4b-4f52-8d9a-6b4f6e6f7469` |
 | Wake 特征值 | `a1de0002-7c4b-4f52-8d9a-6b4f6e6f7469` |
 
-该特征值支持加密的 `read` 和标准的 `notify`。开发板上的 BlueZ 5.65 即使在绑定之后也会拒绝
-`encrypt-notify` 的 CCCD 写入，因此由读取操作作为认证和配对的触发器，而通知只携带一个不敏感的轮询信号。
-通知是一个 12 字节的小端序值：
+Debian 13 开发板镜像使用 BlueZ 5.82。HID 输入要求加密订阅。BlueZ 将 `notify` 提供的 CCCD 写权限与
+`encrypt-notify` 要求的加密结合使用。早期 BlueZ 5.65 镜像不支持该组合，请先升级镜像再使用蓝牙 HID。
+
+Wake 使用加密的 `read` 触发配对，通过标准 `notify` 发送不敏感的轮询信号。通知是一个 12 字节的小端序值。
 
 ```text
 byte 0      protocol version (1)

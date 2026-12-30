@@ -114,7 +114,7 @@ type hidInput struct {
 	backend        *blueZBackend
 	path           dbus.ObjectPath
 	subscriptionMu sync.Mutex
-	subscriber     dbus.ObjectPath
+	subscribers    map[dbus.ObjectPath]bool
 }
 
 func (r *hidInput) StartNotify() *dbus.Error { return r.subscribe(true) }
@@ -126,29 +126,50 @@ func (r *hidInput) subscribe(enabled bool) *dbus.Error {
 	r.subscriptionMu.Lock()
 	defer r.subscriptionMu.Unlock()
 	b := r.backend
-	var subscriber dbus.ObjectPath
-	var failure *dbus.Error
+	var connected []dbus.ObjectPath
+	var err error
 	if enabled {
-		objects, err := b.hid.devices()
-		if err != nil {
-			failure = dbus.NewError("org.bluez.Error.Failed", nil)
-		} else if connected := connectedDevicePaths(objects); len(connected) != 1 {
-			failure = dbus.NewError("org.bluez.Error.NotAuthorized", nil)
-		} else {
-			subscriber = connected[0]
-		}
+		var objects managedObjects
+		objects, err = b.hid.devices()
+		connected = connectedDevicePaths(objects)
 	}
 	b.hid.mu.Lock()
 	defer b.hid.mu.Unlock()
-	if enabled && subscriber != b.hid.peer {
-		// Stop all reports until a rescan confirms a unique trusted peer.
-		// An ambiguous callback cannot replace a known bond's subscription.
+	if enabled && (err != nil || len(connected) != 1 || connected[0] != b.hid.peer) {
+		// Invalidate every earlier scan, even when input was already blocked.
 		b.hid.peer = ""
 		b.hid.peerChangedAt = time.Now()
 		b.hid.suspended = false
 	}
-	if failure == nil {
-		r.subscriber = subscriber
+	var failure *dbus.Error
+	switch {
+	case !enabled:
+		// BlueZ calls StopNotify only when the last CCC is disabled.
+		clear(r.subscribers)
+	case err != nil:
+		failure = dbus.NewError("org.bluez.Error.Failed", nil)
+	case len(connected) == 1:
+		r.subscribers[connected[0]] = true
+	default:
+		// BlueZ 5.82 ignores StartNotify's return value and retains the
+		// encrypted CCC. It suppresses repeated enables for the same central.
+		// Record an additional enable only when exactly one new central can
+		// account for it. No reports are allowed until a fresh scan finds
+		// a single connected, trusted bond.
+		var additional dbus.ObjectPath
+		for _, path := range connected {
+			if !r.subscribers[path] {
+				if additional.IsValid() {
+					additional = ""
+					break
+				}
+				additional = path
+			}
+		}
+		if additional.IsValid() {
+			r.subscribers[additional] = true
+		}
+		failure = dbus.NewError("org.bluez.Error.NotAuthorized", nil)
 	}
 	b.updateHIDReadyLocked()
 	b.requestRescan()
@@ -219,7 +240,7 @@ func (b *blueZBackend) exportHID() error {
 			flags = []string{"write-without-response", "encrypt-write"}
 		}
 		if spec.kind == 1 {
-			r := &hidInput{hidRead: hidRead{spec.value}, backend: b, path: path}
+			r := &hidInput{hidRead: hidRead{spec.value}, backend: b, path: path, subscribers: make(map[dbus.ObjectPath]bool)}
 			b.hid.inputs[spec.id] = r
 			object = r
 			flags = append(flags, "notify", "encrypt-notify")
@@ -254,8 +275,8 @@ func (b *blueZBackend) exportHID() error {
 
 func (b *blueZBackend) updateHIDReadyLocked() {
 	ready := b.hidAllowedLocked() &&
-		b.hid.inputs[KeyboardReport].subscriber == b.hid.peer &&
-		b.hid.inputs[b.service.pointerReport].subscriber == b.hid.peer
+		b.hid.inputs[KeyboardReport].subscribers[b.hid.peer] &&
+		b.hid.inputs[b.service.pointerReport].subscribers[b.hid.peer]
 	b.service.status.update(func(s *RuntimeStatus) { s.HIDReady = ready })
 }
 
@@ -283,12 +304,11 @@ func (b *blueZBackend) reconcileHID(objects managedObjects, trusted dbus.ObjectP
 	// A bonded central retains its CCC across disconnects. A subscription
 	// can also precede pairing completion or arrive during this rescan.
 	for _, input := range b.hid.inputs {
-		if !input.subscriber.IsValid() {
-			continue
-		}
-		device := objects[input.subscriber][blueZDeviceInterface]
-		if !variantBool(device, "Paired") && !variantBool(device, "Connected") {
-			input.subscriber = ""
+		for path := range input.subscribers {
+			device := objects[path][blueZDeviceInterface]
+			if !variantBool(device, "Paired") && !variantBool(device, "Connected") {
+				delete(input.subscribers, path)
+			}
 		}
 	}
 	b.hid.mu.Unlock()
@@ -315,7 +335,7 @@ func (b *blueZBackend) notifyHID(id byte, value []byte) error {
 	b.hid.mu.Lock()
 	defer b.hid.mu.Unlock()
 	input := b.hid.inputs[id]
-	if !b.hidAllowedLocked() || input == nil || input.subscriber != b.hid.peer {
+	if !b.hidAllowedLocked() || input == nil || !input.subscribers[b.hid.peer] {
 		return fmt.Errorf("%w: BLE HID report %d requires a single trusted, subscribed phone", ErrBluetoothUnavailable, id)
 	}
 	// Send keystrokes only to BlueZ's unique bus owner. Never cache them

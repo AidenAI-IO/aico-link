@@ -189,15 +189,64 @@ func TestHIDDirectReplacementBlocksStaleReports(t *testing.T) {
 		t.Fatal("older scan re-enabled the previous peer")
 	}
 	delete(phones, testPhone)
-	if err := b.hid.inputs[KeyboardReport].StartNotify(); err != nil {
-		t.Fatal(err)
-	}
 	scan(next)
-	if b.service.Status().HIDReady || b.service.sendHID(TouchpadReport, make([]byte, 11)) == nil || bus.Len() != 0 {
+	if b.service.Status().HIDReady || b.service.sendHID(TouchpadReport, []byte{TouchpadReport, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}) == nil || bus.Len() != 0 {
 		t.Fatal("replacement inherited the previous phone's pointer subscription")
 	}
 	if err := b.hid.inputs[TouchpadReport].StartNotify(); err != nil || !b.service.Status().HIDReady {
 		t.Fatal("replacement did not become ready")
+	}
+}
+
+func TestHIDOverlappingSubscriptionsSurviveHandoff(t *testing.T) {
+	b, bus := newTestHID(t, true)
+	phones := fakePhone()
+	b.hid.devices = func() (managedObjects, error) { return phones, nil }
+	scan := func(objects managedObjects, peer dbus.ObjectPath, started time.Time) {
+		t.Helper()
+		b.trustedDevice = peer
+		if err := b.reconcileHID(objects, peer, len(objects), time.Time{}, started); err != nil {
+			t.Fatal(err)
+		}
+	}
+	scan(phones, testPhone, time.Now())
+	for _, id := range []byte{KeyboardReport, TouchpadReport} {
+		if err := b.hid.inputs[id].StartNotify(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const next = dbus.ObjectPath("/org/bluez/hci0/dev_00_11_22_33_44_66")
+	phones[next] = fakePhone()[testPhone]
+	if b.hid.inputs[KeyboardReport].StartNotify() == nil {
+		t.Fatal("accepted keyboard while two phones were connected")
+	}
+	stale := time.Now()
+	if b.hid.inputs[TouchpadReport].StartNotify() == nil {
+		t.Fatal("accepted pointer while two phones were connected")
+	}
+	key := make([]byte, 8)
+	scan(fakePhone(), testPhone, stale)
+	if b.service.Status().HIDReady || b.service.sendHID(KeyboardReport, key) == nil || bus.Len() != 0 {
+		t.Fatal("scan between two ambiguous callbacks re-enabled input")
+	}
+	scan(phones, testPhone, time.Now())
+	if b.service.Status().HIDReady {
+		t.Fatal("two phones allowed")
+	}
+	delete(phones, testPhone)
+	scan(phones, next, time.Now())
+	if !b.service.Status().HIDReady || b.service.sendHID(KeyboardReport, key) != nil || bus.Len() == 0 {
+		t.Fatal("sole replacement did not recover existing subscriptions")
+	}
+	pointer := make([]byte, 12)
+	pointer[0] = TouchpadReport
+	if err := b.service.sendHID(TouchpadReport, pointer); err != nil {
+		t.Fatalf("replacement pointer blocked: %v", err)
+	}
+	b.hid.inputs[TouchpadReport].StopNotify()
+	scan(phones, next, time.Now())
+	if b.service.Status().HIDReady {
+		t.Fatal("rescan restored an explicitly disabled subscription")
 	}
 }
 

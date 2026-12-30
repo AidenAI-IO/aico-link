@@ -129,11 +129,13 @@ sheet.
 | Wake Service | `a1de0001-7c4b-4f52-8d9a-6b4f6e6f7469` |
 | Wake Characteristic | `a1de0002-7c4b-4f52-8d9a-6b4f6e6f7469` |
 
-The characteristic supports encrypted `read` and standard `notify`. BlueZ 5.65
-on the board rejects CCCD writes for `encrypt-notify` even after bonding, so the
-read is the authentication and pairing trigger while the notification carries
-only a non-sensitive poll signal. A notification is a 12-byte little-endian
-value:
+The Debian 13 board image uses BlueZ 5.82. HID inputs require encrypted
+subscriptions. BlueZ combines the CCCD write permission from `notify` with
+the encryption requirement from `encrypt-notify`. Earlier BlueZ 5.65 images
+lacked that combination. Upgrade those images before using Bluetooth HID.
+
+Wake uses encrypted `read` for pairing and standard `notify` for a
+non-sensitive poll signal. A notification is a 12-byte little-endian value.
 
 ```text
 byte 0      protocol version (1)
