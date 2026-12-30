@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"fmt"
-
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -13,6 +12,27 @@ import (
 	"aico-agent/internal/ble"
 	"nhooyr.io/websocket"
 )
+
+type rotatingPreviewPointer struct {
+	mnk.LivePointerProvider
+	link *phoneLink
+}
+
+func (p rotatingPreviewPointer) PointerCancel(context.Context) error {
+	p.link.mu.Lock()
+	defer p.link.mu.Unlock()
+	m := &p.link.meta
+	m.Width, m.Height = m.Height, m.Width
+	m.Seq++
+	p.link.received = time.Now()
+	return nil
+}
+
+func expectRotationDuringRecovery(r *Runtime) {
+	r.pointerRecovery.mu.Lock()
+	defer r.pointerRecovery.mu.Unlock()
+	r.pointerRecovery.pointer = rotatingPreviewPointer{link: r.link}
+}
 
 func TestCoordinateDebugIOSPinch(t *testing.T) {
 	s := &Server{runtime: &Runtime{tools: &ToolSet{}}, bleStatusRequest: func(context.Context, string) (ble.RuntimeStatus, error) {
@@ -110,6 +130,11 @@ func TestCoordinateDebugIOSPinch(t *testing.T) {
 		if len(last) != 12 || last[4] != 0 || last[8] != 4 {
 			t.Fatalf("contacts left down: %x", last)
 		}
+	}
+	expectRotationDuringRecovery(s.runtime)
+	send(dial(), "down", 40, 250, false)
+	if len(reports) != 0 {
+		t.Fatal("pinch started on a rotated frame after recovery")
 	}
 }
 
@@ -222,5 +247,10 @@ func TestCoordinateDebugAndroidPointer(t *testing.T) {
 		for len(reports) > 0 {
 			check(false)
 		}
+	}
+	expectRotationDuringRecovery(s.runtime)
+	send(dial(), "down", 200, 42, false)
+	if len(reports) != 0 {
+		t.Fatal("pointer started on a rotated frame after recovery")
 	}
 }

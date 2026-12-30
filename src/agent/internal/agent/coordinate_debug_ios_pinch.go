@@ -126,7 +126,9 @@ func (s *Server) previewGesture(ctx context.Context, conn *websocket.Conn, singl
 			return false
 		}
 		if start {
-			if s.runtime.recoverCoordinatePointer(ctx) != nil {
+			// Releasing a previous contact can wait for the device. The
+			// display may have rotated or stopped sharing in the meantime.
+			if s.runtime.recoverCoordinatePointer(ctx) != nil || s.matchingIOSFrame(ctx, event.iosFrameRef, false) == 0 {
 				return false
 			}
 			session := coordinatePointerSession{runtime: s.runtime, pointer: s.iosInput}
