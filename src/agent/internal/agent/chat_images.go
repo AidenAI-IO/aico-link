@@ -263,15 +263,17 @@ func (c *ChatImageCleaner) run(ctx context.Context, clean bool) (uint64, error) 
 			return freed, err
 		}
 		reset := image.modified.Before(chatImageClockFloor) && now.After(chatImageClockFloor)
-		// Count the whole newest prefix, even when one image no longer fits.
-		kept += image.size
-		if (reset || image.modified.After(cutoff)) && kept <= c.maxBytes {
-			if clean && reset {
-				if err := root.Chtimes(image.rel, now, now); err != nil {
-					failures = append(failures, err)
+		if reset || image.modified.After(cutoff) {
+			// Count the whole eligible prefix, even when one image no longer fits.
+			kept += image.size
+			if kept <= c.maxBytes {
+				if clean && reset {
+					if err := root.Chtimes(image.rel, now, now); err != nil {
+						failures = append(failures, err)
+					}
 				}
+				continue
 			}
-			continue
 		}
 		if clean {
 			if err := removeSharedEntry(root, image.rel); err != nil && !errors.Is(err, os.ErrNotExist) {

@@ -92,7 +92,7 @@ func TestChatImageCleanerDeletesOnlyOldChatImages(t *testing.T) {
 	old := now.Add(-31 * 24 * time.Hour)
 	expired := saveTestChatImage(t, dir, "a.png", "expired", old)
 	recent := saveTestChatImage(t, dir, "b.png", "recent", now.Add(-29*24*time.Hour))
-	unsynced := saveTestChatImage(t, dir, "c.png", "unsynced", time.Unix(1000, 0))
+	unsynced := saveTestChatImage(t, dir, "c.png", "x", time.Unix(1000, 0))
 	// Files the Agent or the user put anywhere in /share stay.
 	kept := []string{filepath.Join(dir, "photo.png"), filepath.Join(dir, chatImagesDir, "agent.png"), recent, unsynced}
 	for _, path := range kept[:2] {
@@ -113,6 +113,8 @@ func TestChatImageCleanerDeletesOnlyOldChatImages(t *testing.T) {
 	sharedUploadsMu.Unlock()
 
 	cleaner := NewChatImageCleaner(1)
+	// Expired bytes must not crowd out the one-byte pre-sync image.
+	cleaner.maxBytes = int64(len("recent") + 1)
 	if size, err := cleaner.EstimateReclaimable(context.Background()); err != nil || size != uint64(len("expired")) || !chatImageExists(expired) {
 		t.Fatalf("estimate = %d, %v", size, err)
 	}
