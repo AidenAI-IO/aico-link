@@ -52,8 +52,9 @@ type RunState struct {
 	// LastFullEvalAt is the last finished evaluation that included the daily
 	// sources.
 	LastFullEvalAt time.Time `json:"last_full_eval_at,omitzero"`
-	// LastDiscoveryAt is the last evaluation that published a discovery.
-	LastDiscoveryAt time.Time `json:"last_discovery_at,omitzero"`
+	// LastDiscoveryAt detects clock rollback independently of the local day.
+	LastDiscoveryAt time.Time      `json:"last_discovery_at,omitzero"`
+	Discovery       DiscoveryUsage `json:"discovery,omitzero"`
 	// RecheckAt is the next automatic retry or follow-up for excess material.
 	RecheckAt time.Time `json:"recheck_at,omitzero"`
 	// Failures counts consecutive definitive failures of the material named
@@ -91,11 +92,57 @@ func (s RunState) FullEvalDue(now time.Time) bool {
 	return s.LastFullEvalAt.IsZero() || clockSetBack(s.LastFullEvalAt, now) || now.Sub(s.LastFullEvalAt) >= FullInterval
 }
 
-// DiscoveryOpen reports whether no discovery was published since the last
-// finished full evaluation. A capped one is not finished, so its follow-up
-// cannot add a second, even when the user deleted the first.
-func (s RunState) DiscoveryOpen(now time.Time) bool {
-	return !s.LastDiscoveryAt.After(s.LastFullEvalAt) || clockSetBack(s.LastDiscoveryAt, now)
+// DiscoveryUsage counts new items and notification reservations for one local
+// notification day. Removing an item does not return either reservation.
+type DiscoveryUsage struct {
+	Day           string `json:"day"`
+	Published     int    `json:"published"`
+	Notifications int    `json:"notifications"`
+}
+
+func discoveryDay(now time.Time, loc *time.Location) string {
+	if loc == nil {
+		loc = time.Local
+	}
+	at := DiscoveryTime(now, loc)
+	if at.IsZero() {
+		at = now
+	}
+	return localDay(at, loc)
+}
+
+func (s RunState) discoveryUsage(now time.Time, loc *time.Location) DiscoveryUsage {
+	day := discoveryDay(now, loc)
+	if !clockSetBack(s.LastDiscoveryAt, now) {
+		if s.Discovery.Day == day {
+			return s.Discovery
+		}
+		// Older files tracked only the last discovery, which also reserved a notification.
+		if s.Discovery.Day == "" && !s.LastDiscoveryAt.IsZero() && discoveryDay(s.LastDiscoveryAt, loc) == day {
+			return DiscoveryUsage{Day: day, Published: 1, Notifications: 1}
+		}
+	}
+	return DiscoveryUsage{Day: day}
+}
+
+// DiscoveryQuota returns the remaining new items and notifications.
+func (s RunState) DiscoveryQuota(now time.Time, loc *time.Location, less bool) (items, notify int) {
+	limit := 3
+	if less {
+		limit = 1
+	}
+	usage := s.discoveryUsage(now, loc)
+	return max(0, limit-usage.Published), max(0, 1-usage.Notifications)
+}
+
+// RecordDiscovery accounts for a successful publication at evaluation commit.
+func (s *RunState) RecordDiscovery(now time.Time, loc *time.Location, notify bool) {
+	usage := s.discoveryUsage(now, loc)
+	usage.Published++
+	if notify {
+		usage.Notifications++
+	}
+	s.LastDiscoveryAt, s.Discovery = now, usage
 }
 
 // RecheckDue reports whether an automatic retry or follow-up is due.
