@@ -673,6 +673,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/proactive", s.handleProactive)
 	mux.HandleFunc("/api/feed", s.handleFeed)
 	mux.HandleFunc("/api/feed/", s.handleFeedItem)
+	mux.HandleFunc("/api/feed-preferences", s.handleFeedPreferences)
+	mux.HandleFunc("/api/feed-feedback", s.handleResetFeedFeedback)
 	mux.HandleFunc("/api/context", s.handleContext)
 	mux.HandleFunc("/api/context/attachment", s.handleContextAttachment)
 	mux.HandleFunc("/api/episodes", s.handleEpisodes)

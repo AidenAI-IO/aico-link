@@ -81,7 +81,7 @@ func (r *Runtime) StartProactiveFeed() error {
 	service.refresh = r.runFeedRefresh
 	if r.phoneBridge != nil {
 		service.notifier = bridgeFeedNotifier{bridge: r.phoneBridge}
-		service.phoneReported = func() bool { return r.phoneBridge.CompanionAppFacts().Current }
+		service.phoneFacts = r.phoneBridge.CompanionAppFacts
 	}
 	if r.routines != nil {
 		service.system = r.routines

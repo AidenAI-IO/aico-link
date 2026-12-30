@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -63,9 +64,11 @@ const (
 	PriorityHigh   = "high"
 )
 
-// KindDiscovery marks something the user did not ask about but may like, such
-// as an event nearby. Other items have no kind. An update keeps the kind.
-const KindDiscovery = "discovery"
+// An update keeps the original kind. Older stores omitted kind for ordinary items.
+const (
+	KindOrdinary  = "ordinary"
+	KindDiscovery = "discovery"
+)
 
 // Notification states. Pending items wait for their notify_at and the
 // frequency policy; the others are final for the current content.
@@ -99,7 +102,8 @@ type Item struct {
 	UpdatedAt           time.Time    `json:"updated_at"`
 	Title               string       `json:"title"`
 	Body                string       `json:"body"`
-	Kind                string       `json:"kind,omitempty"`
+	Kind                string       `json:"kind"`
+	FeedbackTopic       string       `json:"feedback_topic"`
 	Priority            string       `json:"priority"`
 	DedupeKey           string       `json:"dedupe_key,omitempty"`
 	Sources             []Source     `json:"sources"`
@@ -112,6 +116,14 @@ type Item struct {
 	// Refreshes only run in this process. Distinguish content updates
 	// even when the clock returns the same time for both writes.
 	revision uint64
+}
+
+// KindOrDefault also handles legacy items and publish calls that omit kind.
+func (it Item) KindOrDefault() string {
+	if kind := strings.TrimSpace(it.Kind); kind != "" {
+		return kind
+	}
+	return KindOrdinary
 }
 
 // HasSource reports whether the item cites a source of the given type.
@@ -159,9 +171,10 @@ func dismissalOf(it Item, now time.Time) Dismissal {
 }
 
 type fileState struct {
-	Version   int         `json:"version"`
-	Items     []Item      `json:"items"`
-	Dismissed []Dismissal `json:"dismissed,omitempty"`
+	Version   int                       `json:"version"`
+	Feedback  map[string]FeedbackRecord `json:"feedback,omitempty"`
+	Items     []Item                    `json:"items"`
+	Dismissed []Dismissal               `json:"dismissed,omitempty"`
 }
 
 // Store keeps the feed in one JSON file that is replaced atomically.
@@ -171,6 +184,7 @@ type Store struct {
 	now       func() time.Time
 	items     []Item
 	dismissed []Dismissal
+	feedback  map[string]FeedbackRecord
 	onChange  func()
 }
 
@@ -192,13 +206,20 @@ func Open(dir string, now func() time.Time) (*Store, error) {
 		if err := json.Unmarshal(data, &state); err != nil {
 			return nil, fmt.Errorf("decode feed: %w", err)
 		}
-		s.items, s.dismissed = state.Items, state.Dismissed
+		s.items, s.dismissed, s.feedback = state.Items, state.Dismissed, state.Feedback
+		for i := range s.items {
+			s.items[i].Kind = s.items[i].KindOrDefault()
+			if !ValidTopic(s.items[i].Kind, s.items[i].FeedbackTopic) {
+				s.items[i].FeedbackTopic = Unclassified
+			}
+		}
 	}
 	at := s.now()
 	items, skipped := skipStaleNotifications(s.pruned(s.items), at)
 	dismissed := s.prunedDismissals(s.dismissed)
-	if len(items) != len(s.items) || skipped || len(dismissed) != len(s.dismissed) {
-		if err := s.commit(items, dismissed); err != nil {
+	feedback := retainedFeedback(s.feedback, items, at)
+	if len(items) != len(s.items) || skipped || len(dismissed) != len(s.dismissed) || len(feedback) != len(s.feedback) {
+		if err := s.commitFeedback(items, dismissed, feedback); err != nil {
 			return nil, err
 		}
 	}
@@ -226,6 +247,13 @@ func (s *Store) Publish(in Item) (Item, error) {
 func (s *Store) PublishFrom(in Item, base *Item) (Item, error) {
 	s.mu.Lock()
 	now := s.now()
+	index := -1
+	if key := strings.TrimSpace(in.DedupeKey); key != "" {
+		index = slices.IndexFunc(s.items, func(old Item) bool { return old.DedupeKey == key && !old.expired(now) })
+		if index >= 0 {
+			in.Kind = s.items[index].KindOrDefault()
+		}
+	}
 	item, err := normalize(in, now)
 	if err == nil && item.DedupeKey != "" && s.dismissedKey(item.DedupeKey, now) {
 		err = ErrDismissed
@@ -235,22 +263,20 @@ func (s *Store) PublishFrom(in Item, base *Item) (Item, error) {
 		return Item{}, err
 	}
 	next := slices.Clone(s.items)
-	index := -1
-	if item.DedupeKey != "" {
-		index = slices.IndexFunc(next, func(old Item) bool { return old.DedupeKey == item.DedupeKey && !old.expired(now) })
-	}
 	if base != nil && (index < 0 || !next[index].sameVersion(*base)) {
 		s.mu.Unlock()
 		return Item{}, ErrChanged
 	}
 	if index >= 0 {
 		old := next[index]
-		item.ID, item.CreatedAt, item.Kind = old.ID, old.CreatedAt, old.Kind
+		item.ID, item.CreatedAt = old.ID, old.CreatedAt
+		item.KeepClassification(old)
 		item.revision = old.revision + 1
 		// Only a requested time still ahead reschedules a delivered item; a
 		// past one, even after the delivery, is the matter already notified.
 		requested := in.NotifyAt.After(now) && (old.Notification.At == nil || in.NotifyAt.After(*old.Notification.At))
-		if old.Delivered() && !requested {
+		disliked := old.Kind == KindDiscovery && s.feedback[old.ID].Value == Dislike
+		if disliked || (old.Delivered() && !requested) {
 			item.NotifyAt, item.Notification = old.NotifyAt, old.Notification
 		}
 		next[index] = item
@@ -258,7 +284,12 @@ func (s *Store) PublishFrom(in Item, base *Item) (Item, error) {
 		item.ID = "feed_" + uuid.NewString()
 		next = append(next, item)
 	}
-	err = s.commit(s.pruned(next), s.dismissed)
+	feedback := s.feedback
+	if record, ok := feedback[item.ID]; ok {
+		feedback = maps.Clone(feedback)
+		feedback[item.ID] = record.withSources(item)
+	}
+	err = s.commitFeedback(s.pruned(next), s.dismissed, feedback)
 	s.mu.Unlock()
 	if err != nil {
 		return Item{}, err
@@ -326,7 +357,8 @@ func normalize(in Item, now time.Time) (Item, error) {
 	item := Item{
 		Title:               strings.TrimSpace(in.Title),
 		Body:                strings.TrimSpace(in.Body),
-		Kind:                strings.TrimSpace(in.Kind),
+		Kind:                in.KindOrDefault(),
+		FeedbackTopic:       strings.TrimSpace(in.FeedbackTopic),
 		Priority:            strings.TrimSpace(in.Priority),
 		DedupeKey:           strings.TrimSpace(in.DedupeKey),
 		Sources:             slices.Clone(in.Sources),
@@ -354,8 +386,14 @@ func normalize(in Item, now time.Time) (Item, error) {
 	if item.Priority != PriorityNormal && item.Priority != PriorityHigh {
 		return Item{}, fmt.Errorf("priority must be %s or %s", PriorityNormal, PriorityHigh)
 	}
-	if item.Kind != "" && item.Kind != KindDiscovery {
+	if item.Kind != KindOrdinary && item.Kind != KindDiscovery {
 		return Item{}, fmt.Errorf("unknown kind %q", item.Kind)
+	}
+	if item.FeedbackTopic == "" {
+		item.FeedbackTopic = Unclassified
+	}
+	if !ValidTopic(item.Kind, item.FeedbackTopic) {
+		return Item{}, fmt.Errorf("invalid feedback_topic %q for %s", item.FeedbackTopic, item.Kind)
 	}
 	for _, source := range item.Sources {
 		if !slices.Contains(sourceTypes, source.Type) {
@@ -382,6 +420,11 @@ func normalize(in Item, now time.Time) (Item, error) {
 // List returns live items newest first. A cursor carries both ordering fields
 // so the previous page's last item can expire or be deleted between requests.
 func (s *Store) List(limit int, before string) (items []Item, next string) {
+	return s.Snapshot().List(limit, before)
+}
+
+// Snapshot reads live items and feedback together, including votes on removed items.
+func (s *Store) Snapshot() Snapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
@@ -392,6 +435,11 @@ func (s *Store) List(limit int, before string) (items []Item, next string) {
 		}
 	}
 	slices.SortFunc(live, newestFirst)
+	return Snapshot{Items: live, feedback: retainedFeedback(s.feedback, live, now), now: now}
+}
+
+func (s Snapshot) List(limit int, before string) (items []Item, next string) {
+	live := s.Items
 	start := 0
 	if stamp, id, ok := strings.Cut(before, "~"); ok {
 		at, err := time.Parse(time.RFC3339Nano, stamp)
@@ -444,7 +492,9 @@ func (s *Store) Delete(id string) (bool, error) {
 	}
 	now := s.now()
 	dismissed := s.prunedDismissals(append(slices.Clone(s.dismissed), dismissalOf(s.items[i], now)))
-	err := s.commit(slices.Delete(slices.Clone(s.items), i, i+1), dismissed)
+	feedback := maps.Clone(s.feedback)
+	delete(feedback, id)
+	err := s.commitFeedback(slices.Delete(slices.Clone(s.items), i, i+1), dismissed, feedback)
 	s.mu.Unlock()
 	if err != nil {
 		return false, err
@@ -498,7 +548,7 @@ func (s *Store) DismissAll() error {
 // Clear forgets every item and dismissal, as when the user's memory is reset.
 func (s *Store) Clear() error {
 	s.mu.Lock()
-	err := s.commit(nil, nil)
+	err := s.commitFeedback(nil, nil, nil)
 	s.mu.Unlock()
 	if err != nil {
 		return err
@@ -531,8 +581,9 @@ func (s *Store) DueNotifications() []Item {
 		}
 	}
 	slices.SortStableFunc(due, func(a, b Item) int {
-		if a.Kind != b.Kind {
-			if b.Kind == KindDiscovery {
+		aDiscovery, bDiscovery := a.Kind == KindDiscovery, b.Kind == KindDiscovery
+		if aDiscovery != bDiscovery {
+			if bDiscovery {
 				return -1
 			}
 			return 1
@@ -659,11 +710,12 @@ func (s *Store) Prune() (bool, error) {
 	pruned, skipped := skipStaleNotifications(s.pruned(s.items), now)
 	dismissed := s.prunedDismissals(s.dismissed)
 	removed := len(pruned) != len(s.items)
-	if !removed && !skipped && len(dismissed) == len(s.dismissed) {
+	feedback := retainedFeedback(s.feedback, pruned, now)
+	if !removed && !skipped && len(dismissed) == len(s.dismissed) && len(feedback) == len(s.feedback) {
 		s.mu.Unlock()
 		return false, nil
 	}
-	err := s.commit(pruned, dismissed)
+	err := s.commitFeedback(pruned, dismissed, feedback)
 	s.mu.Unlock()
 	if err != nil {
 		return false, err
@@ -747,13 +799,18 @@ func (s *Store) changed() {
 
 // commit replaces memory only after the complete file is on disk.
 func (s *Store) commit(items []Item, dismissed []Dismissal) error {
+	return s.commitFeedback(items, dismissed, s.feedback)
+}
+
+func (s *Store) commitFeedback(items []Item, dismissed []Dismissal, feedback map[string]FeedbackRecord) error {
+	feedback = retainedFeedback(feedback, items, s.now())
 	if items == nil {
 		items = []Item{}
 	}
-	if err := writeJSONAtomic(filepath.Join(s.dir, itemsFile), fileState{Version: 1, Items: items, Dismissed: dismissed}); err != nil {
+	if err := writeJSONAtomic(filepath.Join(s.dir, itemsFile), fileState{Version: 1, Items: items, Dismissed: dismissed, Feedback: feedback}); err != nil {
 		return err
 	}
-	s.items, s.dismissed = items, dismissed
+	s.items, s.dismissed, s.feedback = items, dismissed, feedback
 	return nil
 }
 

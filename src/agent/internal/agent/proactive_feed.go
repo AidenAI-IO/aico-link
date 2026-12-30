@@ -66,9 +66,8 @@ type proactiveFeedService struct {
 	// phoneWanted reports whether an evaluation would read phone data, so
 	// it waits for the phone first.
 	phoneWanted func(cfg Config, full bool) bool
-	// phoneReported reports whether the App has said on this connection what
-	// the user shares.
-	phoneReported func() bool
+	// phoneFacts supplies one sharing snapshot for an entire evaluation.
+	phoneFacts func() CompanionFacts
 	// sharing reports whether the user still shares the phone data an item
 	// cites.
 	sharing   func(Config, feed.Item) feedSharing
@@ -334,8 +333,9 @@ func (s *proactiveFeedService) evaluateOnce(ctx context.Context) {
 	}
 	// Updates must respect the kind and delivery history of every live key,
 	// even when only the newest items fit in the model's input.
-	existing, _ := s.store.List(feed.MaxItems, "")
-	material.FeedItems = summarizeFeedItems(existing[:min(len(existing), feedListLimit)])
+	snapshot := s.store.Snapshot()
+	existing := snapshot.Items
+	material.addFeedSnapshot(snapshot, s.feedbackSources(cfg))
 	material.Dismissed = summarizeDismissals(s.store.Dismissed())
 	material.DiscoveryOpen = full && state.DiscoveryOpen(now)
 	work := &feedAgentRun{now: now, location: s.location(cfg), runID: uuid.NewString(), trigger: trigger, material: material, existing: existing}
@@ -561,6 +561,18 @@ func (s *proactiveFeedService) replaceFeed(change func() error) error {
 	s.routeBlocked = false
 	s.mu.Unlock()
 	return err
+}
+
+// SetFeedback serializes a discovery skip with the last pending check and
+// dispatch. An already completed delivery keeps its actual outcome.
+func (s *proactiveFeedService) SetFeedback(id, value string) (feed.Item, error) {
+	s.dispatchMu.Lock()
+	item, err := s.store.SetFeedback(id, value)
+	s.dispatchMu.Unlock()
+	if err == nil && item.Kind == feed.KindDiscovery && value == feed.Dislike {
+		s.kick()
+	}
+	return item, err
 }
 
 // Delete removes one item; a pending notification for it is dropped with it.

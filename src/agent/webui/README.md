@@ -86,9 +86,11 @@ and aborts pending list/detail requests when closed.
 `GET /api/feed` in cursor order and refreshes on `feed.updated`, stream
 reconnection, and return to a visible tab. Each page has a four-second timeout.
 If a refresh fails, the last complete list stays visible. Closing the dialog
-cancels the current read. Deleting one item or clearing the feed requires
-confirmation and cancels the associated pending notifications. These actions
-leave the conversation intact.
+cancels the current read. Like and Dislike keep the card visible. Press the
+selected button again to undo. Disliking a discovery cancels its pending
+notification. Delete removes the item and its feedback. Clear all retains
+recent eligible feedback. Reset feedback removes reactions even on past items
+and leaves the list intact. Delete, clear and reset require confirmation.
 
 File previews retain folder navigation and restore focus to the selected entry
 on Back. Images, audio, video, and PDFs use object URLs owned by the rendered

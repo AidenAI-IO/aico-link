@@ -55,6 +55,7 @@ func TestPublishRejectsInvalidItems(t *testing.T) {
 	s, c, _ := newTestStore(t)
 	past := c.now().Add(-time.Hour)
 	cases := map[string]Item{
+		"unknown kind":       {Title: "t", Body: "b", Kind: "other", Sources: []Source{{Type: SourceMemory}}},
 		"no title":           {Body: "b", Sources: []Source{{Type: SourceWeb, Ref: "https://a"}}},
 		"no sources":         {Title: "t", Body: "b"},
 		"unknown source":     {Title: "t", Body: "b", Sources: []Source{{Type: "gossip"}}},
@@ -515,23 +516,42 @@ func TestSetNotificationKeepsTheOutcomeWhenTheWriteFails(t *testing.T) {
 }
 
 func TestDueNotificationsPutDiscoveriesLast(t *testing.T) {
-	s, c, _ := newTestStore(t)
+	_, c, dir := newTestStore(t)
+	// Older files have no kind for ordinary items. They should still compete
+	// with newly published reminders by priority and notification time.
+	legacy := `{"version":1,"items":[{
+		"id":"legacy","title":"parcel","priority":"normal",
+		"updated_at":"2026-12-20T07:00:00Z","notify_at":"2026-12-20T07:00:00Z",
+		"notification":{"status":"pending"}
+	}]}`
+	if err := os.WriteFile(filepath.Join(dir, itemsFile), []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(dir, c.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if old, ok := s.Get("legacy"); !ok || old.Kind != KindOrdinary || old.FeedbackTopic != Unclassified {
+		t.Fatalf("legacy item = %+v, found = %v", old, ok)
+	}
 	discovery := item("exhibition")
 	discovery.Kind = KindDiscovery
 	if _, err := s.Publish(discovery); err != nil {
 		t.Fatal(err)
 	}
 	c.add(time.Minute)
-	if _, err := s.Publish(item("meeting")); err != nil {
+	meeting := item("meeting")
+	meeting.Priority = PriorityHigh
+	if _, err := s.Publish(meeting); err != nil {
 		t.Fatal(err)
 	}
-	if got := titles(s.DueNotifications()); strings.Join(got, ",") != "meeting,exhibition" {
+	if got := titles(s.DueNotifications()); strings.Join(got, ",") != "meeting,parcel,exhibition" {
 		t.Fatalf("due = %v", got)
 	}
 }
 
 func TestPublishKeepsTheKindOfAnItem(t *testing.T) {
-	for _, kind := range []string{"", KindDiscovery} {
+	for _, kind := range []string{KindOrdinary, KindDiscovery} {
 		s, c, _ := newTestStore(t)
 		first := item("Exhibition")
 		first.DedupeKey, first.Kind = "exhibition", kind
@@ -540,7 +560,7 @@ func TestPublishKeepsTheKindOfAnItem(t *testing.T) {
 		}
 		c.add(time.Minute)
 		update := first
-		update.Kind = map[string]string{"": KindDiscovery, KindDiscovery: ""}[kind]
+		update.Kind = map[string]string{KindOrdinary: KindDiscovery, KindDiscovery: KindOrdinary}[kind]
 		if got, err := s.Publish(update); err != nil || got.Kind != kind {
 			t.Errorf("updated kind = %q, %v, want %q", got.Kind, err, kind)
 		}

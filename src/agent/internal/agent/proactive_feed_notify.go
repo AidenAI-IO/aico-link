@@ -311,7 +311,7 @@ func (s *proactiveFeedService) waitForRoute(ctx context.Context, wait bool) bool
 // what the user shares.
 func (s *proactiveFeedService) waitForPhoneData(ctx context.Context) bool {
 	return s.waitForPhone(ctx, true, func(ctx context.Context) bool {
-		return s.notifier.RouteAvailable(ctx) && (s.phoneReported == nil || s.phoneReported())
+		return s.notifier.RouteAvailable(ctx) && (s.phoneFacts == nil || s.phoneFacts().Current)
 	})
 }
 
