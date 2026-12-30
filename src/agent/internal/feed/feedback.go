@@ -76,9 +76,13 @@ func (r FeedbackRecord) withItemMetadata(item Item) FeedbackRecord {
 	return r
 }
 
-func (r FeedbackRecord) eligible(now time.Time) bool {
-	return (r.Value == Like || r.Value == Dislike) && r.Topic != Unclassified && ValidTopic(r.Kind, r.Topic) &&
+func (r FeedbackRecord) current(now time.Time) bool {
+	return (r.Value == Like || r.Value == Dislike) &&
 		!r.At.After(now) && now.Sub(r.At) < feedbackWindow
+}
+
+func (r FeedbackRecord) scorable(now time.Time) bool {
+	return r.current(now) && r.Topic != Unclassified && ValidTopic(r.Kind, r.Topic)
 }
 
 func (r FeedbackRecord) permitted(shared []string) bool {
@@ -105,7 +109,7 @@ func retainedFeedback(records map[string]FeedbackRecord, items []Item, now time.
 	}
 	var detached []string
 	for id, r := range records {
-		if _, live := kept[id]; !live && r.eligible(now) {
+		if _, live := kept[id]; !live && r.scorable(now) {
 			detached = append(detached, id)
 		}
 	}
@@ -135,9 +139,10 @@ func (s Snapshot) Feedback(id string) string {
 	return s.feedback[id].Value
 }
 
+// ModelFeedback returns feedback for the item itself, even without a topic.
 func (s Snapshot) ModelFeedback(id string, shared []string) string {
 	r := s.feedback[id]
-	if r.eligible(s.now) && r.permitted(shared) {
+	if r.current(s.now) && r.permitted(shared) {
 		return r.Value
 	}
 	return ""

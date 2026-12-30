@@ -48,6 +48,43 @@ func feedRequest(now time.Time) feedCollectRequest {
 	return feedCollectRequest{now: now, trigger: feedTriggerScheduled}
 }
 
+func TestFeedMaterialIncludesUnclassifiedFeedbackOnlyOnItsItem(t *testing.T) {
+	h := newFeedHarness(t)
+	saved, err := h.store.Publish(stagedFeedItem("Outing"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.service.SetFeedback(saved.ID, feed.Dislike); err != nil {
+		t.Fatal(err)
+	}
+	h.evaluate = func(_ context.Context, work *feedAgentRun) error {
+		data, err := json.Marshal(work.material)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var input struct {
+			Items []struct {
+				ID       string `json:"id"`
+				Topic    string `json:"feedback_topic"`
+				Feedback string `json:"feedback"`
+			} `json:"existing_feed_items"`
+			Preferences json.RawMessage `json:"feed_preferences"`
+		}
+		if err := json.Unmarshal(data, &input); err != nil {
+			t.Fatal(err)
+		}
+		if len(input.Items) != 1 || input.Items[0].ID != saved.ID || input.Items[0].Topic != feed.Unclassified ||
+			input.Items[0].Feedback != feed.Dislike || input.Preferences != nil {
+			t.Fatalf("expected a per-item dislike without topic preferences: %s", data)
+		}
+		return nil
+	}
+	h.service.evaluateOnce(context.Background())
+	if h.evals != 1 {
+		t.Fatal("expected one feed evaluation")
+	}
+}
+
 func TestFeedCollectorReadsConversationAfterCursor(t *testing.T) {
 	folder := filepath.Join(t.TempDir(), "session")
 	manager, err := contextmanager.NewContextManager(folder, "system")

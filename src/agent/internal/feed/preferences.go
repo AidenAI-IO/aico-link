@@ -28,7 +28,7 @@ type topicScore struct {
 func (s Snapshot) Preferences(shared []string) *Preferences {
 	scores := make(map[string]map[string]topicScore)
 	for _, r := range s.feedback {
-		if !r.eligible(s.now) || !r.permitted(shared) {
+		if !r.scorable(s.now) || !r.permitted(shared) {
 			continue
 		}
 		if scores[r.Kind] == nil {

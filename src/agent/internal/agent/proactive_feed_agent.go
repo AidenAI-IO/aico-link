@@ -58,7 +58,7 @@ Writing:
 - Copy codes, numbers, addresses and times exactly.
 
 Publishing:
-- Give one feedback_topic for the main type of assistance or discovery interest. Use unclassified if no topic fits. Keep the original concrete topic when correcting an item.
+- Give one feedback_topic for the main type of assistance or discovery interest. When updating an unclassified item, assign a concrete topic if one fits. Use unclassified only when none fits. Preserve any existing concrete topic. Never republish an item solely to assign a topic.
 - Give timing, happens_at, prepare_days and lead_minutes as they are; the notification time follows from them. Events and deadlines require happens_at; include it for now items too when the matter has a date.
 - Cite every source the item relies on, web pages by the exact URL you were given. The weather and the schedules need no source.
 - Use feed_remove to clear an existing item whose date has passed or whose matter is confirmed completed or cancelled. Never remove an item just because a source was unavailable or did not mention it.
