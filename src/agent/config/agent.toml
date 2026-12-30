@@ -21,6 +21,7 @@
 # Accepted device_type values: "iOS", "Android", "macOS", "windows", or "linux".
 [basic_settings.device]
 # device_type = "iOS"
+# allow_unlock_requests = false  # Ask the user to unlock the phone on-device.
 
 
 # USB keyboard layout shown in Basic Settings.

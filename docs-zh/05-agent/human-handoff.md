@@ -8,6 +8,16 @@ sidebar_position: 14
 未完成的部分，以及你需要在设备上做什么。设备随即释放，可用于其他工作。
 Worker 运行结束只表示它给出了回答，不代表原目标已达成。
 
+## 请求解锁手机
+
+对于 iOS 或 Android，在基本设置中开启**允许请求解锁手机**
+（`basic_settings.device.allow_unlock_requests`，默认关闭）。交互式 GUI 任务
+即可使用 `request_phone_unlock`。工具需要实时确认 USB 已连接，且本次连接
+有匹配的 Phone Bridge 手机记录。单凭 USB 状态无法识别手机或判断屏幕是否锁定。
+
+请求会结束本次运行，不会挂载键盘。请在手机上解锁，然后告诉 Aico 继续。
+Aico 不需要你的锁屏密码。
+
 ## 示例
 
 > 请在手机上登录银行 App。我已经打开了登录页，但还没能下载账单。

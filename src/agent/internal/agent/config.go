@@ -670,8 +670,9 @@ type HIDConfig struct {
 }
 
 type DeviceConfig struct {
-	Backend    string `toml:"backend,omitempty"`
-	DeviceType string `toml:"device_type,omitempty"`
+	Backend             string `toml:"backend,omitempty"`
+	DeviceType          string `toml:"device_type,omitempty"`
+	AllowUnlockRequests bool   `toml:"allow_unlock_requests,omitempty"`
 }
 
 func (d DeviceConfig) BackendOrDefault() string {

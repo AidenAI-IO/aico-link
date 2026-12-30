@@ -364,8 +364,9 @@ type StorageCleanup struct {
 }
 
 type Device struct {
-	Backend    string `json:"backend,omitempty"`
-	DeviceType string `json:"device_type"`
+	Backend             string `json:"backend,omitempty"`
+	DeviceType          string `json:"device_type"`
+	AllowUnlockRequests bool   `json:"allow_unlock_requests"`
 }
 
 type ProactiveFeed struct {
@@ -676,8 +677,9 @@ func (d Config) ToAgentConfig() agent.Config {
 			InputBackend:          d.HID.InputBackend,
 		},
 		Device: agent.DeviceConfig{
-			Backend:    d.Device.Backend,
-			DeviceType: d.Device.DeviceType,
+			Backend:             d.Device.Backend,
+			DeviceType:          d.Device.DeviceType,
+			AllowUnlockRequests: d.Device.AllowUnlockRequests,
 		},
 		Search: agent.SearchConfig{
 			Provider: d.Search.Provider,
@@ -1059,8 +1061,9 @@ func FromAgentConfig(cfg agent.Config) Config {
 			},
 		},
 		Device: Device{
-			Backend:    cfg.Device.BackendOrDefault(),
-			DeviceType: cfg.DeviceTypeOrDefault(),
+			Backend:             cfg.Device.BackendOrDefault(),
+			DeviceType:          cfg.DeviceTypeOrDefault(),
+			AllowUnlockRequests: cfg.Device.AllowUnlockRequests,
 		},
 		VoiceNotifications: VoiceNotifications{
 			Enabled:       cfg.VoiceNotifications.Enabled,

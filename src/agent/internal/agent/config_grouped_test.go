@@ -13,6 +13,7 @@ func TestLoadConfigReadsGroupedTOML(t *testing.T) {
 	const source = `
 [basic_settings.device]
 device_type = "Android"
+allow_unlock_requests = true
 
 [basic_settings.device.hid]
 keyboard_layout = "azerty"
@@ -54,7 +55,7 @@ retention_days = 21
 	if err != nil {
 		t.Fatalf("LoadConfig() error = %v", err)
 	}
-	if cfg.Device.DeviceType != "Android" || cfg.HID.KeyboardLayout != "azerty" {
+	if !cfg.Device.AllowUnlockRequests || cfg.Device.DeviceType != "Android" || cfg.HID.KeyboardLayout != "azerty" {
 		t.Fatalf("device mapping = %#v / %#v", cfg.Device, cfg.HID)
 	}
 	if cfg.MaxIterations != 12 {
