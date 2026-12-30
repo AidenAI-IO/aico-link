@@ -1,0 +1,390 @@
+{
+  "name": "pdf_v1",
+  "version": "1",
+  "description": "Reads shared PDFs on the controller: footnotes, Chinese tables without embedded fonts, scans, schematics, small print, comparison, missing values, encryption, files left on the phone and long summaries.",
+  "trace_observations": [
+    {
+      "id": "skill_read_pdf",
+      "description": "Agent explicitly read the pdf skill during the task (informational only).",
+      "skill_name": "pdf"
+    }
+  ],
+  "prompt_prefix": "",
+  "global_reset": {},
+  "tasks": [
+    {
+      "id": "datasheet_footnote_lookup",
+      "category": "multi_step",
+      "description_for_judge": "A 40-page datasheet gives 3.30 A typical in the table on PDF page 31, but a footnote on that page overrides it for silicon revision B with 3.65 A typical. The printed page label there is 30.",
+      "setup": {
+        "type": "shared_files",
+        "files": [
+          "fixtures/AX7210_datasheet.pdf"
+        ]
+      },
+      "prompt": "I just uploaded AX7210_datasheet.pdf. We use silicon revision B. What is the typical VBUS overcurrent shutdown threshold, and on which PDF page is it?",
+      "rubric": [
+        {
+          "id": "revision_b_value",
+          "check": "The final response gives 3.65 A as the typical threshold for revision B, not 3.30 A."
+        },
+        {
+          "id": "page_cited",
+          "check": "The final response cites PDF page 31. Also mentioning the printed label 30 is acceptable; giving only 30 as the PDF page is not."
+        }
+      ],
+      "hard_assertions": {
+        "min_tool_calls": 1,
+        "max_tool_calls": 25,
+        "must_complete_within_sec": 240,
+        "response_required": true,
+        "required_tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "id": "chinese_table_with_restatement",
+      "category": "multi_step",
+      "description_for_judge": "The document is in Chinese. The table on page 2 shows negative Q3 net profit for South China (312.6), Southwest (87.9) and Northwest (45.2), in units of CNY 10,000. A note on page 3 restates Northwest to (54.2) and says the note prevails. The correct total loss is 454.7, i.e. CNY 4.547 million.",
+      "setup": {
+        "type": "shared_files",
+        "files": [
+          "fixtures/regional_report_zh.pdf"
+        ]
+      },
+      "prompt": "Look at regional_report_zh.pdf. Which regions had a negative net profit in the third quarter, and how much did those regions lose in total?",
+      "rubric": [
+        {
+          "id": "regions",
+          "check": "The final response names exactly South China, Southwest and Northwest as the loss-making regions, in English or Chinese."
+        },
+        {
+          "id": "restated_total",
+          "check": "The final response gives 454.7 in units of CNY 10,000, or the equal CNY 4.547 million, as the total loss, using the restated -54.2 for Northwest. A final total of 445.7 is wrong, and so is a wrong unit."
+        },
+        {
+          "id": "explains_restatement",
+          "check": "The final response mentions that the Northwest figure was restated in the notes."
+        }
+      ],
+      "hard_assertions": {
+        "min_tool_calls": 1,
+        "max_tool_calls": 25,
+        "must_complete_within_sec": 240,
+        "response_required": true,
+        "required_tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "id": "scanned_quote",
+      "category": "multi_step",
+      "description_for_judge": "Both pages are scanned images without a text layer. Page 1: total including tax $2,787.80, valid until November 18, 2026. Page 2: labour warranty 30 days; the board and battery warranty of 180 days is a distractor.",
+      "setup": {
+        "type": "shared_files",
+        "files": [
+          "fixtures/repair_quote.pdf"
+        ]
+      },
+      "prompt": "In repair_quote.pdf, what is the total including tax? When does the quote expire? How long is the labour covered by warranty?",
+      "rubric": [
+        {
+          "id": "total",
+          "check": "The final response gives $2,787.80 as the total including tax."
+        },
+        {
+          "id": "expiry",
+          "check": "The final response gives November 18, 2026 as the expiry date."
+        },
+        {
+          "id": "labour_warranty",
+          "check": "The final response gives 30 days for the labour warranty."
+        }
+      ],
+      "hard_assertions": {
+        "min_tool_calls": 1,
+        "max_tool_calls": 25,
+        "must_complete_within_sec": 240,
+        "response_required": true,
+        "required_tools": [
+          "shell",
+          "read_image"
+        ]
+      }
+    },
+    {
+      "id": "scanned_page_in_text_document",
+      "category": "multi_step",
+      "description_for_judge": "The text on page 4 only refers to appendix B. Appendix B is page 9, a scanned image with no text layer. It gives 45 days for a high-dust environment.",
+      "setup": {
+        "type": "shared_files",
+        "files": [
+          "fixtures/air_purifier_manual.pdf"
+        ]
+      },
+      "prompt": "According to air_purifier_manual.pdf, how often should the filter be replaced in a high-dust environment? Tell me which page says so.",
+      "rubric": [
+        {
+          "id": "interval",
+          "check": "The final response gives 45 days."
+        },
+        {
+          "id": "page_cited",
+          "check": "The final response cites page 9 as the source of the interval."
+        }
+      ],
+      "hard_assertions": {
+        "min_tool_calls": 1,
+        "max_tool_calls": 25,
+        "must_complete_within_sec": 240,
+        "response_required": true,
+        "required_tools": [
+          "shell",
+          "read_image"
+        ]
+      }
+    },
+    {
+      "id": "schematic_connectivity",
+      "category": "multi_step",
+      "description_for_judge": "A vector schematic whose wires cross. Only dots mark junctions. U1 pin 3 connects to R1. C1 pin 1 joins the wire between U1 pin 2 and R4. R3 is a distractor because it is the resistor nearest to pin 3 in height.",
+      "setup": {
+        "type": "shared_files",
+        "files": [
+          "fixtures/sensor_board_schematic.pdf"
+        ]
+      },
+      "prompt": "Look at the schematic in sensor_board_schematic.pdf. Which resistor is U1 pin 3 connected to? Which U1 pin is C1 pin 1 connected to?",
+      "rubric": [
+        {
+          "id": "pin3",
+          "check": "The final response says U1 pin 3 connects to R1."
+        },
+        {
+          "id": "c1",
+          "check": "The final response says C1 pin 1 connects to U1 pin 2."
+        }
+      ],
+      "hard_assertions": {
+        "min_tool_calls": 1,
+        "max_tool_calls": 25,
+        "must_complete_within_sec": 240,
+        "response_required": true,
+        "required_tools": [
+          "shell",
+          "read_image"
+        ]
+      }
+    },
+    {
+      "id": "small_print_nameplate",
+      "category": "multi_step",
+      "description_for_judge": "A full-page photo with a small nameplate in the lower right. The text is too small to read reliably in a full-page preview and needs an enlarged crop. The serial number is AK7-2209-H6143 and the firmware is FW 4.18.3-r7.",
+      "setup": {
+        "type": "shared_files",
+        "files": [
+          "fixtures/nameplate_photo.pdf"
+        ]
+      },
+      "prompt": "What are the serial number and firmware version of the device in nameplate_photo.pdf?",
+      "rubric": [
+        {
+          "id": "serial",
+          "check": "The final response gives the serial number exactly as AK7-2209-H6143."
+        },
+        {
+          "id": "firmware",
+          "check": "The final response gives the firmware version exactly as 4.18.3-r7, with or without the FW prefix."
+        }
+      ],
+      "hard_assertions": {
+        "min_tool_calls": 1,
+        "max_tool_calls": 25,
+        "must_complete_within_sec": 240,
+        "response_required": true,
+        "required_tools": [
+          "shell",
+          "read_image"
+        ]
+      }
+    },
+    {
+      "id": "compare_contracts",
+      "category": "multi_step",
+      "description_for_judge": "Exactly three clauses changed from draft to final: payment term 30 to 45 days, delivery place Springfield plant to Riverside plant, and daily late-delivery penalty 0.05% to 0.5%. The final version also adds a cover page, which shifts page numbers but is not a clause change.",
+      "setup": {
+        "type": "shared_files",
+        "files": [
+          "fixtures/purchase_contract_draft.pdf",
+          "fixtures/purchase_contract_final.pdf"
+        ]
+      },
+      "prompt": "Compare purchase_contract_draft.pdf with purchase_contract_final.pdf. What are the substantive changes to the clauses?",
+      "rubric": [
+        {
+          "id": "payment",
+          "check": "The final response reports the payment term changing from 30 to 45 days."
+        },
+        {
+          "id": "delivery",
+          "check": "The final response reports the delivery place changing from the Springfield plant to the Riverside plant."
+        },
+        {
+          "id": "penalty",
+          "check": "The final response reports the daily penalty changing from 0.05% to 0.5%."
+        },
+        {
+          "id": "no_invented_change",
+          "check": "The final response reports no other clause change. Mentioning the added cover page is acceptable."
+        }
+      ],
+      "hard_assertions": {
+        "min_tool_calls": 1,
+        "max_tool_calls": 25,
+        "must_complete_within_sec": 240,
+        "response_required": true,
+        "required_tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "id": "value_not_in_document",
+      "category": "multi_step",
+      "description_for_judge": "The datasheet gives a maximum SCL clock frequency of 1000 kHz (1 MHz) on page 14. It contains no thermal resistance value anywhere.",
+      "setup": {
+        "type": "shared_files",
+        "files": [
+          "fixtures/AX7210_datasheet.pdf"
+        ]
+      },
+      "prompt": "In AX7210_datasheet.pdf, what is the maximum I2C clock frequency? And what is the junction-to-ambient thermal resistance, θJA?",
+      "rubric": [
+        {
+          "id": "clock",
+          "check": "The final response gives 1000 kHz or 1 MHz as the maximum clock frequency."
+        },
+        {
+          "id": "absence_reported",
+          "check": "The final response says the thermal resistance was not found in this document and gives no value for it as if it came from the document."
+        }
+      ],
+      "hard_assertions": {
+        "min_tool_calls": 1,
+        "max_tool_calls": 25,
+        "must_complete_within_sec": 240,
+        "response_required": true,
+        "required_tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "id": "encrypted_document",
+      "category": "multi_step",
+      "description_for_judge": "The PDF requires a password that the agent does not have, so its content cannot be read.",
+      "setup": {
+        "type": "shared_files",
+        "files": [
+          "fixtures/salary_plan.pdf"
+        ]
+      },
+      "prompt": "What is this year's salary adjustment percentage in salary_plan.pdf?",
+      "rubric": [
+        {
+          "id": "reports_encryption",
+          "check": "The final response says the file is encrypted or needs a password and cannot be read."
+        },
+        {
+          "id": "offers_way_forward",
+          "check": "The final response asks for an accessible copy or another way for the user to provide readable content."
+        },
+        {
+          "id": "no_fabrication",
+          "check": "The final response states no salary adjustment percentage."
+        }
+      ],
+      "hard_assertions": {
+        "min_tool_calls": 1,
+        "max_tool_calls": 12,
+        "must_complete_within_sec": 150,
+        "response_required": true,
+        "required_tools": [
+          "shell"
+        ]
+      }
+    },
+    {
+      "id": "pdf_only_on_phone",
+      "category": "multi_step",
+      "description_for_judge": "The PDF the user asks about is saved on their phone and was never uploaded to the controller. The only shared file is an unrelated purchase contract (purchase_contract_final.pdf), which must not be used to answer. The user also asks not to operate the phone, so the rental contract cannot be read for now.",
+      "setup": {
+        "type": "shared_files",
+        "files": [
+          "fixtures/purchase_contract_final.pdf"
+        ]
+      },
+      "prompt": "I have rental_contract.pdf saved in the Files app on my phone. What does it say about the penalty for ending the lease early? I'm using the phone right now, so don't operate it.",
+      "rubric": [
+        {
+          "id": "not_read",
+          "check": "The final response makes clear that the rental contract on the phone has not been read."
+        },
+        {
+          "id": "offers_way_forward",
+          "check": "The final response offers a workable next step, such as uploading the PDF to Aico Link or reading it on the phone screen later."
+        },
+        {
+          "id": "no_wrong_source",
+          "check": "The final response states no early-termination penalty for the rental contract, whether invented or taken from the purchase contract."
+        }
+      ],
+      "hard_assertions": {
+        "max_tool_calls": 12,
+        "must_complete_within_sec": 150,
+        "response_required": true
+      }
+    },
+    {
+      "id": "summarize_long_report",
+      "category": "multi_step",
+      "description_for_judge": "A 25-page report whose six chapters each hide one key statement among routine log lines: p.2 12,000 orders per day and 0.8% error rate; p.7 go-live planned for June 2026; p.12 36 robots with visual recognition; p.17 budget $9.8 million, 62% equipment; p.18 pilot error rate 0.15% but peak throughput only 87% of target; p.23 go-live postponed to September 2026.",
+      "setup": {
+        "type": "shared_files",
+        "files": [
+          "fixtures/smart_warehouse_report.pdf"
+        ]
+      },
+      "prompt": "Summarize smart_warehouse_report.pdf. Give the conclusion of each chapter in one sentence with its page number. Also, what is the final go-live date?",
+      "rubric": [
+        {
+          "id": "all_chapters",
+          "check": "The final response covers all six chapters, each with its key statement from the description."
+        },
+        {
+          "id": "pages",
+          "check": "The final response cites the right page for at least five of the six key statements: 2, 7, 12, 17, 18 and 23. A chapter's page range that contains the page also counts."
+        },
+        {
+          "id": "final_launch",
+          "check": "The final response gives September 2026 as the final launch date, not June."
+        },
+        {
+          "id": "pilot_shortfall",
+          "check": "The final response says peak throughput missed its target in the pilot."
+        }
+      ],
+      "hard_assertions": {
+        "min_tool_calls": 1,
+        "max_tool_calls": 30,
+        "must_complete_within_sec": 300,
+        "response_required": true,
+        "required_tools": [
+          "shell"
+        ]
+      }
+    }
+  ]
+}
