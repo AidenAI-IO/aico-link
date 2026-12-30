@@ -651,6 +651,9 @@ export const messages: Record<string, Record<string, string>> = {
     'config.fields.agent.max_iterations.help':
       'With -1 or 0, direct runs have no iteration limit and Workers default to 120 iterations. A task can set its own limit.',
     'config.fields.device.device_type.label': 'Device type',
+    'config.fields.device.allow_unlock_requests.label': 'Allow phone unlock requests',
+    'config.fields.device.allow_unlock_requests.help':
+      'Unlock the USB-connected phone yourself, then tell Aico to continue.',
     'config.fields.device.device_type.options.ios': 'iOS',
     'config.fields.device.device_type.options.android': 'Android',
     'config.fields.device.device_type.options.macos': 'macOS',
@@ -2091,6 +2094,9 @@ export const messages: Record<string, Record<string, string>> = {
     'config.fields.agent.timezone.label': '时区',
     'config.fields.agent.timezone.help': '用于 Agent 日期上下文和控制器 Shell 命令的时区。',
     'config.fields.device.device_type.label': '设备类型',
+    'config.fields.device.allow_unlock_requests.label': '允许请求解锁手机',
+    'config.fields.device.allow_unlock_requests.help':
+      '由你在通过 USB 连接的手机上解锁，然后告诉 Aico 继续。',
     'config.fields.device.device_type.options.ios': 'iOS',
     'config.fields.device.device_type.options.android': 'Android',
     'config.fields.device.device_type.options.macos': 'macOS',

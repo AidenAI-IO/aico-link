@@ -860,8 +860,12 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 		}
 	}
 
-	if l.Profile.Worker && toolNameEqual(name, toolFinish) && !toolExecution.Result.IsError() {
-		answer, takeover, err := parseFinish(toolExecution.Call.Input)
+	if l.Profile.Worker && (toolNameEqual(name, toolFinish) || toolNameEqual(name, toolRequestPhoneUnlock)) && !toolExecution.Result.IsError() {
+		finishInput := toolExecution.Call.Input
+		if toolNameEqual(name, toolRequestPhoneUnlock) {
+			finishInput = toolExecution.Result.Output
+		}
+		answer, takeover, err := parseFinish(finishInput)
 		if err != nil {
 			return "", iterationContinue, err
 		}

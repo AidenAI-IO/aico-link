@@ -1127,26 +1127,28 @@ func (pb *PhoneBridge) refreshHIDConnectionNow() {
 	pb.refreshHIDConnectionWithForce(true)
 }
 
-func (pb *PhoneBridge) refreshHIDConnectionWithForce(force bool) {
+// Returns true only when this call obtained a fresh, known USB state.
+func (pb *PhoneBridge) refreshHIDConnectionWithForce(force bool) bool {
 	if pb == nil {
-		return
+		return false
 	}
 	pb.mu.Lock()
 	state := pb.hidConnectionState
 	if !force && !pb.hidConnectionCheckedAt.IsZero() &&
 		time.Since(pb.hidConnectionCheckedAt) < phoneBridgeHIDConnectionPollInterval {
 		pb.mu.Unlock()
-		return
+		return false
 	}
 	pb.mu.Unlock()
 	if state == nil {
-		return
+		return false
 	}
 	connected, known := state()
 	pb.mu.Lock()
 	pb.hidConnectionCheckedAt = time.Now()
 	pb.applyHIDConnectionStateLocked(connected, known)
 	pb.mu.Unlock()
+	return known
 }
 
 func (pb *PhoneBridge) applyHIDConnectionStateLocked(connected, known bool) {

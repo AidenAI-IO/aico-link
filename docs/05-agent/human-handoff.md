@@ -9,6 +9,17 @@ final answer explains what is done, what is unfinished, and what you need
 to do on the device. The device is released for other work. A completed
 Worker run means it returned an answer, not that the original goal succeeded.
 
+## Phone unlock requests
+
+For iOS or Android, turn on **Allow phone unlock requests** in Basic Settings
+(`basic_settings.device.allow_unlock_requests`, off by default). This adds
+`request_phone_unlock` to interactive GUI tasks. It requires a fresh USB
+connection reading and a matching Phone Bridge record for this connection.
+USB alone cannot identify a phone or tell whether its screen is locked.
+
+The request ends the run without attaching a keyboard. Unlock on the phone,
+then tell Aico to continue. Aico does not need your passcode.
+
 ## Example
 
 > Please sign in to the banking app on your phone. I reached the sign-in

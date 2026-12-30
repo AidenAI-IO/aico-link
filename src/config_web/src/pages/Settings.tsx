@@ -16,6 +16,8 @@ import { expectRestart } from '../lib/expectedRestart';
 export function BasicPage(props: PageProps) {
   const saver = useSettings(props, msg('ui.nav_basic', '基础设置'));
   const config = saver.config;
+  const device = section(config, 'device');
+  const unlockLabel = msg('config.fields.device.allow_unlock_requests.label', '允许请求解锁手机');
   return (
     <div className="ds-screen">
       <Group>
@@ -36,7 +38,7 @@ export function BasicPage(props: PageProps) {
             { value: 'windows', label: 'Windows', icon: 'windows' },
             { value: 'linux', label: 'Linux', icon: 'terminal' },
           ]}
-          selected={String(section(config, 'device').device_type || 'iOS')}
+          selected={String(device.device_type || 'iOS')}
           layout="cards"
           action="open-device-type"
           onSelect={(value) =>
@@ -56,6 +58,23 @@ export function BasicPage(props: PageProps) {
             saver.change('hid.keyboard_layout', { hid: { keyboard_layout: value } })
           }
         />
+        {['iOS', 'Android'].includes(String(device.device_type || 'iOS')) && (
+          <Row
+            label={unlockLabel}
+            description={msg(
+              'config.fields.device.allow_unlock_requests.help',
+              '由你在通过 USB 连接的手机上解锁，然后告诉 Aico 继续。',
+            )}
+          >
+            <ConfigToggle
+              saver={saver}
+              name="device"
+              fieldKey="allow_unlock_requests"
+              value={device.allow_unlock_requests === true}
+              label={unlockLabel}
+            />
+          </Row>
+        )}
       </Group>
       <Group>
         {[

@@ -104,6 +104,10 @@ var builtInToolSpecMetadata = map[string]toolSpecMetadata{
 		InputMode:    toolInputModeJSON,
 		ExampleInput: `{"reason":"user asked me to wait for wakeup"}`,
 	},
+	toolRequestPhoneUnlock: {
+		Category: "system", InputMode: toolInputModeJSON, ExampleInput: `{}`,
+		HTTPExposed: toolSpecBoolPtr(false),
+	},
 	toolFinish: {
 		Category:     "system",
 		InputMode:    toolInputModeJSON,

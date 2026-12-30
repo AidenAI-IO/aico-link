@@ -1498,6 +1498,9 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 		if req.onWorkerTurn != nil {
 			systemPrompt += "\n\n" + workerReportInstructions(req.Worker.AllowCommentary)
 			systemPrompt, availableTools = withFinishTool(ctx, systemPrompt, availableTools)
+			if req.Worker.Kind == agenttask.KindGUI && agenttask.TakeoverRecorderFromContext(ctx) != nil && phoneUnlockRequestsAllowed(cfg) {
+				availableTools = append(availableTools, requestPhoneUnlockTool{runtime: r})
+			}
 		}
 		profile = RoleProfile{SystemPrompt: systemPrompt, Tools: availableTools, Worker: true}
 	} else {

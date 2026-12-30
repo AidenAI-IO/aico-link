@@ -273,6 +273,8 @@ func ConfigMeta() ConfigMetadata {
 						Help:    "iOS uses HID touchpad mode (enable Zoom on the iPhone). Android uses HID touchscreen mode. macOS, windows, and linux use absolute pointer mode.",
 						Enum:    enumOptions("iOS", "Android", "macOS", "windows", "linux"),
 						Default: defaults.Device.DeviceTypeOrDefault()},
+					{Key: "allow_unlock_requests", Label: "Allow phone unlock requests", Widget: WidgetBoolean, Default: false,
+						Help: "Aico can ask you to unlock a USB-connected phone. Unlock it yourself, then tell Aico to continue."},
 				},
 			},
 			{
