@@ -110,6 +110,7 @@ def prepare_task_isolation(
                     consolidation_expectation=task.consolidation_expectation,
                     environment_url=environment_url,
                     benchmark_task_id=benchmark_task_id or task.id,
+                    suite_dir=suite.source_path.parent,
                 )
             if mobilegym_commit:
                 return {**(setup_result or {}), "mobilegym_commit": mobilegym_commit}
