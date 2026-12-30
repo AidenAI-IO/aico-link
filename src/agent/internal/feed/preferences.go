@@ -19,6 +19,10 @@ type Preferences struct {
 	Discovery *TopicHints `json:"discovery,omitempty"`
 }
 
+func (p *Preferences) FewerDiscoveries() bool {
+	return p != nil && p.Discovery != nil && p.Discovery.Overall == "less"
+}
+
 type topicScore struct {
 	topic  string
 	net    int

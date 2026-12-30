@@ -82,8 +82,11 @@ const (
 	NotifyFailed  = "failed"
 )
 
-// A user cancellation applies to the item ID even after a content update.
-const skipCancelledByUser = "cancelled by user"
+// These skip reasons apply to the item ID even after a content update.
+const (
+	skipCancelledByUser = "cancelled by user"
+	SkipDiscoveryLimit  = "daily discovery notification limit reached"
+)
 
 type Source struct {
 	Type string `json:"type"`
@@ -137,6 +140,12 @@ func (it Item) HasSource(kind string) bool {
 // Delivered reports whether the user has been shown the item.
 func (it Item) Delivered() bool {
 	return it.Notification.Status == NotifySent || it.Notification.Status == NotifyInApp
+}
+
+// DiscoveryNotificationBlocked reports skips that a correction cannot undo.
+func (it Item) DiscoveryNotificationBlocked() bool {
+	return it.Kind == KindDiscovery && it.Notification.Status == NotifySkipped &&
+		(it.Notification.Reason == skipCancelledByUser || it.Notification.Reason == SkipDiscoveryLimit)
 }
 
 // expired reports whether the item is gone: past its expiry, or past the
@@ -278,14 +287,17 @@ func (s *Store) PublishFrom(in Item, base *Item) (Item, error) {
 		// Only a requested time still ahead reschedules a delivered item; a
 		// past one, even after the delivery, is the matter already notified.
 		requested := in.NotifyAt.After(now) && (old.Notification.At == nil || in.NotifyAt.After(*old.Notification.At))
-		cancelled := old.Notification.Status == NotifySkipped && old.Notification.Reason == skipCancelledByUser
-		keepDiscovery := old.Kind == KindDiscovery && (cancelled || s.feedback[old.ID].Value == Dislike)
+		keepDiscovery := old.DiscoveryNotificationBlocked() || (old.Kind == KindDiscovery && s.feedback[old.ID].Value == Dislike)
 		if keepDiscovery || (old.Delivered() && !requested) {
 			item.NotifyAt, item.Notification = old.NotifyAt, old.Notification
 		}
 		next[index] = item
 	} else {
 		item.ID = "feed_" + uuid.NewString()
+		if item.Kind == KindDiscovery && in.Notification.Status == NotifySkipped && in.Notification.Reason == SkipDiscoveryLimit {
+			at := now.UTC()
+			item.Notification = Notification{Status: NotifySkipped, At: &at, Reason: SkipDiscoveryLimit}
+		}
 		next = append(next, item)
 	}
 	feedback := s.feedback

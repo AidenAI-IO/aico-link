@@ -125,6 +125,8 @@ type feedMaterial struct {
 	// DiscoveryOpen allows one discovery in this review; the instructions
 	// for it are added to the prompt.
 	DiscoveryOpen bool `json:"-"`
+	// A feed-only discovery can expire before the next notification window.
+	skipDiscoveryNotification bool
 
 	// newReasons names the sources that changed; empty means nothing new.
 	newReasons []string
@@ -166,6 +168,22 @@ func (s *proactiveFeedService) feedbackSources(cfg Config) []string {
 }
 
 func (m *feedMaterial) hasNew() bool { return len(m.newReasons) > 0 }
+
+// Only changed first-party material can support a discovery on a regular check.
+func (m *feedMaterial) discoverySources() []string {
+	var sources []string
+	for _, reason := range m.newReasons {
+		switch reason {
+		case "conversation":
+			sources = append(sources, "new_conversation")
+		case "documents":
+			sources = append(sources, "changed passages in user_md or now_md")
+		case "memory":
+			sources = append(sources, "memory_changes")
+		}
+	}
+	return sources
+}
 
 // key identifies the new material, so repeated failures on the same material
 // can be recognized and the material dropped.

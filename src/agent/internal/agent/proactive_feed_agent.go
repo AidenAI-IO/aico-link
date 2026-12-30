@@ -84,7 +84,14 @@ func feedInstructions(m *feedMaterial) string {
 		text.WriteString(feedFullReviewInstructions)
 	}
 	if m.DiscoveryOpen {
-		text.WriteString(feedDiscoveryInstructions)
+		text.WriteString(feedDiscoveryIntro)
+		if m.FullEvaluation {
+			text.WriteString(feedDiscoveryInstructions)
+		} else {
+			text.WriteString(feedRegularDiscoveryInstructions)
+			text.WriteString(strings.Join(m.discoverySources(), ", ") + ".")
+		}
+		text.WriteString(feedDiscoveryRules)
 	}
 	return text.String()
 }
@@ -96,13 +103,19 @@ This is a full review. Even when new_conversation and memory_changes are empty, 
 - Compare the user's intent with actual reminders and overlapping plans. Verify time-sensitive facts that could change the next action. For example, check whether a flight's check-in window has opened or a changed departure time calls for an earlier trip to the airport.
 - An accurate existing item already covers its plan. Update it in full under the same dedupe_key only when verified details or the action the user should take have changed. Remove an existing item with feed_remove when its date has passed or it is clearly completed or cancelled. Missing data alone does not establish a cancellation. Skip completed or dismissed matters and avoid repeating an unchanged reminder. If nothing needs attention, publish nothing.`
 
-// feedDiscoveryInstructions follows the instructions above in a review that
-// may publish a discovery.
-const feedDiscoveryInstructions = `
+const feedDiscoveryIntro = `
 
-This review may also publish one discovery, with kind discovery: something the user did not ask about but would be glad to hear of, such as an event nearby, something in season, or news about an interest. Look for it after everything else.
+After handling the user's plans, you may publish one discovery (kind discovery), something the user did not ask for but would enjoy, such as a nearby event or news about an interest. Something the user just asked about and the assistant already answered is not a discovery.`
+
+const feedDiscoveryInstructions = `
+- Consider any interest the user has expressed or a plain fact about their life, found in the input or with recall_memory. When there is none, publish no discovery.`
+
+const feedRegularDiscoveryInstructions = `
+- Only consider an interest or life fact newly expressed by the user or newly recorded since the last review. If none is clear, do not look for a discovery or search for one. Use only this review's new material from `
+
+const feedDiscoveryRules = `
+- Never infer an interest from health data or from where the user has been.
 - Use feed_preferences.discovery to choose among supported interests. If overall is less, normally publish none unless there is a particularly strong match. Never substitute a generic new topic to fill the slot.
-- It rests on an interest the user has expressed or a plain fact about their life, found in the input or with recall_memory. When there is none, publish no discovery. Never infer an interest from health data or from where the user has been.
 - It is current and can be done or followed from where the user lives. Search for it, open the page, and check the dates, the place, the price and whether it has to be booked.
 - Say in a few words why it suits this user, in a natural tone. Do not repeat a recommendation already in the feed, disliked or deleted. A different event on the same topic may qualify. Do not end with an offer or a question.
 - Publish none rather than something generic.`
@@ -419,7 +432,11 @@ func (w *feedAgentRun) discovery(item, existing *feed.Item) string {
 		return "Rejected: a discovery needs happens_at or expires_at, so it leaves the feed when it is over."
 	}
 	item.NotifyAt = time.Time{}
-	if existing == nil || !existing.Delivered() {
+	notify := !w.material.skipDiscoveryNotification
+	if existing != nil {
+		notify = !existing.Delivered() && !existing.DiscoveryNotificationBlocked()
+	}
+	if notify {
 		item.NotifyAt = feed.DiscoveryTime(w.now, w.zone())
 	}
 	return ""

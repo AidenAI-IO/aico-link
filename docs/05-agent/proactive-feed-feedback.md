@@ -128,7 +128,7 @@ Sort each list by absolute score descending, latest reaction time descending, th
 
 Use all eligible discovery topics from the past 30 days before truncating the lists. Set `discovery.overall = "less"` only when **at least 2 topics have negative net scores and the sum across all topics is `<= -3`**. Otherwise omit the field. Positive scores count toward the total.
 
-This hint affects only whether to add a discovery. The model should skip publication unless a candidate closely matches the user's interests. The cap remains one new discovery per full evaluation. Ordinary items and notification frequency are unaffected.
+With `less`, the board reduces the [discovery](proactive-feed.md#discoveries) limit from 3 to 1 per notification day. Discoveries already published that day count toward the limit. The model should publish only a strong match. The limits of one new discovery per evaluation and one discovery notification per notification day still apply. Ordinary items and their notification frequency are unaffected.
 
 ```json
 {
