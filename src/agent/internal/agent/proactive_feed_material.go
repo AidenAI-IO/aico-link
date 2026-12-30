@@ -113,6 +113,7 @@ type feedMaterial struct {
 	Conversation      []feedConversationTurn       `json:"new_conversation,omitempty"`
 	UserProfile       string                       `json:"user_md,omitempty"`
 	CurrentMatters    string                       `json:"now_md,omitempty"`
+	DocumentChanges   []string                     `json:"document_changes,omitempty"`
 	MemoryChanges     []feedRecord                 `json:"memory_changes,omitempty"`
 	NotificationFacts []feedRecord                 `json:"notification_facts,omitempty"`
 	Phone             map[string]feedPhoneSnapshot `json:"phone,omitempty"`
@@ -177,7 +178,9 @@ func (m *feedMaterial) discoverySources() []string {
 		case "conversation":
 			sources = append(sources, "new_conversation")
 		case "documents":
-			sources = append(sources, "changed passages in user_md or now_md")
+			if len(m.DocumentChanges) > 0 {
+				sources = append(sources, "document_changes")
+			}
 		case "memory":
 			sources = append(sources, "memory_changes")
 		}
@@ -282,7 +285,7 @@ func (c feedCollector) collect(ctx context.Context, req feedCollectRequest) (*fe
 	if err := c.collectConversation(ctx, m, req.previous.Cursors); err != nil {
 		return nil, err
 	}
-	if err := c.collectDocuments(m, req.previous.Signatures["docs"]); err != nil {
+	if err := c.collectDocuments(m, req.previous); err != nil {
 		return nil, err
 	}
 	if err := c.collectRecords(ctx, m, req.previous.Records, req.now); err != nil {
@@ -421,7 +424,7 @@ func feedConversationAfter(ctx context.Context, folder string, after time.Time) 
 	return list, isScheduledTaskPrompt(strings.TrimSpace(preceding.Content)), nil
 }
 
-func (c feedCollector) collectDocuments(m *feedMaterial, previous string) error {
+func (c feedCollector) collectDocuments(m *feedMaterial, previous feed.Progress) error {
 	docs, err := c.docs.Read()
 	if err != nil {
 		return err
@@ -432,8 +435,19 @@ func (c feedCollector) collectDocuments(m *feedMaterial, previous string) error 
 		signature = feedHash(docs.User + "\x00" + docs.Now)
 	}
 	m.progress.Signatures["docs"] = signature
-	if signature != previous {
+	if signature != previous.Signatures["docs"] {
 		m.newReasons = append(m.newReasons, "documents")
+	}
+	// Legacy progress has only a combined signature. Establish a baseline
+	// before treating any existing entry as newly written.
+	canCompare := previous.Signatures["docs"] == "" || previous.DocumentLines != nil
+	m.progress.DocumentLines = make(map[string]bool)
+	for _, line := range memoryDocLines(docs.User + "\n" + docs.Now) {
+		hash := feedHash(line)
+		if !m.FullEvaluation && canCompare && !previous.DocumentLines[hash] && !m.progress.DocumentLines[hash] {
+			m.DocumentChanges = append(m.DocumentChanges, line)
+		}
+		m.progress.DocumentLines[hash] = true
 	}
 	return nil
 }

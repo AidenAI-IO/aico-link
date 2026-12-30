@@ -317,6 +317,84 @@ func TestFeedCollectorClassifiesReplyAcrossCompactionAtMessageLimit(t *testing.T
 	}
 }
 
+func TestProactiveFeedDiscoveryDocumentChanges(t *testing.T) {
+	h := newFeedHarness(t)
+	docs := newMemoryDocStore(t.TempDir())
+	collector := feedCollector{docs: docs, location: time.UTC}
+	h.service.gather = func(ctx context.Context, _ Config, req feedCollectRequest) (*feedMaterial, error) {
+		return collector.collect(ctx, req)
+	}
+	if _, err := docs.AddEntry("user.md", "Enjoys jazz", "test", "test"); err != nil {
+		t.Fatal(err)
+	}
+	deadline, err := docs.AddEntry("now.md", "Register by Friday", "test", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.service.evaluateOnce(context.Background()) // Full review sets the baseline.
+	check := func(want ...string) {
+		t.Helper()
+		// Exercise repeated regular checks within one full evaluation interval.
+		h.clock.add(time.Hour)
+		calls := h.evals
+		h.evaluate = func(_ context.Context, work *feedAgentRun) error {
+			if work.material.FullEvaluation {
+				t.Fatal("expected a regular check")
+			}
+			input, err := json.Marshal(work.material)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var review struct {
+				Profile string   `json:"user_md"`
+				Changes []string `json:"document_changes"`
+			}
+			if err := json.Unmarshal(input, &review); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(review.Profile, "Enjoys jazz") || !slices.Equal(review.Changes, want) || work.material.DiscoveryOpen != (len(want) > 0) {
+				t.Fatalf("regular review: profile=%q changes=%q want=%q discovery=%t", review.Profile, review.Changes, want, work.material.DiscoveryOpen)
+			}
+			return nil
+		}
+		h.service.evaluateOnce(context.Background())
+		if h.evals != calls+1 {
+			t.Fatal("a document edit should trigger a regular review")
+		}
+	}
+	updated, _, err := docs.ReplaceEntry("now.md", deadline, "Register by Monday", "test", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("- Register by Monday")
+	pottery, err := docs.AddEntry("user.md", "Learning pottery", "test", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("- Learning pottery")
+	if _, _, err := docs.ReplaceEntry("now.md", pottery, "Learning pottery", "test", "test"); err != nil {
+		t.Fatal(err)
+	}
+	check() // Moving an existing interest between documents adds no evidence.
+	if _, err := docs.DeleteEntry(updated); err != nil {
+		t.Fatal(err)
+	}
+	check()
+
+	// An older installation has a combined signature but no line fingerprints.
+	legacy := h.state()
+	legacy.DocumentLines = nil
+	h.saveState(legacy)
+	if _, err := docs.AddEntry("now.md", "Meet on Saturday", "test", "test"); err != nil {
+		t.Fatal(err)
+	}
+	check()
+	if _, err := docs.AddEntry("now.md", "Started fencing", "test", "test"); err != nil {
+		t.Fatal(err)
+	}
+	check("- Started fencing")
+}
+
 func TestFeedCollectorReportsNewRecordsAndExpiringFacts(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()

@@ -1252,7 +1252,6 @@ func TestProactiveFeedRegularDiscoverySources(t *testing.T) {
 		open    bool
 	}{
 		{[]string{"conversation"}, true},
-		{[]string{"documents"}, true},
 		{[]string{"calendar", "memory"}, true},
 		{[]string{"calendar"}, false},
 		{[]string{"location"}, false},
@@ -1432,25 +1431,48 @@ func TestProactiveFeedDiscoveryPassingItsHoursDuringDeliveryWaits(t *testing.T) 
 }
 
 func TestProactiveFeedDiscoveryDayAtCommit(t *testing.T) {
-	h := newFeedHarness(t)
-	h.clock.add(10*time.Hour - time.Minute) // 19:59
-	state := h.state()
-	state.RecordDiscovery(h.clock.now().Add(-time.Hour), time.UTC, true)
-	h.saveState(state)
-	h.evaluate = func(_ context.Context, work *feedAgentRun) error {
-		found := stagedFeedItem("Concert")
-		found.Kind = feed.KindDiscovery
-		work.staged = []feed.Item{found}
-		h.clock.add(2 * time.Minute)
-		return nil
-	}
-	h.service.evaluateOnce(context.Background())
-	want := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
-	if got := h.store.NextNotifyAt(time.Time{}); !got.Equal(want) {
-		t.Fatalf("publication at 20:01 should notify at %s, got %s", want, got)
-	}
-	if items, notify := h.state().DiscoveryQuota(h.clock.now(), time.UTC, false); items != 2 || notify != 0 {
-		t.Fatalf("wrong notification day after crossing 20:00: remaining = (%d, %d)", items, notify)
+	slot := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name    string
+		expires time.Time
+		notify  bool
+	}{
+		{"ends that evening", slot.Add(-13 * time.Hour), false},
+		{"ends at the slot", slot, false},
+		{"ends after the slot", slot.Add(time.Hour), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newFeedHarness(t)
+			h.clock.add(10*time.Hour - time.Minute) // 19:59
+			prior := h.state()
+			prior.RecordDiscovery(h.clock.now().Add(-time.Hour), time.UTC, true)
+			h.saveState(prior)
+			h.evaluate = func(_ context.Context, work *feedAgentRun) error {
+				found := stagedFeedItem("Concert")
+				found.Kind, found.ExpiresAt = feed.KindDiscovery, &tc.expires
+				work.staged = []feed.Item{found}
+				h.clock.add(2 * time.Minute)
+				return nil
+			}
+			h.service.evaluateOnce(context.Background())
+			state := h.state()
+			items, _ := h.store.List(1, "")
+			if len(items) != 1 || !state.RecheckAt.IsZero() {
+				t.Fatalf("live discovery should publish without retry: items=%v recheck=%s", items, state.RecheckAt)
+			}
+			left, notify := state.DiscoveryQuota(h.clock.now(), time.UTC, false)
+			next := h.store.NextNotifyAt(time.Time{})
+			if left != 2 {
+				t.Fatalf("remaining discoveries = %d, want 2", left)
+			}
+			if tc.notify {
+				if !next.Equal(slot) || notify != 0 {
+					t.Fatalf("expected a reservation at %s: next=%s remaining=%d", slot, next, notify)
+				}
+			} else if n := items[0].Notification; !next.IsZero() || notify != 1 || n.Status != feed.NotifySkipped || n.Reason == "" {
+				t.Fatalf("expected a skipped notification with no reservation: %+v next=%s remaining=%d", n, next, notify)
+			}
+		})
 	}
 }
 

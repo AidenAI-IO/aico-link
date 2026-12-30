@@ -86,6 +86,7 @@ const (
 const (
 	skipCancelledByUser = "cancelled by user"
 	SkipDiscoveryLimit  = "daily discovery notification limit reached"
+	skipDiscoveryExpiry = "expires before the next discovery notification window"
 )
 
 type Source struct {
@@ -147,7 +148,8 @@ func (it Item) Delivered() bool {
 // DiscoveryNotificationBlocked reports skips that a correction cannot undo.
 func (it Item) DiscoveryNotificationBlocked() bool {
 	return it.Kind == KindDiscovery && it.Notification.Status == NotifySkipped &&
-		(it.Notification.Reason == skipCancelledByUser || it.Notification.Reason == SkipDiscoveryLimit)
+		(it.Notification.Reason == skipCancelledByUser || it.Notification.Reason == SkipDiscoveryLimit ||
+			it.Notification.Reason == skipDiscoveryExpiry)
 }
 
 // expired reports whether the item is gone: past its expiry, or past the
@@ -434,7 +436,14 @@ func normalize(in Item, now time.Time) (Item, error) {
 	}
 	item.NotifyAt = item.NotifyAt.UTC()
 	if item.ExpiresAt != nil && !item.NotifyAt.Before(*item.ExpiresAt) {
-		return Item{}, errors.New("notify_at must be before expires_at")
+		if item.Kind != KindDiscovery {
+			return Item{}, errors.New("notify_at must be before expires_at")
+		}
+		// The board chooses the discovery window. A live item can still be
+		// read in the feed even if it expires before that window opens.
+		at := now.UTC()
+		item.NotifyAt = at
+		item.Notification = Notification{Status: NotifySkipped, At: &at, Reason: skipDiscoveryExpiry}
 	}
 	return item, nil
 }

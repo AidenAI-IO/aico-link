@@ -39,6 +39,9 @@ type Progress struct {
 	// Signatures fingerprint sources compared as a whole, such as the memory
 	// documents and phone snapshots. Raw phone data is never stored.
 	Signatures map[string]string `json:"signatures,omitempty"`
+	// DocumentLines fingerprints entries across both memory documents so
+	// moving a line between them does not make it a new interest.
+	DocumentLines map[string]bool `json:"document_lines,omitempty"`
 }
 
 // RunState is the evaluator's state, kept apart from the items.
