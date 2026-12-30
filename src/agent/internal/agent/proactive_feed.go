@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -92,6 +93,9 @@ type proactiveFeedService struct {
 	timer      *time.Timer
 	evaluating bool
 	evalCancel context.CancelFunc
+	// manual is an evaluation requested from the debug page, started by the
+	// next step.
+	manual *feedManualRun
 	// evalWakeAt is the wake-up kept while an evaluation runs or waits, in
 	// case the board is suspended before it finishes.
 	evalWakeAt time.Time
@@ -102,6 +106,9 @@ type proactiveFeedService struct {
 	systemAt     time.Time
 	systemArmed  bool
 
+	// debug keeps the latest runs for the debug page.
+	debug *feedDebugLog
+
 	wake   chan struct{}
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -110,7 +117,7 @@ type proactiveFeedService struct {
 
 func newProactiveFeedService(dir string, store *feed.Store) *proactiveFeedService {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &proactiveFeedService{
+	s := &proactiveFeedService{
 		dir: dir, store: store, now: time.Now,
 		routeWait: feedRouteWait, routePoll: feedRoutePoll,
 		wake: make(chan struct{}, 1), ctx: ctx, cancel: cancel,
@@ -118,6 +125,8 @@ func newProactiveFeedService(dir string, store *feed.Store) *proactiveFeedServic
 		// reschedule or disarm reconciles it.
 		systemArmed: true,
 	}
+	s.debug = &feedDebugLog{now: func() time.Time { return s.now() }}
+	return s
 }
 
 func (s *proactiveFeedService) start() {
@@ -195,6 +204,7 @@ func (s *proactiveFeedService) disarm() {
 	if s.evalCancel != nil {
 		s.evalCancel()
 	}
+	s.manual = nil
 	armed := s.systemArmed
 	s.systemAt = time.Time{}
 	s.mu.Unlock()
@@ -257,16 +267,18 @@ func (s *proactiveFeedService) maybeEvaluate() {
 	state := s.state()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.evaluating || now.Before(state.NextEvalAt(now)) {
+	manual := s.manual
+	if s.evaluating || manual == nil && now.Before(state.NextEvalAt(now)) {
 		return
 	}
+	s.manual = nil
 	ctx, cancel := context.WithCancel(s.ctx)
 	s.evaluating, s.evalCancel = true, cancel
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
 		defer cancel()
-		s.evaluateOnce(ctx)
+		s.evaluateOnce(ctx, manual)
 		s.mu.Lock()
 		s.evaluating, s.evalCancel, s.evalWakeAt = false, nil, time.Time{}
 		s.mu.Unlock()
@@ -274,12 +286,14 @@ func (s *proactiveFeedService) maybeEvaluate() {
 	}()
 }
 
-// evaluateOnce runs independently of foreground work and live voice.
-func (s *proactiveFeedService) evaluateOnce(ctx context.Context) {
+// evaluateOnce runs independently of foreground work and live voice. A manual
+// run calls the model even without new material. The outcome is recorded for
+// the debug page.
+func (s *proactiveFeedService) evaluateOnce(ctx context.Context, manual *feedManualRun) (outcome, detail string) {
 	generation, state := s.snapshot()
 	now := s.now()
 	cfg := s.config()
-	full, recheck := state.FullEvalDue(now), state.RecheckDue(now)
+	full, recheck := state.FullEvalDue(now) || manual.fullReview(), state.RecheckDue(now)
 	trigger := feedTriggerScheduled
 	if recheck {
 		trigger = feedTriggerRecheck
@@ -287,16 +301,25 @@ func (s *proactiveFeedService) evaluateOnce(ctx context.Context) {
 	if full {
 		trigger = feedTriggerDaily
 	}
+	runID := uuid.NewString()
+	trace := s.debug.start(feedDebugEvaluation, runID, func(run *feedDebugRun) {
+		run.Trigger, run.Manual, run.Full = trigger, manual != nil, full
+	})
+	defer func() { trace.finish(outcome, detail) }()
+	ctx = withFeedTrace(ctx, trace)
 	if s.notifier != nil && s.phoneWanted != nil && s.phoneWanted(cfg, full) && !s.waitForPhoneData(ctx) {
 		if ctx.Err() != nil {
-			return
+			return feedOutcomeCancelled, ""
 		}
 		s.info("phone not reachable; evaluating without phone data")
 	}
 	// The user may have changed the source switches while the phone was away.
 	cfg = s.config()
-	if !cfg.ProactiveFeed.EnabledOrDefault() || ctx.Err() != nil {
-		return
+	if !cfg.ProactiveFeed.EnabledOrDefault() {
+		return feedOutcomeDisabled, ""
+	}
+	if ctx.Err() != nil {
+		return feedOutcomeCancelled, ""
 	}
 	material, err := s.gather(ctx, cfg, feedCollectRequest{
 		now: now, full: full, trigger: trigger, previous: state.Progress,
@@ -304,22 +327,23 @@ func (s *proactiveFeedService) evaluateOnce(ctx context.Context) {
 	// A phone read cut short leaves its source out without an error, so
 	// material collected under a cancelled context is not used.
 	if ctx.Err() != nil {
-		return
+		return feedOutcomeCancelled, ""
 	}
 	if err != nil {
 		s.warn("collect material: %v", err)
 		s.update(generation, func(st *feed.RunState) {
 			st.LastTickAt, st.RecheckAt = now, now.Add(feed.FollowUpDelay)
 		})
-		return
+		return feedOutcomeCollectFailed, err.Error()
 	}
-	if !material.hasNew() && !recheck && !full {
+	trace.update(func(run *feedDebugRun) { run.NewReasons = slices.Clone(material.newReasons) })
+	if !material.hasNew() && !recheck && !full && manual == nil {
 		s.info("tick skipped: no new material")
 		s.update(generation, func(st *feed.RunState) {
 			st.Progress = material.progress
 			st.LastTickAt = now
 		})
-		return
+		return feedOutcomeNoNewMaterial, ""
 	}
 	key := material.key()
 	if state.FailedMaterial == key && state.Failures >= feedMaxFailures {
@@ -329,7 +353,7 @@ func (s *proactiveFeedService) evaluateOnce(ctx context.Context) {
 			st.LastTickAt, st.Failures, st.FailedMaterial = now, 0, ""
 			st.RecheckAt = time.Time{}
 		})
-		return
+		return feedOutcomeMaterialDropped, fmt.Sprintf("dropped after %d failed evaluations", state.Failures)
 	}
 	// Updates must respect the kind and delivery history of every live key,
 	// even when only the newest items fit in the model's input.
@@ -341,11 +365,13 @@ func (s *proactiveFeedService) evaluateOnce(ctx context.Context) {
 	remaining, notify := state.DiscoveryQuota(now, location, material.Preferences.FewerDiscoveries())
 	material.DiscoveryOpen = remaining > 0 && (full || len(material.discoverySources()) > 0)
 	material.skipDiscoveryNotification = notify == 0
-	work := &feedAgentRun{now: now, location: location, runID: uuid.NewString(), trigger: trigger, material: material, existing: existing}
-	s.info("evaluation started: trigger=%s new=%v", trigger, material.newReasons)
+	work := &feedAgentRun{now: now, location: location, runID: runID, trigger: trigger, material: material, existing: existing, trace: trace}
+	trace.update(func(run *feedDebugRun) { run.DiscoveryOpen = material.DiscoveryOpen })
+	trace.setMaterial(material)
+	s.info("evaluation started: trigger=%s manual=%t new=%v", trigger, manual != nil, material.newReasons)
 	if err := s.evaluate(ctx, work); err != nil {
 		if ctx.Err() != nil {
-			return
+			return feedOutcomeCancelled, ""
 		}
 		definitive := silentTaskFailedDefinitively(err)
 		s.warn("evaluation failed (definitive=%t): %v", definitive, err)
@@ -363,16 +389,17 @@ func (s *proactiveFeedService) evaluateOnce(ctx context.Context) {
 			}
 			st.Failures++
 		})
-		return
+		return feedOutcomeFailed, fmt.Sprintf("definitive=%t: %v", definitive, err)
 	}
-	if ctx.Err() == nil {
-		s.commitEvaluation(generation, now, full, material, work)
+	if ctx.Err() != nil {
+		return feedOutcomeCancelled, ""
 	}
+	return s.commitEvaluation(generation, now, full, material, work)
 }
 
 // commitEvaluation publishes the staged items and advances the progress, unless
-// the feed was cleared meanwhile.
-func (s *proactiveFeedService) commitEvaluation(generation uint64, now time.Time, full bool, material *feedMaterial, work *feedAgentRun) {
+// the feed was cleared meanwhile. It returns the outcome for the debug page.
+func (s *proactiveFeedService) commitEvaluation(generation uint64, now time.Time, full bool, material *feedMaterial, work *feedAgentRun) (outcome, detail string) {
 	// Publishing waits for a dispatch in progress, so its completion cannot
 	// mark a newer version of an item as sent.
 	s.dispatchMu.Lock()
@@ -380,10 +407,17 @@ func (s *proactiveFeedService) commitEvaluation(generation uint64, now time.Time
 	s.stateMu.Lock()
 	defer s.stateMu.Unlock()
 	if generation != s.generation {
-		return
+		return feedOutcomeDiscarded, "the feed was cleared or its phone sources changed during the evaluation"
 	}
 	published, removed, failed := 0, 0, 0
 	state := s.loadStateLocked()
+	var stored []string
+	defer func() {
+		work.trace.update(func(run *feedDebugRun) {
+			run.Published, run.Removed, run.Failed, run.Capped = published, removed, failed, work.capped
+			run.ItemIDs = stored
+		})
+	}()
 	// Apply removals before publishing so freed slots are available before
 	// PublishFrom enforces MaxItems capacity pruning.
 	for _, id := range work.removed {
@@ -421,7 +455,7 @@ func (s *proactiveFeedService) commitEvaluation(generation uint64, now time.Time
 				item.NotifyAt = feed.DiscoveryTime(publishedAt, work.zone())
 			}
 		}
-		stored, err := s.store.PublishFrom(item, base)
+		saved, err := s.store.PublishFrom(item, base)
 		if err != nil {
 			s.warn("publish %q: %v", item.Title, err)
 			// The user deleted this matter; it stays dropped.
@@ -431,8 +465,9 @@ func (s *proactiveFeedService) commitEvaluation(generation uint64, now time.Time
 			continue
 		}
 		published++
+		stored = append(stored, saved.ID)
 		if newDiscovery {
-			state.RecordDiscovery(publishedAt, work.zone(), stored.Notification.Status == feed.NotifyPending)
+			state.RecordDiscovery(publishedAt, work.zone(), saved.Notification.Status == feed.NotifyPending)
 		}
 	}
 	if failed > 0 {
@@ -442,7 +477,7 @@ func (s *proactiveFeedService) commitEvaluation(generation uint64, now time.Time
 		state.RecheckAt = now.Add(feed.FollowUpDelay)
 		s.saveStateLocked(state)
 		s.warn("evaluation kept for retry: published=%d removed=%d failed=%d", published, removed, failed)
-		return
+		return feedOutcomeRetry, fmt.Sprintf("%d item(s) failed to save", failed)
 	}
 	key := material.key()
 	if work.capped && state.CappedMaterial != key {
@@ -469,6 +504,7 @@ func (s *proactiveFeedService) commitEvaluation(generation uint64, now time.Time
 	} else {
 		s.info("evaluation finished: published=%d recheck=%s", published, formatOptionalTime(state.RecheckAt))
 	}
+	return feedOutcomeCommitted, ""
 }
 
 func formatOptionalTime(at time.Time) string {

@@ -240,6 +240,27 @@ The endpoints return `503` before the feed starts. Every change publishes the se
 
 `GET /api/phone-bridge/status` includes `companion: {"known": bool, "connected_apps": [...]}`. Config Web reads it through `GET /api/proactive-feed/sources`, and clears the feed through `POST /api/proactive-feed/clear`.
 
+## Debugging
+
+Open **Debug → Proactive Feed** (`/debug#feed`) in the Agent web UI. The page shows the configuration, the next evaluation and its trigger, what is left of today's discovery quota, the run state, the notification slot, the phone status, live items and dismissed matters. It refreshes every 3 seconds.
+
+**Run now** starts an evaluation at once, and **Run full review** starts a full evaluation. Both are real evaluations. They call the model even without new material, commit like a scheduled check, move the next checks, and notify by the usual rules. They share the daily discovery quota, so a manual full review does not add another discovery. Their items carry the usual `trigger` (`scheduled`, `recheck`, or `daily`). Only the page's run list marks a run as manual. A run waits for a notification step in progress and is refused while another evaluation runs or the feed is disabled.
+
+The agent keeps the last 10 evaluations and the last 10 deliveries in memory, so the list is empty after a restart. Deliveries with nothing due are not kept, and repeated deliveries that made no call and ended the same way are merged. Each run lists every tool call in order:
+
+- Model calls: `feed_list`, `feed_publish`, `feed_remove`, `feed_revise`, and the read-only tools.
+- Board calls: `calendar_query`, `location_get`, `health_query`, and `notification_send`.
+
+Each call keeps up to 2 KB of its arguments and result, their full size, its error, and the URLs in its result. The URLs help explain why `feed_publish` rejects a web source. Only the latest evaluation keeps the material sent to the model, up to 256 KB.
+
+| Request | Result |
+| --- | --- |
+| `GET /api/debug/feed` | The snapshot shown on the page, with run summaries but without their calls |
+| `POST /api/debug/feed/run` | Body `{"full": bool}`, which may be empty. Returns `202` once the run is requested, or `409` while an evaluation runs or is requested, or while the feed is disabled. |
+| `GET /api/debug/feed/runs/{id}` | One evaluation or delivery with its calls, or `404`. The ID of an evaluation equals the `run_id` of the items it saved. |
+
+These endpoints also return `503` before the feed starts.
+
 ## Configuration
 
 ```toml

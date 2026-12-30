@@ -12,6 +12,7 @@ import { MemoryPage } from "./Memory";
 import { MicrophonePanel } from "./Microphone";
 import { ContextPage } from "./Context";
 import { CoordinatePanel } from "./Coordinate";
+import { FeedDebugPanel } from "./FeedDebug";
 import * as coordinates from "./coordinates";
 import { contextAtom } from "./model";
 import { imageToNormalized, normalizedToImage } from "./coordinates";
@@ -227,6 +228,128 @@ describe("diagnostic views", () => {
     },
   );
 
+  it("shows the proactive feed runs with their calls and starts a real run", async () => {
+    const run = {
+      id: "run_1",
+      type: "evaluation",
+      trigger: "scheduled",
+      manual: true,
+      started_at: "2026-12-21T10:00:00Z",
+      finished_at: "2026-12-21T10:00:02Z",
+      outcome: "committed",
+      new_reasons: ["conversation"],
+      published: 1,
+      call_count: 1,
+    };
+    let evaluating = false;
+    const snapshot = () => ({
+      now: "2026-12-21T10:00:05Z",
+      enabled: true,
+      notification_frequency: "medium",
+      sources: { calendar: true, location: false, health: false },
+      timezone: "Asia/Shanghai",
+      schedule: {
+        next_eval_at: "2026-12-21T14:00:00Z",
+        next_trigger: "scheduled",
+        full_eval_due: false,
+        recheck_due: false,
+        discovery: { items_left: 2, notifications_left: 0 },
+      },
+      state: { last_tick_at: "2026-12-21T10:00:00Z", failures: 0 },
+      state_unsaved: false,
+      runtime: { evaluating, manual_pending: false, route_blocked: false },
+      notifications: {
+        pending: 0,
+        next_slot_at: "2026-12-21T10:00:00Z",
+        slot_open: true,
+      },
+      phone: {
+        connected: true,
+        app_state: "background",
+        foreground: false,
+        reported: true,
+        known: true,
+        connected_apps: ["calendar"],
+      },
+      items: [
+        {
+          id: "feed_1",
+          title: "Thu 12/24 09:40 CA925 to Tokyo",
+          kind: "ordinary",
+          dedupe_key: "trip:tokyo",
+          created_at: "2026-12-21T10:00:02Z",
+          trigger: "scheduled",
+          notification: { status: "pending" },
+        },
+      ],
+      dismissed: [],
+      evaluations: [run],
+      deliveries: [],
+    });
+    const fetch = vi.fn(async (url: string, options?: RequestInit) => {
+      if (url === "/api/debug/feed/run") {
+        evaluating = true;
+        return new Response(null, { status: 202 });
+      }
+      if (url === "/api/debug/feed/runs/run_1")
+        return json({
+          ...run,
+          item_ids: ["feed_1"],
+          calls: [
+            {
+              tool: "feed_publish",
+              caller: "model",
+              started_at: "2026-12-21T10:00:01Z",
+              duration_ms: 3,
+              input: '{"title":"Trip"}',
+              input_bytes: 16,
+              output: "Rejected: dedupe_key is required.",
+              output_bytes: 33,
+            },
+          ],
+          material: { now: "2026-12-21T18:00:00+08:00" },
+        });
+      expect(options?.method ?? "GET").toBe("GET");
+      return json(snapshot());
+    });
+    vi.stubGlobal("fetch", fetch);
+    render(
+      <Provider store={createStore()}>
+        <FeedDebugPanel />
+      </Provider>,
+    );
+    await flush();
+    expect(screen.getByText("Idle")).toBeTruthy();
+    expect(screen.getByText("2 left · feed only")).toBeTruthy();
+    expect(screen.getByText("Committed")).toBeTruthy();
+    expect(screen.getByText("manual")).toBeTruthy();
+    expect(screen.getByText(/published 1/)).toBeTruthy();
+    expect(screen.getByText("Thu 12/24 09:40 CA925 to Tokyo")).toBeTruthy();
+    expect(screen.getByText("calendar").className).toContain("feed-chip--on");
+
+    fireEvent.click(screen.getByRole("button", { name: /Regular check/ }));
+    await flush();
+    expect(screen.getByText("feed_publish")).toBeTruthy();
+    expect(
+      screen.getAllByText("Rejected: dedupe_key is required.").length,
+    ).toBeGreaterThan(0);
+    expect(screen.getByText("Material sent to the model")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Run full review" }));
+    await flush();
+    await flush();
+    const post = fetch.mock.calls.find(
+      ([url]) => url === "/api/debug/feed/run",
+    );
+    expect(post?.[1]?.method).toBe("POST");
+    expect(post?.[1]?.body).toBe(JSON.stringify({ full: true }));
+    expect(screen.getByText(/Full review requested\./)).toBeTruthy();
+    expect(screen.getByText("Evaluating")).toBeTruthy();
+    expect(
+      (screen.getByRole("button", { name: "Run now" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+  });
   it("retries an episode detail after failure using read-only requests", async () => {
     let attempts = 0;
     const fetch = vi.fn(async (url: string, _options?: RequestInit) => {

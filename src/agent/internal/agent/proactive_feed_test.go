@@ -189,7 +189,7 @@ func TestProactiveFeedSkipsTickWithoutNewMaterial(t *testing.T) {
 	now := h.clock.now()
 	h.saveState(feed.RunState{LastTickAt: now.Add(-5 * time.Hour), LastFullEvalAt: now.Add(-time.Hour)})
 	h.material = func() *feedMaterial { return &feedMaterial{} }
-	h.service.evaluateOnce(context.Background())
+	h.service.evaluateOnce(context.Background(), nil)
 	if h.evals != 0 {
 		t.Fatalf("model called %d times without new material", h.evals)
 	}
@@ -209,7 +209,7 @@ func TestProactiveFeedFullEvaluationRunsWithoutNewMaterial(t *testing.T) {
 		trigger = work.trigger
 		return nil
 	}
-	h.service.evaluateOnce(context.Background())
+	h.service.evaluateOnce(context.Background(), nil)
 	if h.evals != 1 || trigger != feedTriggerDaily {
 		t.Fatalf("evals = %d trigger = %q, want one daily evaluation", h.evals, trigger)
 	}
@@ -226,7 +226,7 @@ func TestProactiveFeedCommitsStagedItemsAndResumesRegularChecks(t *testing.T) {
 		work.staged = []feed.Item{stagedFeedItem("Trip"), stagedFeedItem("Parcel")}
 		return nil
 	}
-	h.service.evaluateOnce(context.Background())
+	h.service.evaluateOnce(context.Background(), nil)
 	items, _ := h.store.List(10, "")
 	if len(items) != 2 {
 		t.Fatalf("items = %d, want 2", len(items))
@@ -250,7 +250,7 @@ func TestProactiveFeedTruncatedMaterialSchedulesFollowUp(t *testing.T) {
 	h.material = func() *feedMaterial {
 		return &feedMaterial{newReasons: []string{"memory"}, truncated: true}
 	}
-	h.service.evaluateOnce(context.Background())
+	h.service.evaluateOnce(context.Background(), nil)
 	if state := h.state(); !state.RecheckAt.Equal(now.Add(feed.FollowUpDelay)) {
 		t.Fatalf("recheck = %s, want a follow-up for the records not shown", state.RecheckAt)
 	}
@@ -265,7 +265,7 @@ func TestProactiveFeedCappedRunKeepsMaterialForTheFollowUp(t *testing.T) {
 		work.capped = true
 		return nil
 	}
-	h.service.evaluateOnce(context.Background())
+	h.service.evaluateOnce(context.Background(), nil)
 	state := h.state()
 	if state.Cursors != nil || !state.RecheckAt.Equal(now.Add(feed.FollowUpDelay)) {
 		t.Fatalf("state = %+v, want the capped material kept for the follow-up", state)
@@ -276,7 +276,7 @@ func TestProactiveFeedCappedRunKeepsMaterialForTheFollowUp(t *testing.T) {
 	// A follow-up that hits the cap again on the same material commits it,
 	// so a model that keeps overflowing cannot loop.
 	h.clock.add(feed.FollowUpDelay)
-	h.service.evaluateOnce(context.Background())
+	h.service.evaluateOnce(context.Background(), nil)
 	if state := h.state(); state.Cursors["f"] != "c" || !state.RecheckAt.IsZero() {
 		t.Fatalf("state after the second capped run = %+v", state)
 	}
@@ -288,7 +288,7 @@ func TestProactiveFeedUnconfirmedRunCommitsNothing(t *testing.T) {
 		work.staged = []feed.Item{stagedFeedItem("Trip")}
 		return errSilentTaskUnconfirmed
 	}
-	h.service.evaluateOnce(context.Background())
+	h.service.evaluateOnce(context.Background(), nil)
 	if items, _ := h.store.List(10, ""); len(items) != 0 {
 		t.Fatalf("unconfirmed run published %d items", len(items))
 	}
@@ -303,13 +303,13 @@ func TestProactiveFeedDropsMaterialAfterRepeatedFailures(t *testing.T) {
 	h.evaluate = func(context.Context, *feedAgentRun) error { return errSilentTaskUnconfirmed }
 	for range feedMaxFailures {
 		h.clock.add(feed.TickInterval)
-		h.service.evaluateOnce(context.Background())
+		h.service.evaluateOnce(context.Background(), nil)
 	}
 	if h.state().Failures != feedMaxFailures {
 		t.Fatalf("failures = %d", h.state().Failures)
 	}
 	h.clock.add(feed.TickInterval)
-	h.service.evaluateOnce(context.Background())
+	h.service.evaluateOnce(context.Background(), nil)
 	if h.evals != feedMaxFailures {
 		t.Fatalf("evals = %d, want the failing material not evaluated again", h.evals)
 	}
@@ -323,7 +323,7 @@ func TestProactiveFeedDefinitiveFailureConsumesDueRecheck(t *testing.T) {
 	now := h.clock.now()
 	h.saveState(feed.RunState{LastTickAt: now.Add(-time.Hour), LastFullEvalAt: now.Add(-time.Hour), RecheckAt: now.Add(-time.Minute)})
 	h.evaluate = func(context.Context, *feedAgentRun) error { return errSilentTaskUnconfirmed }
-	h.service.evaluateOnce(context.Background())
+	h.service.evaluateOnce(context.Background(), nil)
 	state := h.state()
 	if state.Failures != 1 || !state.RecheckAt.IsZero() {
 		t.Fatalf("state = %+v, want the failure counted and the due recheck consumed", state)
@@ -338,7 +338,7 @@ func TestProactiveFeedDroppingMaterialConsumesDueRecheck(t *testing.T) {
 	now := h.clock.now()
 	key := h.material().key()
 	h.saveState(feed.RunState{LastTickAt: now.Add(-time.Hour), LastFullEvalAt: now.Add(-time.Hour), RecheckAt: now.Add(-time.Minute), Failures: feedMaxFailures, FailedMaterial: key})
-	h.service.evaluateOnce(context.Background())
+	h.service.evaluateOnce(context.Background(), nil)
 	if h.evals != 0 {
 		t.Fatalf("evals = %d, want the material dropped", h.evals)
 	}
@@ -367,7 +367,7 @@ func TestProactiveFeedFailedPublishKeepsMaterialForRetry(t *testing.T) {
 		work.staged = []feed.Item{stagedFeedItem("Trip"), stale, again}
 		return nil
 	}
-	h.service.evaluateOnce(context.Background())
+	h.service.evaluateOnce(context.Background(), nil)
 	items, _ := h.store.List(10, "")
 	if len(items) != 1 || items[0].Title != "Trip" {
 		t.Fatalf("items = %+v, want the successful item stored", items)
@@ -381,7 +381,7 @@ func TestProactiveFeedFailedPublishKeepsMaterialForRetry(t *testing.T) {
 		work.staged = []feed.Item{stagedFeedItem("Trip")}
 		return nil
 	}
-	h.service.evaluateOnce(context.Background())
+	h.service.evaluateOnce(context.Background(), nil)
 	if items, _ := h.store.List(10, ""); len(items) != 1 {
 		t.Fatalf("retry stored %d items, want the Trip item updated in place", len(items))
 	}
@@ -397,7 +397,7 @@ func TestProactiveFeedStateWriteFailureKeepsTheNextDeadline(t *testing.T) {
 	if err := os.Mkdir(path, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	h.service.evaluateOnce(context.Background())
+	h.service.evaluateOnce(context.Background(), nil)
 	h.service.reschedule()
 	if got := h.system.lastSaved(); !got.Equal(h.clock.now().Add(feed.TickInterval)) {
 		t.Fatalf("next evaluation = %s, want the regular tick", got)
@@ -429,7 +429,7 @@ func TestProactiveFeedDismissedPublishStillCommitsProgress(t *testing.T) {
 		work.staged = []feed.Item{again}
 		return nil
 	}
-	h.service.evaluateOnce(context.Background())
+	h.service.evaluateOnce(context.Background(), nil)
 	if state := h.state(); state.Cursors["f"] != "c" {
 		t.Fatalf("state = %+v, want progress committed after a dismissed item", state)
 	}
@@ -483,7 +483,7 @@ func TestProactiveFeedClearDuringEvaluationDiscardsResult(t *testing.T) {
 		work.staged = []feed.Item{stagedFeedItem("Trip")}
 		return nil
 	}
-	h.service.evaluateOnce(context.Background())
+	h.service.evaluateOnce(context.Background(), nil)
 	if items, _ := h.store.List(10, ""); len(items) != 0 {
 		t.Fatalf("cleared feed got %d items", len(items))
 	}
@@ -915,7 +915,7 @@ func TestProactiveFeedShowsDismissedItemsToEvaluator(t *testing.T) {
 		dismissed = work.material.Dismissed
 		return nil
 	}
-	h.service.evaluateOnce(context.Background())
+	h.service.evaluateOnce(context.Background(), nil)
 	if len(dismissed) != 1 || dismissed[0].DedupeKey != "trip:beijing" || dismissed[0].Title != "Beijing trip" {
 		t.Fatalf("dismissed material = %+v", dismissed)
 	}
@@ -944,7 +944,7 @@ func TestProactiveFeedWaitsForPhoneBeforeReadingIt(t *testing.T) {
 		}
 		return &feedMaterial{newReasons: []string{"conversation"}}, nil
 	}
-	h.service.evaluateOnce(context.Background())
+	h.service.evaluateOnce(context.Background(), nil)
 	if !routeAtGather {
 		t.Fatal("material was gathered before the phone reconnected")
 	}
@@ -957,7 +957,7 @@ func TestProactiveFeedDoesNotWaitWithoutPhoneSources(t *testing.T) {
 	h.service.routeWait = time.Hour
 	done := make(chan struct{})
 	go func() {
-		h.service.evaluateOnce(context.Background())
+		h.service.evaluateOnce(context.Background(), nil)
 		close(done)
 	}()
 	select {
@@ -1111,7 +1111,7 @@ func TestProactiveFeedEvaluationPreservesConcurrentRefresh(t *testing.T) {
 		work.staged = []feed.Item{trip, stagedFeedItem("Meeting")}
 		return nil
 	}
-	h.service.evaluateOnce(context.Background())
+	h.service.evaluateOnce(context.Background(), nil)
 	if current, ok := h.store.Get(saved.ID); !ok || current.Body != "Delayed until 16:00" || !current.Delivered() {
 		t.Fatalf("evaluation overwrote the refreshed reminder: %+v", current)
 	}
@@ -1155,9 +1155,9 @@ func TestProactiveFeedCappedFullEvaluationStaysFull(t *testing.T) {
 		work.capped = true
 		return nil
 	}
-	h.service.evaluateOnce(context.Background())
+	h.service.evaluateOnce(context.Background(), nil)
 	h.clock.add(feed.FollowUpDelay)
-	h.service.evaluateOnce(context.Background())
+	h.service.evaluateOnce(context.Background(), nil)
 	if len(full) != 2 || !full[1] {
 		t.Fatalf("full evaluations = %v, want the follow-up to read the daily sources again", full)
 	}
@@ -1277,7 +1277,7 @@ func TestProactiveFeedRegularDiscoverySources(t *testing.T) {
 				}
 				return nil
 			}
-			h.service.evaluateOnce(context.Background())
+			h.service.evaluateOnce(context.Background(), nil)
 			if h.evals != 1 {
 				t.Fatal("expected one regular check")
 			}
@@ -1304,23 +1304,23 @@ func TestProactiveFeedDiscoveryQuotaAcrossFullReviews(t *testing.T) {
 		}
 		return nil
 	}
-	h.service.evaluateOnce(context.Background())
+	h.service.evaluateOnce(context.Background(), nil)
 	items, _ := h.store.List(1, "")
 	if _, err := h.service.Delete(items[0].ID); err != nil {
 		t.Fatal(err)
 	}
 	h.clock.add(feed.FollowUpDelay)
-	h.service.evaluateOnce(context.Background())
+	h.service.evaluateOnce(context.Background(), nil)
 	// Force two more full reviews without waiting for the daily deadline.
 	for range 2 {
 		h.clock.add(time.Minute)
 		state := h.state()
 		state.LastFullEvalAt = time.Time{}
 		h.saveState(state)
-		h.service.evaluateOnce(context.Background())
+		h.service.evaluateOnce(context.Background(), nil)
 	}
 	h.clock.add(feed.FullInterval)
-	h.service.evaluateOnce(context.Background())
+	h.service.evaluateOnce(context.Background(), nil)
 	if want := []bool{true, true, true, false, true}; !slices.Equal(open, want) {
 		t.Fatalf("discovery open = %v, want %v", open, want)
 	}
@@ -1349,14 +1349,14 @@ func TestProactiveFeedDiscoveryQuotaRespondsToFeedback(t *testing.T) {
 		open = append(open, work.material.DiscoveryOpen)
 		return nil
 	}
-	h.service.evaluateOnce(context.Background())
+	h.service.evaluateOnce(context.Background(), nil)
 	if err := h.store.WithdrawFeedback(lastID); err != nil {
 		t.Fatal(err)
 	}
 	state = h.state()
 	state.LastFullEvalAt = time.Time{}
 	h.saveState(state)
-	h.service.evaluateOnce(context.Background())
+	h.service.evaluateOnce(context.Background(), nil)
 	if !slices.Equal(open, []bool{false, true}) {
 		t.Fatalf("discovery open before and after withdrawing dislike = %v", open)
 	}
@@ -1454,7 +1454,7 @@ func TestProactiveFeedDiscoveryDayAtCommit(t *testing.T) {
 				h.clock.add(2 * time.Minute)
 				return nil
 			}
-			h.service.evaluateOnce(context.Background())
+			h.service.evaluateOnce(context.Background(), nil)
 			state := h.state()
 			items, _ := h.store.List(1, "")
 			if len(items) != 1 || !state.RecheckAt.IsZero() {
@@ -1491,16 +1491,16 @@ func TestProactiveFeedDiscoveryNotificationQuota(t *testing.T) {
 		}
 		return nil
 	}
-	h.service.evaluateOnce(context.Background())
+	h.service.evaluateOnce(context.Background(), nil)
 	h.clock.add(20 * time.Minute) // 00:10, still the same notification day.
 	action.DedupeKey, action.Title = "fair", "Art fair"
 	// The second item only appears in the feed, so it can end before 10:00.
 	action.ExpiresAt = "2026-12-22T09:00:00Z"
-	h.service.evaluateOnce(context.Background())
+	h.service.evaluateOnce(context.Background(), nil)
 	h.clock.add(time.Minute)
 	action.Body = "Revised venue"
 	action.ExpiresAt = "2026-12-22T18:00:00Z"
-	h.service.evaluateOnce(context.Background())
+	h.service.evaluateOnce(context.Background(), nil)
 	items, _ := h.store.List(10, "")
 	if len(items) != 2 || items[0].Body != action.Body || items[0].Notification.Status != feed.NotifySkipped || items[0].Notification.Reason == "" {
 		t.Fatalf("second discovery should stay in the feed without a notification: %+v", items)
@@ -1549,7 +1549,7 @@ func TestProactiveFeedValidatesDiscoveriesOutsideThePrompt(t *testing.T) {
 		}
 		return nil
 	}
-	h.service.evaluateOnce(context.Background())
+	h.service.evaluateOnce(context.Background(), nil)
 }
 
 func TestProactiveFeedDiscoveryShownInAnOpenedAppAfterItsHours(t *testing.T) {
@@ -1658,7 +1658,7 @@ func TestProactiveFeedCancelledCollectionIsNotASkippedTick(t *testing.T) {
 		cancel()
 		return &feedMaterial{}
 	}
-	h.service.evaluateOnce(ctx)
+	h.service.evaluateOnce(ctx, nil)
 	if state := h.state(); !state.LastTickAt.Equal(last) {
 		t.Fatalf("last tick = %s, want it left at %s", state.LastTickAt, last)
 	}
@@ -1869,7 +1869,7 @@ func TestProactiveFeedCommitsStagedRemovalAndRespectsConcurrentRefresh(t *testin
 		}
 		return nil
 	}
-	h.service.evaluateOnce(context.Background())
+	h.service.evaluateOnce(context.Background(), nil)
 	if items, _ := h.store.List(10, ""); len(items) != 0 {
 		t.Fatalf("items after removal = %+v", items)
 	}
@@ -1895,7 +1895,7 @@ func TestProactiveFeedCommitsStagedRemovalAndRespectsConcurrentRefresh(t *testin
 		work.removed = []string{saved.ID}
 		return nil
 	}
-	h.service.evaluateOnce(context.Background())
+	h.service.evaluateOnce(context.Background(), nil)
 	if current, ok := h.store.Get(saved.ID); !ok || current.Body != "Delayed until 16:00" {
 		t.Fatalf("concurrently refreshed item was removed or overwritten: %+v (%t)", current, ok)
 	}
@@ -1928,7 +1928,7 @@ func TestProactiveFeedAppliesRemovalsBeforePublishingAtCapacity(t *testing.T) {
 		work.staged = []feed.Item{stagedFeedItem("Replacement")}
 		return nil
 	}
-	h.service.evaluateOnce(context.Background())
+	h.service.evaluateOnce(context.Background(), nil)
 	items, _ := h.store.List(feed.MaxItems+10, "")
 	if len(items) != feed.MaxItems {
 		t.Fatalf("items = %d, want %d", len(items), feed.MaxItems)
@@ -1997,7 +1997,7 @@ func TestProactiveFeedFeedbackVisibility(t *testing.T) {
 	h.service.phoneFacts = func() CompanionFacts { return facts }
 	h.saveState(feed.RunState{LastTickAt: h.clock.now().Add(-5 * time.Hour), LastFullEvalAt: h.clock.now().Add(-time.Hour)})
 	h.material = func() *feedMaterial { return &feedMaterial{} }
-	h.service.evaluateOnce(context.Background())
+	h.service.evaluateOnce(context.Background(), nil)
 	if h.evals != 0 {
 		t.Fatal("feedback alone caused an evaluation")
 	}
@@ -2019,7 +2019,7 @@ func TestProactiveFeedFeedbackVisibility(t *testing.T) {
 			}
 			return nil
 		}
-		h.service.evaluateOnce(context.Background())
+		h.service.evaluateOnce(context.Background(), nil)
 	}
 	if h.evals != 5 {
 		t.Fatalf("evaluations = %d", h.evals)

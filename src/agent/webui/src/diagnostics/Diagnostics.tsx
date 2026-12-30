@@ -4,6 +4,7 @@ import { MemoryPage } from "./Memory";
 import { CoordinatePanel } from "./Coordinate";
 import { UTGPanel } from "./UTG";
 import { MicrophonePanel } from "./Microphone";
+import { FeedDebugPanel } from "./FeedDebug";
 import "./inventory.css";
 import "./coordinate.css";
 
@@ -11,6 +12,7 @@ const tabs = [
   { name: "coordinate", label: "Coordinate" },
   { name: "utg", label: "UTG" },
   { name: "microphone", label: "Microphone" },
+  { name: "feed", label: "Proactive Feed" },
 ];
 function currentTab() {
   return (
@@ -106,6 +108,16 @@ function DebugPage() {
           hidden={tab !== "microphone"}
         >
           {tab === "microphone" && <MicrophonePanel />}
+        </section>
+        <section
+          className="utg-panel"
+          id="feedPanel"
+          role="tabpanel"
+          aria-labelledby="feedTab"
+          tabIndex={0}
+          hidden={tab !== "feed"}
+        >
+          {tab === "feed" && <FeedDebugPanel />}
         </section>
       </main>
     </>

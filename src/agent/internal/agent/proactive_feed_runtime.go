@@ -57,7 +57,7 @@ func (r *Runtime) StartProactiveFeed() error {
 			sources: cfg.ProactiveFeed.Sources, location: service.location(cfg),
 		}
 		if r.phoneBridge != nil {
-			collector.phone = bridgeFeedReader{bridge: r.phoneBridge}
+			collector.phone = feedTracedPhone{bridgeFeedReader{bridge: r.phoneBridge}}
 		}
 		if r.routines != nil {
 			collector.schedules = func() []routines.Routine {

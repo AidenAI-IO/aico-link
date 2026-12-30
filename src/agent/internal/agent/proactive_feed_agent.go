@@ -181,6 +181,11 @@ type feedAgentRun struct {
 	capped   bool // the item limit rejected at least one new matter
 	wording  relativeDateCheck
 	pages    feedPages
+	trace    *feedTrace
+}
+
+func (w *feedAgentRun) recordToolCall(tool, input, output string, err error, started time.Time) {
+	w.trace.call(feedCallerModel, tool, input, output, err, started)
 }
 
 type feedSourceArg struct {
@@ -498,24 +503,14 @@ func (c *relativeDateCheck) check(key, title, body string) string {
 	return fmt.Sprintf("Rejected: %q will be wrong when the item is read later. Name the weekday and date instead. If the word is part of a name, call again unchanged.", word)
 }
 
-// feedRegisteredTools returns the read tools this runtime has registered.
-func (r *Runtime) feedRegisteredTools() []agenttask.Tool {
-	var names []string
-	for _, name := range feedReadTools {
-		if _, ok := r.Tool(name); ok {
-			names = append(names, name)
-		}
-	}
-	return agenttask.NamedTools(names...)
-}
-
-// feedEvaluationTools returns the same tools, which also note the pages they
-// show, so an item can cite only those.
-func (r *Runtime) feedEvaluationTools(work *feedAgentRun) []agenttask.Tool {
+// feedEvaluationTools returns the read tools this runtime has registered. They
+// note the pages they show, so an item can cite only those, and record their
+// calls in the trace.
+func (r *Runtime) feedEvaluationTools(pages *feedPages, trace *feedTrace) []agenttask.Tool {
 	var tools []agenttask.Tool
 	for _, name := range feedReadTools {
 		if tool, ok := r.Tool(name); ok {
-			tools = append(tools, agenttask.Bind(feedPageTool{Tool: tool, pages: &work.pages}))
+			tools = append(tools, agenttask.Bind(feedPageTool{Tool: tool, pages: pages, trace: trace}))
 		}
 	}
 	return tools
@@ -579,6 +574,7 @@ func (p *feedPages) seen(ref string) bool {
 type feedPageTool struct {
 	langtools.Tool
 	pages *feedPages
+	trace *feedTrace
 }
 
 func (t feedPageTool) ArgsSchema() map[string]any {
@@ -589,8 +585,10 @@ func (t feedPageTool) ArgsSchema() map[string]any {
 }
 
 func (t feedPageTool) Call(ctx context.Context, input string) (string, error) {
+	started := time.Now()
 	result, err := t.Tool.Call(ctx, input)
 	t.pages.add(result)
+	t.trace.call(feedCallerModel, t.Name(), input, result, err, started)
 	return result, err
 }
 
@@ -615,7 +613,7 @@ func (r *Runtime) runFeedEvaluation(ctx context.Context, work *feedAgentRun) err
 		MaxTokens:     feedEvalMaxTokens,
 		Timeout:       feedEvalTimeout,
 		SystemPrompt:  feedInstructions(work.material),
-		Tools:         append(feedTools.bind(work), r.feedEvaluationTools(work)...),
+		Tools:         append(feedTools.bind(work), r.feedEvaluationTools(&work.pages, work.trace)...),
 		Prompt:        "Review the material and publish the feed items, if any, that would help the user now. Finish with only the word DONE.",
 	})
 }
@@ -625,6 +623,11 @@ type feedRefreshRun struct {
 	item    feed.Item
 	revised bool
 	wording relativeDateCheck
+	trace   *feedTrace
+}
+
+func (w *feedRefreshRun) recordToolCall(tool, input, output string, err error, started time.Time) {
+	w.trace.call(feedCallerModel, tool, input, output, err, started)
 }
 
 type feedRefreshAction struct {
@@ -661,7 +664,8 @@ type feedRefreshInput struct {
 }
 
 func (r *Runtime) runFeedRefresh(ctx context.Context, item feed.Item, phone map[string]feedPhoneSnapshot, now time.Time, location *time.Location) (feed.Item, bool, error) {
-	work := &feedRefreshRun{item: item}
+	// The refresh belongs to the delivery in the context.
+	work := &feedRefreshRun{item: item, trace: feedTraceFrom(ctx)}
 	input, err := json.MarshalIndent(feedRefreshInput{
 		Now:   now.In(location).Format(time.RFC3339),
 		Item:  summarizeFeedItems([]feed.Item{item})[0],
@@ -676,7 +680,7 @@ func (r *Runtime) runFeedRefresh(ctx context.Context, item feed.Item, phone map[
 		MaxTokens:     feedEvalMaxTokens,
 		Timeout:       feedRefreshBudget,
 		SystemPrompt:  feedRefreshInstructions,
-		Tools:         append(feedRefreshTools.bind(work), r.feedRegisteredTools()...),
+		Tools:         append(feedRefreshTools.bind(work), r.feedEvaluationTools(new(feedPages), work.trace)...),
 		Prompt:        "Refresh the feed item if its facts changed.",
 	})
 	if err != nil {
