@@ -24,9 +24,10 @@ type AgentTaskController interface {
 }
 
 type agentTaskRegistry struct {
-	mu         sync.RWMutex
-	controller AgentTaskController
-	replaced   chan struct{} // Closed when the controller is replaced.
+	historyMutation sync.Mutex
+	mu              sync.RWMutex
+	controller      AgentTaskController
+	replaced        chan struct{} // Closed when the controller is replaced.
 }
 
 // SetAgentTasks installs the background task manager, or removes it with nil.

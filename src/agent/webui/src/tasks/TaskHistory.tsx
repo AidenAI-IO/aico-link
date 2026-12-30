@@ -109,6 +109,26 @@ function HistoryDetail({
 function HistoryDialog() {
   const setOpen = useSetAtom(historyOpenAtom);
   const page = useAtomValue(historyAtom);
+  const { refresh } = useAtomValue(tasksAtom);
+  const [pending, setPending] = useState(false);
+  const [failed, setFailed] = useState("");
+  async function resume(id: string) {
+    if (pending) return;
+    setPending(true);
+    setFailed("");
+    try {
+      await requestJSON(
+        `/api/agent-tasks/history/${encodeURIComponent(id)}/resume`,
+        { method: "POST" },
+      );
+      refresh();
+      setOpen(false);
+    } catch {
+      setFailed(id);
+    } finally {
+      setPending(false);
+    }
+  }
   const [selected, setSelected] = useState<HistoryTask | null>(null);
   const selectedId = selected?.id;
   const detailQuery = useMemo(
@@ -304,6 +324,20 @@ function HistoryDialog() {
         className={`state-detail-body task-modal-body${selected ? "" : " hidden"}`}
         id="taskHistoryDetail"
       >
+        {detail.data?.can_resume && (
+          <button
+            type="button"
+            disabled={pending}
+            onClick={() => resume(detail.data!.id)}
+          >
+            Continue
+          </button>
+        )}
+        {failed && failed === selectedId && (
+          <p role="alert">
+            Could not continue this task. Refresh task history and try again.
+          </p>
+        )}
         {selected && <HistoryDetail {...detail} />}
       </div>
     </dialog>,

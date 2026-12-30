@@ -4,6 +4,7 @@ import { requestJSON } from "../api/client";
 import type { Task, TaskStep } from "./model";
 
 export interface HistoryTask extends Task {
+  can_resume?: boolean;
   duration_ms?: number;
   execution_ms?: number;
   tokens?: {

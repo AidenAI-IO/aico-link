@@ -126,7 +126,10 @@ type AgentLoop struct {
 	deferredRecall func() string
 	// onTakeover runs before a run hands over to the user.
 	onTakeover func()
-	verifyOnly bool
+	// Invalidate the previous checkpoint before a tool can change external state.
+	beforeWorkerTool func() error
+	afterWorkerTool  func()
+	verifyOnly       bool
 	// VerifyModel handles read-only post-action verification turns for single
 	// preplanned voice inputs (verifyOnly=true) with minimized reasoning.
 	VerifyModel llms.Model
@@ -652,6 +655,11 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 	if singleInput && l.firstStepMayBeDeterministic() {
 		toolCtx = context.WithValue(toolCtx, deterministicStepKey{}, true)
 	}
+	if l.beforeWorkerTool != nil {
+		if err := l.beforeWorkerTool(); err != nil {
+			return "", iterationContinue, err
+		}
+	}
 	toolExecution := l.executeToolCall(toolCtx, ToolCallExecution{
 		Specs:  toolSpecs,
 		Action: action,
@@ -757,6 +765,9 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 			}
 		}
 		appendErr = appendToolExecutionMessages(llmExecutor, parser, toolCallMessage, toolExecution.Step, prepared, transcriptUnexecuted, followup...)
+	}
+	if l.afterWorkerTool != nil && appendErr == nil && toolExecution.Error == nil && !prepared.IsError && name != toolFinish {
+		l.afterWorkerTool()
 	}
 	if err := ctx.Err(); err != nil {
 		if appendErr != nil {

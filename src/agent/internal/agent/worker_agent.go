@@ -2,8 +2,11 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"time"
 
 	"aico-agent/internal/agent/contextmanager"
@@ -159,8 +162,12 @@ func (r *Runtime) runWorker(ctx context.Context, req RunRequest) (result RunResu
 	metrics := &RunMetrics{}
 	var episode *EpisodeRecorder
 	if task.Kind == agenttask.KindBackground && visible && r.memoryPlane != nil {
+		historyID := task.HistoryID
+		if historyID == "" {
+			historyID = req.StreamScope.TaskID
+		}
 		episode = r.memoryPlane.NewEpisodeRecorder(MemoryRetrieveRequest{
-			TaskID: req.StreamScope.TaskID, TaskCreatedAt: req.TaskCreatedAt, Input: task.Prompt,
+			TaskID: historyID, TaskCreatedAt: req.TaskCreatedAt, Input: task.Prompt,
 		}, MemoryContext{})
 		if err := episode.Start(ctx); err != nil && r.logger != nil {
 			r.logger.Warn("start background task episode: %v", err)
@@ -242,7 +249,14 @@ func (r *Runtime) runWorker(ctx context.Context, req RunRequest) (result RunResu
 		systemPrompt, tools = withFinishTool(ctx, systemPrompt, tools)
 	}
 	conversation := []messages.Message{{Role: messages.MessageRoleSystem, Content: systemPrompt}}
-	if task.Resume != nil {
+	if task.HistoryID != "" {
+		var prior []messages.Message
+		if json.Unmarshal(task.HistoryTranscript, &prior) != nil || len(prior) == 0 {
+			return RunResult{}, errors.New("missing task checkpoint")
+		}
+		conversation = append(conversation, prior...)
+		input = "Continue the original task using the saved conversation. Do not repeat completed actions. Verify uncertain outcomes first; ask the user if you cannot verify."
+	} else if task.Resume != nil {
 		conversation = append(conversation, r.workerTranscript(task.Resume.TaskID)...)
 	}
 	cm := contextmanager.NewInMemory(append(conversation, messages.Message{Role: messages.MessageRoleUser, Content: input}))
@@ -257,6 +271,36 @@ func (r *Runtime) runWorker(ctx context.Context, req RunRequest) (result RunResu
 		TerminationPolicy: NewTerminationPolicy(effectiveWorkerTerminationPolicy(cfg.TerminationPolicy, task.Timeout)),
 		contextManager:    cm,
 		Recorder:          episode,
+	}
+	if episode != nil && episode.store != nil && episode.startErr == nil {
+		dir := episode.store.episodeDir(TaskEpisode{ID: episode.ID(), StartedAt: episode.startedAt.Format(time.RFC3339Nano)})
+		path := filepath.Join(dir, checkpointName)
+		loop.beforeWorkerTool = func() error {
+			err := os.Remove(path)
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return err
+		}
+		loop.afterWorkerTool = func() {
+			list := cm.MessageListDump().Messages
+			if len(list) > 0 && list[0].Role == messages.MessageRoleSystem {
+				list = list[1:]
+			}
+			data, err := json.Marshal(list)
+			if err == nil {
+				err = writeFileAtomic(path, data, 0600)
+			}
+			if err != nil && r.logger != nil {
+				r.logger.Warn("save task checkpoint: %v", err)
+			}
+		}
+		loop.afterWorkerTool()
+		defer func() {
+			if runErr == nil {
+				_ = os.Remove(path)
+			}
+		}()
 	}
 	loop.onTakeover = func() {
 		// The run lives in memory; keep its transcript for the user's answer.

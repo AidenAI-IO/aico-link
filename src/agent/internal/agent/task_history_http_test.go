@@ -268,3 +268,61 @@ func TestAgentTaskHistoryDelete(t *testing.T) {
 		}
 	}
 }
+
+type historyQueue struct{ fakeAgentTasks }
+
+func (q *historyQueue) Submit(req agenttask.Request) (agenttask.Task, error) {
+	task := agenttask.Task{Request: req, ID: "task_next", Status: agenttask.StatusQueued}
+	q.tasks = append(q.tasks, task)
+	return task, nil
+}
+func TestAgentTaskHistoryContinue(t *testing.T) {
+	plane := NewFilesystemMemoryPlane(t.TempDir(), DefaultMemoryExtractionConfig(), nil)
+	rt := &Runtime{memoryPlane: plane, models: &testModelResolver{model: &scriptedModel{responses: []*llms.ContentResponse{toolCallResponse("lookup", "lookup", `{}`)}}}}
+	req := agenttask.Request{Kind: agenttask.KindBackground, Prompt: "Find my order", Tools: []agenttask.Tool{agenttask.Bind(workerTool{name: "lookup", description: "Read order", schema: objectArgsSchema(nil), call: func(context.Context, string) (string, error) { return "order-456", nil }})}}
+	if _, err := rt.RunWorker(t.Context(), "task_order", RunRequest{Worker: &req, Input: req.Prompt}); err == nil {
+		t.Fatal("expected model failure")
+	}
+	server := &Server{runtime: rt, episodeStore: plane.episodes}
+	queue := &historyQueue{}
+	server.SetAgentTasks(queue)
+	call := func(method, suffix string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		server.handleTaskHistory(w, httptest.NewRequest(method, "/api/agent-tasks/history"+suffix, nil))
+		return w
+	}
+	for _, suffix := range []string{"", "/task_order"} {
+		if body := call("GET", suffix).Body.String(); !strings.Contains(body, `"can_resume":true`) {
+			t.Fatal(body)
+		}
+	}
+	if w := call("POST", "/task_order/resume"); w.Code != 200 {
+		t.Fatal(w.Body)
+	}
+	if w := call("POST", "/task_order/resume"); w.Code != 409 || len(queue.tasks) != 1 {
+		t.Fatal(w.Code)
+	}
+	if body := call("GET", "").Body.String(); strings.Contains(body, "task_order") {
+		t.Fatal(body)
+	}
+	next := queue.tasks[0]
+	if next.HistoryID != "task_order" || !strings.Contains(string(next.HistoryTranscript), "order-456") {
+		t.Fatal("lost task context")
+	}
+	model := &workerReplayModel{scriptedModel: &scriptedModel{responses: []*llms.ContentResponse{contentResponse("Order shipped.")}}}
+	rt.models = &testModelResolver{model: model}
+	if _, err := rt.RunWorker(t.Context(), next.ID, RunRequest{Worker: &next.Request, Input: next.Prompt}); err != nil {
+		t.Fatal(err)
+	}
+	if len(model.messages) != 1 || !runtimeModelCallToolResponseContains(model.messages[0], "order-456") {
+		t.Fatal("model lost completed lookup")
+	}
+	queue.tasks = nil
+	var page taskHistoryPage
+	if err := json.Unmarshal(call("GET", "").Body.Bytes(), &page); err != nil || len(page.Tasks) != 1 || page.Tasks[0].CanResume || page.Tasks[0].Status != "completed" || page.Tasks[0].ID != "task_order" {
+		t.Fatalf("unexpected history: %+v, %v", page, err)
+	}
+	if w := call("POST", "/task_order/resume"); w.Code != 409 {
+		t.Fatal(w.Code)
+	}
+}

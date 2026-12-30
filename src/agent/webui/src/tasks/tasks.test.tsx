@@ -176,6 +176,36 @@ describe("tasks and history", () => {
     expect(screen.queryByRole("button", { name: "Stop task" })).toBeNull();
   });
 
+  it("continues a stopped task from its history detail", async () => {
+    const task = {
+      id: "one",
+      status: "cancelled",
+      prompt: "Check order",
+      can_resume: true,
+    };
+    const fetch = vi.fn(async (url: string) => {
+      if (url.endsWith("/resume")) return json({ id: "new" });
+      if (url.endsWith("/one")) return json(task);
+      return json({ tasks: [task], has_history: true });
+    });
+    vi.stubGlobal("fetch", fetch);
+    render(
+      <Provider store={createStore()}>
+        <TaskHistoryPanel />
+      </Provider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Task history/ }));
+    await flush();
+    fireEvent.click(screen.getByRole("button", { name: "Check order" }));
+    await flush();
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await flush();
+    expect(fetch).toHaveBeenCalledWith(
+      "/api/agent-tasks/history/one/resume",
+      expect.objectContaining({ method: "POST" }),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
   it("paginates history without duplicate rows and aborts a detail request when closing", async () => {
     let detailSignal: AbortSignal | undefined;
     const first = {

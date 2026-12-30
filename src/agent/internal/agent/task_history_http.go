@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"encoding/json"
 	"errors"
 	"iter"
 	"net/http"
@@ -9,11 +10,13 @@ import (
 	"strings"
 	"time"
 
+	"aico-agent/internal/agent/messages"
 	"aico-agent/internal/agenttask"
 	"aico-agent/internal/util"
 )
 
 const (
+	checkpointName      = "continue.json"
 	taskHistoryPageSize = 20
 	taskHistoryMaxSteps = 80
 )
@@ -33,6 +36,7 @@ type taskHistoryCost struct {
 }
 
 type taskHistoryRow struct {
+	CanResume  bool               `json:"can_resume"`
 	ID         string             `json:"id"`
 	Prompt     string             `json:"prompt"`
 	Status     string             `json:"status"`
@@ -82,7 +86,11 @@ type taskHistoryGroup struct {
 func (s *Server) handleTaskHistory(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	id := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/agent-tasks/history"), "/")
-	if r.Method != http.MethodGet && (r.Method != http.MethodDelete || id == "") {
+	resume := r.Method == http.MethodPost && strings.HasSuffix(id, "/resume")
+	if resume {
+		id = strings.TrimSuffix(id, "/resume")
+	}
+	if !resume && r.Method != http.MethodGet && (r.Method != http.MethodDelete || id == "") {
 		allow := http.MethodGet
 		if id != "" {
 			allow = "GET, DELETE"
@@ -105,6 +113,10 @@ func (s *Server) handleTaskHistory(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if resume || r.Method == http.MethodDelete {
+		s.agentTasks.historyMutation.Lock()
+		defer s.agentTasks.historyMutation.Unlock()
+	}
 	var active map[string]bool
 	if tasks := s.agentTaskController(); tasks != nil {
 		active = taskHistoryActiveIDs(tasks.Active())
@@ -120,9 +132,15 @@ func (s *Server) handleTaskHistory(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	// Snapshot active work before reading history: a finishing continuation
+	// must not expose the previous attempt between these two reads.
 	index, err := store.loadIndex()
 	if err != nil {
 		http.Error(w, "Task history is unavailable", http.StatusInternalServerError)
+		return
+	}
+	if resume {
+		s.resumeHistory(w, id, index, active)
 		return
 	}
 	groups := groupTaskHistory(index, active)
@@ -183,6 +201,9 @@ func taskHistoryActiveIDs(tasks []agenttask.Task) map[string]bool {
 	active := make(map[string]bool, len(tasks))
 	for _, task := range tasks {
 		active[task.ID] = true
+		if task.HistoryID != "" {
+			active[task.HistoryID] = true
+		}
 	}
 	return active
 }
@@ -274,6 +295,9 @@ func (s *TaskEpisodeStore) deleteTaskHistory(memoryDir, id string, active map[st
 			continue
 		}
 		if inside {
+			if err := os.Remove(filepath.Join(dir, checkpointName)); err != nil && !os.IsNotExist(err) {
+				return err
+			}
 			// Recorded with the episode too, so rebuilding the index keeps it.
 			episode, err := s.readEpisodeMetadata(entry)
 			if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -414,7 +438,63 @@ func (s *TaskEpisodeStore) readTaskHistory(group taskHistoryGroup, withSteps boo
 	detail.Models = uniqueNonEmpty(detail.Models)
 	detail.Providers = uniqueNonEmpty(detail.Providers)
 	detail.Pricing = uniqueNonEmpty(detail.Pricing)
+	if _, ok := s.historyCheckpoint(group.entries[0], detail.Status); ok {
+		detail.CanResume = true
+	}
 	return detail, nil
+}
+
+func (s *TaskEpisodeStore) historyCheckpoint(entry episodeIndexEntry, status string) ([]byte, bool) {
+	if status != "cancelled" && status != "failed" && status != "interrupted" {
+		return nil, false
+	}
+	dir, ok := s.entryDir(entry)
+	if !ok {
+		return nil, false
+	}
+	data, err := os.ReadFile(filepath.Join(dir, checkpointName))
+	var prior []messages.Message
+	if err != nil || json.Unmarshal(data, &prior) != nil || len(prior) == 0 || prior[0].Role != messages.MessageRoleUser {
+		return nil, false
+	}
+	return data, true
+}
+
+func (s *Server) resumeHistory(w http.ResponseWriter, id string, index episodeIndex, active map[string]bool) {
+	tasks := s.agentTaskController()
+	queue, ok := tasks.(interface {
+		Submit(agenttask.Request) (agenttask.Task, error)
+	})
+	if !ok || s.runtime == nil {
+		http.Error(w, "Task queue unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	for _, group := range groupTaskHistory(index, active) {
+		if group.id != id {
+			continue
+		}
+		latest := group.entries[0]
+		episode, err := s.episodeStore.readEpisodeMetadata(latest)
+		if err != nil {
+			break
+		}
+		status, _ := taskHistoryOutcome(episode)
+		prior, ok := s.episodeStore.historyCheckpoint(latest, status)
+		if !ok {
+			break
+		}
+		req := s.runtime.BackgroundWorkerRequest(episode.UserGoal)
+		req.HistoryID = id
+		req.HistoryTranscript = prior
+		task, err := queue.Submit(req)
+		if err != nil {
+			http.Error(w, "Could not queue task", http.StatusServiceUnavailable)
+			return
+		}
+		writeJSON(w, map[string]string{"id": task.ID})
+		return
+	}
+	http.Error(w, "Task cannot be continued", http.StatusConflict)
 }
 
 func taskHistoryEpisodeCost(episode TaskEpisode) (taskHistoryCost, bool) {

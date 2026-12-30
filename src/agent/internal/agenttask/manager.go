@@ -474,19 +474,22 @@ type DeviceStep struct {
 // Request is one task handed to the generic worker.
 // SystemPrompt and Tools are the agent definition. Prompt is the task description.
 type Request struct {
-	FirstStep       *DeviceStep   `json:"-"`
-	Kind            Kind          `json:"kind,omitempty"`
-	Material        string        `json:"-"`
-	MaxIterations   int           `json:"-"`
-	MaxTokens       int           `json:"-"`
-	Timeout         time.Duration `json:"-"`
-	SystemPrompt    string        `json:"-"`
-	Tools           []Tool        `json:"tools,omitempty"`
-	Prompt          string        `json:"prompt"`
-	Cause           Cause         `json:"-"`
-	Silent          bool          `json:"-"`
-	AllowCommentary bool          `json:"-"` // The foreground accepts spoken intermediate updates.
-	Resume          *Resume       `json:"resume,omitempty"`
+	// HistoryID groups continuation attempts without reusing a live task ID.
+	HistoryID         string        `json:"history_id,omitempty"`
+	HistoryTranscript []byte        `json:"-"`
+	FirstStep         *DeviceStep   `json:"-"`
+	Kind              Kind          `json:"kind,omitempty"`
+	Material          string        `json:"-"`
+	MaxIterations     int           `json:"-"`
+	MaxTokens         int           `json:"-"`
+	Timeout           time.Duration `json:"-"`
+	SystemPrompt      string        `json:"-"`
+	Tools             []Tool        `json:"tools,omitempty"`
+	Prompt            string        `json:"prompt"`
+	Cause             Cause         `json:"-"`
+	Silent            bool          `json:"-"`
+	AllowCommentary   bool          `json:"-"` // The foreground accepts spoken intermediate updates.
+	Resume            *Resume       `json:"resume,omitempty"`
 }
 
 func (m *Manager) Submit(req Request) (Task, error) {
@@ -1610,6 +1613,7 @@ func (m *Manager) finishLocked(item *entry, status Status, result, taskError str
 
 func (m *Manager) applyFinishLocked(item *entry, task Task) {
 	m.lastFinished = m.now()
+	task.HistoryTranscript = nil
 	item.task = task
 	item.finishing = false
 	item.pendingSteer = nil
