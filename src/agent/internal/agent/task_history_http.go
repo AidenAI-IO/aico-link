@@ -191,24 +191,41 @@ func hasTaskHistory(index episodeIndex, active map[string]bool) bool {
 	return false
 }
 
+// Use the same first visible execution that determines the task's list position.
+// Only a fully deleted task needs its newest hidden execution as a fallback.
+func taskHistoryCursor(index episodeIndex, before string) int {
+	if before == "" {
+		return -1
+	}
+	fallback := len(index.Episodes) // An unknown cursor yields an empty page.
+	for i, entry := range index.Episodes {
+		if entry.TaskID != before {
+			continue
+		}
+		if !entry.HistoryHidden {
+			return i
+		}
+		if i < fallback {
+			fallback = i
+		}
+	}
+	return fallback
+}
+
 func taskHistoryEntries(index episodeIndex, active map[string]bool, before string) iter.Seq2[string, episodeIndexEntry] {
 	return func(yield func(string, episodeIndexEntry) bool) {
-		cursor := before
+		cursor := taskHistoryCursor(index, before)
 		eligible := make(map[string]bool)
-		for _, entry := range index.Episodes {
+		for i, entry := range index.Episodes {
 			// Only manager tasks own task_ IDs. Foreground episodes have no
 			// task ID and benchmark executions have a separate namespace.
 			id := entry.TaskID
-			// Resolve the cursor before filtering deleted tasks. Exclude every
-			// execution of tasks already seen on preceding pages.
-			if cursor != "" {
-				eligible[id] = false
-				if id == cursor {
-					cursor = ""
-				}
+			if !strings.HasPrefix(id, "task_") || active[id] || entry.HistoryHidden {
 				continue
 			}
-			if !strings.HasPrefix(id, "task_") || active[id] || entry.HistoryHidden {
+			if i <= cursor {
+				// Exclude older executions of tasks already on preceding pages.
+				eligible[id] = false
 				continue
 			}
 			visible, known := eligible[id]
