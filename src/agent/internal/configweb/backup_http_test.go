@@ -3,6 +3,7 @@ package configweb
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -104,5 +105,105 @@ func TestMaintenanceSessionAdmitsSignedInLANClient(t *testing.T) {
 	lanaccess.Guard(state, server).ServeHTTP(response, req)
 	if response.Code != http.StatusOK {
 		t.Fatalf("signed-in LAN client: status=%d body=%s", response.Code, response.Body.String())
+	}
+}
+
+func TestBackupArchiveMaintenanceConflict(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		operation string
+		marker    bool
+		want      string
+	}{
+		{"external maintenance", "backup", false, "maintenance_in_progress"},
+		{"retained marker", "restore", true, "maintenance_in_progress"},
+		{"firmware update", "ota", false, "ota_in_progress"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := newRestoreTestServer(t, t.TempDir())
+			if err := os.WriteFile(server.options.HardwareIDPath, []byte("board-test"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			token, csrf := createRestoreTestSession(t, server)
+			created := serveRestoreTestRequest(server, http.MethodPost, "/api/backup/jobs", []byte(`{"format_version":1}`), token, csrf, true)
+			if created.Code != http.StatusAccepted {
+				t.Fatal(created.Body.String())
+			}
+			job := decodeJSON(t, created)
+			if tc.marker {
+				if err := os.WriteFile(server.options.HybridUpdateMarkerPath, []byte(`{"phase":"pending-reboot"}`), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			other := newMaintenanceController(server.options.MaintenanceLockPath)
+			lease, err := other.begin(tc.operation, "other", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer lease.Release()
+
+			req := httptest.NewRequest(http.MethodGet, job["archive_url"].(string), nil)
+			req.RemoteAddr = "127.0.0.2:1234"
+			req.Header.Set("Authorization", "Bearer "+job["transfer_token"].(string))
+			resp := httptest.NewRecorder()
+			server.ServeHTTP(resp, req)
+			body := decodeJSON(t, resp)
+			if resp.Code != http.StatusLocked || body["error"] != tc.want || body["retryable"] != true {
+				t.Fatalf("archive status=%d body=%v", resp.Code, body)
+			}
+			status := serveRestoreTestRequest(server, http.MethodGet, "/api/backup/jobs/"+job["job_id"].(string), nil, token, csrf, true)
+			payload := decodeJSON(t, status)
+			detail, _ := payload["error"].(map[string]any)
+			if payload["state"] != "failed" || detail["code"] != tc.want {
+				t.Fatalf("job status=%v", payload)
+			}
+		})
+	}
+}
+
+func TestBackupCreationMaintenanceConflict(t *testing.T) {
+	for operation, code := range map[string]string{
+		"ota":     "ota_in_progress",
+		"restore": "maintenance_in_progress",
+	} {
+		t.Run(operation, func(t *testing.T) {
+			server := newRestoreTestServer(t, t.TempDir())
+			token, csrf := createRestoreTestSession(t, server)
+			lease, err := server.maintenance.begin(operation, "active-job", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer lease.Release()
+			resp := serveRestoreTestRequest(server, http.MethodPost, "/api/backup/jobs", []byte(`{"format_version":1}`), token, csrf, true)
+			body := decodeJSON(t, resp)
+			if resp.Code != http.StatusLocked || body["error"] != code || body["retryable"] != true {
+				t.Fatalf("creation status=%d body=%v", resp.Code, body)
+			}
+		})
+	}
+}
+
+func TestMaintenanceConflictKeepsOTAOwnerAfterRelease(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "maintenance.lock")
+	other := newMaintenanceController(path)
+	lease, err := other.begin("ota", "update", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := newMaintenanceController(path)
+	_, err = reader.begin("backup", "job", true)
+	lease.Release()
+	var busy *maintenanceBusyError
+	if !errors.As(err, &busy) || busy.Snapshot.Operation != "ota" {
+		t.Fatalf("lost OTA owner after release: %#v", err)
+	}
+	lease, err = other.begin("backup", "next", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Release()
+	_, err = reader.begin("backup", "job", true)
+	if !errors.As(err, &busy) || busy.Snapshot.Operation != "" {
+		t.Fatalf("stale OTA owner: %#v", err)
 	}
 }

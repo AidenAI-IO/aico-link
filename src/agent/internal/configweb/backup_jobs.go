@@ -341,8 +341,12 @@ func (s *Server) handleCreateBackupJob(w http.ResponseWriter, r *http.Request) {
 		s.writeBackupError(w, &backupAPIError{Code: "unsupported_protection", Status: http.StatusBadRequest, Message: "backups do not use password protection"})
 		return
 	}
-	if s.maintenance.active() {
-		s.writeMaintenanceLocked(w)
+	if snapshot, active := s.maintenance.snapshot(); active {
+		if snapshot.Operation == "ota" {
+			s.writeBackupError(w, backupOTAConflict())
+		} else {
+			s.writeMaintenanceLocked(w)
+		}
 		return
 	}
 	storage := s.currentStorage()
@@ -476,7 +480,13 @@ func (s *Server) handleBackupArchive(w http.ResponseWriter, r *http.Request, id 
 	defer cancel()
 	lease, err := s.maintenance.begin("backup", id, true)
 	if err != nil {
-		s.finishBackupJob(job, backupJobFailed, "maintenance_in_progress", err.Error())
+		code := "maintenance_in_progress"
+		var busy *maintenanceBusyError
+		if errors.As(err, &busy) && busy.Snapshot.Operation == "ota" {
+			conflict := backupOTAConflict()
+			code, err = conflict.Code, conflict
+		}
+		s.finishBackupJob(job, backupJobFailed, code, err.Error())
 		s.writeBackupError(w, err)
 		return
 	}
@@ -928,6 +938,13 @@ func zeroString(value *string) {
 		bytes[i] = 0
 	}
 	*value = ""
+}
+
+func backupOTAConflict() *backupAPIError {
+	return &backupAPIError{
+		Code: "ota_in_progress", Status: http.StatusLocked, Retryable: true,
+		Message: "Firmware update in progress. Try creating the backup again after the update finishes.",
+	}
 }
 
 func (s *Server) writeBackupError(w http.ResponseWriter, err error) {

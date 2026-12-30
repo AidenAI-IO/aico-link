@@ -29,6 +29,8 @@ type maintenanceController struct {
 	mu         sync.Mutex
 	path       string
 	file       *os.File
+	otaOwner   *os.File
+	ownerGate  *os.File
 	operation  string
 	jobID      string
 	phase      string
@@ -68,21 +70,82 @@ func (m *maintenanceController) begin(operation, jobID string, cancelable bool) 
 	if err := os.MkdirAll(filepath.Dir(m.path), 0o755); err != nil {
 		return nil, fmt.Errorf("create maintenance lock directory: %w", err)
 	}
+	// Serialize the lock attempt and owner probe with OTA publication and
+	// cleanup, including in the hybrid updater.
+	gate, err := os.OpenFile(m.path+".owner", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("open maintenance owner gate: %w", err)
+	}
+	defer func() {
+		if m.ownerGate == gate {
+			_ = unix.Flock(int(gate.Fd()), unix.LOCK_UN)
+		} else {
+			_ = gate.Close()
+		}
+	}()
+	if err := lockMaintenanceOwnerGate(gate); err != nil {
+		return nil, fmt.Errorf("lock maintenance owner gate: %w", err)
+	}
 	f, err := os.OpenFile(m.path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("open maintenance lock: %w", err)
 	}
-	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+	// Only OTA holds the companion lock, nested inside the maintenance
+	// lease. Its file can outlive the process, but its flock cannot.
+	tryLock := func() error { return unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB) }
+	err = tryLock()
+	if errors.Is(err, unix.EWOULDBLOCK) {
+		if otaOwnsMaintenance(m.path) {
+			_ = f.Close()
+			return nil, &maintenanceBusyError{Snapshot: maintenanceSnapshot{Operation: "ota"}}
+		}
+		// The updater may have finished between contention and the probe.
+		err = tryLock()
+	}
+	if err != nil {
 		_ = f.Close()
-		if errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, unix.EAGAIN) {
+		if errors.Is(err, unix.EWOULDBLOCK) {
 			return nil, &maintenanceBusyError{}
 		}
 		return nil, fmt.Errorf("lock maintenance file: %w", err)
+	}
+	if operation == "ota" {
+		owner, err := os.OpenFile(m.path+".ota", os.O_CREATE|os.O_RDWR, 0o600)
+		if err == nil {
+			err = unix.Flock(int(owner.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+		}
+		if err != nil {
+			if owner != nil {
+				_ = owner.Close()
+			}
+			_ = f.Close()
+			return nil, fmt.Errorf("mark OTA maintenance owner: %w", err)
+		}
+		m.otaOwner = owner
+		m.ownerGate = gate
 	}
 	m.file = f
 	m.operation, m.jobID, m.phase = operation, jobID, "starting"
 	m.startedAt, m.cancelable = time.Now().UTC(), cancelable
 	return &maintenanceLease{owner: m}, nil
+}
+
+func lockMaintenanceOwnerGate(gate *os.File) error {
+	for {
+		err := unix.Flock(int(gate.Fd()), unix.LOCK_EX)
+		if !errors.Is(err, unix.EINTR) {
+			return err
+		}
+	}
+}
+
+func otaOwnsMaintenance(path string) bool {
+	f, err := os.Open(path + ".ota")
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	return errors.Is(unix.Flock(int(f.Fd()), unix.LOCK_SH|unix.LOCK_NB), unix.EWOULDBLOCK)
 }
 
 func (l *maintenanceLease) Update(phase string) {
@@ -103,16 +166,23 @@ func (l *maintenanceLease) Release() {
 	l.once.Do(func() {
 		m := l.owner
 		m.mu.Lock()
-		f := m.file
+		defer m.mu.Unlock()
+		if m.ownerGate != nil {
+			_ = lockMaintenanceOwnerGate(m.ownerGate)
+			defer m.ownerGate.Close()
+			m.ownerGate = nil
+		}
+		if m.otaOwner != nil {
+			_ = m.otaOwner.Close()
+			m.otaOwner = nil
+		}
+		if m.file != nil {
+			_ = m.file.Close()
+		}
 		m.file = nil
 		m.operation, m.jobID, m.phase = "", "", ""
 		m.startedAt = time.Time{}
 		m.cancelable = false
-		m.mu.Unlock()
-		if f != nil {
-			_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
-			_ = f.Close()
-		}
 	})
 }
 

@@ -511,6 +511,8 @@ export const messages: Record<string, Record<string, string>> = {
     'backup.phase.failed': 'Failed',
     'backup.phase.cancelled': 'Cancelled',
     'backup.phase.reboot_required': 'Restarting device',
+    'backup.error.ota_in_progress':
+      'Firmware update in progress. Try creating the backup again after the update finishes.',
     'backup.error.maintenance_in_progress': 'Another backup or restore is already running.',
     'backup.error.maintenance_session_required':
       'The maintenance session expired. Reload the page and try again.',
@@ -1970,6 +1972,7 @@ export const messages: Record<string, Record<string, string>> = {
     'backup.phase.failed': '失败',
     'backup.phase.cancelled': '已取消',
     'backup.phase.reboot_required': '设备重启中',
+    'backup.error.ota_in_progress': '固件正在升级，请在升级完成后重新创建备份。',
     'backup.error.maintenance_in_progress': '已有备份或恢复正在进行。',
     'backup.error.maintenance_session_required': '维护会话已过期，请刷新页面后重试。',
     'backup.error.maintenance_session_busy':
