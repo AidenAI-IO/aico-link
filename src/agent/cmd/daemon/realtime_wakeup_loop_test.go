@@ -341,7 +341,11 @@ func TestWakeupLoopWithdrawnBrowserStartKeepsTaskUpdate(t *testing.T) {
 			return
 		}
 		first = false
-		(<-withdrawReady)()
+		withdraw, ok := <-withdrawReady
+		if !ok {
+			return // The browser start failed, so the test is over.
+		}
+		withdraw()
 		// Wait until the controller has dropped the browser start.
 		deadline := time.Now().Add(2 * time.Second)
 		for h.server.RealtimeVoicePending() && time.Now().Before(deadline) {
@@ -351,7 +355,12 @@ func TestWakeupLoopWithdrawnBrowserStartKeepsTaskUpdate(t *testing.T) {
 		close(taskFinished)
 	}
 	t.Cleanup(func() { realtimeBeforeClaim = oldClaim })
-	withdrawReady <- h.startBrowser()
+	// startBrowser may end the test. Closing the channel then releases the hook,
+	// so the loop can stop during cleanup.
+	func() {
+		defer close(withdrawReady)
+		withdrawReady <- h.startBrowser()
+	}()
 	select {
 	case <-taskFinished:
 	case <-time.After(5 * time.Second):
