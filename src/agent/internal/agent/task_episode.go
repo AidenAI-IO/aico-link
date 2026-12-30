@@ -36,7 +36,9 @@ type TaskEpisode struct {
 	TaskID        string `yaml:"task_id,omitempty" json:"task_id,omitempty"`
 	TaskCreatedAt string `yaml:"task_created_at,omitempty" json:"task_created_at,omitempty"`
 	// HistoryHidden excludes a deleted task from history until retention removes the episode.
-	HistoryHidden       bool                   `yaml:"history_hidden,omitempty" json:"history_hidden,omitempty"`
+	HistoryHidden bool `yaml:"history_hidden,omitempty" json:"history_hidden,omitempty"`
+	// HistoryCursor marks the execution that positioned the task just before deletion.
+	HistoryCursor       bool                   `yaml:"history_cursor,omitempty" json:"history_cursor,omitempty"`
 	Status              string                 `yaml:"status" json:"status"`
 	StartedAt           string                 `yaml:"started_at" json:"started_at"`
 	EndedAt             string                 `yaml:"ended_at" json:"ended_at"`
@@ -109,6 +111,7 @@ type episodeIndexEntry struct {
 	ID             string   `yaml:"id" json:"id"`
 	TaskID         string   `yaml:"task_id,omitempty" json:"task_id,omitempty"`
 	HistoryHidden  bool     `yaml:"history_hidden,omitempty" json:"history_hidden,omitempty"`
+	HistoryCursor  bool     `yaml:"history_cursor,omitempty" json:"history_cursor,omitempty"`
 	File           string   `yaml:"file" json:"file"`
 	EventsFile     string   `yaml:"events_file" json:"events_file"`
 	Status         string   `yaml:"status" json:"status"`
@@ -1327,6 +1330,7 @@ func (s *TaskEpisodeStore) indexEntryForEpisode(episode TaskEpisode, dir string,
 		ID:             episode.ID,
 		TaskID:         episode.TaskID,
 		HistoryHidden:  episode.HistoryHidden,
+		HistoryCursor:  episode.HistoryCursor,
 		File:           filepath.ToSlash(relMeta),
 		EventsFile:     relEvents,
 		Status:         episode.Status,

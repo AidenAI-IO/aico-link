@@ -192,12 +192,13 @@ func hasTaskHistory(index episodeIndex, active map[string]bool) bool {
 }
 
 // Use the same first visible execution that determines the task's list position.
-// Only a fully deleted task needs its newest hidden execution as a fallback.
+// After deletion, prefer its saved position over the legacy hidden fallback.
 func taskHistoryCursor(index episodeIndex, before string) int {
 	if before == "" {
 		return -1
 	}
 	fallback := len(index.Episodes) // An unknown cursor yields an empty page.
+	var anchored bool
 	for i, entry := range index.Episodes {
 		if entry.TaskID != before {
 			continue
@@ -205,8 +206,9 @@ func taskHistoryCursor(index episodeIndex, before string) int {
 		if !entry.HistoryHidden {
 			return i
 		}
-		if i < fallback {
+		if !anchored && (entry.HistoryCursor || i < fallback) {
 			fallback = i
+			anchored = entry.HistoryCursor
 		}
 	}
 	return fallback
@@ -263,20 +265,23 @@ func (s *TaskEpisodeStore) deleteTaskHistory(id string, active map[string]bool) 
 	if err != nil {
 		return err
 	}
-	remove := map[string]bool{}
+	var anchor string
 	for taskID, entry := range taskHistoryEntries(index, active, "") {
 		if taskID == id {
-			remove[entry.ID] = true
+			anchor = entry.ID
+			break
 		}
 	}
-	if len(remove) == 0 {
+	if anchor == "" {
 		return os.ErrNotExist
 	}
-	for i := range index.Episodes {
+	// Hide the list anchor last so a partial write cannot move a visible task.
+	for i := len(index.Episodes) - 1; i >= 0; i-- {
 		entry := &index.Episodes[i]
-		if !remove[entry.ID] {
+		if entry.TaskID != id || entry.HistoryHidden {
 			continue
 		}
+		entry.HistoryCursor = entry.ID == anchor
 		dir, inside := s.entryDir(*entry)
 		if inside {
 			// Recorded with the episode too, so rebuilding the index keeps it.
@@ -286,6 +291,7 @@ func (s *TaskEpisodeStore) deleteTaskHistory(id string, active map[string]bool) 
 			}
 			if err == nil {
 				episode.HistoryHidden = true
+				episode.HistoryCursor = entry.HistoryCursor
 				if err := writeYAMLAtomic(filepath.Join(dir, "episode.yaml"), episode); err != nil {
 					return err
 				}

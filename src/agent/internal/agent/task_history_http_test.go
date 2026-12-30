@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -216,6 +217,7 @@ func TestAgentTaskHistoryDelete(t *testing.T) {
 		// A partial deletion hid only the execution newer than the weather cursor.
 		{ID: "ep_other_hidden", TaskID: "task_other", HistoryHidden: true, StartedAt: "2026-11-20T02:48:00Z", EndedAt: "2026-11-20T02:49:00Z"},
 		{ID: "ep_other", TaskID: "task_other", StartedAt: "2026-11-20T02:38:00Z", EndedAt: "2026-11-20T02:39:00Z"},
+		{ID: "ep_older", TaskID: "task_older", StartedAt: "2026-11-20T02:36:00Z", EndedAt: "2026-11-20T02:37:00Z"},
 		{ID: "ep_newer", TaskID: "task_newer", StartedAt: "2026-11-20T02:44:00Z", EndedAt: "2026-11-20T02:45:00Z"},
 		{ID: "ep_active", TaskID: "task_active", StartedAt: "2026-11-20T02:46:00Z", EndedAt: "2026-11-20T02:47:00Z"},
 	} {
@@ -257,27 +259,31 @@ func TestAgentTaskHistoryDelete(t *testing.T) {
 	if err := store.RebuildIndex(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	var page taskHistoryPage
-	if err := json.Unmarshal(request(http.MethodGet, "").Body.Bytes(), &page); err != nil {
+	checkPage := func(query string, want ...string) {
+		t.Helper()
+		var page taskHistoryPage
+		if err := json.Unmarshal(request(http.MethodGet, query).Body.Bytes(), &page); err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, task := range page.Tasks {
+			got = append(got, task.ID)
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("history %q = %v, want %v", query, got, want)
+		}
+	}
+	checkPage("", "task_newer", "task_other", "task_older")
+	checkPage("?before=task_weather", "task_other", "task_older")
+	checkPage("?before=task_other", "task_older")
+	if got := request(http.MethodDelete, "/task_other"); got.Code != http.StatusNoContent {
+		t.Fatalf("delete partially hidden task = %d %s", got.Code, got.Body)
+	}
+	checkPage("?before=task_other", "task_older")
+	if err := store.RebuildIndex(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if len(page.Tasks) != 2 || page.Tasks[0].ID != "task_newer" || page.Tasks[1].ID != "task_other" {
-		t.Fatalf("history after delete = %+v", page.Tasks)
-	}
-	var next taskHistoryPage
-	if err := json.Unmarshal(request(http.MethodGet, "?before=task_weather").Body.Bytes(), &next); err != nil {
-		t.Fatal(err)
-	}
-	if len(next.Tasks) != 1 || next.Tasks[0].ID != "task_other" {
-		t.Fatalf("page after deleted cursor = %+v", next.Tasks)
-	}
-	var last taskHistoryPage
-	if err := json.Unmarshal(request(http.MethodGet, "?before=task_other").Body.Bytes(), &last); err != nil {
-		t.Fatal(err)
-	}
-	if len(last.Tasks) != 0 {
-		t.Fatalf("page after last visible task = %+v", last.Tasks)
-	}
+	checkPage("?before=task_other", "task_older")
 	for _, id := range []string{"ep_first", "ep_cited", "ep_other"} {
 		if _, err := os.Stat(filepath.Join(store.rootDir, "2026", id, "episode.yaml")); err != nil {
 			t.Fatal(err)
