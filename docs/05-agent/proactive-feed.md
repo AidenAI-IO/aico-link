@@ -242,7 +242,7 @@ The endpoints return `503` before the feed starts. Every change publishes the se
 
 ## Debugging
 
-Open **Debug → Proactive Feed** (`/debug#feed`) in the Agent web UI. The page shows the configuration, the next evaluation and its trigger, what is left of today's discovery quota, the run state, the notification slot, the phone status, live items and dismissed matters. It refreshes every 3 seconds.
+Open **Debug → Proactive Feed** (`/debug#feed`) in the Agent web UI. The page shows the configuration, the next evaluation and its trigger, what is left of today's discovery quota, the run state, the notification slot, the phone status, the `feed_preferences` the next evaluation would get, live items with their topic and reaction, and dismissed matters. A reaction marked unused does not reach the model: the item has no topic, the reaction is too old, or it relies on phone data the user no longer shares. It refreshes every 3 seconds.
 
 **Run now** starts an evaluation at once, and **Run full review** starts a full evaluation. Both are real evaluations. They call the model even without new material, commit like a scheduled check, move the next checks, and notify by the usual rules. They share the daily discovery quota, so a manual full review does not add another discovery. Their items carry the usual `trigger` (`scheduled`, `recheck`, or `daily`). Only the page's run list marks a run as manual. A run waits for a notification step in progress and is refused while another evaluation runs or the feed is disabled.
 

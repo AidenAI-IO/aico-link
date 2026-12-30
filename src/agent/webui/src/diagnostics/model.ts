@@ -198,7 +198,17 @@ export interface FeedDebugItem {
   trigger?: string;
   run_id?: string;
   notification?: { status?: string; reason?: string; at?: string };
+  feedback_topic?: string;
+  feedback?: "like" | "dislike";
+  // feedback_used reports that the model sees the reaction.
+  feedback_used?: boolean;
   [key: string]: unknown;
+}
+export interface FeedTopicHints {
+  overall?: string;
+  prefer?: string[];
+  less?: string[];
+  avoid?: string[];
 }
 export interface FeedDebugSnapshot {
   now: string;
@@ -214,7 +224,6 @@ export interface FeedDebugSnapshot {
     discovery: {
       items_left: number;
       notifications_left: number;
-      fewer?: boolean;
     };
   };
   state: {
@@ -251,6 +260,8 @@ export interface FeedDebugSnapshot {
     known: boolean;
     connected_apps: string[];
   };
+  // feed_preferences is what the next evaluation would get.
+  feed_preferences?: { ordinary?: FeedTopicHints; discovery?: FeedTopicHints };
   items: FeedDebugItem[];
   dismissed: Array<{
     dedupe_key?: string;

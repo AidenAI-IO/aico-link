@@ -7,6 +7,7 @@ import {
   type FeedDebugCall,
   type FeedDebugItem,
   type FeedDebugRun,
+  type FeedTopicHints,
   type FeedDebugSnapshot,
 } from "./model";
 import "./feed-debug.css";
@@ -109,8 +110,12 @@ function bytes(size: number) {
 function Pill({ tone, children }: { tone: Tone; children: ReactNode }) {
   return <span className={`feed-pill feed-pill--${tone}`}>{children}</span>;
 }
-function Tag({ children }: { children: ReactNode }) {
-  return <span className="feed-tag">{children}</span>;
+function Tag({ children, title }: { children: ReactNode; title?: string }) {
+  return (
+    <span className="feed-tag" title={title}>
+      {children}
+    </span>
+  );
 }
 function Outcome({ run }: { run: FeedDebugRun }) {
   if (!run.finished_at) return <Pill tone="active">Running</Pill>;
@@ -164,11 +169,57 @@ function Card({
 function discoveryQuota({
   items_left,
   notifications_left,
-  fewer,
 }: FeedDebugSnapshot["schedule"]["discovery"]) {
   if (items_left === 0) return "None left";
-  const notify = notifications_left > 0 ? "can notify" : "feed only";
-  return `${items_left} left · ${notify}${fewer ? " · fewer by feedback" : ""}`;
+  return `${items_left} left · ${notifications_left > 0 ? "can notify" : "feed only"}`;
+}
+
+// Hints lists the topics the model is told to favor, shorten or skip.
+function Hints({ hints }: { hints?: FeedTopicHints }) {
+  const topics = [
+    ...(hints?.prefer ?? []).map((topic) => [topic, "prefer"]),
+    ...(hints?.less ?? []).map((topic) => [topic, "less"]),
+    ...(hints?.avoid ?? []).map((topic) => [topic, "avoid"]),
+  ];
+  if (!topics.length) return <span className="feed-muted">No hints</span>;
+  return (
+    <span className="feed-chips">
+      {topics.map(([topic, hint]) => (
+        <span key={topic} className={`feed-chip feed-chip--${hint}`}>
+          {topic}
+          <small>{hint}</small>
+        </span>
+      ))}
+    </span>
+  );
+}
+
+function FeedbackCard({ data }: { data: FeedDebugSnapshot }) {
+  const rated = data.items.filter((item) => item.feedback);
+  const used = rated.filter((item) => item.feedback_used).length;
+  const prefs = data.feed_preferences;
+  return (
+    <Card
+      title="Feedback"
+      hero={plural(rated.length, "reaction")}
+      sub={
+        rated.length
+          ? `${used} of ${rated.length} on live items used by the model`
+          : "No reactions on live items"
+      }
+    >
+      <Facts
+        rows={[
+          ["Ordinary", <Hints hints={prefs?.ordinary} />],
+          ["Discovery", <Hints hints={prefs?.discovery} />],
+          prefs?.discovery?.overall === "less" && [
+            "Amount",
+            <span className="feed-warn">Fewer discoveries</span>,
+          ],
+        ]}
+      />
+    </Card>
+  );
 }
 
 function ScheduleCard({ data, now }: { data: FeedDebugSnapshot; now: number }) {
@@ -532,12 +583,27 @@ function ItemRow({ item, now }: { item: FeedDebugItem; now: number }) {
               {item.title}
               {item.kind === "discovery" && <Tag>discovery</Tag>}
               {item.priority === "high" && <Tag>high</Tag>}
+              {item.feedback && (
+                <Tag
+                  title={
+                    item.feedback_used
+                      ? "Sent to the model"
+                      : "Not sent to the model: no topic, too old, or the phone data it relies on is not shared"
+                  }
+                >
+                  {item.feedback === "like" ? "liked" : "disliked"}
+                  {!item.feedback_used && " · unused"}
+                </Tag>
+              )}
             </span>
             <span className="feed-row-summary">
               {[
                 item.notify_at && `notify ${clock(item.notify_at, now)}`,
                 item.expires_at && `expires ${clock(item.expires_at, now)}`,
                 triggers[item.trigger ?? ""],
+                item.feedback_topic &&
+                  item.feedback_topic !== "unclassified" &&
+                  item.feedback_topic,
               ]
                 .filter(Boolean)
                 .join(" · ")}
@@ -702,6 +768,7 @@ export function FeedDebugPanel() {
             <ScheduleCard data={data} now={now} />
             <NotificationCard data={data} now={now} />
             <PhoneCard data={data} />
+            <FeedbackCard data={data} />
           </div>
           <Activity data={data} now={now} />
           <Items data={data} now={now} />

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -371,5 +372,37 @@ func TestFeedDebugSnapshotShowsTodaysDiscoveryQuota(t *testing.T) {
 	got := h.service.debugSnapshot().Schedule.Discovery
 	if want := (feedDebugDiscovery{ItemsLeft: 2, NotificationsLeft: 0}); got != want {
 		t.Fatalf("discovery = %+v, want %+v", got, want)
+	}
+}
+
+func TestFeedDebugSnapshotShowsFeedbackAndPreferences(t *testing.T) {
+	h := newFeedHarness(t)
+	topic := feed.FeedbackTopics(feed.KindOrdinary)[0]
+	liked := stagedFeedItem("Liked")
+	liked.FeedbackTopic = topic
+	saved, err := h.store.Publish(liked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	untouched, err := h.store.Publish(stagedFeedItem("Untouched"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.store.SetFeedback(saved.ID, feed.Like); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := h.service.debugSnapshot()
+	if prefs := snapshot.Preferences; prefs == nil || prefs.Ordinary == nil || !slices.Equal(prefs.Ordinary.Prefer, []string{topic}) {
+		t.Fatalf("preferences = %+v, want %s preferred", prefs, topic)
+	}
+	feedback := map[string]feedDebugItem{}
+	for _, item := range snapshot.Items {
+		feedback[item.ID] = item
+	}
+	if got := feedback[saved.ID]; got.Feedback != feed.Like || !got.FeedbackUsed || got.FeedbackTopic != topic {
+		t.Fatalf("liked item = %+v", got)
+	}
+	if got := feedback[untouched.ID]; got.Feedback != "" || got.FeedbackUsed {
+		t.Fatalf("untouched item = %+v", got)
 	}
 }

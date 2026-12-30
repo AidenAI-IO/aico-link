@@ -280,8 +280,15 @@ describe("diagnostic views", () => {
           created_at: "2026-12-21T10:00:02Z",
           trigger: "scheduled",
           notification: { status: "pending" },
+          feedback_topic: "travel_prep",
+          feedback: "like",
+          feedback_used: true,
         },
       ],
+      feed_preferences: {
+        ordinary: { prefer: ["travel_prep"] },
+        discovery: { overall: "less", avoid: ["exhibitions"] },
+      },
       dismissed: [],
       evaluations: [run],
       deliveries: [],
@@ -321,6 +328,12 @@ describe("diagnostic views", () => {
     await flush();
     expect(screen.getByText("Idle")).toBeTruthy();
     expect(screen.getByText("2 left · feed only")).toBeTruthy();
+    const feedback = within(screen.getByRole("region", { name: "Feedback" }));
+    expect(feedback.getByText("1 reaction")).toBeTruthy();
+    expect(feedback.getByText("travel_prep")).toBeTruthy();
+    expect(feedback.getByText("exhibitions")).toBeTruthy();
+    expect(feedback.getByText("Fewer discoveries")).toBeTruthy();
+    expect(screen.getByText("liked")).toBeTruthy();
     expect(screen.getByText("Committed")).toBeTruthy();
     expect(screen.getByText("manual")).toBeTruthy();
     expect(screen.getByText(/published 1/)).toBeTruthy();

@@ -448,3 +448,17 @@
     display: none;
   }
 }
+
+/* Topic hints from feedback */
+.feed-chip--prefer {
+  background: var(--tool-ok);
+  color: var(--tool-ok-text);
+}
+.feed-chip--less {
+  background: var(--tool-call);
+  color: var(--tool-call-text);
+}
+.feed-chip--avoid {
+  background: var(--tool-error);
+  color: var(--tool-error-text);
+}

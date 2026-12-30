@@ -353,10 +353,12 @@ type feedDebugSnapshot struct {
 	Runtime       feedDebugRuntime       `json:"runtime"`
 	Notifications feedDebugNotifications `json:"notifications"`
 	Phone         *feedDebugPhone        `json:"phone,omitempty"`
-	Items         []feed.Item            `json:"items"`
-	Dismissed     []feed.Dismissal       `json:"dismissed"`
-	Evaluations   []feedDebugRun         `json:"evaluations"`
-	Deliveries    []feedDebugRun         `json:"deliveries"`
+	// Preferences is the feed_preferences the next evaluation would get.
+	Preferences *feed.Preferences `json:"feed_preferences,omitempty"`
+	Items       []feedDebugItem   `json:"items"`
+	Dismissed   []feed.Dismissal  `json:"dismissed"`
+	Evaluations []feedDebugRun    `json:"evaluations"`
+	Deliveries  []feedDebugRun    `json:"deliveries"`
 }
 
 type feedDebugSchedule struct {
@@ -369,13 +371,21 @@ type feedDebugSchedule struct {
 	Discovery   feedDebugDiscovery `json:"discovery"`
 }
 
-// feedDebugDiscovery is what is left of today's discovery quota. A regular
-// check may use it only when the user said or saved something new.
+// feedDebugItem is a live item with the user's reaction to it.
+type feedDebugItem struct {
+	feed.Item
+	Feedback string `json:"feedback,omitempty"`
+	// FeedbackUsed reports that the model sees the reaction: it has a topic,
+	// is recent, and relies only on phone data the user still shares.
+	FeedbackUsed bool `json:"feedback_used,omitempty"`
+}
+
+// feedDebugDiscovery is what is left of today's discovery quota, lowered when
+// feed_preferences asks for fewer. A regular check may use it only when the
+// user said or saved something new.
 type feedDebugDiscovery struct {
 	ItemsLeft         int `json:"items_left"`
 	NotificationsLeft int `json:"notifications_left"`
-	// Fewer reports that discovery feedback lowered the daily item limit.
-	Fewer bool `json:"fewer,omitempty"`
 }
 
 type feedDebugRuntime struct {
@@ -440,12 +450,18 @@ func (s *proactiveFeedService) debugSnapshot() feedDebugSnapshot {
 		Evaluations: s.debug.summaries(feedDebugEvaluation),
 		Deliveries:  s.debug.summaries(feedDebugDelivery),
 	}
-	fewer := s.store.Snapshot().Preferences(s.feedbackSources(cfg)).FewerDiscoveries()
-	items, notify := state.DiscoveryQuota(now, location, fewer)
-	snapshot.Schedule.Discovery = feedDebugDiscovery{ItemsLeft: items, NotificationsLeft: notify, Fewer: fewer}
-	snapshot.Items, _ = s.store.List(feed.MaxItems, "")
-	if snapshot.Items == nil {
-		snapshot.Items = []feed.Item{}
+	// Items, reactions and preferences come from one read, as in an evaluation.
+	store, shared := s.store.Snapshot(), s.feedbackSources(cfg)
+	snapshot.Preferences = store.Preferences(shared)
+	items, notify := state.DiscoveryQuota(now, location, snapshot.Preferences.FewerDiscoveries())
+	snapshot.Schedule.Discovery = feedDebugDiscovery{ItemsLeft: items, NotificationsLeft: notify}
+	live, _ := store.List(feed.MaxItems, "")
+	snapshot.Items = make([]feedDebugItem, 0, len(live))
+	for _, item := range live {
+		snapshot.Items = append(snapshot.Items, feedDebugItem{
+			Item: item, Feedback: store.Feedback(item.ID),
+			FeedbackUsed: store.ModelFeedback(item.ID, shared) != "",
+		})
 	}
 	if snapshot.Dismissed == nil {
 		snapshot.Dismissed = []feed.Dismissal{}
