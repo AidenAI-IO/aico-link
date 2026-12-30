@@ -1496,7 +1496,7 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 			systemPrompt = r.WorkerSystemPrompt()
 		}
 		if req.onWorkerTurn != nil {
-			systemPrompt += "\n\n" + workerReportInstructions
+			systemPrompt += "\n\n" + workerReportInstructions(req.Worker.AllowCommentary)
 			systemPrompt, availableTools = withFinishTool(ctx, systemPrompt, availableTools)
 		}
 		profile = RoleProfile{SystemPrompt: systemPrompt, Tools: availableTools, Worker: true}

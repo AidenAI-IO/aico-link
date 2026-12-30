@@ -356,10 +356,12 @@ Qwen 委派请求按 `event_id` 去重，补充信息可以在不改变
 当前委派的汇报携带 `delegation_id`，提醒和此前会话的结果使用会话级 commentary。
 GPT-Live 要求会话级上下文显式传入 `delegation_id: null`。每次追加上限为 500 个 token，
 适配器保守地按 500 字节的上限在 UTF-8 字符边界处分段。
-GPT-Live、Qwen Live 和 Moss Live 都通过 `session.thinking.append` 静默更新进度，
-仅用 `session.commentary.append` 发送结果和提醒。
-Moss Live 每条消息最多 2,000 个 Unicode 字符。进展只包含
-`<progress>...</progress>` 标签内的文字，不会确认最终结果已送达。
+GPT-Live、Qwen Live 和 Moss Live 都通过 `session.thinking.append` 静默发送 `<progress>`，
+通过 `session.commentary.append` 发送结果和提醒。Moss Live 每条消息最多 2,000 个 Unicode 字符。
+
+GPT-Live 还支持[在一次客户端委派中多次更新](https://developers.openai.com/api/docs/guides/live-delegation#receive-a-client-delegation)。
+Worker 的每条 `<commentary>` 都通过 `session.commentary.append` 发送标签内的文字，
+沿用同一个 `delegation_id`，每次追加使用新的 `event_id`。这不会关闭委派或确认最终结果已送达。
 需要用户操作时，Worker 会给出最终回答，而不是发送进展。
 
 其他提供商会等到会话空闲。支持文本输入的提供商先接收私有消息，再接收回复请求。
@@ -428,8 +430,8 @@ GUI Worker 运行期间，守护进程会保留当前连接。连续 30 秒没�
 
 如果提供商在 GUI 任务运行期间仍因空闲关闭会话，且用户未主动结束对话，守护进程会尝试重连。
 重连期间音频可能中断。未发送的聊天请求会转交新连接；已发送的请求会报告中断，不会自动重发。
-Live 委托 ID 只在原连接有效。尚未绑定的进度会保留到重新绑定、被替换或撤回为止；
-最终结果仍可通过会话级通知送达。
+Live 委派 ID 只在原连接有效。运行中的任务等待重新绑定后再发送进展。如果任务结束时仍未绑定，
+GPT-Live 会先收到队列中的 commentary，再收到最终结果，均作为会话级更新发送。
 
 GUI 任务运行期间，如果只有本地麦克风检测到声音，而提供商始终没有确认该轮输入，
 60 秒看门狗超时后只会解除输入等待，不会结束对话。实际请求或回复停滞时仍会超时。

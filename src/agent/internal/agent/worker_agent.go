@@ -238,7 +238,7 @@ func (r *Runtime) runWorker(ctx context.Context, req RunRequest) (result RunResu
 	input := req.Input
 	systemPrompt := task.SystemPrompt
 	if visible {
-		systemPrompt += "\n\n" + workerReportInstructions
+		systemPrompt += "\n\n" + workerReportInstructions(task.AllowCommentary)
 		systemPrompt, tools = withFinishTool(ctx, systemPrompt, tools)
 	}
 	conversation := []messages.Message{{Role: messages.MessageRoleSystem, Content: systemPrompt}}

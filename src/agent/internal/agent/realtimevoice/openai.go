@@ -180,6 +180,15 @@ func (s *openAISession) SendText(ctx context.Context, text string) error {
 func (*openAISession) CreateResponse(context.Context) error { return nil }
 
 func (s *openAISession) SendCommentary(ctx context.Context, content, status, id string) ([]string, error) {
+	return s.appendLiveUpdate(ctx, liveUpdateEvent(status), content, id)
+}
+
+func (s *openAISession) SendProgressCommentary(ctx context.Context, content, id string) error {
+	_, err := s.appendLiveUpdate(ctx, "session.commentary.append", content, id)
+	return err
+}
+
+func (s *openAISession) appendLiveUpdate(ctx context.Context, kind, content, id string) ([]string, error) {
 	var delegationID any // required JSON null for session-wide context
 	if id != "" {
 		delegationID = id
@@ -189,7 +198,7 @@ func (s *openAISession) SendCommentary(ctx context.Context, content, status, id 
 		chunk, rest := liveAppendChunk(content)
 		eventID := uuid.NewString()
 		frame := map[string]any{
-			"type": liveUpdateEvent(status), "event_id": eventID,
+			"type": kind, "event_id": eventID,
 			"delegation_id": delegationID, "content": chunk,
 		}
 		if err := s.writeJSON(ctx, frame); err != nil {

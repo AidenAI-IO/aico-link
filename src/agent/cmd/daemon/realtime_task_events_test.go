@@ -475,7 +475,15 @@ func testLiveTaskDelivery(t *testing.T, provider string) {
 			return "Bilibili is open.", nil
 		}
 		if prompt == "prepare last month's report" {
-			agenttask.StepRecorderFromContext(ctx)(agenttask.Step{Kind: "progress", Detail: "Found the records."})
+			report := agenttask.StepRecorderFromContext(ctx)
+			report(agenttask.ProgressStep("Found the records."))
+			if provider == "openai" {
+				for _, finding := range []string{"Sales rose.", "Costs fell."} {
+					step := agenttask.ProgressStep(finding)
+					step.Announce = true
+					report(step)
+				}
+			}
 			select {
 			case <-finishReport:
 			case <-ctx.Done():
@@ -659,6 +667,14 @@ func testLiveTaskDelivery(t *testing.T, provider string) {
 	progress := next("session.thinking.append")
 	if progress["delegation_id"] != "report-id" || progress["status"] != running || progress["content"] != "Found the records." {
 		t.Fatalf("unexpected progress: %v", progress)
+	}
+	if provider == "openai" {
+		first, second := next("session.commentary.append"), next("session.commentary.append")
+		if first["content"] != "Sales rose." || second["content"] != "Costs fell." ||
+			first["delegation_id"] != "report-id" || second["delegation_id"] != "report-id" ||
+			first["event_id"] == second["event_id"] {
+			t.Fatalf("unexpected intermediate commentary: %v, %v", first, second)
+		}
 	}
 	// The peer can observe the frame before the local write returns and
 	// settles the milestone. No provider receipt or playback is required.
@@ -1652,6 +1668,74 @@ func TestRealtimeCommentaryProgressAckCannotSettleResult(t *testing.T) {
 	}
 	if pending := events.pending(); len(pending) != 1 || pending[0].Result != "found" {
 		t.Fatalf("progress acknowledgement lost the final result: %+v", pending)
+	}
+}
+
+func TestRealtimeDeferredCommentaryKeepsOrderAcrossFinish(t *testing.T) {
+	q, err := eventqueue.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready, finish := make(chan struct{}), make(chan struct{})
+	tasks := agenttask.NewManager(userAgentRunnerFunc(func(ctx context.Context, _ string) (string, error) {
+		report := agenttask.StepRecorderFromContext(ctx)
+		for _, text := range []string{"one", "one", "two"} {
+			report(agenttask.Step{Kind: "progress", Detail: text, Announce: true})
+		}
+		close(ready)
+		select {
+		case <-finish:
+			return "done", nil
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}))
+	defer tasks.Close()
+	if err := tasks.SetDeliveryQueue(q); err != nil {
+		t.Fatal(err)
+	}
+	task, err := tasks.Submit(agenttask.Request{Prompt: "check orders", AllowCommentary: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	select {
+	case <-ready:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	events := newRealtimeTaskEvents(tasks)
+	// The new connection has no binding. Finish before the reader sees
+	// the second record; it must not skip the first to send the second.
+	if err := events.pushUpdates(func(update agenttask.Task) (bool, error) {
+		if update.Status != agenttask.StatusRunning {
+			t.Fatal("a later finding overtook the unbound one")
+		}
+		close(finish)
+		_, err := tasks.Wait(ctx, task.ID)
+		return false, err
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	var sent []string
+	push := func() error {
+		return events.pushUpdates(func(update agenttask.Task) (bool, error) {
+			sent = append(sent, update.Progress)
+			if len(sent) == 2 {
+				return false, context.Canceled
+			}
+			return true, nil
+		}, func(update agenttask.Task) error {
+			sent = append(sent, update.Result)
+			return nil
+		})
+	}
+	if err := push(); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected interrupted write, got %v", err)
+	}
+	if err := push(); err != nil || strings.Join(sent, ",") != "one,one,one,two,done" || len(q.ListPending()) != 0 {
+		t.Fatalf("retry order: %v, err=%v", sent, err)
 	}
 }
 

@@ -47,7 +47,7 @@ func TestProgressFollowsAppliedGoalUntilTaskStops(t *testing.T) {
 			if err := m.SetDeliveryQueue(q); err != nil {
 				t.Fatal(err)
 			}
-			task, err := m.Create("find the order")
+			task, err := m.Submit(Request{Prompt: "find the order", AllowCommentary: true})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -69,10 +69,18 @@ func TestProgressFollowsAppliedGoalUntilTaskStops(t *testing.T) {
 				t.Fatal("repeated text revived a superseded event")
 			}
 			old := milestone()
-			if _, err := m.Update(task.ID, "find a different order"); err != nil {
+			m.recordStep(task.ID, Step{Kind: "progress", Detail: "first order shipped", Announce: true})
+			before := q.ListPending()
+			if len(before) != 2 {
+				t.Fatalf("expected quiet progress and a spoken finding: %+v", before)
+			}
+			if _, err := m.ApplyDelegation(nil, task.ID, &Request{Prompt: "find a different order", AllowCommentary: true}); err != nil {
 				t.Fatal(err)
 			}
 			report("old goal")
+			if _, ok := m.ResolveProgress(before[1].Event); ok {
+				t.Fatal("old commentary survived goal revision")
+			}
 			if _, ok := m.ResolveProgress(old); ok || len(q.ListPending()) != 0 {
 				t.Fatal("goal update left obsolete progress deliverable")
 			}
@@ -87,6 +95,7 @@ func TestProgressFollowsAppliedGoalUntilTaskStops(t *testing.T) {
 				t.Fatalf("new goal progress = %+v, %v", got, ok)
 			}
 			if terminal == StatusCancelled {
+				m.recordStep(task.ID, Step{Kind: "progress", Detail: "second order shipped", Announce: true})
 				if _, _, err := m.Cancel(task.ID); err != nil {
 					t.Fatal(err)
 				}

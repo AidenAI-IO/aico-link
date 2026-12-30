@@ -277,7 +277,13 @@ type CommentarySender interface {
 	SendCommentary(ctx context.Context, content, status, delegationID string) ([]string, error)
 }
 
-// Live progress updates the current delegation without announcing or closing it.
+// ProgressCommentarySender can announce a finding without completing the
+// delegation. Other Live providers continue to receive quiet progress only.
+type ProgressCommentarySender interface {
+	SendProgressCommentary(ctx context.Context, content, delegationID string) error
+}
+
+// Ordinary progress updates the delegation without announcing or closing it.
 func liveUpdateEvent(status string) string {
 	if status == "in_progress" {
 		return "session.thinking.append"
