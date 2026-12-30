@@ -111,7 +111,7 @@ const feedDiscoveryInstructions = `
 - Consider any interest the user has expressed or a plain fact about their life, found in the input or with recall_memory. When there is none, publish no discovery.`
 
 const feedRegularDiscoveryInstructions = `
-- Only consider an interest or life fact newly expressed by the user or newly recorded since the last review. If none is clear, do not look for a discovery or search for one. Use only this review's new material from `
+- Only consider an interest or life fact newly expressed by the user or newly recorded since the last review. The full user_md and now_md are context only. The document_changes field lists added or revised entries. If no new interest or life fact is clear, do not look for a discovery or search for one. Use only this review's new material from `
 
 const feedDiscoveryRules = `
 - Never infer an interest from health data or from where the user has been.
