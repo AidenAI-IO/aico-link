@@ -234,6 +234,12 @@ var liveActivityTools = map[string]liveActivityTool{
 		short: liveActivityCopy{"整理结果", "Summarize"},
 		step:  liveActivityCopy{"正在整理结果", "Preparing results"},
 	},
+	toolRequestPhoneUnlock: {
+		stage: LiveActivityStageActing,
+		label: liveActivityCopy{"请求解锁手机", "Request phone unlock"},
+		short: liveActivityCopy{"请求解锁", "Unlock"},
+		step:  liveActivityCopy{"正在请求你解锁手机", "Asking you to unlock your phone"},
+	},
 	toolWaitForWakeup: {
 		stage: LiveActivityStageActing,
 		label: liveActivityCopy{"等待唤醒", "Wait for wake-up"},
