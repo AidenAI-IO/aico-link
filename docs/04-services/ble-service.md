@@ -105,7 +105,7 @@ pairing closes the window early. A service restart never opens the window by
 itself. While a user-initiated window is active, the service also reconciles the
 actual BlueZ `Pairable` and `Discoverable` properties because bond removal and
 other BlueZ state changes can reset them independently of the service state.
-The Wake advertisement is registered once per `ble_service`/BlueZ lifetime and
+The HID advertisement is registered once per `ble_service`/BlueZ lifetime and
 keeps a stable service UUID and board identity. Opening, refreshing, or closing
 the pairing window never unregisters or recreates the advertisement; only the
 adapter pairing properties and pairing-agent authorization change.
@@ -265,9 +265,8 @@ than arbitrary local publishers.
 ```
 
 Opens or refreshes the configured connection window. Existing bonds are kept
-and do not cause a conflict; the window closes after the App completes the
-encrypted read and subscribes to Wake notifications, or when the deadline
-expires.
+when the window opens. It closes on detection of a single trusted, connected
+bond or at the deadline. Neither a Wake read nor a subscription is required.
 
 ### `disconnect`
 
@@ -295,7 +294,7 @@ it and preserve both sides of the system bond.
 
 ## Agent HTTP API
 
-The companion app reaches the pairing operations through the Agent on USB ECM:
+The companion app reaches the pairing operations through the Agent:
 
 | Method | Path | Purpose |
 | --- | --- | --- |

@@ -2,12 +2,13 @@
 sidebar_position: 6
 ---
 
-# BLE Service：配对、手机通知与后台唤醒
+# BLE Service：蓝牙 HID、配对、手机通知与后台唤醒
 
 `ble_service` 负责 Aico Link 的低功耗蓝牙（BLE）集成。它在 `hci0` 上通过 BlueZ
-同时承担两种角色：
+承担以下角色：
 
-- BLE 外设（Peripheral）：广播一个 Aico Link Wake 服务，供 iOS 配套 App 订阅。
+- BLE 外设（Peripheral）：广播 HID（0x1812），并通过 GATT 提供 Wake 服务。
+  报告格式和手机设置参见[连接模式](usb-hid.md)。
 - ANCS 消费者（Consumer）：订阅已配对 iPhone 提供的 Apple 通知中心服务（Notification
   Center Service），并对系统通知事件进行归一化处理。
 - Android 通知接收端：接收配套 App 通过仅限 USB 的 Agent HTTP API 转发的、已归一化的通知变更。
@@ -68,22 +69,16 @@ Wake 服务注册在固定的 GATT 句柄上：服务 `0x0013`，Wake 值 `0x001
 App 要求服务 UUID、显示名称和完整标识全部匹配才会配对，因此附近名称后缀相同的开发板不会被误选。
 
 Wake 特征值具有加密的读取操作。配套 App 在连接后执行该读取，促使 iOS 启动 SMP 并弹出系统配对对话框。
-不注册任何 HOGP 服务；USB 仍然是唯一的 HID 控制通路。
+Android 可以直接通过系统蓝牙设置配对。
 
-即使不存在绑定，`ble_service` 启动时也处于不可配对、不可发现状态。iOS App 会通过 USB ECM
-显式调用 Agent 配对 API；只有这时服务才会打开一个五分钟的配对窗口。App 会先读取开发板稳定的
-`device_name` 和抗冲突的 `board_identity`，并且只连接同时携带这两个值的 Wake 服务广播者。
-只有当 Wake 订阅和一次成功的加密 Wake 读取都在当前窗口内发生（顺序不限）时，窗口才会关闭。
-仅有通知订阅并不会关闭窗口：Wake 的 CCCD 没有加密要求，因此 iOS 可能在一条它还无法解密的链路上订阅，
-或恢复缓存的 CCCD。当 iOS 已忘记开发板而 BlueZ 仍保留旧密钥时就会出现这种情况。
-如果在那时关闭窗口，内核会以 "Pairing not supported" 应答手机的下一次 SMP Pairing Request。
-已有绑定不会阻止显式的 Connect 操作重新打开窗口。在窗口之外，只有被选中的受信任手机才会获得授权。
+App 通过 USB 或已认证的 Wi-Fi HTTPS 打开配对窗口。服务检测到唯一已连接且受信任的绑定设备后关闭窗口。
+只有该设备可以接收输入。HID 就绪还要求键盘和指针通知已开启，无需订阅 Wake。
 `/etc/aico_ble_service.conf` 中的 `PAIRING_WINDOW_SECONDS` 控制用户发起的窗口的最长时间。
 
 五分钟是一个上限，用于容忍蓝牙权限授予和 iOS 确认带来的延迟；App 会立即开始扫描，配对成功后窗口会提前关闭。
 服务重启本身绝不会打开窗口。在用户发起的窗口有效期间，服务还会核对 BlueZ 实际的 `Pairable` 和
 `Discoverable` 属性，因为删除绑定和 BlueZ 的其他状态变化可能会独立于服务状态重置这些属性。
-Wake 广播在每个 `ble_service`/BlueZ 生命周期内只注册一次，并保持稳定的服务 UUID 和开发板标识。
+HID 广播在每个 `ble_service`/BlueZ 生命周期内只注册一次，并保持稳定的服务 UUID 和开发板标识。
 打开、刷新或关闭配对窗口都不会注销或重新创建广播；变化的只有适配器的配对属性和配对代理的授权。
 
 App 只报告实时连接状态。绑定只是重连缓存，不能证明 App Wake 会话已连接。每次显式的 Connect
@@ -148,6 +143,11 @@ ANCS 订阅独立于配套 App 的 Wake 订阅。Wake 是否可用只影响按�
 
 帧格式为通用的 12 字节 UDS 信封，详见 [Unix 域 Socket 协议](../07-protocols/uds-protocol.md)。
 
+### `hid_report`
+
+通过服务套接字发送 `op` 为 `hid_report` 的请求，包含数字 `report_id` 和 Base64 编码的 `report`。
+状态中包含 `hid_ready` 和 `hid_pointer_mode`。断开连接或挂起时拒绝写入。输入结果未知时请勿重试。
+
 ### `status`
 
 ```json
@@ -207,8 +207,7 @@ ANCS 订阅独立于配套 App 的 Wake 订阅。Wake 是否可用只影响按�
 {"op":"pairing_start"}
 ```
 
-打开或刷新配置的连接窗口。已有绑定会保留，不会造成冲突；当 App 完成加密读取并订阅 Wake 通知，
-或截止时间到期时，窗口关闭。
+打开或刷新配置的连接窗口。已有绑定会保留，不会造成冲突；检测到唯一已连接且受信任的绑定设备或到达截止时间时，窗口关闭。无需读取或订阅 Wake。
 
 ### `disconnect`
 
@@ -232,7 +231,7 @@ ANCS 订阅独立于配套 App 的 Wake 订阅。Wake 是否可用只影响按�
 
 ## Agent HTTP API
 
-配套 App 通过 USB ECM 上的 Agent 访问配对操作：
+配套 App 通过 Agent 访问配对操作：
 
 | 方法 | 路径 | 用途 |
 | --- | --- | --- |
@@ -242,7 +241,7 @@ ANCS 订阅独立于配套 App 的 Wake 订阅。Wake 是否可用只影响按�
 | `POST` | `/api/bluetooth/disconnect` | 断开物理 BLE/ANCS 链路，但不删除绑定 |
 | `POST` | `/api/phone-notifications/events` | 接收一批 Android 通知变更 |
 
-蓝牙控制和手机通知写入只接受来自开发板 USB ECM 地址（`192.168.42.1/24`）或回环地址的请求；
+启动配对也支持经过认证的 Wi-Fi HTTPS。其他蓝牙控制和手机通知写入只接受来自开发板 USB ECM 地址（`192.168.42.1/24`）或回环地址的请求；
 通过 Wi-Fi 或其他监听器到达的请求会收到 `403`。Android 通知内容通过这条本地 USB 通路传输。
 正常的 iOS App 流程会先停用其 CoreBluetooth 重连循环，再请求 BlueZ 断开共享的物理链路。
 BLE 密钥、iOS ANCS 内容和手机桥接命令负载都不会经过这些端点。

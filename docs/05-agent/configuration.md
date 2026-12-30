@@ -119,7 +119,7 @@ Saving through Config Web queues runtime application. See the
 and [status API](../04-services/device-management-api.md#configuration-save-response).
 Mode, model/provider, audio/VAD, and hardware-client changes rebuild the affected
 components after current work drains. Ordinary limits and policies apply to
-subsequent work. USB pointer descriptor and keyboard layout changes remain
+subsequent work. Bluetooth pointer descriptor and keyboard layout changes remain
 pending across Agent restarts until an explicit board reboot. Every queued application logs one outcome line
 to `log/agent.log`: `config_applied` with the applied revision and duration, or
 `config_apply_failed` with the error. Editing the TOML outside Config Web

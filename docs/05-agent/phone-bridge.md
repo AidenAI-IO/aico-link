@@ -208,9 +208,9 @@ WebSocket's core value:
    Bridge reports `fgs_bridge_enabled` through HTTP queue polling.
 3. The board maintains `bridge_connected`, `platform`, `last_heartbeat_at`,
    `app_state`, return-entry and background-bridge fields, plus the latest
-   environment snapshot. `hid_connection_id` identifies the current physical
+   environment snapshot. `hid_connection_id` identifies the current
    Bluetooth HID session from BLE readiness. It remains stable across
-   WebSocket reconnects and HTTP/FGS fallback, and changes only after HID disconnects and reconnects.
+   WebSocket reconnects and HTTP/FGS fallback, and changes when HID loses and regains readiness.
 4. Before each conversational run, the Agent filters App-only tools and actions
    using foreground Phone Bridge, Dynamic Island restore, PiP/FGS polling, BLE
    Wake, and BLE notification-query capabilities.
@@ -219,8 +219,8 @@ WebSocket's core value:
 
 The Agent associates cached phone screen dimensions with
 `hid_connection_id`. A heartbeat timeout therefore does not discard the
-dimensions while the same Bluetooth HID session remains active. A Bluetooth
-disconnect invalidates the cache before a new host session can reuse it.
+dimensions while the same Bluetooth HID session remains active. Loss of HID
+readiness invalidates the cache before a new host session can reuse it.
 
 Screenshots also fall back to `phone_screen.json` in the Agent config
 directory when no live report exists, for example after an Agent restart while

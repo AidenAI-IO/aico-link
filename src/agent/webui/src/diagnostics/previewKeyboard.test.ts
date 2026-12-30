@@ -20,7 +20,7 @@ class Socket {
     this.onmessage({ data });
   }
 }
-function setup() {
+function setup(source = "adb") {
   vi.stubGlobal("WebSocket", Socket);
   vi.spyOn(document, "hidden", "get").mockReturnValue(false);
   const canvas = document.createElement("canvas");
@@ -29,7 +29,7 @@ function setup() {
   canvas.getBoundingClientRect = () => new DOMRect(0, 0, 300, 600);
   canvas.setPointerCapture = vi.fn();
   const frame = {
-    source: "adb",
+    source,
     frame_seq: 42,
     width: 1200,
     height: 2608,
@@ -37,9 +37,10 @@ function setup() {
   };
   const status = vi.fn();
   send.mockResolvedValue({ ok: true });
+  const single = vi.fn();
   detach = attachIOSGestures(canvas, "phone", {
     frame: () => frame,
-    single: vi.fn(),
+    single,
     show: vi.fn(),
     status,
   });
@@ -60,7 +61,7 @@ function setup() {
         clipboardData: { getData: () => s },
       }),
     );
-  return { canvas, key, frame, status, pointer, paste };
+  return { single, canvas, key, frame, status, pointer, paste };
 }
 afterEach(() => {
   detach();
@@ -101,6 +102,37 @@ it("focuses the phone on click and queues keystrokes until touch release", async
     { type: "keyboard_tap", keys: ["enter"] },
   ]);
 });
+
+it.each([true, false])(
+  "waits for iOS release acknowledgement before typing (success %s)",
+  async (ok) => {
+    const { key, pointer, frame, single } = setup("sck");
+    let finish!: (ok: boolean) => void;
+    const result = new Promise<boolean>((resolve) => {
+      finish = resolve;
+    });
+    single.mockReturnValue(result);
+    pointer("down");
+    key("a");
+    frame.frame_seq += 50;
+    pointer("up");
+    key("b");
+    expect(single).toHaveBeenCalledOnce();
+    expect(send).not.toHaveBeenCalled();
+    finish(ok);
+    await result;
+    if (ok)
+      expect(send.mock.calls[0][1]).toMatchObject({
+        text: "ab",
+        frame_seq: 92,
+      });
+    else {
+      expect(send).not.toHaveBeenCalled();
+      key("c");
+      expect(send.mock.calls[0][1]).toMatchObject({ text: "c" });
+    }
+  },
+);
 
 it("bounds paste, preserves order and leaves local shortcuts alone", async () => {
   const { canvas, key, paste, status } = setup();

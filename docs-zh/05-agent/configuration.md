@@ -96,7 +96,7 @@ Agent 守护进程接受 `-dir` 参数，即它工作所用的数据目录。`ag
 
 ## 在线应用更改
 
-通过 Config Web 保存会将运行时应用加入队列。参见 [应用策略](../04-services/config-web.md#配置应用策略) 和 [状态 API](../04-services/device-management-api.md#配置保存响应)。模式、模型/提供商、音频/VAD 和硬件客户端的更改，会在当前工作完成后重建受影响的组件。普通的限制和策略会应用于之后的工作。USB 指针描述符和键盘布局的更改会跨 Agent 重启保持待处理状态，直到显式重启开发板。每次排队的应用都会向 `log/agent.log` 写入一行结果：带有已应用 revision 和耗时的 `config_applied`，或带有错误的 `config_apply_failed`。在 Config Web 之外编辑 TOML 需要显式的重新加载请求或重启服务；没有文件监视器。
+通过 Config Web 保存会将运行时应用加入队列。参见 [应用策略](../04-services/config-web.md#配置应用策略) 和 [状态 API](../04-services/device-management-api.md#配置保存响应)。模式、模型/提供商、音频/VAD 和硬件客户端的更改，会在当前工作完成后重建受影响的组件。普通的限制和策略会应用于之后的工作。蓝牙指针描述符和键盘布局的更改会跨 Agent 重启保持待处理状态，直到显式重启开发板。每次排队的应用都会向 `log/agent.log` 写入一行结果：带有已应用 revision 和耗时的 `config_applied`，或带有错误的 `config_apply_failed`。在 Config Web 之外编辑 TOML 需要显式的重新加载请求或重启服务；没有文件监视器。
 
 ## Agent 自我配置
 
@@ -253,9 +253,6 @@ llm_http_retention_days = 7
 keyboard_layout = "qwerty"
 
 [advanced_settings.hardware.hid]
-keyboard_device = "/dev/hidg0"
-mouse_device = "/dev/hidg1"
-android_keyboard_device = "/dev/hidg2"
 frame_socket = "/run/frame_service/frame_service.sock"
 ```
 
@@ -376,9 +373,6 @@ backend = "auto"
 keyboard_layout = "qwerty"
 
 [advanced_settings.hardware.hid]
-keyboard_device = "/dev/hidg0"
-mouse_device = "/dev/hidg1"
-android_keyboard_device = "/dev/hidg2"
 frame_socket = "/run/frame_service/frame_service.sock"
 ```
 
@@ -997,13 +991,13 @@ Config Web 在记忆设置中暴露 `retention_days`。生命周期和租约字�
 
 | 字段 | 默认值 | 说明 |
 | ------------- | ------- | ----------- |
-| `device_type` | `iOS`   | 用于 USB HID 描述符和 Agent 全局设备状态的目标主机类型。可接受的值：`iOS`、`Android`、`macOS`、`windows`、`linux`。`iOS` 推导出 HID `pointer_mode = "touchpad"`（需要在 iPhone 上开启缩放），`Android` 推导出 `"touchscreen"`，`macOS`、`windows` 和 `linux` 推导出 `"absolute"`。改变指针模式的更改需要重启，以便重新枚举 USB 描述符；在 `macOS`、`windows` 和 `linux` 之间切换则在线生效。 |
+| `device_type` | `iOS`   | 用于 蓝牙 HID 描述符和 Agent 全局设备状态的目标主机类型。可接受的值：`iOS`、`Android`、`macOS`、`windows`、`linux`。`iOS` 推导出 HID `pointer_mode = "touchpad"`（需要在 iPhone 上开启缩放），`Android` 推导出 `"touchscreen"`，`macOS`、`windows` 和 `linux` 推导出 `"absolute"`。改变指针模式的更改需要重启，以便加载新的蓝牙 HID 配置；在 `macOS`、`windows` 和 `linux` 之间切换则在线生效。 |
 
 ## `[basic_settings.device.hid]`
 
 | 字段 | 默认值 | 说明 |
 | ----------------- | -------- | ----------- |
-| `keyboard_layout` | `qwerty` | 手机如何解释外接 USB HID 键盘：`qwerty`、`azerty` 或 `qwertz`。参见 [USB HID](../04-services/usb-hid.md)。 |
+| `keyboard_layout` | `qwerty` | 手机如何解释外接 蓝牙 HID 键盘：`qwerty`、`azerty` 或 `qwertz`。参见 [蓝牙 HID](../04-services/usb-hid.md)。 |
 
 ## `[advanced_settings.hardware.hid]`
 
@@ -1011,11 +1005,8 @@ Config Web 在记忆设置中暴露 `retention_days`。生命周期和租约字�
 
 | 字段 | 默认值 | 说明 |
 | --- | --- | --- |
-| `keyboard_device`         | `/dev/hidg0`                            | 键盘 HID 设备 |
-| `mouse_device`            | `/dev/hidg1`                            | 鼠标/触摸 HID 设备 |
-| `android_keyboard_device` | `/dev/hidg2`                            | Consumer Control HID 设备（`hid.usb2`），在 `[basic_settings.device].device_type = "Android"` 时用于 Android 扩展按键，在其他设备类型下用于媒体/音量/亮度/截图按键 |
 | `frame_socket`            | `/run/frame_service/frame_service.sock` | 截图工具使用的 Frame Service socket |
-| `input_backend`           | `hid`                                   | 点击/触摸/键盘工具的底层输入后端。`hid` 写入 USB HID 报告；`adb` 使用已配对的 Android ADB 连接以及 `adb shell input`/ADBKeyboard 命令。原子触摸程序还会尝试 `getevent`/`sendevent`，在原始事件注入被阻止时回退到 `input touchscreen motionevent`。 |
+| `input_backend`           | `hid`                                   | 点击/触摸/键盘工具的底层输入后端。`hid` 写入 蓝牙 HID 报告；仅桌面端的 `adb` 后端使用已配对的 Android ADB 连接以及 `adb shell input`/ADBKeyboard 命令。原子触摸程序还会尝试 `getevent`/`sendevent`，在原始事件注入被阻止时回退到 `input touchscreen motionevent`。 |
 
 ## `[voice_settings.classic.tts.providers.<name>]` 和 `[voice_settings.classic.stt.providers.<name>]`
 

@@ -66,7 +66,7 @@ func (c *ADB) WirelessJPEG(ctx context.Context) (*FrameMetadata, []byte, error) 
 			return nil, nil, err
 		}
 		probe, cancel := context.WithTimeout(ctx, adbScreenCaptureTimeout)
-		data, _, err := RunADB(probe, path, "-s", c.wirelessSerial, "exec-out", "screencap", "-j")
+		data, stderr, err := RunADB(probe, path, "-s", c.wirelessSerial, "exec-out", "screencap", "-j")
 		timedOut := probe.Err()
 		cancel()
 		if timedOut != nil {
@@ -84,7 +84,23 @@ func (c *ADB) WirelessJPEG(ctx context.Context) (*FrameMetadata, []byte, error) 
 			}
 			return meta, data, nil
 		}
-		if c.seq.Load() != 0 {
+		// Only a positive indication of an older screencap warrants a
+		// permanent fallback. An offline transport may recover on retry.
+		unsupported := bytes.HasPrefix(data, []byte("\x89PNG\r\n\x1a\n"))
+		for _, output := range [][]byte{data, stderr} {
+			if len(output) > 4096 {
+				continue
+			}
+			msg := strings.ToLower(string(output))
+			if strings.Contains(msg, "unknown option") || strings.Contains(msg, "invalid option") ||
+				strings.Contains(msg, "unrecognized option") || strings.Contains(msg, "usage: screencap") {
+				unsupported = true
+			}
+		}
+		if !unsupported || c.seq.Load() != 0 {
+			if err != nil {
+				return nil, nil, err
+			}
 			return nil, nil, fmt.Errorf("wireless ADB returned no JPEG")
 		}
 		// Probe just once per new connection on older Android versions.

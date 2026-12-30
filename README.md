@@ -74,7 +74,8 @@ Target display
     -> screenshot tool
     -> Go Agent
     -> HID tools
-    -> /dev/hidg0, /dev/hidg1, and /dev/hidg2
+    -> ble_service (Unix domain socket)
+    -> Bluetooth HID
     -> target device input
 
 Board audio
@@ -85,7 +86,7 @@ Board audio
     -> audio_service playback
 ```
 
-At runtime, the Agent is intentionally decoupled from C++ service internals: Frame and Audio capabilities go through Unix domain sockets, while device control goes through the Linux USB gadget HID device nodes.
+The Agent uses Unix domain sockets for frame, audio and BLE services. Both wired and wireless modes send input through Bluetooth HID. USB provides networking. Wireless capture replaces the HDMI path with the selected screen source.
 
 ## Quick Start
 

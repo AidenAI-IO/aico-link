@@ -178,8 +178,8 @@ func TestRegisterEnterTextToolPropagatesBridgeIsolationBypass(t *testing.T) {
 
 	localTools := NewBuiltinToolSetFromConfig(Config{Device: DeviceConfig{DeviceType: "iOS"}}, ProxyConfig{})
 	localTools.RegisterEnterTextTool(&testModelResolver{model: &scriptedModel{}}, func() string { return "iOS" })
-	if registeredEnterTextTool(t, localTools).allowIOSKeyboardIsolationBypass {
-		t.Fatal("local iOS hardware must keep requiring USB keyboard isolation for enter_text")
+	if !registeredEnterTextTool(t, localTools).allowIOSKeyboardIsolationBypass {
+		t.Fatal("Bluetooth enter_text must bypass USB keyboard isolation")
 	}
 }
 

@@ -568,9 +568,11 @@ func NewServer(runtime *Runtime, addr string) *Server {
 		semanticEvents:          newSemanticEventBroadcaster(512),
 		storageMonitor:          runtime.storageMonitor,
 	}
-	s.iosInput = newIOSCaptureInput(s.bluetoothServiceSocketPath())
-	if runtime.ConfigSnapshot().DevicePlatformOrDefault() == "android" {
-		s.iosInput.HIDProvider = mnk.NewHIDProvider(newBLEPointer("touchscreen"), s.iosInput.text.tool.dev, newBLEDevice(s.bluetoothServiceSocketPath(), ble.ConsumerReport), nil, true, mnk.DefaultKeyboardLayout, nil)
+	inputConfig := runtime.ConfigSnapshot()
+	layout := inputConfig.HID.KeyboardLayoutOrDefault()
+	s.iosInput = newIOSCaptureInput(s.bluetoothServiceSocketPath(), layout)
+	if inputConfig.DevicePlatformOrDefault() == "android" {
+		s.iosInput.HIDProvider = mnk.NewHIDProvider(newBLEPointer("touchscreen"), s.iosInput.text.tool.dev, newBLEDevice(s.bluetoothServiceSocketPath(), ble.ConsumerReport), nil, true, layout, nil)
 	}
 	s.semanticEvents.observe = s.observeSemanticEvent
 	if tool, ok := runtime.Tool("recall_session_chunks"); ok {

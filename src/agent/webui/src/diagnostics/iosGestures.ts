@@ -13,7 +13,7 @@ type Contacts = [Point] | Pair;
 type Input = "touch" | "mouse" | "wheel" | "gesture";
 type Callbacks = {
   frame: () => Frame | null;
-  single: (action: object, frame: Frame) => void;
+  single: (action: object, frame: Frame) => Promise<boolean | undefined>;
   show: (points: Pair | null) => void;
   status: (message: string) => void;
   typing?: (active: boolean) => void;
@@ -135,11 +135,12 @@ export function attachIOSGestures(
   let pointer: ReturnType<typeof openGesture> | undefined;
   let channel: WebSocket | undefined;
   let touchDelay: ReturnType<typeof setTimeout>;
+  let sending = false;
   const keyboard = attachPreviewKeyboard(
     canvas,
     peer,
     view,
-    () => !!(first || pointer || pinch),
+    () => !!(sending || first || pointer || pinch),
   );
   let input: Input | undefined;
   let center: Point = { x: 500, y: 500 };
@@ -210,7 +211,7 @@ export function attachIOSGestures(
   }
   function begin(kind: Input, points: Pair) {
     clearTimeout(touchDelay);
-    if (pinch || keyboard.busy() || !view.frame()) return;
+    if (sending || pinch || keyboard.busy() || !view.frame()) return;
     input = kind;
     first = undefined;
     pair = points;
@@ -260,6 +261,7 @@ export function attachIOSGestures(
       if (
         !frame ||
         e.button !== 0 ||
+        sending ||
         keyboard.busy() ||
         pointer ||
         performance.now() - frame.rendered > 2000
@@ -340,9 +342,21 @@ export function attachIOSGestures(
         pointer?.update([position(e)], true);
         return;
       }
+      const frame = view.frame();
+      if (
+        !frame ||
+        document.hidden ||
+        performance.now() - frame.rendered > 2000 ||
+        frame.source !== first.frame.source ||
+        frame.width !== first.frame.width ||
+        frame.height !== first.frame.height ||
+        frame.frame_seq < first.frame.frame_seq
+      ) {
+        reset("Gesture canceled. Wait for a fresh frame.");
+        return;
+      }
       const {
         point: { x, y },
-        frame,
         at,
       } = first;
       first = undefined;
@@ -357,12 +371,19 @@ export function attachIOSGestures(
           : performance.now() - at >= 500
             ? "long_press"
             : "tap";
-      view.single(
-        type === "swipe"
-          ? { type, x, y, end_x: end.x, end_y: end.y }
-          : { type, x, y },
-        frame,
-      );
+      sending = true;
+      function settled(ok?: boolean) {
+        sending = false;
+        if (!listeners.signal.aborted) keyboard.afterGesture(ok === true);
+      }
+      void Promise.resolve(
+        view.single(
+          type === "swipe"
+            ? { type, x, y, end_x: end.x, end_y: end.y }
+            : { type, x, y },
+          frame,
+        ),
+      ).then(settled, () => settled(false));
     },
     options,
   );

@@ -117,11 +117,19 @@ func (a *adbVideoSession) stream(ctx context.Context, fps, bitrate int, consume 
 	if _, err = io.ReadFull(reader, codec[:]); err != nil || string(codec[:]) != "h264" {
 		return errors.New("invalid scrcpy video header")
 	}
+	started := false
 	return readScrcpy(reader, func(meta *screenprovider.FrameMetadata, data []byte) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		if !started {
+			// The first frame must arrive promptly. Static screens may then
+			// remain silent indefinitely. Cancellation closes the socket.
+			if err := conn.SetReadDeadline(time.Time{}); err != nil {
+				return err
+			}
+			started = true
+		}
 		return consume(meta, data)
 	})
 }

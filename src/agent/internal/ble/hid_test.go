@@ -69,6 +69,14 @@ func TestHIDProfileAndReportGuards(t *testing.T) {
 	b.hid.inputs[KeyboardReport].StopNotify()
 	blocked("subscription stopped")
 	b.hid.inputs[KeyboardReport].StartNotify()
+	offline := fakePhone()
+	offline[testPhone][blueZDeviceInterface]["Connected"] = dbus.MakeVariant(false)
+	rescan(offline, 1)
+	blocked("bonded but offline")
+	rescan(fakePhone(), 1)
+	if !b.service.Status().HIDReady {
+		t.Fatal("bonded reconnect lost CCC subscriptions")
+	}
 	rescan(fakePhone(), 2)
 	blocked("multiple bonds")
 	other := dbus.ObjectPath("/org/bluez/hci0/dev_00_11_22_33_44_66")

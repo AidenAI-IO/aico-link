@@ -157,6 +157,18 @@ func TestPhoneLinkAdmissionAndMode(t *testing.T) {
 	if l.ticket == "" {
 		t.Fatal("missing ticket")
 	}
+	setup, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	l.setupCancel = cancel
+	release, _, _ = s.runtime.devicePermission.tryAcquire("worker")
+	const stop = `{"mode":"wireless","platform":"android","source":"stop"}`
+	change(true, usb, "", stop, 401)
+	change(true, usb, token, stop, 200)
+	release()
+	if setup.Err() == nil || l.ticket != "" {
+		t.Fatal("USB stop did not cancel pending setup")
+	}
+	change(false, lan, token, share, 200)
 	change(false, lan, token, `{"mode":"wireless","platform":"ios","source":"stop"}`, 200)
 	if l.ticket != "" {
 		t.Fatal("stale ticket after stop")

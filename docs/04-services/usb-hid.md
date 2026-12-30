@@ -4,7 +4,7 @@ sidebar_position: 7
 
 # Connection modes and Bluetooth HID
 
-In Aico App open **Settings → Connection mode and wireless setup**. The
+In Aico App open **My Aico → Connection mode and wireless setup**. The
 selection controls where the Agent, Debug, and Video Preview get a screen.
 Both modes send keyboard, touch, and media reports through the
 [BLE service](ble-service.md). USB exposes networking only. After updating
@@ -21,7 +21,7 @@ the firmware, reboot the board and pair Bluetooth before testing input.
 For a phone without USB, connect a computer to the board over USB. Open
 `http://192.168.42.1`, configure Wi-Fi and the phone type, set a device password
 and enable **LAN access**. On the same Wi-Fi, open wireless settings from
-onboarding or Settings in Aico App. Select a discovered board or enter the
+onboarding or My Aico in Aico App. Select a discovered board or enter the
 Wi-Fi IP shown on the computer. Compare the verification codes on both
 screens before entering the device password. No ID entry is required. Select wireless mode in the App and approve screen sharing
 on the phone. Pair Bluetooth for input. The computer can be disconnected
@@ -38,7 +38,7 @@ For setup with a USB-capable phone, follow these steps.
    **Accessibility → Zoom**, leave it at 1× and turn off AssistiveTouch.
    A connected hardware keyboard may hide the software keyboard.
 3. Tap **Board Wi-Fi** and join the same local network as the phone. Either a
-   single trusted Bluetooth bond or a private Wi-Fi IPv4 address unlocks
+   single trusted Bluetooth bond or a global-unicast Wi-Fi IPv4 address (including private LAN addresses) unlocks
    **Wireless mode**. Bluetooth alone cannot carry screen data.
 4. Select **Wireless mode**. Enable LAN access and set a device password if
    needed. This also affects the terminal and SSH. Tap **Connect and remember
@@ -46,7 +46,7 @@ For setup with a USB-capable phone, follow these steps.
    if another power supply is available.
 5. Select **Share entire screen** and approve the OS prompt. For ReplayKit
    tap the recording control, choose Aico Link and start the broadcast within
-   two minutes. Stop ReplayKit using Control Center. Android provides a Stop
+   two minutes. Stop ReplayKit in the App or Control Center. Android provides a Stop
    notification. Protected content may be blank. Screen images may include
    notifications and can be sent to the configured model during a task.
 6. To switch back, attach USB and video, stop sharing and select **Wired mode**.

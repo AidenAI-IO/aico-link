@@ -97,6 +97,7 @@ var touchpadMap = []byte{
 type hidState struct {
 	mu        sync.Mutex
 	peer      dbus.ObjectPath
+	bond      dbus.ObjectPath
 	suspended bool
 	inputs    map[byte]*hidInput
 }
@@ -244,10 +245,16 @@ func (b *blueZBackend) reconcileHID(objects managedObjects, trusted dbus.ObjectP
 		b.hid.suspended = false
 	}
 	b.hid.peer = peer
-	if len(connected) == 0 {
+	// BlueZ retains CCC subscriptions for a bonded central. Keep them
+	// through link loss, but never transfer them to a replacement bond.
+	if b.hid.bond.IsValid() && (bonds != 1 || trusted != b.hid.bond) {
 		for _, r := range b.hid.inputs {
 			r.notifying = false
 		}
+		b.hid.bond = ""
+	}
+	if bonds == 1 && trusted.IsValid() {
+		b.hid.bond = trusted
 	}
 	b.hid.mu.Unlock()
 	// System Bluetooth pairing has no companion Wake subscription.

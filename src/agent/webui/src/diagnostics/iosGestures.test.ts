@@ -32,6 +32,7 @@ function setup(source = "sck", mouse = false) {
   const canvas = document.createElement("canvas");
   canvas.setPointerCapture = vi.fn();
   canvas.getBoundingClientRect = () => new DOMRect(10, 20, 300, 600);
+  let sequence = 38;
   const single = vi.fn();
   const show = vi.fn();
   detach = attachIOSGestures(canvas, "phone", {
@@ -43,7 +44,7 @@ function setup(source = "sck", mouse = false) {
       width: 592,
       height: 1280,
       rendered: performance.now(),
-      frame_seq: 38,
+      frame_seq: sequence,
     }),
   });
   const pointer = (name: string, id: number, x: number, alt = false) => {
@@ -59,13 +60,33 @@ function setup(source = "sck", mouse = false) {
     });
     canvas.dispatchEvent(e);
   };
-  return { canvas, single, show, pointer };
+  return {
+    canvas,
+    single,
+    show,
+    pointer,
+    advance: () => {
+      sequence += 60;
+    },
+  };
 }
 afterEach(() => {
   detach();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+it("uses a fresh release frame after a long press", () => {
+  const { pointer, single, advance } = setup();
+  pointer("down", 1, 120);
+  vi.advanceTimersByTime(3000);
+  advance();
+  pointer("up", 1, 120);
+  expect(single).toHaveBeenCalledWith(
+    expect.objectContaining({ type: "long_press" }),
+    expect.objectContaining({ frame_seq: 98 }),
+  );
 });
 
 it("turns a second touch into a live pinch without a trailing tap or swipe", () => {

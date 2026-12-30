@@ -58,6 +58,7 @@ it("reports cumulative losses and recent mean jitter-buffer residence time", () 
 it("bridges late metadata briefly without extending freshness or crossing a resize", () => {
   const read = frameTracker();
   const first = read(headers, 588, 1280, 100);
+  expect(first).not.toBeNull();
   expect(read(undefined, 588, 1280, 175)).toBe(first);
   expect(read(undefined, 588, 1280, 251)).toBeNull();
   read(headers, 588, 1280, 300);

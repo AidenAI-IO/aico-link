@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,13 +20,26 @@ func configForRunningBLE(cfg agent.Config) (agent.Config, error) {
 	if socket == "" {
 		return cfg, nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	// The BLE service can still be binding its socket at boot. Never
+	// substitute the next boot's persisted layout for the active descriptor.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	status, err := ble.RequestStatus(ctx, socket)
-	if err != nil || status.HIDPointerMode == "" {
-		return cfg, nil
+	var mode string
+	for {
+		status, err := ble.RequestStatus(ctx, socket)
+		if err == nil && status.HIDPointerMode != "" {
+			mode = status.HIDPointerMode
+			break
+		}
+		select {
+		case <-ctx.Done():
+			if err != nil {
+				return cfg, fmt.Errorf("read BLE descriptor: %w", err)
+			}
+			return cfg, fmt.Errorf("BLE service did not report a pointer mode")
+		case <-time.After(200 * time.Millisecond):
+		}
 	}
-	mode := status.HIDPointerMode
 	bootID, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
 	if err != nil {
 		return cfg, err

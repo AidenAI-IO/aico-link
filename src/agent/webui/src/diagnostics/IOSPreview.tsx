@@ -13,6 +13,7 @@ export function IOSPreview() {
   const [backend, setBackend] = useState("");
   const [portrait, setPortrait] = useState(false);
   const [message, setMessage] = useState("");
+  const toolbarBusy = useRef(false);
   const [busy, setBusy] = useState(false);
   const [typing, setTyping] = useState(false);
   const [text, setText] = useState("");
@@ -25,7 +26,8 @@ export function IOSPreview() {
     portrait,
   );
   const { peer } = control;
-  async function send(action: object, frame = live.current) {
+  async function send(action: object, gestureFrame?: Frame) {
+    const frame = gestureFrame ?? live.current;
     if (!peer || busy || typing || document.hidden) return;
     if (
       !frame ||
@@ -36,6 +38,7 @@ export function IOSPreview() {
       return;
     }
     const { source, frame_seq, width, height } = frame;
+    toolbarBusy.current = !gestureFrame;
     setBusy(true);
     setMessage("");
     try {
@@ -55,6 +58,7 @@ export function IOSPreview() {
     } catch {
       setMessage("Action outcome unknown. Check the phone before retrying.");
     } finally {
+      toolbarBusy.current = false;
       setBusy(false);
     }
   }
@@ -63,19 +67,19 @@ export function IOSPreview() {
     setText("");
   }, [peer]);
   const single = useEffectEvent((action: object, frame: Frame) => {
-    void send(action, frame);
+    return send(action, frame);
   });
   useEffect(() => {
     const surface = canvas.current;
-    if (!surface || !peer || busy) return;
+    if (!surface || !peer) return;
     return attachIOSGestures(surface, peer, {
-      frame: () => live.current,
+      frame: () => (toolbarBusy.current ? null : live.current),
       single: (action, frame) => single(action, frame),
       show: setContacts,
       status: setMessage,
       typing: setTyping,
     });
-  }, [peer, busy, geometry]);
+  }, [peer, geometry]);
   useEffect(() => {
     const visibility = () => {
       setHidden(document.hidden);
@@ -327,6 +331,7 @@ export function IOSPreview() {
           <div className="ios-surface" hidden={!stats}>
             <canvas
               hidden={!stats}
+              role={peer ? "application" : "img"}
               aria-label="Live phone screen"
               tabIndex={peer ? 0 : undefined}
               ref={canvas}

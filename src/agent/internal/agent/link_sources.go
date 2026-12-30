@@ -24,12 +24,13 @@ import (
 // frames so a slow last read cannot overwrite the next phone's screen.
 func (l *phoneLink) startSource(source, platform, host, port, id string) error {
 	l.mu.Lock()
-	running := l.cancel != nil
-	l.mu.Unlock()
-	if running {
+	if l.cancel != nil || l.setupCancel != nil || !l.wireless {
+		l.mu.Unlock()
 		return errors.New("stop current receiver first")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	l.setupCancel = cancel
+	l.mu.Unlock()
 	var run func()
 	var video *adbVideoSession
 	var pin string
@@ -43,11 +44,22 @@ func (l *phoneLink) startSource(source, platform, host, port, id string) error {
 	default:
 		err = errors.New("unsupported screen source")
 	}
+	l.mu.Lock()
+	if ctx.Err() != nil {
+		// Stop won the race. Running a cancelled receiver only executes
+		// its cleanup (disconnect ADB or reap UxPlay and remove its home).
+		l.mu.Unlock()
+		if run != nil {
+			run()
+		}
+		return ctx.Err()
+	}
+	l.setupCancel = nil
 	if err != nil {
+		l.mu.Unlock()
 		cancel()
 		return err
 	}
-	l.mu.Lock()
 	l.clear()
 	l.adbVideo = video
 	l.cancel = cancel

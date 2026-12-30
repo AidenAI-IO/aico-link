@@ -279,7 +279,7 @@ the actual error category, such as `permission_denied`, `app_backgrounded`, `app
 - BLE handles pairing, iOS ANCS subscription, and short wake hints. It does not carry Phone Bridge
   commands, results, clipboard data, calendar data, contacts, or Live Activity text.
 - A BLE wake opens only a short execution opportunity (roughly 28 seconds). The phone still reads
-  the HTTP queue over USB ECM and posts the result over HTTP.
+  the HTTP queue over USB ECM or authenticated Wi-Fi and posts the result over HTTP.
 - Android notification access is a separate one-way path. After the user grants it, the companion
   app de-duplicates notification events and posts batches to `/api/phone-notifications/events` over
   USB. Notification content does not travel through BLE.
@@ -396,8 +396,8 @@ backend = "auto"              # board audio_service
 
 ### Android
 
-- The companion app binds traffic to the USB board network so `192.168.42.1` is preferred even when
-  Wi-Fi or mobile data is also connected. Do not substitute a Wi-Fi address for the board address.
+- In wired mode the companion app uses the USB board network at `192.168.42.1`. In wireless mode
+  use the registered board over authenticated Wi-Fi. Verify the board in the app before connecting.
 - Grant Calendar read/write, Contacts read/write, and (on Android 13+) notification-posting
   permissions only when those tools are needed. Scheduled notifications may also depend on the
   system's exact-alarm policy.
@@ -413,15 +413,15 @@ Classify the failing layer before changing the route:
 
 | Symptom | First check | Recovery |
 | --- | --- | --- |
-| `connected=false` | Bridge status, USB IP, and app connection state | Restore USB ECM/app connection; if the screen is readable, use screenshot/HID immediately |
+| `connected=false` | Bridge status, selected network and app connection state | Restore USB ECM or authenticated Wi-Fi; if the screen is readable, use screenshot/HID immediately |
 | WebSocket lost but USB responds | `app_state`, queue result, BLE/PiP/FGS flags | Use an allowed queue or visible recovery path; do not equate WebSocket loss with USB loss |
 | iOS reports `app_backgrounded` | Return-entry and PiP state, BLE subscriber | Use a visible Dynamic Island entry or allowlisted wake; otherwise use HID or request user action |
-| Android background tool unavailable | FGS running state and USB network binding | Start the connected-device service or bring the app forward; never use background `open_app` |
+| Android background tool unavailable | FGS running state and active board network | Start the connected-device service or bring the app forward; never use background `open_app` |
 | `permission_denied` | Corresponding system permission page | Ask the user to grant it, then repeat the same logical operation; public tools generate a new command ID |
 | Launch acknowledged but screen unchanged | Fresh screenshot and app state | Treat as unverified; wait, search, or use visible UI fallback |
 | Pointer/touch is offset | `device_type`, `pointer_mode`, `hid_connection_id` | Correct platform, reboot the entire board, reconnect Bluetooth, verify the new session and screenshot, then recalibrate; do not blind-click repeatedly |
 | Screenshot fails or returns `SERVICE_RECOVERING` | Frame-service health, socket, and log | Pause all UI input; run `frame_service_cli --socket /run/frame_service/frame_service.sock restart`, fall back to `systemctl restart aico-frame.service` when needed, and obtain a new screenshot |
-| BLE connected but no background result | Wake subscriber, USB ECM, queue result | Remember BLE is only a hint; verify the phone can reach `192.168.42.1:8080` and wait or return foreground |
+| BLE connected but no background result | Wake subscriber, board network, queue result | Remember BLE is only a hint; verify the phone can reach the Agent over USB or authenticated Wi-Fi and wait or return foreground |
 
 Useful non-destructive checks include:
 

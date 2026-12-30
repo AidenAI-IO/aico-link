@@ -17,14 +17,14 @@ type iosCaptureInput struct {
 	text coordinateManualKeyboardText
 }
 
-func newIOSCaptureInput(socket string) *iosCaptureInput {
+func newIOSCaptureInput(socket, layout string) *iosCaptureInput {
 	keyboard := newBLEDevice(socket, ble.KeyboardReport)
 	return &iosCaptureInput{
 		HIDProvider: mnk.NewTouchpadHIDProvider(
 			newBLEDevice(socket, ble.TouchpadReport), keyboard, newBLEDevice(socket, ble.ConsumerReport),
-			nil, mnk.DefaultKeyboardLayout, nil,
+			nil, layout, nil,
 		),
-		text: coordinateManualKeyboardText{&KeyboardTextTool{dev: keyboard, keyboardLayout: mnk.DefaultKeyboardLayout}},
+		text: coordinateManualKeyboardText{&KeyboardTextTool{dev: keyboard, keyboardLayout: layout}},
 	}
 }
 
@@ -152,6 +152,11 @@ func (s *Server) handleIOSControl(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := s.runtime.recoverCoordinatePointer(ctx); err != nil {
 		writeCoordinateDebugTapError(w, 409, "Previous contact release is pending.")
+		return
+	}
+	before = s.matchingIOSFrame(ctx, req.iosFrameRef, req.Refresh)
+	if before == 0 {
+		writeCoordinateDebugTapError(w, 409, "Screen changed during pointer recovery. Refresh before sending input.")
 		return
 	}
 	if err := s.iosInput.send(r.Context(), req); err != nil {

@@ -16,7 +16,7 @@ func TestCoordinateDebugIOSControl(t *testing.T) {
 	s := &Server{runtime: &Runtime{tools: &ToolSet{}}, bleStatusRequest: func(context.Context, string) (ble.RuntimeStatus, error) {
 		return ble.RuntimeStatus{HIDReady: ready, TrustedDeviceAddr: "phone", ConnectedDeviceAddr: "phone"}, nil
 	}}
-	s.iosInput = newIOSCaptureInput("")
+	s.iosInput = newIOSCaptureInput("", "qwerty")
 	s.runtime.link = &phoneLink{wireless: true, frame: []byte("jpeg"), source: "replaykit", meta: frameMetadata{PixelFormat: "jpeg", Width: 592, Height: 1280, Seq: 40}, received: time.Now()}
 
 	var reports [][]byte

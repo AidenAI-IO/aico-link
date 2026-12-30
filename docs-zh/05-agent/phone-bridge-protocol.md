@@ -87,7 +87,7 @@ App 也可以主动发送事件消息。事件复用 `BridgeCommandResponse` 的
 
 - `phone_environment`：App 在 WebSocket 连接成功以及从后台回到前台时上报手机环境快照。
 - `phone_app_state`：App 的可见生命周期状态在 `active`、`background` 和 `inactive` 之间变化时，App 上报最新状态，同时上报是否有可返回 Aico 配套 App 的实时活动/灵动岛入口，以及是否启用了 PiP Bridge 模式。该状态用于诊断和策略决策；它并不意味着 App 可以在 iOS 后台永久执行。
-- `phone_orientation`：iOS App 上报手机的实际握持方向，该方向读取自 CoreMotion 重力向量；每当稳定在一个新值时上报，WebSocket 连接时也会再上报一次。处于后台的 App 通常改用 HTTP 轮询，因此 `GET /api/phone-bridge/commands` 也接受以 `device_orientation` 传递的同一个值；在没有 WebSocket 时，通过 HTTP 携带的值在 10 秒内保持有效。取值为 `portrait`、`portrait_upside_down`、`landscape_left`、`landscape_right`（与 `UIDeviceOrientation` 对应）以及 `flat`。它描述的是设备本身，而不是前台 App 把界面转向了哪个方向。开发板记录该值用于诊断；iOS 触控板则根据触摸在屏幕上可见的响应位置来确认其横屏方向（参见 [USB HID](../04-services/usb-hid.md#横屏下的-ios-触控板)）。
+- `phone_orientation`：iOS App 上报手机的实际握持方向，该方向读取自 CoreMotion 重力向量；每当稳定在一个新值时上报，WebSocket 连接时也会再上报一次。处于后台的 App 通常改用 HTTP 轮询，因此 `GET /api/phone-bridge/commands` 也接受以 `device_orientation` 传递的同一个值；在没有 WebSocket 时，通过 HTTP 携带的值在 10 秒内保持有效。取值为 `portrait`、`portrait_upside_down`、`landscape_left`、`landscape_right`（与 `UIDeviceOrientation` 对应）以及 `flat`。它描述的是设备本身，而不是前台 App 把界面转向了哪个方向。开发板记录该值用于诊断；iOS 触控板则根据触摸在屏幕上可见的响应位置来确认其横屏方向（参见 [蓝牙 HID](../04-services/usb-hid.md#横屏下的-ios-触控板)）。
 
 示例：
 
@@ -150,14 +150,14 @@ App 也可以主动发送事件消息。事件复用 `BridgeCommandResponse` 的
 开发板将最新的完整环境写入 `GET /api/phone-bridge/status` 的 `environment` 字段，
 并保留 `app_state`、`return_entry`、`return_entry_available`、`pip_bridge_enabled`
 和 `fgs_bridge_enabled`，供 Agent 运行时上下文和内部路由使用。状态中还报告
-`hid_connection_id`，这是开发板为当前物理 USB HID 会话生成的标识符。它在 WebSocket
-和 HTTP 传输切换时保持不变，并在 UDC 报告 USB 主机断开时被清除。运行时上下文携带
+`hid_connection_id`，这是开发板为当前蓝牙 HID 会话生成的标识符。它在 WebSocket
+和 HTTP 传输切换时保持不变，并在 BLE 服务报告 HID 不再就绪时被清除。运行时上下文携带
 紧凑的状态事实，例如连接状态、App 前台/后台状态、返回入口可见性、PiP/灵动岛可见状态、
 Android FGS Bridge 状态、系统类型/版本、语言/地区/时区、屏幕尺寸，以及已确认可打开的
 第三方候选 App。每次对话运行前，Agent 会根据实时的 Phone Bridge 和 BLE 能力，单独
 过滤仅限 App 的工具和操作。`open_app` 始终可用，因为它可以回退到可见的系统搜索；
 iOS BLE Wake 不包含剪贴板读写和联系人更新。WebSocket 断开时，非屏幕的环境数据会被
-清除。屏幕尺寸可能会针对同一个 `hid_connection_id` 保留，并在该物理 USB 会话结束时
+清除。屏幕尺寸可能会针对同一个 `hid_connection_id` 保留，并在该蓝牙 HID 会话结束时
 失效；最新的 App 前台/后台状态也可能被保留，用于灵动岛恢复。
 
 `phone_app_state` 示例：

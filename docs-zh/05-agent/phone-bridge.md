@@ -197,15 +197,15 @@ WebSocket 的核心价值：
    `fgs_bridge_enabled`。
 3. 开发板维护 `bridge_connected`、`platform`、`last_heartbeat_at`、
    `app_state`、返回入口和后台桥接相关字段，以及最新的环境快照。`hid_connection_id`
-   根据开发板 UDC 状态标识当前的物理 USB HID 会话。它在 WebSocket 重连以及
-   HTTP/FGS 回退期间保持不变，只有在 USB 主机断开并重新连接后才会改变。
+   根据 BLE 服务的就绪状态标识当前的蓝牙 HID 会话。它在 WebSocket 重连以及
+   HTTP/FGS 回退期间保持不变，在 HID 失去就绪状态并恢复后改变。
 4. 每次对话运行前，Agent 会根据前台 Phone Bridge、灵动岛恢复、PiP/FGS 轮询、
    BLE Wake 以及 BLE 通知查询能力，过滤仅限 App 的工具和操作。
 
 `bridge_connected` 只表示 WebSocket 当前处于活跃状态，并不等同于 USB 线缆已连接。iOS App 进入后台后，WebSocket 可能断开，而 USB ECM 仍然可达；灵动岛更新使用本地 BLE Wake，随后通过 USB ECM 读取 `/api/live-activity/current`，而不是使用手机桥接 WebSocket 或远程中继。
 
-Agent 将缓存的手机屏幕尺寸与 `hid_connection_id` 关联。因此，只要同一个 USB HID
-会话仍然连接，心跳超时就不会丢弃这些尺寸。物理 USB 断开会在新的主机会话复用缓存
+Agent 将缓存的手机屏幕尺寸与 `hid_connection_id` 关联。因此，只要同一个蓝牙 HID
+会话仍然连接，心跳超时就不会丢弃这些尺寸。HID 失去就绪状态会在新的主机会话复用缓存
 之前使其失效。
 
 当不存在实时上报时（例如 App 关闭期间 Agent 重启后），截图还会回退到 Agent 配置

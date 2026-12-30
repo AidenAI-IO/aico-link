@@ -127,7 +127,7 @@ func TestWirelessADBJPEG(t *testing.T) {
 	const script = `#!/bin/sh
 [ "$1 $2 $3 $4" = "-s 192.168.1.4:34455 exec-out screencap" ] || exit 1
 case "$5" in
--j) echo probe >> "$0.calls"; cat "$0.jpg";;
+-j) [ ! -f "$0.offline" ] || exit 1; echo probe >> "$0.calls"; cat "$0.jpg";;
 -p) cat "$0.png";;
 *) exit 1;;
 esac
@@ -140,6 +140,15 @@ esac
 		}
 	}
 	client := NewWirelessADB("192.168.1.4:34455")
+	if err := os.WriteFile(path+".offline", nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := client.WirelessJPEG(t.Context()); err == nil {
+		t.Fatal("transport failure fell through to PNG")
+	}
+	if err := os.Remove(path + ".offline"); err != nil {
+		t.Fatal(err)
+	}
 	meta, data, err := client.WirelessJPEG(t.Context())
 	if err != nil || !bytes.Equal(data, jpg.Bytes()) || meta.Width != 8 || meta.Height != 12 || meta.PixelFormat != "jpeg" {
 		t.Fatalf("native JPEG was not passed through: %+v %v", meta, err)

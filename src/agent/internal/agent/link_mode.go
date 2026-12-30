@@ -29,6 +29,7 @@ type phoneLink struct {
 	ticket       string
 	ticketIssued time.Time
 	cancel       context.CancelFunc
+	setupCancel  context.CancelFunc
 	adbVideo     *adbVideoSession
 	pin          string
 	owner        string
@@ -68,6 +69,10 @@ func (l *phoneLink) signal() {
 }
 
 func (l *phoneLink) clear() {
+	if l.setupCancel != nil {
+		l.setupCancel()
+		l.setupCancel = nil
+	}
 	if l.cancel != nil {
 		l.cancel()
 		l.cancel = nil
@@ -109,7 +114,7 @@ func (l *phoneLink) expire(available bool) {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.owner == "" {
+	if l.owner == "" && l.setupCancel == nil {
 		return
 	}
 	if !available || (l.ticket != "" && time.Since(l.ticketIssued) > 2*time.Minute && time.Since(l.received) > 2*time.Minute) {
@@ -206,12 +211,12 @@ func (s *Server) link() *phoneLink {
 
 func wifiIP() net.IP {
 	iface, err := net.InterfaceByName("wlan0")
-	if err != nil || iface.Flags&net.FlagUp == 0 {
+	if err != nil || iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagRunning == 0 {
 		return nil
 	}
 	addrs, _ := iface.Addrs()
 	for _, a := range addrs {
-		if n, ok := a.(*net.IPNet); ok && n.IP.To4() != nil && n.IP.IsPrivate() {
+		if n, ok := a.(*net.IPNet); ok && n.IP.To4() != nil && n.IP.IsGlobalUnicast() {
 			return n.IP.To4()
 		}
 	}
@@ -280,8 +285,15 @@ func (s *Server) handleLinkAt(w http.ResponseWriter, r *http.Request, ip net.IP)
 			http.Error(w, "wired mode has no wireless source", 400)
 			return
 		}
+		// Stopping capture must always be available, including during an Agent task.
+		if req.Source == "stop" && !req.Share {
+			l.mu.Lock()
+			l.clear()
+			l.mu.Unlock()
+			break
+		}
 		if req.Mode == "wireless" {
-			if !bonded && ip == nil && req.Source != "stop" {
+			if !bonded && ip == nil {
 				http.Error(w, "pair Bluetooth or connect Wi-Fi first", 409)
 				return
 			}
@@ -293,13 +305,6 @@ func (s *Server) handleLinkAt(w http.ResponseWriter, r *http.Request, ip net.IP)
 				http.Error(w, "external environment active", 409)
 				return
 			}
-		}
-		// Stopping capture must always be available, including during an Agent task.
-		if req.Source == "stop" {
-			l.mu.Lock()
-			l.clear()
-			l.mu.Unlock()
-			break
 		}
 		release, _, _ := s.runtime.devicePermission.tryAcquire("")
 		if release == nil {
