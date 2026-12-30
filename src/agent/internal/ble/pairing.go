@@ -209,6 +209,7 @@ func (b *blueZBackend) ForgetPairing() (int, error) {
 	b.clearANCS("Bluetooth pairing removed")
 	b.service.consumer.ResetConnection("Bluetooth pairing removed")
 	b.service.status.update(func(status *RuntimeStatus) {
+		status.HIDReady = false
 		status.BondedDeviceCount = 0
 		status.TrustedDevicePath = ""
 		status.TrustedDeviceName = ""
@@ -315,6 +316,12 @@ func (b *blueZBackend) setConnectionEnabled(enabled bool) {
 	b.stateMu.Lock()
 	b.connectionEnabled = enabled
 	b.stateMu.Unlock()
+	if !enabled && b.service.hidEnabled {
+		b.hid.mu.Lock()
+		b.hid.peer = ""
+		b.updateHIDReadyLocked()
+		b.hid.mu.Unlock()
+	}
 }
 
 func (b *blueZBackend) connectionsEnabled() bool {
@@ -362,6 +369,7 @@ func (b *blueZBackend) beginPairingWindow(now time.Time) error {
 	b.stateMu.Unlock()
 	logging.Infof("ble_service", "pairing", "BLE pairing window opened deadline=%s", formatDeadline(deadline))
 	b.service.status.update(func(status *RuntimeStatus) {
+		status.HIDReady = false
 		status.PairingOpen = true
 		status.PairingDeadline = formatDeadline(deadline)
 		status.LastError = ""
@@ -499,7 +507,7 @@ func advertisedManufacturerData(boardIdentity []byte) map[uint16]dbus.Variant {
 func (b *blueZBackend) deviceAllowed(device dbus.ObjectPath) bool {
 	b.stateMu.Lock()
 	defer b.stateMu.Unlock()
-	if b.pairingOpen {
+	if b.pairingOpen && (!b.service.hidEnabled || !b.trustedDevice.IsValid()) {
 		return true
 	}
 	if b.trustedDevice.IsValid() {

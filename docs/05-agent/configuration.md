@@ -324,9 +324,6 @@ llm_http_retention_days = 7
 keyboard_layout = "qwerty"
 
 [advanced_settings.hardware.hid]
-keyboard_device = "/dev/hidg0"
-mouse_device = "/dev/hidg1"
-android_keyboard_device = "/dev/hidg2"
 frame_socket = "/run/frame_service/frame_service.sock"
 ```
 
@@ -445,9 +442,6 @@ backend = "auto"
 keyboard_layout = "qwerty"
 
 [advanced_settings.hardware.hid]
-keyboard_device = "/dev/hidg0"
-mouse_device = "/dev/hidg1"
-android_keyboard_device = "/dev/hidg2"
 frame_socket = "/run/frame_service/frame_service.sock"
 ```
 
@@ -1314,13 +1308,13 @@ Config Web exposes `retention_days` in Memory Settings. The lifecycle and lease 
 
 | Field         | Default | Description |
 | ------------- | ------- | ----------- |
-| `device_type` | `iOS`   | Target host type for USB HID descriptors and Agent global device state. Accepted values: `iOS`, `Android`, `macOS`, `windows`, `linux`. `iOS` derives HID `pointer_mode = "touchpad"` (requires Zoom on the iPhone), `Android` derives `"touchscreen"`, and `macOS`, `windows`, and `linux` derive `"absolute"`. A change that changes the pointer mode requires a reboot so USB descriptors are re-enumerated; changes among `macOS`, `windows`, and `linux` apply online. |
+| `device_type` | `iOS`   | Target host type for Bluetooth HID descriptors and Agent global device state. Accepted values: `iOS`, `Android`, `macOS`, `windows`, `linux`. `iOS` derives HID `pointer_mode = "touchpad"` (requires Zoom on the iPhone), `Android` derives `"touchscreen"`, and `macOS`, `windows`, and `linux` derive `"absolute"`. A change that changes the pointer mode requires a reboot to load the new Bluetooth HID profile; changes among `macOS`, `windows`, and `linux` apply online. |
 
 ## `[basic_settings.device.hid]`
 
 | Field             | Default  | Description |
 | ----------------- | -------- | ----------- |
-| `keyboard_layout` | `qwerty` | How the phone interprets the external USB HID keyboard: `qwerty`, `azerty`, or `qwertz`. See [USB HID](../04-services/usb-hid.md). |
+| `keyboard_layout` | `qwerty` | How the phone interprets the external Bluetooth HID keyboard: `qwerty`, `azerty`, or `qwertz`. See [Bluetooth HID](../04-services/usb-hid.md). |
 
 ## `[advanced_settings.hardware.hid]`
 
@@ -1331,11 +1325,8 @@ value is authoritative.
 
 | Field                     | Default                                 | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | ------------------------- | --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `keyboard_device`         | `/dev/hidg0`                            | Keyboard HID device                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `mouse_device`            | `/dev/hidg1`                            | Mouse/touch HID device                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `android_keyboard_device` | `/dev/hidg2`                            | Consumer Control HID device (`hid.usb2`) used for Android extension keys when `[basic_settings.device].device_type = "Android"` and media/volume/brightness/screenshot keys for other device types                                                                                                                                                                                                                                                                                                                                          |
 | `frame_socket`            | `/run/frame_service/frame_service.sock` | Frame Service socket used by the screenshot tool                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `input_backend`           | `hid`                                   | Low-level input backend for click/touch/keyboard tools. `hid` writes USB HID reports; `adb` uses the paired Android ADB connection and `adb shell input`/ADBKeyboard commands. Atomic touch programs additionally try `getevent`/`sendevent`, then fall back to `input touchscreen motionevent` when raw event injection is blocked. |
+| `input_backend`           | `hid`                                   | Low-level input backend for click/touch/keyboard tools. `hid` writes Bluetooth HID reports. The desktop-only backend `adb` uses the paired Android ADB connection and `adb shell input`/ADBKeyboard commands. Atomic touch programs additionally try `getevent`/`sendevent`, then fall back to `input touchscreen motionevent` when raw event injection is blocked. |
 
 ## `[voice_settings.classic.tts.providers.<name>]` and `[voice_settings.classic.stt.providers.<name>]`
 

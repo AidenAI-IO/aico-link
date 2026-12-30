@@ -271,6 +271,7 @@ func (r *Runtime) applyConfig(ctx context.Context, cfg Config) error {
 				tools.closeInputDevices()
 			}
 		}()
+		r.link.attach(tools)
 		tools.RegisterEnterTextTool(r.models, r.deviceTypeFromState)
 		tools.SetRuntimeDeviceTypeFn(r.deviceTypeFromState)
 		tools.SetDecisionConfigFn(r.decisionConfig)

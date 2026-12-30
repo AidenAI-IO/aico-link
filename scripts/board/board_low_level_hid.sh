@@ -9,7 +9,7 @@ usage() {
 Usage:
   sudo sh board_low_level_hid.sh [options]
 
-Runs read-only board-local USB HID gadget checks; it never emits keyboard or
+Runs read-only board-local Bluetooth HID service checks; it never emits keyboard or
 pointer reports.
 
 Options:
@@ -32,9 +32,7 @@ while [ "$#" -gt 0 ]; do
 done
 
 section "hid"
-check_exists "keyboard HID" /dev/hidg0
-check_exists "pointer HID" /dev/hidg1
-check_exists "consumer/control HID" /dev/hidg2
+check_exists "Bluetooth HID service" /run/ble_service/ble_service.sock
 
 if [ -r /sys/kernel/config/usb_gadget/aico_hid/UDC ]; then
     UDC="$(cat /sys/kernel/config/usb_gadget/aico_hid/UDC 2>/dev/null)"

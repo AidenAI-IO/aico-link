@@ -17,6 +17,8 @@ export function SecurityPage({
   password?: boolean;
 }) {
   const resource = useAtomValue(model.resources.lan.view);
+  const wifi = useAtomValue(model.resources.wifi.view);
+  const status = wifi.data?.wifi_status;
   const { data, stale, busy } = resource;
   const loading = isInitialLoading(resource);
   const [sheet, setSheet] = useState<'set' | 'clear' | null>(null);
@@ -72,6 +74,22 @@ export function SecurityPage({
           </Row>
           {resource.error && <InlineStatus error message={resource.error} />}
         </Group>
+        {!stale && data?.board_id && (
+          <Group
+            note={msg(
+              'lan.app_setup',
+              '在 Aico App 的无线设置中选择同一 Wi-Fi 下的 Aico Link，或手动输入 IP 地址。核对两端的验证码后，在手机上输入设备密码。',
+            )}
+          >
+            {!wifi.stale && status?.connected && status.ip_address && (
+              <Row label={msg('ui.ip_address', 'IP 地址')} value={status.ip_address} />
+            )}
+            <Row
+              label={msg('lan.board_id', '设备验证码')}
+              value={data.board_id.match(/.{1,4}/g)?.join(' ')}
+            />
+          </Group>
+        )}
       </div>
     );
   const askPassword = () => setSheet('set');

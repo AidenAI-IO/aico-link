@@ -4,7 +4,7 @@ sidebar_position: 15
 
 # Swipe Interaction
 
-Aico controls phone scrolling and picker wheels through USB HID while observing the result through HDMI screenshots. Because it does not receive native accessibility or scroll events, every gesture must be verified from the visible screen.
+Aico controls phone scrolling and picker wheels through Bluetooth HID while observing the selected screen source. Because it does not receive native accessibility or scroll events, every gesture must be verified from the visible screen.
 
 ## Constraints
 

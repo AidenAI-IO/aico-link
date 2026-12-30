@@ -12,6 +12,7 @@ import (
 
 	"aico-agent/internal/ble"
 	"aico-agent/internal/logging"
+	"github.com/BurntSushi/toml"
 )
 
 func main() {
@@ -34,7 +35,17 @@ func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
-	service := ble.NewService(*eventCapacity)
+	var cfg struct {
+		Basic struct {
+			Device struct {
+				Type string `toml:"device_type"`
+			} `toml:"device"`
+		} `toml:"basic_settings"`
+	}
+	if _, err := toml.DecodeFile("/userdata/agent/agent.toml", &cfg); err != nil && !os.IsNotExist(err) {
+		logging.Fatalf("ble_service", "startup", "read HID profile: %v", err)
+	}
+	service := ble.NewBoardService(*eventCapacity, cfg.Basic.Device.Type)
 	uds := ble.NewUDSServer(*socketPath, service)
 	if err := uds.Start(); err != nil {
 		logging.Fatalf("ble_service", "startup", "start BLE UDS service: %v", err)

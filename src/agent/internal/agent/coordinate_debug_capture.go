@@ -40,6 +40,7 @@ func (o coordinateDebugScreenshotOptions) previewConfidence() *float64 {
 }
 
 type coordinateDebugScreenshotResult struct {
+	FrameSeq uint64 `json:"frame_seq,omitempty"`
 	screenshotResult
 	Confidence                 *float64                 `json:"confidence,omitempty"`
 	SourceWidth                int                      `json:"source_width"`
@@ -187,6 +188,9 @@ func (s *Server) captureCoordinateDebugScreenshot(ctx context.Context, options c
 		return nil, fmt.Errorf("runtime not configured")
 	}
 
+	if s.link().active() {
+		return s.captureIOSDebug(ctx, options)
+	}
 	client := s.coordinateDebugCaptureClient()
 	if client == nil {
 		return nil, fmt.Errorf("screen capture client not configured")

@@ -1,0 +1,8 @@
+#!/bin/sh
+# Only the receiver and its plugin scanner should see the private libraries.
+set -eu
+media=/usr/lib/aico/airplay
+export LD_LIBRARY_PATH="$media/lib"
+export GST_PLUGIN_SYSTEM_PATH_1_0="$media/plugins"
+export GST_PLUGIN_SCANNER_1_0="$media/bin/gst-plugin-scanner"
+exec "$media/bin/uxplay" "$@"

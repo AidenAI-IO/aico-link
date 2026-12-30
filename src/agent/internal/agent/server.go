@@ -60,6 +60,7 @@ const (
 
 // Server provides HTTP API for agent interactions
 type Server struct {
+	iosInput                *iosCaptureInput
 	videoPreviewSessions    atomic.Int32
 	mirroringReconnectMu    sync.Mutex
 	configDepsMu            sync.RWMutex
@@ -565,6 +566,10 @@ func NewServer(runtime *Runtime, addr string) *Server {
 		semanticEvents:          newSemanticEventBroadcaster(512),
 		storageMonitor:          runtime.storageMonitor,
 	}
+	s.iosInput = newIOSCaptureInput(s.bluetoothServiceSocketPath())
+	if runtime.ConfigSnapshot().DevicePlatformOrDefault() == "android" {
+		s.iosInput.HIDProvider = mnk.NewHIDProvider(newBLEPointer("touchscreen"), s.iosInput.text.tool.dev, newBLEDevice(s.bluetoothServiceSocketPath(), ble.ConsumerReport), nil, true, mnk.DefaultKeyboardLayout, nil)
+	}
 	s.semanticEvents.observe = s.observeSemanticEvent
 	if tool, ok := runtime.Tool("recall_session_chunks"); ok {
 		if history, ok := tool.(*RecallSessionChunksTool); ok && history.store != nil && history.store.transcriptFolder != "" {
@@ -749,11 +754,26 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/debug/utg", s.handleDebugUTG)
 	mux.HandleFunc("/api/debug/microphone", s.handleDebugMicrophone)
 	mux.HandleFunc("/api/debug/coordinate/screenshot", s.handleCoordinateDebugScreenshot)
-	mux.HandleFunc("/api/debug/coordinate/tap", s.handleCoordinateDebugTap)
-	mux.HandleFunc("/api/coordinate-debug/tap", s.handleCoordinateDebugTap) // compatibility
-	mux.HandleFunc("/api/coordinate-debug/video", s.handleCoordinateDebugVideo)
-	mux.HandleFunc("/api/coordinate-debug/control", s.handleCoordinateDebugControl)
-	mux.HandleFunc("/api/coordinate-debug/control/ws", s.handleCoordinateDebugPointer)
+	mux.HandleFunc("/api/link/", s.handlePhoneLink)
+	modeHandler := func(wireless bool, h http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if s.link().active() != wireless {
+				iosCaptureReadOnly(w, r)
+				return
+			}
+			h(w, r)
+		}
+	}
+	mux.HandleFunc("/api/coordinate-debug/adb-video", modeHandler(true, s.handleADBVideo))
+	mux.HandleFunc("/api/coordinate-debug/ios-frame", modeHandler(true, s.handleIOSFrame))
+	mux.HandleFunc("/api/coordinate-debug/android-pointer", modeHandler(true, s.handleAndroidPointer))
+	mux.HandleFunc("/api/coordinate-debug/ios-pinch", modeHandler(true, s.handleIOSPinch))
+	mux.HandleFunc("/api/debug/coordinate/ios-control", modeHandler(true, s.handleIOSControl))
+	mux.HandleFunc("/api/debug/coordinate/tap", modeHandler(false, s.handleCoordinateDebugTap))
+	mux.HandleFunc("/api/coordinate-debug/tap", modeHandler(false, s.handleCoordinateDebugTap))
+	mux.HandleFunc("/api/coordinate-debug/video", modeHandler(false, s.handleCoordinateDebugVideo))
+	mux.HandleFunc("/api/coordinate-debug/control", modeHandler(false, s.handleCoordinateDebugControl))
+	mux.HandleFunc("/api/coordinate-debug/control/ws", modeHandler(false, s.handleCoordinateDebugPointer))
 	mux.HandleFunc("/video-preview", s.handleVideoPreview)
 	mux.HandleFunc("/coordinate-debug", s.handleCoordinateDebugRedirect)
 	mux.HandleFunc("/coordinate-debug.html", s.handleCoordinateDebugRedirect)
@@ -971,6 +991,11 @@ func (s *Server) Close() {
 	}
 	s.closing.Store(true)
 	s.closeOnce.Do(func() {
+		if l := s.link(); l != nil {
+			l.mu.Lock()
+			l.clear()
+			l.mu.Unlock()
+		}
 		s.speakerEnrollMu.Lock()
 		if s.speakerEnrollCancel != nil {
 			s.speakerEnrollCancel()
@@ -4982,8 +5007,8 @@ func (s *Server) handleLiveActivityStatus(w http.ResponseWriter, r *http.Request
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if !bluetoothControlRequestAllowed(r) {
-		http.Error(w, "Live Activity state is available only over USB", http.StatusForbidden)
+	if !bluetoothControlRequestAllowed(r) && !s.authenticatedWifi(r, wifiIP()) {
+		http.Error(w, "Live Activity state requires USB or authenticated Wi-Fi", http.StatusForbidden)
 		return
 	}
 	requestID := strings.TrimSpace(r.URL.Query().Get("request_id"))
@@ -5008,8 +5033,8 @@ func (s *Server) handleLiveActivityCurrent(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if !bluetoothControlRequestAllowed(r) {
-		http.Error(w, "Live Activity state is available only over USB", http.StatusForbidden)
+	if !bluetoothControlRequestAllowed(r) && !s.authenticatedWifi(r, wifiIP()) {
+		http.Error(w, "Live Activity state requires USB or authenticated Wi-Fi", http.StatusForbidden)
 		return
 	}
 	if s.liveActivity == nil {
@@ -5225,9 +5250,9 @@ const keyboardTapAndroidKeysGuideHTML = `<!DOCTYPE html>
         <p class="eyebrow">Aico</p>
         <h1>keyboard_tap Android key guide</h1>
         <p>
-            These aliases use <code>hid.usb2</code>. In <code>hid.pointer_mode = "touchscreen"</code>,
+            These aliases use the Bluetooth HID consumer report. In <code>hid.pointer_mode = "touchscreen"</code>,
             they send one 16-bit Consumer Control usage at a time.
-            They require a valid <code>hid.android_keyboard_device</code> such as <code>/dev/hidg2</code>.
+            Pair the phone with Aico Link and allow Bluetooth input.
             In <code>hid.pointer_mode = "absolute"</code>, the limited media-key interface sends a
             12-bit Consumer Control bitmap and only volume, media, screenshot, and brightness aliases
             are available; Android navigation aliases require <code>hid.pointer_mode = "touchscreen"</code>.

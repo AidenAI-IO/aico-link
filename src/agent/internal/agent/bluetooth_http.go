@@ -69,8 +69,8 @@ func (s *Server) handleBluetoothPairingStart(w http.ResponseWriter, r *http.Requ
 		writeBluetoothError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	if !bluetoothControlRequestAllowed(r) {
-		writeBluetoothError(w, http.StatusForbidden, "Bluetooth pairing control is available only over USB")
+	if !bluetoothControlRequestAllowed(r) && !s.authenticatedWifi(r, wifiIP()) {
+		writeBluetoothError(w, http.StatusForbidden, "Use USB or authenticated Wi-Fi to start pairing")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)

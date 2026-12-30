@@ -202,9 +202,9 @@ func main() {
 	}
 	cfg.SkillMergeModel = agent.NewLLMSkillMergeModel(agent.NewModelManager(cfg.Model, proxyConfig))
 	persistedConfig := cfg
-	cfg, err = configForRunningUSB(cfg)
+	cfg, err = configForRunningBLE(cfg)
 	if err != nil {
-		logging.Errorf("agent", "input", "USB boot settings failed: %v", err)
+		logging.Errorf("agent", "input", "BLE boot settings failed: %v", err)
 		exitCode = 1
 		return
 	}

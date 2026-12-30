@@ -1,16 +1,5 @@
 #!/bin/sh
-#
-# Aico Link USB composite gadget: HID, CDC ECM, and RNDIS.
-# Pointer modes follow [basic_settings.device].device_type: iOS uses a
-# digitizer touchpad (direct touch with Zoom on),
-# Android a touchscreen, and desktop hosts an absolute mouse. In touchpad mode
-# the gadget starts without the keyboard: iOS hides its software keyboard while
-# one is attached, so the Agent attaches it during GUI operations (see
-# aico-dynamic-keyboard).
-# Both USB Ethernet functions reach the config portal through usb0 at
-# 192.168.42.1/24.
-#
-
+# USB provides networking only. All HID reports use Bluetooth.
 GADGET_DIR=/sys/kernel/config/usb_gadget/aico_hid
 USB_MODE_PATH=/proc/device-tree/usbdrd/usb@ffb00000/dr_mode
 AGENT_TOML=${AGENT_TOML:-/userdata/agent/agent.toml}
@@ -37,38 +26,6 @@ reject_legacy_device_config() {
 		return 1
 	fi
 	return 0
-}
-
-read_pointer_mode() {
-	POINTER_MODE=touchpad
-	if [ ! -f "$AGENT_TOML" ]; then
-		return
-	fi
-	device_line=$(awk '
-		/^[[:space:]]*\[/ {
-			in_device = ($0 ~ /^[[:space:]]*\[basic_settings\.device\][[:space:]]*(#.*)?$/)
-			next
-		}
-		in_device && /^[[:space:]]*device_type[[:space:]]*=/ {
-			print
-			exit
-		}
-		' "$AGENT_TOML" 2>/dev/null)
-	device_line_lc=$(printf '%s' "$device_line" | awk '
-		{
-			sub(/^[^=]*=/, "")
-			sub(/[[:space:]]*#.*/, "")
-			gsub(/^[[:space:]]+|[[:space:]]+$/, "")
-			print
-		}
-	' | tr '[:upper:]' '[:lower:]')
-	case "$device_line_lc" in
-		*\"android\"*|*\'android\'*|*android*) POINTER_MODE=touchscreen; return ;;
-		*\"macos\"*|*\'macos\'*|*macos*|*\"windows\"*|*\'windows\'*|*windows*|*\"linux\"*|*\'linux\'*|*linux*) POINTER_MODE=absolute; return ;;
-		*\"ios\"*|*\'ios\'*|*ios*) POINTER_MODE=touchpad; return ;;
-	esac
-	# Like the Agent, derive the mode from device_type only: a missing
-	# device_type means iOS, and a stray pointer_mode line is ignored.
 }
 
 configure_usb0() {
@@ -159,7 +116,6 @@ start() {
 	mountpoint -q /sys/kernel/config || mount -t configfs none /sys/kernel/config
 	modprobe dwc2 2>/dev/null
 	modprobe libcomposite 2>/dev/null
-	modprobe usb_f_hid 2>/dev/null
 	modprobe usb_f_ecm 2>/dev/null
 	sleep 1
 	mark usbhid:modules-loaded
@@ -181,7 +137,6 @@ start() {
 		rmdir "$GADGET_DIR" 2>/dev/null
 	fi
 
-	read_pointer_mode
 
 	# Keep the interface name and ingress boundary used by DHCP and the
 	# portal. Older kernels still need to expose the standalone ECM link.
@@ -197,23 +152,10 @@ start() {
 	# Create gadget
 	mkdir -p "$GADGET_DIR"
 	echo 0x1d6b > "$GADGET_DIR/idVendor"
-	# Each linked function set has its own identity so the host never reuses
-	# descriptors cached for another set (aico-dynamic-keyboard switches them).
-	if [ "$POINTER_MODE" = "touchpad" ]; then
-		product=0x0180
-		revision=0x0180
-		if $bridged; then
-			product=0x0182
-			revision=0x0182
-		fi
-	else
-		product=0x0104
-		revision=0x0100
-		if $bridged; then
-			product=0x0184
-			revision=0x0184
-		fi
-	fi
+	# Use new IDs so hosts discard cached composite HID descriptors.
+	product=0x0185
+	if $bridged; then product=0x0186; fi
+	revision=$product
 	echo "$product" > "$GADGET_DIR/idProduct"
 	echo "$revision" > "$GADGET_DIR/bcdDevice"
 	echo 0x0200 > "$GADGET_DIR/bcdUSB"
@@ -225,67 +167,16 @@ start() {
 
 	mkdir -p "$GADGET_DIR/strings/0x409"
 	echo "Aico" > "$GADGET_DIR/strings/0x409/manufacturer"
-	if [ "$POINTER_MODE" = "touchpad" ]; then
-		echo "AICOTOUCHPAD1" > "$GADGET_DIR/strings/0x409/serialnumber"
-		echo "Aico Link Touchpad+ECM" > "$GADGET_DIR/strings/0x409/product"
-	else
-		echo "0123456789ABCDEF" > "$GADGET_DIR/strings/0x409/serialnumber"
-		echo "Aico Link HID+ECM" > "$GADGET_DIR/strings/0x409/product"
-	fi
+	echo "AICONET1" > "$GADGET_DIR/strings/0x409/serialnumber"
+	echo "Aico Link Network" > "$GADGET_DIR/strings/0x409/product"
 
 	mkdir -p "$GADGET_DIR/configs/c.1/strings/0x409"
 	if $bridged; then
-		echo "HID + ECM + RNDIS Composite" > "$GADGET_DIR/configs/c.1/strings/0x409/configuration"
+		echo "ECM + RNDIS Composite" > "$GADGET_DIR/configs/c.1/strings/0x409/configuration"
 	else
-		echo "HID + ECM Composite" > "$GADGET_DIR/configs/c.1/strings/0x409/configuration"
+		echo "ECM Composite" > "$GADGET_DIR/configs/c.1/strings/0x409/configuration"
 	fi
 	echo 500 > "$GADGET_DIR/configs/c.1/MaxPower"
-
-	# Keyboard HID function (8-byte boot keyboard report).
-	# Keep the boot subclass/protocol for broad host compatibility. In touchpad
-	# mode the function exists but is not linked at boot; aico-dynamic-keyboard
-	# links it during GUI operations. Bind the completed composite only once: a
-	# same-identity soft disconnect/reconnect can leave iOS with a stale session.
-	mkdir -p "$GADGET_DIR/functions/hid.usb0"
-	echo 1 > "$GADGET_DIR/functions/hid.usb0/protocol"
-	echo 1 > "$GADGET_DIR/functions/hid.usb0/subclass"
-	echo 8 > "$GADGET_DIR/functions/hid.usb0/report_length"
-	# POSIX printf supports octal escapes. Debian's dash does not interpret the
-	# hexadecimal \xNN form accepted by some non-POSIX shells.
-	printf '\005\001\011\006\241\001\005\007\031\340\051\347\025\000\045\001\165\001\225\010\201\002\225\001\165\010\201\001\225\006\165\010\025\000\045\145\005\007\031\000\051\145\201\000\300' \
-		> "$GADGET_DIR/functions/hid.usb0/report_desc"
-
-	# Touch / mouse HID function (report format follows [basic_settings.device].device_type)
-	mkdir -p "$GADGET_DIR/functions/hid.usb1"
-	echo 0 > "$GADGET_DIR/functions/hid.usb1/protocol"
-	echo 0 > "$GADGET_DIR/functions/hid.usb1/subclass"
-	if [ "$POINTER_MODE" = "touchscreen" ]; then
-		echo 13 > "$GADGET_DIR/functions/hid.usb1/report_length"
-		printf '\005\015\011\004\241\001\011\042\241\002\005\015\011\102\011\062\025\000\045\001\165\001\225\002\201\002\165\006\225\001\201\003\011\121\165\010\225\001\025\000\045\017\201\002\005\001\011\060\011\061\026\000\000\046\377\177\165\020\225\002\201\002\300\005\015\011\042\241\002\005\015\011\102\011\062\025\000\045\001\165\001\225\002\201\002\165\006\225\001\201\003\011\121\165\010\225\001\025\000\045\017\201\002\005\001\011\060\011\061\026\000\000\046\377\177\165\020\225\002\201\002\300\005\015\011\124\025\000\045\002\165\010\225\001\201\002\300' \
-			> "$GADGET_DIR/functions/hid.usb1/report_desc"
-	elif [ "$POINTER_MODE" = "absolute" ]; then
-		echo 6 > "$GADGET_DIR/functions/hid.usb1/report_length"
-		printf '\005\001\011\002\241\001\011\001\241\000\005\011\031\001\051\010\025\000\045\001\225\010\165\001\201\002\005\001\011\060\011\061\026\000\000\046\377\177\165\020\225\002\201\002\011\070\025\201\045\177\165\010\225\001\201\006\300\300' \
-			> "$GADGET_DIR/functions/hid.usb1/report_desc"
-	else
-		# Digitizer touchpad (report id 5, two contacts, 1920x1080 logical).
-		# With iOS Zoom on, iOS takes it as direct touch.
-		echo 12 > "$GADGET_DIR/functions/hid.usb1/report_length"
-		printf '\005\015\011\005\241\001\205\005\045\001\165\001\011\127\261\002\046\377\177\165\017\011\241\261\002\047\377\377\000\000\011\126\165\020\225\001\201\002\005\011\045\001\031\001\051\001\225\002\165\001\201\002\225\006\201\001\005\015\011\042\241\000\011\102\011\107\165\001\225\002\201\002\045\005\011\070\165\006\225\001\201\002\005\001\106\151\005\065\000\046\177\007\165\014\125\016\145\021\011\060\201\002\106\110\003\046\067\004\011\061\201\002\300\005\015\011\042\241\000\045\001\011\102\011\107\165\001\225\002\201\002\011\070\045\005\165\006\225\001\201\002\005\001\106\151\005\046\177\007\165\014\011\060\201\002\106\110\003\046\067\004\011\061\201\002\300\300' \
-			> "$GADGET_DIR/functions/hid.usb1/report_desc"
-	fi
-
-	mkdir -p "$GADGET_DIR/functions/hid.usb2"
-	echo 0 > "$GADGET_DIR/functions/hid.usb2/protocol"
-	echo 0 > "$GADGET_DIR/functions/hid.usb2/subclass"
-	echo 2 > "$GADGET_DIR/functions/hid.usb2/report_length"
-	if [ "$POINTER_MODE" = "touchscreen" ]; then
-		printf '\005\014\011\001\241\001\025\000\046\377\003\032\000\000\052\377\003\165\020\225\001\201\000\300' \
-			> "$GADGET_DIR/functions/hid.usb2/report_desc"
-	else
-		printf '\005\014\011\001\241\001\025\000\045\001\011\342\011\351\011\352\011\315\011\267\011\265\011\266\011\264\011\263\011\145\011\157\011\160\165\001\225\014\201\002\165\001\225\004\201\003\300' \
-			> "$GADGET_DIR/functions/hid.usb2/report_desc"
-	fi
 
 	# CDC ECM function (usb0 on older kernels, ecm0 on the bridge)
 	mkdir -p "$GADGET_DIR/functions/ecm.usb0"
@@ -299,12 +190,6 @@ start() {
 		echo 'ecm%d' > "$GADGET_DIR/functions/ecm.usb0/ifname" || return 1
 		link_rndis || return 1
 	fi
-	# Keep every HID before ECM to avoid USB resets on iOS.
-	if [ "$POINTER_MODE" != "touchpad" ]; then
-		ln -s "$GADGET_DIR/functions/hid.usb0" "$GADGET_DIR/configs/c.1/hid.usb0" 2>/dev/null
-	fi
-	ln -s "$GADGET_DIR/functions/hid.usb2" "$GADGET_DIR/configs/c.1/hid.usb2" 2>/dev/null
-	ln -s "$GADGET_DIR/functions/hid.usb1" "$GADGET_DIR/configs/c.1/hid.usb1" 2>/dev/null
 	ln -s "$GADGET_DIR/functions/ecm.usb0" "$GADGET_DIR/configs/c.1/ecm.usb0" 2>/dev/null
 
 	echo "$UDC" > "$GADGET_DIR/UDC" || return 1
@@ -336,11 +221,7 @@ start() {
 		return 1
 	fi
 
-	case "$POINTER_MODE" in
-		touchscreen) echo "Aico Link USB composite ready: /dev/hidg0 (keyboard) /dev/hidg1 (pointer:$POINTER_MODE) /dev/hidg2 (android-extension) usb0" ;;
-		touchpad) echo "Aico Link USB composite ready: /dev/hidg1 (pointer:$POINTER_MODE) /dev/hidg2 (media-keys) usb0; /dev/hidg0 (keyboard) attaches on demand" ;;
-		*) echo "Aico Link USB composite ready: /dev/hidg0 (keyboard) /dev/hidg1 (pointer:$POINTER_MODE) /dev/hidg2 (media-keys) usb0" ;;
-	esac
+	echo "Aico Link USB network ready: usb0"
 }
 
 stop() {
@@ -353,7 +234,7 @@ stop() {
 }
 
 restart() {
-	echo "USB HID hot restart is unsafe; use reboot to apply changes." >&2
+	echo "USB network hot restart is unsafe; use reboot to apply changes." >&2
 	exit 1
 }
 

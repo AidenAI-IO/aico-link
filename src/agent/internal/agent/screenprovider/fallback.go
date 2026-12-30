@@ -27,8 +27,10 @@ type readySource interface {
 // is unavailable or stale. After a successful adb capture, it stays on adb
 // briefly so stable-screen polling does not bounce between unrelated sequence counters.
 type Fallback struct {
-	primary  Source
-	fallback Source
+	// Exclusive returns a live wireless source or nil for the wired path. Set before use.
+	Exclusive func() Source
+	primary   Source
+	fallback  Source
 
 	captureSlot         chan struct{} // serialize source selection, with cancellable admission
 	mu                  sync.Mutex
@@ -58,7 +60,7 @@ func (c *Fallback) LatestFrame() (*FrameMetadata, []byte, CaptureInfo, error) {
 // Older services and ADB must still work if session admission fails.
 func (c *Fallback) BeginStabilityCapture(ctx context.Context, warm bool) func() {
 	service, ok := c.primary.(*FrameService)
-	if !ok || c.shouldPreferFallback() {
+	if !ok || c.shouldPreferFallback() || (c.Exclusive != nil && c.Exclusive() != nil) {
 		return func() {}
 	}
 	admit, cancel := context.WithTimeout(ctx, frameServiceReadyProbeTimeout)
@@ -116,6 +118,11 @@ func (c *Fallback) captureWithFallbackContext(ctx context.Context, waitForReady 
 		return nil, nil, CaptureInfo{}, ctx.Err()
 	}
 
+	if c.Exclusive != nil {
+		if source := c.Exclusive(); source != nil {
+			return c.captureFromSource(ctx, source, false, call)
+		}
+	}
 	var fallbackMeta *FrameMetadata
 	var fallbackFrame []byte
 	var fallbackInfo CaptureInfo

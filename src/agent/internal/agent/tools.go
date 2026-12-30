@@ -12,6 +12,7 @@ import (
 	"aico-agent/internal/agent/model"
 	"aico-agent/internal/agent/screen"
 	"aico-agent/internal/agent/screenprovider"
+	"aico-agent/internal/ble"
 
 	langtools "github.com/tmc/langchaingo/tools"
 )
@@ -31,8 +32,7 @@ type ToolSet struct {
 	iosKeyboardIsolation *iosKeyboardIsolationController
 	// touchpadTurn keeps the iOS touchpad turned with a landscape screen.
 	touchpadTurn *touchpadTurnCorrector
-	// Environment bridges own the target device and cannot toggle the local
-	// board's USB gadget profile, so bridge input bypasses local iOS isolation.
+	// Bluetooth keyboards and remote bridges do not change USB profiles.
 	iosKeyboardIsolationOptional bool
 	searchOpenTool               *appSearchOpenTool
 	// enterTextBridge is shared by value copies of this ToolSet, so
@@ -53,13 +53,12 @@ type runtimeDeviceTypeConfigurable interface {
 type BuiltinToolSetOption func(*builtinToolSetOptions)
 
 type builtinToolSetOptions struct {
-	waitForWakeupController     *WaitForWakeupController
-	screenStable                ScreenStableDefaults
-	screenState                 *screen.ScreenState
-	screenProvider              screenprovider.Provider
-	mnkProvider                 mnk.Provider
-	shellTemporaryDirectory     string
-	disableIOSKeyboardIsolation bool
+	waitForWakeupController *WaitForWakeupController
+	screenStable            ScreenStableDefaults
+	screenState             *screen.ScreenState
+	screenProvider          screenprovider.Provider
+	mnkProvider             mnk.Provider
+	shellTemporaryDirectory string
 }
 
 func WithWaitForWakeupController(controller *WaitForWakeupController) BuiltinToolSetOption {
@@ -78,14 +77,6 @@ func WithShellTemporaryDirectory(dir string) BuiltinToolSetOption {
 	return func(options *builtinToolSetOptions) {
 		options.shellTemporaryDirectory = dir
 	}
-}
-
-func withIOSKeyboardIsolationDisabled(options *builtinToolSetOptions) {
-	options.disableIOSKeyboardIsolation = true
-}
-
-func shouldEnableIOSKeyboardIsolation(cfg Config) bool {
-	return !(cfg.EnvironmentBridge.Enabled && strings.TrimSpace(cfg.EnvironmentBridge.Endpoint) != "")
 }
 
 // WithScreenState makes the tools publish visual observations to a shared
@@ -125,9 +116,6 @@ func NewBuiltinToolSetFromConfig(cfg Config, proxyCfg ProxyConfig, options ...Bu
 			})),
 		)
 	}
-	if !shouldEnableIOSKeyboardIsolation(cfg) {
-		defaultOptions = append(defaultOptions, withIOSKeyboardIsolationDisabled)
-	}
 	options = append(defaultOptions, options...)
 	return newHardwareToolSet(cfg.HIDConfigForDevice(), cfg.Audio, cfg.Search, proxyCfg, options...)
 }
@@ -153,18 +141,14 @@ func newHardwareToolSet(hidCfg HIDConfig, audioCfg AudioConfig, searchCfg Search
 		}
 	}
 
-	kbDev := mnk.NewHIDDevice(hidCfg.KeyboardDeviceOrDefault())
-	androidKbDev := mnk.NewHIDDevice(hidCfg.AndroidKeyboardDeviceOrDefault())
+	socket := configuredBLEServiceSocketPath()
+	kbDev := newBLEDevice(socket, ble.KeyboardReport)
+	androidKbDev := newBLEDevice(socket, ble.ConsumerReport)
 	screen := toolOptions.screenState
 	if screen == nil {
 		screen = newToolScreenState()
 	}
 	pointer := newPointerController(hidCfg)
-	var iosKeyboardIsolation *iosKeyboardIsolationController
-	if !toolOptions.disableIOSKeyboardIsolation {
-		iosKeyboardIsolation = newIOSKeyboardIsolationController(hidCfg, kbDev, pointer.dev, androidKbDev)
-	}
-	pointer.iosKeyboardIsolation = iosKeyboardIsolation
 	var adbInput *ADBInputController
 	if hidCfg.InputBackendADB() {
 		adbInput = NewADBInputController()
@@ -172,7 +156,7 @@ func newHardwareToolSet(hidCfg HIDConfig, audioCfg AudioConfig, searchCfg Search
 
 	mnkProvider := toolOptions.mnkProvider
 	if mnkProvider == nil {
-		// Local HID path reuses the same device FDs as isolation.
+		// All tools use the same serialized Bluetooth report writers.
 		mnkFactory := mnk.NewProviderFactory(screen)
 		var mnkErr error
 		if hidCfg.InputBackendADB() {
@@ -183,7 +167,7 @@ func newHardwareToolSet(hidCfg HIDConfig, audioCfg AudioConfig, searchCfg Search
 				asMNKDevice(kbDev),
 				asMNKDevice(androidKbDev),
 				hidCfg.KeyboardLayoutOrDefault(),
-				newIOSKeyboardIsolationProfileGate(iosKeyboardIsolation),
+				nil,
 			)
 		} else {
 			mnkProvider, mnkErr = mnkFactory.CreateHIDProviderWithDevices(
@@ -192,7 +176,7 @@ func newHardwareToolSet(hidCfg HIDConfig, audioCfg AudioConfig, searchCfg Search
 				asMNKDevice(androidKbDev),
 				hidCfg.PointerModeOrDefault() == "touchscreen",
 				hidCfg.KeyboardLayoutOrDefault(),
-				newIOSKeyboardIsolationProfileGate(iosKeyboardIsolation),
+				nil,
 			)
 		}
 		if mnkErr != nil {
@@ -204,21 +188,22 @@ func newHardwareToolSet(hidCfg HIDConfig, audioCfg AudioConfig, searchCfg Search
 	touchscreenRCALogf(
 		"newHardwareToolSet pointer_mode=%q pointer_device=%q keyboard_device=%q keyboard_layout=%q android_keyboard_device=%q frame_socket=%q",
 		hidCfg.PointerModeOrDefault(),
-		hidCfg.MouseDeviceOrDefault(),
-		hidCfg.KeyboardDeviceOrDefault(),
+		pointer.dev.Path(),
+		kbDev.Path(),
 		hidCfg.KeyboardLayoutOrDefault(),
-		hidCfg.AndroidKeyboardDeviceOrDefault(),
+		androidKbDev.Path(),
 		hidCfg.FrameSocketOrDefault(),
 	)
 	provider := toolOptions.screenProvider
 	if provider == nil {
-		provider = NewScreenCaptureClient(hidCfg.FrameSocketOrDefault())
+		// Cable capture must never switch to a paired wireless phone on HDMI loss.
+		provider = screenprovider.NewFallbackFromSources(screenprovider.NewFrameService(hidCfg.FrameSocketOrDefault()), nil)
 	}
 	screenshot := NewScreenshotTool(provider, screen)
 	screenStable := toolOptions.screenStable.Resolved()
 	waitStable := NewWaitStableScreenTool(provider, screenStable, screen)
 	keyboardTap := &KeyboardTapTool{mnkProvider: mnkProvider}
-	keyboardText := &KeyboardTextTool{dev: kbDev, adb: adbInput, keyboardLayout: hidCfg.KeyboardLayoutOrDefault(), iosKeyboardIsolation: iosKeyboardIsolation}
+	keyboardText := &KeyboardTextTool{dev: kbDev, adb: adbInput, keyboardLayout: hidCfg.KeyboardLayoutOrDefault()}
 	keyboardText.textProvider, _ = mnkProvider.(mnk.TextProvider)
 	decider := &decisionAdvisor{}
 	frameCapture := newFrameCapturer(provider)
@@ -242,7 +227,7 @@ func newHardwareToolSet(hidCfg HIDConfig, audioCfg AudioConfig, searchCfg Search
 		confirmTargets: newTapSequenceConfirmer(decider),
 		turn:           turn,
 	}
-	quickAction := &QuickActionTool{keyboard: keyboardTap, touch: touchGesture, iosKeyboardIsolation: iosKeyboardIsolation, decider: decider, screenshot: screenshot}
+	quickAction := &QuickActionTool{keyboard: keyboardTap, touch: touchGesture, decider: decider, screenshot: screenshot}
 	quickAction.systemActions, _ = mnkProvider.(mnk.SystemActionProvider)
 	textInputHW := &textInputHardwareDeps{
 		pointerMode:  hidCfg.PointerModeOrDefault(),
@@ -294,9 +279,8 @@ func newHardwareToolSet(hidCfg HIDConfig, audioCfg AudioConfig, searchCfg Search
 		phoneBridgeRestorer:          NewPhoneBridgeRestorer(nil, pointer),
 		textInputHW:                  textInputHW,
 		decider:                      decider,
-		iosKeyboardIsolation:         iosKeyboardIsolation,
 		touchpadTurn:                 touchGesture.turn,
-		iosKeyboardIsolationOptional: toolOptions.disableIOSKeyboardIsolation,
+		iosKeyboardIsolationOptional: true,
 		skillInstallClient:           newSkillInstallHTTPClient(proxyCfg),
 	}
 	touchGesture.primeScreenMapping = toolSet.PrimeScreenMapping

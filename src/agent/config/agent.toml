@@ -17,7 +17,7 @@
 
 # Device Settings
 # Target device configuration.
-# Android derives HID pointer_mode = "touchscreen"; iOS, macOS, windows, and linux derive "absolute".
+# Android uses a Bluetooth touchscreen, iOS a touchpad, and desktops an absolute mouse.
 # Accepted device_type values: "iOS", "Android", "macOS", "windows", or "linux".
 [basic_settings.device]
 # device_type = "iOS"
@@ -447,13 +447,11 @@ provider = "ltvox-local"     # Select "ekho-local" to use Ekho instead
 # Manual configuration
 # Handled through the validated raw TOML editor in Config Web
 
-# Internal HID device paths and input backend.
+# Screen service and input backend.
 [advanced_settings.hardware.hid]
-# keyboard_device = "/dev/hidg0"
-# mouse_device = "/dev/hidg1"
-# android_keyboard_device = "/dev/hidg2"  # hid.usb2 Consumer Control keys; Android nav keys in touchscreen mode, media/volume/brightness/screenshot keys in absolute mode
+# Keyboard, pointer and media reports use Bluetooth HID.
 # frame_socket = "/run/frame_service/frame_service.sock"
-# input_backend = "hid"         # "hid" writes USB HID reports; "adb" uses adb shell input for Android taps/keys/text
+# input_backend = "hid"         # Bluetooth HID on the board. The adb input backend is for desktop testing.
 
 [advanced_settings.runtime]
 # keep_wakeup = false           # Prevent automatic deep sleep while idle

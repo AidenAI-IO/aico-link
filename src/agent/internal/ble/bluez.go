@@ -97,6 +97,7 @@ type blueZBackend struct {
 	advProps    *prop.Properties
 	wakeObject  *wakeCharacteristic
 	gattObjects []exportedGattObject
+	hid         hidState
 
 	ancsMu              sync.Mutex
 	ancs                ancsPaths
@@ -210,6 +211,7 @@ func (b *blueZBackend) start() error {
 		status.AdapterAddress = adapterAddress
 		status.AdapterPowered = true
 		status.GattRegistered = true
+		status.HIDEnabled = b.service.hidEnabled
 		status.Advertising = true
 		status.PairingOpen = pairingOpen
 		status.PairingDeadline = formatDeadline(pairingDeadline)
@@ -341,6 +343,8 @@ func (b *blueZBackend) close() {
 	b.service.status.update(func(status *RuntimeStatus) {
 		status.BackendAvailable = false
 		status.GattRegistered = false
+		status.HIDEnabled = false
+		status.HIDReady = false
 		status.Advertising = false
 		status.PairingOpen = false
 		status.PairingDeadline = ""
@@ -390,7 +394,7 @@ func (b *blueZBackend) exportObjects() error {
 	// Advertisement contents stay constant for the entire backend lifetime.
 	// Pairing windows are enforced through Adapter1 and the pairing agent; they
 	// must not remove and recreate the controller advertising set.
-	b.advProps, err = prop.Export(b.conn, advertisementPath, prop.Map{
+	adv := prop.Map{
 		blueZAdvertisementInterface: {
 			"Type":             {Value: "peripheral", Emit: prop.EmitConst},
 			"ServiceUUIDs":     {Value: advertisedServiceUUIDs(), Emit: prop.EmitConst},
@@ -398,7 +402,19 @@ func (b *blueZBackend) exportObjects() error {
 			"LocalName":        {Value: b.deviceName, Emit: prop.EmitConst},
 			"Discoverable":     {Value: false, Emit: prop.EmitConst},
 		},
-	})
+	}
+	if b.service.hidEnabled {
+		if err := b.exportHID(); err != nil {
+			return fmt.Errorf("export BLE HID: %w", err)
+		}
+		// Wake and the board identity already fill legacy advertising.
+		// Advertise HID and keep Wake discoverable over GATT.
+		fields := adv[blueZAdvertisementInterface]
+		fields["ServiceUUIDs"].Value = []string{shortUUID(0x1812)}
+		fields["Appearance"] = &prop.Prop{Value: uint16(0x03c1), Emit: prop.EmitConst}
+		delete(fields, "Discoverable") // Follow adapter pairing mode.
+	}
+	b.advProps, err = prop.Export(b.conn, advertisementPath, adv)
 	if err != nil {
 		return fmt.Errorf("export BLE advertisement properties: %w", err)
 	}
@@ -756,6 +772,9 @@ func (b *blueZBackend) handlePropertiesChanged(signal *dbus.Signal) {
 }
 
 func (b *blueZBackend) rescanBluetoothState() error {
+	b.stateMu.Lock()
+	opened := b.pairingOpenedAt
+	b.stateMu.Unlock()
 	objects, err := b.getManagedObjects()
 	if err != nil {
 		return err
@@ -772,6 +791,9 @@ func (b *blueZBackend) rescanBluetoothState() error {
 		trustedProps = objects[trusted][blueZDeviceInterface]
 	}
 	b.updateDeviceStatus(trusted, trustedProps, bondedCount)
+	if err := b.reconcileHID(objects, trusted, bondedCount, opened); err != nil {
+		return err
+	}
 	if !b.connectionsEnabled() {
 		b.clearANCS("Bluetooth disconnected by user")
 		return b.disconnectConnectedDevices(objects)

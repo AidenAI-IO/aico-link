@@ -1,28 +1,34 @@
 package main
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"aico-agent/internal/agent"
-	"aico-agent/internal/usbgadget"
+	"aico-agent/internal/ble"
 )
 
-func configForRunningUSB(cfg agent.Config) (agent.Config, error) {
+func configForRunningBLE(cfg agent.Config) (agent.Config, error) {
 	if cfg.EnvironmentBridge.Enabled || cfg.DeviceTypeOverride != "" || cfg.HID.InputBackendADB() {
 		return cfg, nil
 	}
-	mode, err := usbgadget.ReadPointerMode(usbgadget.PointerDescriptorPath)
-	if os.IsNotExist(err) {
-		return cfg, nil // Host development has no board USB gadget.
+	socket := os.Getenv("AICO_BLE_SERVICE_SOCKET")
+	if socket == "" {
+		return cfg, nil
 	}
-	if err != nil {
-		return cfg, err
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	status, err := ble.RequestStatus(ctx, socket)
+	if err != nil || status.HIDPointerMode == "" {
+		return cfg, nil
 	}
+	mode := status.HIDPointerMode
 	bootID, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
 	if err != nil {
 		return cfg, err
 	}
-	return agent.ConfigForUSBBoot(cfg, filepath.Join(cfg.ConfigDir, "cache", "usb-boot.json"), strings.TrimSpace(string(bootID)), mode)
+	return agent.ConfigForBLEBoot(cfg, filepath.Join(cfg.ConfigDir, "cache", "ble-boot.json"), strings.TrimSpace(string(bootID)), mode)
 }

@@ -114,6 +114,8 @@ func (s *UDSServer) serveConnection(connection *net.UnixConn) {
 
 type udsRequest struct {
 	Op         string              `json:"op"`
+	ReportID   byte                `json:"report_id"`
+	Report     []byte              `json:"report"`
 	Since      json.RawMessage     `json:"since"`
 	Generation string              `json:"generation"`
 	Limit      int                 `json:"limit"`
@@ -139,6 +141,11 @@ func (s *UDSServer) handleRequest(header, payload []byte) []byte {
 			"status":    "OK",
 			"bluetooth": s.service.Status(),
 		})
+	case "hid_report":
+		if err := s.service.sendHID(request.ReportID, request.Report); err != nil {
+			return marshalBLEError(err)
+		}
+		return marshalResponse(map[string]any{"status": "OK"})
 	case "wake":
 		sequence, delivered, err := s.service.Wake(request.Reason)
 		if err != nil {

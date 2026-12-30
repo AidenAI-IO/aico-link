@@ -86,6 +86,7 @@ const (
 )
 
 type Runtime struct {
+	link                    *phoneLink
 	executionFolder         string
 	executionIdentity       string
 	executionKind           agenttask.Kind
@@ -885,7 +886,10 @@ func newRuntimeWithDeps(cfg Config, models model.Model, memories *MemoryManager,
 		}
 	}
 
+	link := newPhoneLink(cfg.ConfigDir)
+	link.attach(tools)
 	rt := &Runtime{
+		link:          link,
 		config:        cfg,
 		models:        models,
 		memories:      memories,

@@ -1,3 +1,4 @@
+import { sendIOSControl, useIOSControl } from "./IOSControl";
 import { Loading } from "../ui/Loading";
 import { atom } from "jotai/vanilla";
 import { useAtom } from "jotai";
@@ -58,12 +59,18 @@ function captureStatus(message: string, result: ScreenshotResult) {
 }
 
 export function CoordinatePanel({ active }: { active: boolean }) {
+  const ios = document.body.dataset.iosCapture === "true";
   const [state, setState] = useAtom(coordinateAtom);
   const options = captureOptions(state);
   const [frame, setFrame] = useState<{
     image: HTMLImageElement;
     meta: ScreenshotMeta;
   } | null>(null);
+  const control = useIOSControl(
+    ios && active && !!frame?.meta.frame_seq,
+    frame?.meta.capture_backend,
+    !!frame && frame.meta.width < frame.meta.height,
+  );
   const [status, setStatus] = useState("");
   const [tapStatus, setTapStatus] = useState("");
   const [busy, setBusy] = useState("");
@@ -146,7 +153,9 @@ export function CoordinatePanel({ active }: { active: boolean }) {
           {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(options),
+            body: JSON.stringify(
+              ios ? { ...options, crop_black_bars: false } : options,
+            ),
           },
         );
         await load(
@@ -157,10 +166,14 @@ export function CoordinatePanel({ active }: { active: boolean }) {
         if (operation.current?.controller === controller)
           setStatus(captureStatus("Device screen loaded", result));
       } catch (error) {
-        if (operation.current?.controller === controller && mounted.current)
+        if (operation.current?.controller === controller && mounted.current) {
+          if (ios) setFrame(null);
           setStatus(
-            `Capture failed: ${error instanceof Error ? error.message : error}`,
+            ios
+              ? "No phone frame. Check Aico App and the board receiver."
+              : `Capture failed: ${error instanceof Error ? error.message : error}`,
           );
+        }
       } finally {
         clearTimeout(timeout);
         if (operation.current?.controller === controller) {
@@ -169,7 +182,7 @@ export function CoordinatePanel({ active }: { active: boolean }) {
         }
       }
     },
-    [load],
+    [load, ios],
   );
   useEffect(() => {
     if (!active) cancel();
@@ -297,7 +310,8 @@ export function CoordinatePanel({ active }: { active: boolean }) {
   }
   async function action() {
     const value = show();
-    if (!value || !options || busy === "action") return;
+    if (!value || !options || busy === "action" || (ios && !control.peer))
+      return;
     cancel();
     const controller = new AbortController();
     operation.current = { controller, kind: "action" };
@@ -311,20 +325,33 @@ export function CoordinatePanel({ active }: { active: boolean }) {
     let acknowledged = false;
     let rejected = false;
     try {
-      const data = await readJSON<{
-        ok: boolean;
-        error?: string;
-        screenshot?: ScreenshotResult;
-      }>("/api/debug/coordinate/tap", controller.signal, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          ...value,
-          type: state.action,
-          ...options,
-        }),
-      });
-      rejected = !data.ok;
+      const data = ios
+        ? await sendIOSControl(controller.signal, {
+            ...options,
+            crop_black_bars: false,
+            ...value,
+            type: state.action,
+            refresh: true,
+            peer: control.peer,
+            source: frame?.meta.capture_backend,
+            frame_seq: frame?.meta.frame_seq,
+            width: frame?.meta.source_width,
+            height: frame?.meta.source_height,
+          })
+        : await readJSON<{
+            ok: boolean;
+            error?: string;
+            screenshot?: ScreenshotResult;
+          }>("/api/debug/coordinate/tap", controller.signal, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              ...value,
+              type: state.action,
+              ...options,
+            }),
+          });
+      rejected = data.ok === false;
       acknowledged = data.ok === true;
       if (!data.ok || !data.screenshot?.data)
         throw new Error(data.error || "Incomplete response");
@@ -342,6 +369,12 @@ export function CoordinatePanel({ active }: { active: boolean }) {
         );
       }
     } catch (error) {
+      if (
+        ios &&
+        operation.current?.controller === controller &&
+        mounted.current
+      )
+        setFrame(null);
       if (operation.current?.controller === controller && mounted.current)
         setTapStatus(
           acknowledged
@@ -368,7 +401,7 @@ export function CoordinatePanel({ active }: { active: boolean }) {
     <>
       <aside className="debug-controls" aria-label="Coordinate controls">
         <section className="debug-card">
-          <h2>Screenshot</h2>
+          <h2>{ios ? "phone · Screen sharing" : "Screenshot"}</h2>
           <button
             type="button"
             className="debug-button primary"
@@ -380,8 +413,8 @@ export function CoordinatePanel({ active }: { active: boolean }) {
           <label className="debug-check">
             <input
               type="checkbox"
-              checked={state.crop}
-              disabled={busy === "action"}
+              checked={!ios && state.crop}
+              disabled={ios || busy === "action"}
               onChange={(event) => {
                 cancel();
                 patch({ crop: event.currentTarget.checked });
@@ -520,12 +553,15 @@ export function CoordinatePanel({ active }: { active: boolean }) {
               <option value="long_press">Long press</option>
             </select>
           </div>
+          {ios && control.toggle}
           <button className="debug-button" disabled={!frame} onClick={show}>
             Show marker
           </button>
           <button
             className="debug-button primary"
-            disabled={!frame || busy === "action" || !options}
+            disabled={
+              (ios && !control.peer) || !frame || busy === "action" || !options
+            }
             onClick={() => void action()}
           >
             Send action
@@ -607,11 +643,18 @@ export function CoordinatePanel({ active }: { active: boolean }) {
                   `${frame.image.naturalWidth} × ${frame.image.naturalHeight} px`,
                 ],
                 [
-                  "Original screen size",
+                  ios ? "Shared frame size" : "Original screen size",
                   `${meta?.original_screen_width_pixels || meta?.source_width || meta?.width} × ${meta?.original_screen_height_pixels || meta?.source_height || meta?.height} px`,
                 ],
-                ["Capture backend", meta?.capture_backend || "-"],
-                ["ADB device", deviceLabel],
+                [
+                  "Capture backend",
+                  meta?.capture_backend === "sck"
+                    ? "ScreenCaptureKit"
+                    : meta?.capture_backend === "replaykit"
+                      ? "ReplayKit"
+                      : meta?.capture_backend || "-",
+                ],
+                ...(ios ? [] : [["ADB device", deviceLabel]]),
                 ["Clicked pixel", pointLabel(state.clicked)],
                 ["Normalized coordinates", pointLabel(state.marker)],
                 ["Marker pixel", pointLabel(marker)],

@@ -5,7 +5,7 @@ import (
 	"context"
 	"fmt"
 	"image"
-	_ "image/jpeg"
+	"image/jpeg"
 	_ "image/png"
 	"os"
 	"os/exec"
@@ -30,6 +30,8 @@ var (
 // ADB captures the connected Android device screen via adb screencap when
 // frame_service is unavailable.
 type ADB struct {
+	wirelessSerial         string
+	wirelessPNG            atomic.Bool
 	mu                     sync.Mutex
 	cachedAutoSerial       string
 	cachedAutoSerialExpiry time.Time
@@ -45,6 +47,50 @@ type adbListedDevice struct {
 	Model      string
 	DeviceName string
 	Product    string
+}
+
+// NewWirelessADB pins capture to the endpoint verified by the companion.
+func NewWirelessADB(serial string) *ADB { return &ADB{wirelessSerial: serial} }
+
+// WirelessJPEG aborts the in-flight screencap on a mode change.
+func (c *ADB) WirelessJPEG(ctx context.Context) (*FrameMetadata, []byte, error) {
+	if c.wirelessSerial == "" {
+		return nil, nil, fmt.Errorf("missing wireless ADB serial")
+	}
+	// Recent Android versions support JPEG even when screencap -h omits
+	// the flag. Forward those bytes unchanged: decoding a full-resolution
+	// PNG and encoding it again can exceed the board's entire frame budget.
+	if !c.wirelessPNG.Load() {
+		path, err := c.ADBPath()
+		if err != nil {
+			return nil, nil, err
+		}
+		probe, cancel := context.WithTimeout(ctx, adbScreenCaptureTimeout)
+		data, _, err := RunADB(probe, path, "-s", c.wirelessSerial, "exec-out", "screencap", "-j")
+		timedOut := probe.Err()
+		cancel()
+		if timedOut != nil {
+			return nil, nil, timedOut
+		}
+		if bytes.HasPrefix(data, []byte{0xff, 0xd8}) {
+			cfg, decodeErr := jpeg.DecodeConfig(bytes.NewReader(data))
+			if err != nil || decodeErr != nil || !bytes.HasSuffix(data, []byte{0xff, 0xd9}) {
+				return nil, nil, fmt.Errorf("incomplete wireless ADB JPEG")
+			}
+			meta := &FrameMetadata{
+				Seq: c.seq.Add(1), Bytes: uint64(len(data)), PixelFormat: "jpeg",
+				Width: uint32(cfg.Width), Height: uint32(cfg.Height),
+				SourceWidth: uint32(cfg.Width), SourceHeight: uint32(cfg.Height),
+			}
+			return meta, data, nil
+		}
+		if c.seq.Load() != 0 {
+			return nil, nil, fmt.Errorf("wireless ADB returned no JPEG")
+		}
+		// Probe just once per new connection on older Android versions.
+		c.wirelessPNG.Store(true)
+	}
+	return c.capture(ctx, "jpeg", 70)
 }
 
 func NewADB() *ADB {
@@ -188,6 +234,9 @@ func ClearAutoConfiguredSerial(serial string) {
 }
 
 func (c *ADB) ResolveSerial(ctx context.Context, adbPath string) (string, error) {
+	if c.wirelessSerial != "" {
+		return c.wirelessSerial, nil
+	}
 	if serial := configuredADBSerial(); serial != "" {
 		return serial, nil
 	}

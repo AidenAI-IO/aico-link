@@ -2,7 +2,6 @@ package configweb
 
 import (
 	"aico-agent/internal/agent"
-	"aico-agent/internal/usbgadget"
 	"encoding/json"
 	"io"
 	"net"
@@ -217,15 +216,12 @@ func (s *Server) handleAgentStatus(w http.ResponseWriter, _ *http.Request) {
 	}
 	deviceType := s.deviceType()
 	usb := map[string]any{
-		"keyboard": pathExists("/dev/hidg0"),
-		// The iOS touchpad gadget attaches the keyboard during GUI operations.
-		"keyboard_on_demand": usbgadget.KeyboardOnDemand(usbgadget.PointerDescriptorPath),
-		"pointer":            pathExists("/dev/hidg1"),
-		"ecm":                pathExists("/sys/class/net/usb0"),
+		"keyboard": false, "pointer": false, "keyboard_on_demand": false,
+		"ecm": pathExists("/sys/class/net/usb0"),
 	}
 	capabilities := map[string]any{
 		"wifi": true, "ota": true, "storage": true,
-		"usb_hid": usb["keyboard"] == true || usb["pointer"] == true,
+		"usb_hid": false, "ble_hid": true,
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok": true, "agent_status": status,

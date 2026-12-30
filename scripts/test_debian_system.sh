@@ -428,8 +428,6 @@ grep -Fq 'bsp-artifacts.sha256' "${SYSTEM_DIR}/audit-bsp.sh"
 grep -Fq -- '--check' "${SYSTEM_DIR}/audit-bsp.sh"
 
 grep -Fq 'stage_platform' "${SYSTEM_DIR}/container-build-rootfs.sh"
-test -x "${REPO_ROOT}/overlay-debian/usr/lib/aico/aico-dynamic-keyboard" \
-    || fail "production platform overlay is missing the dynamic keyboard helper"
 for binary in abctl agent aico-environment audio_service ble_service cpu_vad \
     frame_service mcu_service ota rknn_vad smart_turn_helper ui_grounding_helper speaker_verify_fbank speaker_verify_rknn speaker_verify_tail ttyd; do
     if grep -Eq "/apps[^\n]*${binary}|usr/bin[^\n]*${binary}" \
@@ -450,8 +448,6 @@ grep -Fq 'apps/bin/agent" config-check --format=json' "${SYSTEM_DIR}/build.sh"
 grep -Fq 'install -m 0600 "${AGENT_CONFIG}" "${USERDATA_ROOT}/agent/agent.toml"' \
     "${SYSTEM_DIR}/container-assemble-images.sh"
 test ! -e "${REPO_ROOT}/overlay-debian-oem"
-[ -x "${REPO_ROOT}/overlay-debian/usr/lib/aico/aico-dynamic-keyboard" ] \
-    || fail "Debian platform dynamic keyboard helper is missing"
 [ -s "${REPO_ROOT}/assets/business/models/silero_vad_6_2_encoder_rv1106_w8a8_v1.rknn" ] \
     || fail "Debian platform VAD model is missing"
 [ -s "${REPO_ROOT}/overlay-debian/usr/share/aico/audio/config_aivqe.json" ] \

@@ -2,323 +2,163 @@
 sidebar_position: 7
 ---
 
-# USB HID and Device Control
+# Connection modes and Bluetooth HID
 
-The project configures the board's Type-C USB device port through the Linux USB
-gadget framework. `aico-usb-gadget.service` creates a composite gadget with
-keyboard HID, pointer/touch HID, Consumer Control, and CDC ECM networking; the
-HID nodes are used to simulate keyboard, mouse, and touch input.
+In Aico App open **Settings → Connection mode and wireless setup**. The
+selection controls where the Agent, Debug, and Video Preview get a screen.
+Both modes send keyboard, touch, and media reports through the
+[BLE service](ble-service.md). USB exposes networking only. After updating
+the firmware, reboot the board and pair Bluetooth before testing input.
 
-## Startup Method
-
-The Debian firmware owns gadget startup through systemd:
-
-```bash
-systemctl status aico-usb-gadget.service --no-pager
-systemctl restart aico-usb-gadget.service
-```
-
-The unit executes the Debian rootfs helper directly:
-
-```bash
-/usr/lib/aico/aico-usb-gadget start
-```
-
-It will:
-
-1. Mount configfs: `/sys/kernel/config`;
-2. Load the `dwc2` module;
-3. Load the `libcomposite` module;
-4. Create and bind the composite gadget.
-
-`aico-usb-gadget.service` is the authoritative production startup path. It also
-brings up `usb0` at `192.168.42.1` for the config page and local USB networking.
-The completed composite is bound to the UDC exactly once. For iOS it is
-Consumer Control + touchpad + ECM, without the keyboard (see
-[iOS touchpad and on-demand keyboard](#ios-touchpad-and-on-demand-keyboard));
-other device types also link the keyboard. Do not add a same-identity startup
-unbind/rebind: while the cable remains attached, iOS can retain the physical USB
-session but rebuild the HID interfaces with an inconsistent state. A physical
-unplug/replug fully tears down that host session.
-
-Restarting the unit does drop the configfs group and recreate it. The vendor
-kernel mishandled that path: `CONFIG_USB_CONFIGFS_UEVENT` kept a global
-`android_device` that was never cleared on teardown, so the next control
-transfer dereferenced a freed `struct device`. The production kernel carries
-the fix in `pico-sdk/sysdrv/source/kernel/drivers/usb/gadget/configfs.c`. It
-derives gadget state from the gadget, cancels pending work before destroying
-the device, and clears the global device pointer on teardown. The historical
-[SDK commit](https://github.com/AidenAI-IO/aiden-sdk/commit/abe2bc1fa59691c81418c3cba64eaf703f55870c)
-records the three defects under `usb: gadget: configfs: fix use-after-free on
-gadget teardown`. Read that explanation before touching the teardown sequence.
-
-## example_usb_hid Usage
-
-```text
-example_usb_hid [global options] setup <keyboard|touch|composite>
-example_usb_hid [global options] cleanup
-example_usb_hid [global options] keyboard press <KEY> [KEY ...]
-example_usb_hid [global options] keyboard release [KEY ...]
-example_usb_hid [global options] keyboard tap <KEY> [KEY ...]
-example_usb_hid [global options] keyboard text <TEXT>
-example_usb_hid [global options] touch move <X> <Y>
-example_usb_hid [global options] touch click <X> <Y> [left|right|middle]
-example_usb_hid [global options] touch click [left|right|middle]
-example_usb_hid [global options] touch down [left|right|middle]
-example_usb_hid [global options] touch up
-example_usb_hid [global options] touch scroll <amount>
-example_usb_hid [global options] server [PORT]
-```
-
-### Server Command
-
-The `server` command starts a simple HTTP server that accepts HID commands via POST requests. This is useful for remote control or integration testing.
-
-```bash
-sudo example_usb_hid server 8090
-```
-
-The server listens on the specified port (default 8000 if not specified) and accepts JSON payloads with command specifications.
-
-Common examples:
-
-```bash
-sudo example_usb_hid keyboard tap ENTER
-sudo example_usb_hid keyboard tap CTRL ALT DELETE
-sudo example_usb_hid keyboard text "hello from pico"
-sudo example_usb_hid touch click 16000 16000
-sudo example_usb_hid cleanup
-```
-
-## Global Parameters
-
-| Parameter                           | Description                 |
-| ----------------------------------- | --------------------------- |
-| `--gadget-root PATH`                | configfs gadget root path   |
-| `--gadget-name NAME`                | gadget name                 |
-| `--keyboard-dev PATH`               | keyboard HID device         |
-| `--touch-dev PATH`                  | touch/mouse HID device      |
-| `--state-dir PATH`                  | state file directory        |
-| `--manufacturer TEXT`               | USB manufacturer string     |
-| `--product-name TEXT`               | USB product string          |
-| `--serial TEXT`                     | USB serial string           |
-| `--vendor INT` / `--product-id INT` | USB VID/PID                 |
-| `--udc NAME`                        | specify UDC                 |
-| `--width INT` / `--height INT`      | coordinate space dimensions |
-| `--duration-ms INT`                 | input action duration       |
-| `--pointer-mode absolute\|touchscreen` | pointer HID descriptor: absolute pointer (default) or touchscreen digitizer |
-| `--force`                           | force certain operations    |
-
-## Agent HID Configuration
-
-```toml
-[basic_settings.device]
-device_type = "iOS"
-
-[advanced_settings.hardware.hid]
-keyboard_device = "/dev/hidg0"
-keyboard_layout = "qwerty"
-mouse_device = "/dev/hidg1"
-android_keyboard_device = "/dev/hidg2"
-frame_socket = "/run/frame_service/frame_service.sock"
-```
-
-`[basic_settings.device].device_type` selects the `hid.usb1` pointer:
-
-| `device_type` | `pointer_mode` | `hid.usb1` |
+| Mode | Screen | App connection |
 | --- | --- | --- |
-| `iOS` | `touchpad` | Digitizer touchpad, used by iOS as direct touch |
-| `Android` | `touchscreen` | Digitizer touchscreen |
-| `macOS`, `windows`, `linux` | `absolute` | Absolute mouse |
+| Wired (default) | HDMI via frame_service | USB ECM or RNDIS |
+| Wireless, iPhone | ScreenCaptureKit on iOS 27+, ReplayKit on older supported iPhones, or AirPlay | Authenticated Wi-Fi |
+| Wireless, Android | MediaProjection or wireless ADB | Authenticated Wi-Fi |
 
-The firmware also binds `hid.usb2` as `/dev/hidg2`. This second keyboard-like
-interface advertises Consumer Control usages. With `pointer_mode =
-"touchscreen"` it is used for Android extension keys such as Back, Home, App
-Switch, Search, Power, and Volume. The `touchpad` and `absolute` modes expose a
-smaller bitmap media-key interface that advertises only volume mute/up/down,
-media playback controls, screenshot, and brightness up/down.
+## Set up a phone
 
-Built-in Agent tools:
+For a phone without USB, connect a computer to the board over USB. Open
+`http://192.168.42.1`, configure Wi-Fi and the phone type, set a device password
+and enable **LAN access**. On the same Wi-Fi, open wireless settings from
+onboarding or Settings in Aico App. Select a discovered board or enter the
+Wi-Fi IP shown on the computer. Compare the verification codes on both
+screens before entering the device password. No ID entry is required. Select wireless mode in the App and approve screen sharing
+on the phone. Pair Bluetooth for input. The computer can be disconnected
+once the board has another power supply.
 
-- `keyboard_tap`
-- `keyboard_text`
-- `mouse_move` (absolute mouse only)
-- `mouse_scroll` (absolute mouse only; direct touch scrolls with a `touch_gesture` swipe)
-- `touch_gesture`
+For setup with a USB-capable phone, follow these steps.
 
-`touch_gesture` uses standard `type` gestures for normal interaction. It also
-supports a low-frequency atomic `actions` program for custom contact-sensitive
-input that the standard gestures cannot express. The program uses normalized `0..1000` points and the actions
-`touch_down`, `move_to`, `wait`, and `touch_up`; it executes in one HID pointer
-session and must release every contact before returning. Example:
+1. Connect USB and keep the board powered throughout setup. Match the device
+   type to the phone and reboot if prompted. The BLE service reads
+   `basic_settings.device.device_type` at startup. If the phone retained an
+   earlier Bluetooth profile, remove the old pairing on both sides and pair again.
+2. Tap **Bluetooth HID** to open the pairing window. Confirm the system pairing
+   request. Check **Ready** before trying input. On iPhone turn on
+   **Accessibility → Zoom**, leave it at 1× and turn off AssistiveTouch.
+   A connected hardware keyboard may hide the software keyboard.
+3. Tap **Board Wi-Fi** and join the same local network as the phone. Either a
+   single trusted Bluetooth bond or a private Wi-Fi IPv4 address unlocks
+   **Wireless mode**. Bluetooth alone cannot carry screen data.
+4. Select **Wireless mode**. Enable LAN access and set a device password if
+   needed. This also affects the terminal and SSH. Tap **Connect and remember
+   this board** while USB is attached. After Wi-Fi verification, USB is optional
+   if another power supply is available.
+5. Select **Share entire screen** and approve the OS prompt. For ReplayKit
+   tap the recording control, choose Aico Link and start the broadcast within
+   two minutes. Stop ReplayKit using Control Center. Android provides a Stop
+   notification. Protected content may be blank. Screen images may include
+   notifications and can be sent to the configured model during a task.
+6. To switch back, attach USB and video, stop sharing and select **Wired mode**.
+   This removes the App's remembered connection. The LAN access switch and
+   Bluetooth bond remain unchanged. Reload open preview pages after switching.
 
-```json
-{"actions":[{"action":"touch_down","point":{"x":500,"y":700}},{"action":"wait","ms":80},{"action":"move_to","point":{"x":500,"y":300},"speed":2500},{"action":"touch_up"}]}
-```
+### Optional sources
 
-`move_to.speed` is optional and uses normalized coordinate units per second.
-When both `speed` and `duration_ms` are present, `duration_ms` takes precedence;
-omitting both preserves the existing immediate-move behavior.
-While contact is held, timed atomic moves use the same quintic acceleration
-and braking curve as HID swipe main motion. For a known interior contact,
-a timed move immediately followed by release also reserves the last two
-normalized units (at most half the segment) for 100ms of real low-speed
-movement, with a 180ms minimum main motion, matching the standard HID swipe.
-This adds release time to the requested main-motion duration; it is not a
-stationary endpoint hold. Edge-origin gestures, explicit end waits, immediate
-moves and releases that specify a different endpoint preserve their timing.
-The main curve also covers timed movements in predefined quick actions.
-The profile is shared in `mnk/motion_profile.go`; new touch tools should call
-`SwipeWithOptions` or `TouchActions` rather than implement their own curve.
+- **AirPlay** starts a temporary UxPlay receiver. Select its displayed name in
+  Control Center → Screen Mirroring and enter the PIN shown in the App.
+  Avahi publishes on wlan0. The rootfs builder stages UxPlay and its
+  GStreamer plugins from signed Debian packages as described in the
+  [build guide](../01-getting-started/build.md#airplay-runtime).
+  The receiver runs without root,
+  disables audio and feeds JPEG frames through an inherited pipe. It uses
+  software H.264 decoding. This path has different CPU costs from H.264 passthrough.
+- **Wireless ADB** requires Android wireless debugging. Use split screen if
+  leaving the pairing dialog closes it. Enter the pairing port and six-digit
+  code once. The app then starts capture automatically. For an already
+  paired phone, select **Connect paired phone**. The board discovers the
+  connection port using the phone's `_adb-tls-connect._tcp` advertisement.
+  Only the requesting phone's IP is used for capture. If discovery fails,
+  use the connection port from the main Wireless debugging page.
+  Opening Video Preview starts a video-only [scrcpy 5.2](https://github.com/Genymobile/scrcpy/releases/tag/v5.2)
+  server on the paired phone. Android encodes H.264 at up to 60 fps with a
+  1280-pixel long edge and a 3 Mbps target. The board forwards video over
+  WebRTC without decoding it. Audio, clipboard sync and scrcpy input are off.
+  The first viewer uses H.264. A second viewer or an incompatible browser
+  uses JPEG. Pausing, hiding or closing the viewer releases the encoder.
+  Stop sharing in the app to end the separate Agent screenshot session too.
 
-A `touch_gesture` or `mouse_move` is not sent when the screen turned between
-portrait and landscape after the screenshot the model chose its coordinates on;
-the tool returns the current screenshot so the model can choose the target
-again.
+  Compatible phones send JPEG screenshots directly. Older versions fall back
+  to PNG capture and board-side JPEG encoding. ADB capture is capped at four
+  snapshot starts per second and retries up to two consecutive failed reads.
+  During H.264 playback, snapshots start every 1.75 seconds, or once a
+  second while the Agent or a JPEG viewer is reading them. The toolbar
+  shows the video source, resolution (when space permits) and rendered fps.
+  Open the chart icon for stream statistics, including cumulative decoded
+  and dropped frames, packet loss and recent mean jitter buffer delay
+  when available. This delay covers
+  the receiver buffer only. A stationary screen can have a low frame rate.
 
-The Agent's ADB input backend executes standard swipes as one continuous
-DOWN/MOVE/UP program using `sendevent`, with `input motionevent` as a fallback.
-Both paths use the same curve and eligible release tail for timed moves.
-For a standard multi-point swipe, the 180ms minimum applies once to the entire
-eligible main path, followed by one 100ms release tail. Intermediate segments
-remain linear; only the final main segment uses the braking curve, matching HID.
-`steps` controls interpolation, and optional holds occur while contact is down.
-ADB command and injection overhead can extend wall-clock duration.
-These changes do not affect mouse-wheel events, ADB `mouse_scroll` approximation,
-the dedicated drag interfaces, or the separate benchmark bridge backends.
-Atomic programs are limited to 128 actions, 30 seconds per declared action
-duration, and 60 seconds for the sum of declared durations. HID and ADB check
-both the submitted program and the expanded motion profile, including its
-release tails, before sending any input.
+  Select the info icon beside Video Preview for controls, keyboard
+  shortcuts and zoom gestures. Press Escape or click outside either panel
+  to close it.
 
-Supported one-object `type` forms are the default for normal quick actions and
-scripts; `type:"drag"` is not supported.
+  Android Video Preview sends manual presses, movement and release over
+  a WebSocket opened when control is enabled. The board forwards them via
+  Bluetooth HID and releases the device between gestures. At most two
+  press or move events await acknowledgement. The browser keeps only
+  the latest unsent position and sends release immediately. Touchscreens allow 85 ms for a second finger
+  before starting a stationary press. Mouse presses and drags start
+  immediately. A lost connection or stale frame cancels the contact.
+  Automated swipes retain their existing motion profile.
+  Pairing grants debugging access. Disable wireless debugging and revoke the
+  pairing on the phone when no longer required.
+- Stop the current receiver before choosing another. No source restarts
+  automatically after a reboot. Neither AirPlay nor ADB changes the HID profile.
 
-Moving a draggable target never uses atomic `actions`. It uses two
-`touch_gesture` calls so the Agent can
-observe the drag state before choosing the final destination:
+## Discovery and screen service
 
-```json
-{"type":"drag_start","point":{"x":400,"y":500}}
-{"type":"drag_release","point":{"x":750,"y":500}}
-```
+The board advertises `_aico-link._tcp.local.` on wlan0 only while HTTPS, LAN
+access and a password are enabled. The instance suffix is the first eight
+bytes of the SHA-256 digest of the board CA certificate in DER form, in hex.
+During wireless setup, the App derives the verification code from the
+TLS certificate chain. Compare it with the code on a computer connected
+over USB or trusted HTTPS. Discovery and manual IP entry only locate a
+candidate. The App pins the selected CA for login, remembers the CA and IP
+after successful login and tries the last IP if multicast fails. It validates
+the TLS chain and IP address against that CA, and checks its session before
+using Wi-Fi. Agent and Config Web use ports 8443 and 443. If discovery fails,
+check local network permission, multicast support, client isolation, and
+session expiry. After a password or CA change repeat setup by computer or USB.
 
-`drag_start` presses the current target for 500ms, automatically moves exactly
-200 normalized units at 500 normalized units per second (a 400ms interpolated
-move) along the axis with the most available screen space, and keeps the
-contact down during its internal screen-stability wait. When the wait succeeds,
-contact remains down through final screenshot capture. The Agent confirms the
-destination from the returned screenshot only when the result reports
-`screen_stable=true`, then calls
-`drag_release`. When the result reports `screen_stable=false`, runtime moves
-back to the original `drag_start` point and releases the contact; the Agent
-inspects the returned screenshot and retries `drag_start` instead of calling
-`drag_release`. It does not call `wait_for_stable_screen` separately in the
-normal drag flow or choose a destination from a `screen_stable=false` result.
-The release call moves directly to the confirmed point, holds for 200ms, and
-releases. The former one-call `type:"drag"` gesture is no longer supported.
+- `GET /api/link/mode` returns the mode, platform, board ID, Bluetooth bond,
+  HID readiness, network state, active receiver and fresh frame status.
+- `PUT /api/link/mode` with `{"mode":"wireless"}` or `{"mode":"wired"}`
+  persists the preference in the Agent directory. A running device task
+  blocks mode changes. USB can select the preference. Starting capture
+  requires the authenticated Wi-Fi HTTPS endpoint and matching `platform`.
+  Use `share: true` for a fresh upload ticket or `source` set to `airplay`,
+  `adb` or `stop`. For `adb`, omit `port` for discovery or pass the connection
+  port as a string for a manual retry.
+- `POST /api/link/frame` accepts image/jpeg up to 1 MiB and 1280 pixels on
+  the long edge, with a bearer session, `X-Capture-Ticket`,
+  `X-Capture-Source` (sck, replaykit or projection) and monotonic
+  `X-Capture-Uptime-Ns`. Older uploads cannot replace newer frames. Only
+  the newest frame is cached in memory. After three seconds without an update,
+  capture reports an error. Stopping or changing mode clears the cache.
+- Use `/debug` and `/video-preview` to verify a moving image and source.
+  The wireless browser controls require portrait video and a single ready
+  Bluetooth peer. Exercise tap, swipe, type, release, interrupt Wi-Fi and
+  verify stale frames cannot initiate a new browser action. Reconnect and
+  verify a fresh screen session. Check that USB removal leaves Bluetooth
+  input available and that switching back to wired never selects wireless ADB.
+- In wireless Video Preview, enable control and click an editable field in the
+  phone image. When the canvas has focus, type printable ASCII, use Enter,
+  Tab, Backspace, Delete or navigation keys, or paste up to 128 printable
+  ASCII characters. The browser sends ordered Bluetooth HID actions in short
+  batches. Escape releases focus. Changing focus, hiding the page or losing
+  control cancels pending input. Use the phone keyboard for other languages.
+  The separate Type field accepts up to 16 printable ASCII characters.
 
-It is recommended to use normalized coordinates (`0..1000`, with center at `500,500`) to avoid click position shifts due to display resolution changes.
-For dense targets such as small buttons, list items, and input boxes, prioritize estimating the normalized coordinates of the target center. After successful input tool execution, a post-action screenshot is returned; screen changes should be confirmed before proceeding to avoid duplicate clicks.
-`keyboard_layout` must match how the phone interprets the external USB HID keyboard. Supported values are `qwerty` (default), `azerty`, and `qwertz`. The visible soft-keyboard layout is not authoritative: a phone can display an AZERTY soft keyboard while still interpreting Aico's USB HID reports as QWERTY. Both `keyboard_text` and standard text-like keys in `keyboard_tap` use this mapping. The mapping itself is loaded by the Agent and does not change USB descriptors, but Config Web requires a board restart after saving so the host starts a clean USB session.
+## Bluetooth reports
 
-Select the matching layout under `[advanced_settings.hardware.hid]` in Config Web (`qwerty`, `azerty`, or `qwertz`). Most users keep the default `qwerty`; only change it if typed characters come out transposed (for example "shape" becomes "shqpe").
-
-A phone running iOS locks its hardware-keyboard layout at the moment the USB keyboard is enumerated, based on the software keyboard that is active at that instant. Switching the on-screen keyboard afterwards does not change the locked interpretation. To align a non-QWERTY layout:
-
-1. On the phone, switch the input language to the matching one (for example French for `azerty`, German for `qwertz`).
-2. Set `keyboard_layout` in Config Web to the target layout and save.
-3. Accept the Config Web reboot prompt and wait for the board and USB composite to reconnect. On iOS the composite reconnects without a keyboard; starting a GUI operation attaches it (see [On-demand keyboard](#on-demand-keyboard)), and the phone locks the hardware layout at that attach. Keep the step 1 language active until the keyboard has attached.
-
-The order matters: switch the language _before_ saving the configuration, because the layout is locked during enumeration. The Config Web save flow does not hot-reload or soft re-enumerate the same USB identity: iOS can retain an inconsistent keyboard and pointer session across that transition. If immediate reboot is cancelled, reboot the board manually before verifying the new layout.
-
-`keyboard_text` can only input ASCII typeable characters. For Chinese or other non-ASCII text, use `enter_text` (which leverages the phone's on-screen keyboard and IME candidates) instead of transliterating to pinyin or romanized approximations. The configured layouts cover common ASCII keys, but country-specific punctuation variants may still require device verification.
-
-## iOS touchpad and on-demand keyboard
-
-### iPhone settings
-
-```text
-Settings > Accessibility > Zoom    On
-```
-
-With Zoom on, iOS accepts the board's digitizer touchpad (`05 0d 09 05`,
-report id 5, two contacts, 1920x1080 logical range) as direct touch: a contact
-lands where it is sent, no pointer is drawn, and there is no hover. With Zoom
-off, iOS ignores touchpad input even if the keyboard still works. You can leave
-AssistiveTouch as it is. A digitizer touchscreen descriptor and the absolute mouse are not
-accepted this way.
-
-The touchpad's logical range covers the phone screen itself, not the HDMI
-frame, so normalized `0..1000` coordinates map onto it directly and black bars
-around the mirrored picture do not matter. Each report is 12 bytes:
-`[0x05, scan_lo, scan_hi, buttons, finger1(4), finger2(4)]`, where a finger is
-`tip | confidence<<1 | contact_id<<2` followed by X (12 bits) and Y (12 bits)
-packed little endian. Only finger 1 is used.
-
-### On-demand keyboard
-
-iOS hides its software keyboard while a hardware keyboard is attached, so the
-iOS composite idles without one:
-
-| Profile | Interfaces | PID (bridge) | PID (ECM only) |
-| --- | --- | --- | --- |
-| detached (boot) | [RNDIS ->] Consumer Control (`hid.usb2`) -> touchpad (`hid.usb1`) -> ECM | `0x0182` | `0x0180` |
-| attached | [RNDIS ->] keyboard (`hid.usb0`) -> Consumer Control -> touchpad -> ECM | `0x0183` | `0x0181` |
-
-RNDIS is linked first only when the kernel can create the `usb0` bridge.
-Without bridge support the gadget is ECM-only and keeps the original PIDs.
-
-Every HID stays before ECM: a HID after the ECM IAD makes iOS reset the bus.
-Each profile has its own product ID and serial number so iOS never reuses
-descriptors cached for the other.
-
-A GUI Worker attaches the keyboard at task start, even for touch-only tasks.
-Ordinary conversations and scheduled runs attach it only on their first HID input.
-Touch, keyboard, and media-key actions reuse the profile for the rest of the run.
-On success, failure, cancellation, preemption, or panic, cleanup detaches the
-keyboard with a timeout independent of the run context. A failed attach triggers
-immediate detach. A failed detach is retried after a 5-second cooldown before
-the next HID input. Composite HTTP tools reuse the keyboard within one call.
-Standalone low-level touch and media-key requests do not attach it, so gestures
-can span requests without a USB reset.
-Each switch takes about two
-seconds and is logged as `keyboard attach|detach ok=... ms=...`.
-
-While the keyboard is attached, the software keyboard is hidden; that is
-expected, and the Agent prompt says so. Modifier shortcuts (`Cmd+A`, `Cmd+V`,
-`Cmd+Space`, `Shift`) work next to the touchpad, so no modifier isolation is
-needed. Shortcuts that edit text need the text committed: with a Chinese IME
-the letters can still be in pinyin composition, where `Cmd+A` selects nothing.
-
-When `search_launch_app` omits `platform`, an active iOS keyboard controller is
-also treated as an iOS platform signal. This keeps the documented
-`{"app":"WeChat"}` input on the `Cmd+Space` Spotlight path even while Phone
-Bridge is unavailable or backgrounded.
-
-The board has one UDC, so attach and detach briefly disconnect the
-complete composite, including ECM. The dynamic controller and ECM watchdog
-share `/run/aico_dynamic_keyboard.lock` to prevent overlapping UDC resets. The
-controller also publishes a short post-switch grace deadline so the watchdog
-does not count the planned ECM interruption toward its stall threshold. HID
-node open recovery also honors this deadline: a transient `/dev/hidg*`
-`ENXIO` waits and retries instead of forcing another composite refresh. Before
-each switch the board sends a `usb_reenumeration` BLE notice so the companion
-app ignores the ECM gap.
-
-Inspect or exercise the profiles manually with:
-
-```bash
-/usr/lib/aico/aico-dynamic-keyboard status
-/usr/lib/aico/aico-dynamic-keyboard attach
-/usr/lib/aico/aico-dynamic-keyboard detach
-```
-
-After any test, `status` should report `mode=detached` and list `hid.usb1`,
-`hid.usb2`, and `ecm.usb0`. The `/dev/hidgN` numbers follow the linked
-functions, so look them up in configfs (`functions/hid.usbN/dev`) instead of
-assuming `/dev/hidg1` is the touchpad. Use HDMI visual feedback to verify an
-effect; a successful write only proves that the gadget accepted the report.
+The HOGP Report Reference descriptor supplies the report ID. Report 1 is
+the keyboard, 2 is consumer control, 3 is the desktop absolute mouse, 4 is
+the Android two-contact touchscreen and 5 is the iOS touchpad. Only one
+pointer type is registered. The touchpad uses the panel's 1920 × 1080 logical
+coordinate range. The service strips its in-band report ID before notifying.
+Android single-touch producers are expanded into the same 13-byte layout
+as two-contact input. The legacy USB device paths are ignored by the board.
 
 ### iOS touchpad in landscape
 

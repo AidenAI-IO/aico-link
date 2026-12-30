@@ -415,9 +415,6 @@ for k in ("backend_available","adapter_powered","adapter_address","gatt_register
 
 group_usb() {
     section "USB gadget"
-    for node in /dev/hidg0 /dev/hidg1 /dev/hidg2; do
-        check_exists "HID gadget node" "$node"
-    done
     udc="$(cat /sys/kernel/config/usb_gadget/*/UDC 2>/dev/null | grep -v '^$' | head -n 1)"
     [ -n "$udc" ] && pass "gadget bound to UDC $udc" || fail "no gadget bound to a UDC (USB cable to a host?)"
     state="$(cat /sys/class/udc/*/state 2>/dev/null | head -n 1)"

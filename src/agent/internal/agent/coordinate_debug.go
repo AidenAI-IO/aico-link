@@ -16,6 +16,10 @@ func (s *Server) handleDebug(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if s.link().active() {
+		serveIOSPage(w, false)
+		return
+	}
 	w.Write([]byte(debugHTML))
 }
 

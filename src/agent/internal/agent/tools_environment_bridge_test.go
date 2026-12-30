@@ -200,21 +200,6 @@ func registeredEnterTextTool(t *testing.T, tools *ToolSet) *EnterTextTool {
 	return entry
 }
 
-func TestIOSKeyboardIsolationIsDisabledForActiveEnvironmentBridge(t *testing.T) {
-	bridge := Config{EnvironmentBridge: EnvironmentBridgeConfig{
-		Enabled:  true,
-		Endpoint: "http://vphone-bridge:8899",
-	}}
-	if shouldEnableIOSKeyboardIsolation(bridge) {
-		t.Fatal("environment bridge must not enable local iOS USB keyboard isolation")
-	}
-
-	localIOS := Config{Device: DeviceConfig{DeviceType: "iOS"}}
-	if !shouldEnableIOSKeyboardIsolation(localIOS) {
-		t.Fatal("local iOS hardware must keep USB keyboard isolation enabled")
-	}
-}
-
 func TestEnvironmentBridgeIOSQuickActionUsesRemoteMNKWithoutIsolation(t *testing.T) {
 	var gotKeys []string
 	bridge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -291,8 +276,8 @@ func TestWhitespaceOnlyEnvironmentBridgeEndpointKeepsLocalProviders(t *testing.T
 	if _, ok := tools.MNKProvider().(*mnk.HTTPProvider); ok {
 		t.Fatal("blank endpoint selected HTTP MNK provider")
 	}
-	if tools.iosKeyboardIsolationOptional {
-		t.Fatal("blank endpoint disabled local isolation requirement")
+	if !tools.iosKeyboardIsolationOptional {
+		t.Fatal("Bluetooth HID should never require USB isolation")
 	}
 }
 

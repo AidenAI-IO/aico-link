@@ -892,12 +892,25 @@ func (p *HIDProvider) PointerUp(ctx context.Context, x, y float64) error {
 		minimumHold = 600 * time.Millisecond
 	}
 	if err := runPointerGate(p.gate, ctx, func() error {
-		moveErr := p.movePointer(absX, absY, p.mouseButtonByte(p.livePointerButton))
-		if moveErr == nil {
-			p.livePointerX, p.livePointerY = absX, absY
+		// A BLE touchscreen has no USB polling interval. Keep the last
+		// real movement velocity and send one release on the live path.
+		// PointerCancel still performs recovery if the release fails.
+		dev, _ := p.pointerDev.(*HIDDevice)
+		liveBLE := p.touchscreen && !p.touchpad && dev != nil && dev.reportWriter != nil
+		var moveErr error
+		if !liveBLE || absX != p.livePointerX || absY != p.livePointerY {
+			moveErr = p.movePointer(absX, absY, p.mouseButtonByte(p.livePointerButton))
+			if moveErr == nil {
+				p.livePointerX, p.livePointerY = absX, absY
+			}
 		}
 		holdErr := waitForContext(ctx, time.Until(p.livePointerDownAt.Add(minimumHold)))
-		releaseErr := p.releasePointerRepeated(p.livePointerX, p.livePointerY)
+		var releaseErr error
+		if liveBLE {
+			releaseErr = p.movePointer(p.livePointerX, p.livePointerY, 0)
+		} else {
+			releaseErr = p.releasePointerRepeated(p.livePointerX, p.livePointerY)
+		}
 		if releaseErr == nil {
 			p.clearLivePointerLocked()
 		}

@@ -2,13 +2,13 @@
 sidebar_position: 6
 ---
 
-# BLE Service: Pairing, Phone Notifications, and Background Wake
+# BLE Service: Bluetooth HID, Pairing, Phone Notifications, and Background Wake
 
 `ble_service` owns Aico Link's Bluetooth Low Energy integration. It uses BlueZ on
-`hci0` in two roles at the same time:
+`hci0` for the following roles:
 
-- BLE Peripheral: advertises an Aico Link Wake service that the iOS companion app
-  subscribes to.
+- BLE Peripheral: advertises HID (0x1812) and exposes the Wake service over GATT.
+  See [Connection modes](usb-hid.md) for the report layout and phone setup.
 - ANCS Consumer: subscribes to Apple's Notification Center Service exposed by
   the paired iPhone and normalizes system notification events.
 - Android notification sink: accepts normalized notification changes forwarded
@@ -90,23 +90,13 @@ cannot be selected accidentally.
 
 The Wake characteristic has an encrypted read operation. The companion app
 performs that read after connecting, causing iOS to start SMP and show the
-system pairing sheet. No HOGP service is registered; USB remains the only HID
-control path.
+system pairing sheet. Android can pair directly through system Bluetooth settings.
 
-`ble_service` starts non-pairable and non-discoverable even when no bond exists.
-The iOS app explicitly calls the Agent pairing API over USB ECM; only then does
-the service open a five-minute pairing window. The app reads the board's stable
-`device_name` and collision-resistant `board_identity` first and only connects
-a Wake-service advertiser carrying both values. The window closes only when a
-Wake subscription and a successful encrypted Wake read both happen inside the
-current window, in either order. A notification subscription by itself does
-not close it: the Wake CCCD has no encryption requirement, so iOS can subscribe,
-or restore a cached CCCD, on a link it cannot decrypt yet. That happens when
-iOS has forgotten the board while BlueZ still holds the old key. Closing the
-window at that point would make the kernel answer the phone's next SMP Pairing
-Request with "Pairing not supported". An existing bond does not prevent an
-explicit Connect action from reopening the window. Outside that window, only
-the selected trusted phone is authorized. `PAIRING_WINDOW_SECONDS` in
+The App opens a pairing window over USB or authenticated Wi-Fi HTTPS. The
+window closes when the service detects one trusted, connected bond.
+Only that peer can receive input. HID readiness also requires keyboard and
+pointer notifications. A Wake subscription is optional for HID.
+`PAIRING_WINDOW_SECONDS` in
 `/etc/aico_ble_service.conf` controls the maximum user-initiated window.
 
 The five-minute value is an upper bound that tolerates Bluetooth permission and
@@ -213,6 +203,12 @@ advertisement, Wake subscriber, connected iPhone, ANCS subscription, cursor,
 the last Wake delivery result, and last-error state. A disconnected trusted
 device always reports `wake_subscriber=false` and `ancs_subscribed=false`.
 
+### `hid_report`
+
+Send `op` set to `hid_report`, a numeric `report_id` and base64 `report` via
+the service socket. Status exposes `hid_ready` and `hid_pointer_mode`.
+A disconnected or suspended peer rejects writes. Never retry an ambiguous input.
+
 ### `wake`
 
 ```json
@@ -309,7 +305,8 @@ The companion app reaches the pairing operations through the Agent on USB ECM:
 | `POST` | `/api/bluetooth/disconnect` | Disconnect the physical BLE/ANCS link without deleting the bond |
 | `POST` | `/api/phone-notifications/events` | Ingest a batch of Android notification changes |
 
-Bluetooth control and phone-notification writes are accepted only over the
+Pairing start also accepts authenticated Wi-Fi HTTPS. Other Bluetooth
+control and phone-notification writes are accepted only over the
 board's USB ECM address (`192.168.42.1/24`) or loopback; requests arriving
 through Wi-Fi and other listeners receive `403`. Android notification bodies
 use this local USB path. The normal iOS app flow first disables its

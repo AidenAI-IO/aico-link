@@ -295,6 +295,21 @@ describe('live React views', () => {
     expect(open).toHaveBeenCalledTimes(1);
   });
 
+  it('shows the phone setup IP and verification code only while available', () => {
+    const value = model(vi.fn());
+    const lan = { enabled: true, password_set: true, via_usb: true };
+    value.resources.wifi.publish({
+      wifi_status: { connected: true, state: 'COMPLETED', ip_address: '192.168.1.7' },
+    });
+    value.resources.lan.publish({ ...lan, board_id: '0123456789abcdef' });
+    mount(value, <SecurityPage model={value} />);
+    expect(screen.getByText('192.168.1.7')).toBeTruthy();
+    expect(screen.getByText('设备验证码')).toBeTruthy();
+    expect(screen.getByText('0123 4567 89ab cdef')).toBeTruthy();
+    act(() => value.resources.lan.publish({ ...lan, enabled: false }));
+    expect(screen.queryByText('0123 4567 89ab cdef')).toBeNull();
+  });
+
   it.each([
     { usb: true, clear: false },
     { usb: true, clear: true },

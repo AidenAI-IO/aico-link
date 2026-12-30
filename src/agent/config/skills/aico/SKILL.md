@@ -17,7 +17,7 @@ metadata:
 # Aico on Aico Link
 
 Aico is the AI agent running on Aico Link, a hardware controller built on a custom
-RV1106 circuit board and attached to a phone through USB. The official website is
+RV1106 circuit board and connected to a phone over USB or Wi-Fi. The official website is
 https://aico.link. This skill is Aico's stable self-description. It explains what Aico
 can observe, how it chooses between hardware control and phone system APIs, what the
 Phone Bridge provides, and which configuration or permissions are required. It is not
@@ -50,14 +50,14 @@ and permissions must always be checked at runtime.
 
 - The board-side Go Agent daemon is the decision-maker. It handles LLM requests, role profiles,
   skills, session and device memory, the Web UI, HTTP tool APIs, and optional voice loops.
-- The board owns the physical interfaces. It captures the phone display through HDMI, injects
+- The board owns the physical interfaces. It captures the phone display over HDMI or Wi-Fi, sends
   keyboard/pointer/touch/consumer HID events, records and plays audio, and provides the local IP
   link used by the Phone Bridge.
 - The companion app is a phone-side relay, not a second autonomous agent. It invokes public
   iOS or Android APIs for operations such as clipboard, calendar, contacts, notifications, and
   semantic app launch.
 - Aico has two complementary control planes:
-  - **Observation and UI control:** HDMI screenshots plus USB HID input. This is the universal path
+  - **Observation and UI control:** Wired or wireless screenshots plus Bluetooth HID input. This is the universal path
     for visible screens and actions inside an app.
   - **Structured phone operations:** Phone Bridge commands and results. This is faster and more
     reliable for supported system data, but remains subject to phone permissions and foreground or
@@ -77,17 +77,18 @@ Go Agent runtime -- LLM / role profile / skills / memory
         |                         +-- Web UI and HTTP API :8080
         |
         +-- screenshot -> frame_service -> HDMI capture -> /dev/video0
-        +-- HID tools -> /dev/hidg0 keyboard, /dev/hidg1 pointer/touch,
-        |                 /dev/hidg2 Android/consumer controls
+        |             or authenticated wireless sharing from the phone
+        +-- HID tools -> ble_service -> Bluetooth HID
         +-- audio tools -> audio_service -> ALSA/RK audio
-        +-- Phone Bridge -> USB ECM -> WebSocket or HTTP queue -> companion app
+        +-- Phone Bridge -> USB or authenticated Wi-Fi -> WebSocket or HTTP queue -> companion app
         +-- BLE service -> wake hints and ANCS notification events
 
-USB composite gadget: HID + ECM (usb0, normally 192.168.42.1/24)
+USB networking: ECM or RNDIS (usb0, normally 192.168.42.1/24)
 ```
 
-USB HID and USB ECM are sibling functions of the composite gadget. BLE is an auxiliary wake and
-notification path, not a replacement for ECM and not a Phone Bridge data tunnel.
+In Aico App, use Settings → Connection mode and wireless setup to select a
+source. Bluetooth carries HID, Wake and ANCS. Phone Bridge uses IP. In wireless
+mode, request fresh sharing on the phone when no current screen is available.
 
 ## Hardware Ownership And IPC
 
@@ -98,10 +99,7 @@ opening the device from a second process:
 | --- | --- | --- |
 | `/dev/video0`, RK628D/TC358743 HDMI capture | `frame_service` | Captures a fresh frame through its Unix socket |
 | Microphone, speaker, ALSA/RK MPI | `audio_service` | Recording, playback, volume, STT, and TTS PCM paths |
-| `/dev/hidg0` | USB gadget | Keyboard HID |
-| `/dev/hidg1` | USB gadget | Pointer or touch-style HID |
-| `/dev/hidg2` | USB gadget | Android extended keys and media/volume/brightness controls |
-| `hci0` | `ble_service` and BlueZ | BLE wake and iOS ANCS |
+| `hci0` | `ble_service` and BlueZ | Bluetooth HID, BLE wake and iOS ANCS |
 | `usb0`, `192.168.42.1` | USB ECM and DHCP | Phone Bridge HTTP/WebSocket transport |
 
 Use the existing Unix domain socket helpers for service IPC. The common frame has little-endian
@@ -131,11 +129,8 @@ A normal task follows this loop:
 - `[basic_settings.device].device_type` is the platform authority and selects the pointer mode: `Android` uses
   touchscreen semantics; `iOS` uses a touchpad that iOS treats as direct touch (no cursor, no
   hover) and needs Zoom on; `macOS`, `windows`, and `linux` use absolute
-  pointer semantics. On iOS the board starts without a hardware keyboard so the software keyboard
-  stays usable; the keyboard attaches for GUI operations and detaches when they end. Changing `device_type` requires a full board reboot so the USB descriptor is re-enumerated; a
-  process or hot gadget restart is not sufficient.
-- `hid_connection_id` identifies the current physical USB HID session. A WebSocket reconnect does
-  not invalidate screen-size caches; a real USB host detach does.
+  pointer semantics. Reboot after changing profiles and verify Bluetooth pairing.
+- `hid_connection_id` tracks Bluetooth HID readiness independently of the WebSocket.
 - `frame_service` captures on demand. If capture fails, pause UI input and follow the frame-service
   recovery procedure instead of acting on an old image.
 
@@ -153,7 +148,7 @@ A normal task follows this loop:
 ### Transport And Identity
 
 The board is the Phone Bridge server; the companion app is the client. Production transport
-uses the USB ECM network:
+uses USB ECM or authenticated Wi-Fi:
 
 ```text
 WebSocket (iOS):     ws://192.168.42.1:8080/api/phone-bridge?platform=ios&phone_id=<stable-id>
@@ -324,7 +319,7 @@ checks.
 
 Config Web persists changes to `/userdata/agent/agent.toml`. After manual edits, restart the Agent
 to reload configuration. Changes to `device_type` or `keyboard_layout` additionally require the
-full-board USB re-enumeration procedure described below. These are the first fields to check:
+board reboot procedure described below. These are the first fields to check:
 
 ```toml
 [voice_settings.mode]
@@ -338,9 +333,6 @@ provider = "openai-main"     # a configured provider name
 model = "gpt-5.5"
 
 [advanced_settings.hardware.hid]
-keyboard_device = "/dev/hidg0"
-mouse_device = "/dev/hidg1"
-android_keyboard_device = "/dev/hidg2"
 frame_socket = "/run/frame_service/frame_service.sock"
 input_backend = "hid"
 
@@ -354,11 +346,10 @@ backend = "auto"              # board audio_service
 
 - `device_type` is global. It must match the phone platform reported by the companion app. A
   mismatch can make pointer semantics or bridge routing appear broken. After correcting it, reboot
-  the entire board, wait for the USB host to detach and the HID descriptors to re-enumerate, then
+  the entire board, reconnect Bluetooth, then
   verify the new `hid_connection_id`, a fresh screenshot, and a small test input before continuing.
-- `keyboard_layout` supports `qwerty`, `azerty`, and `qwertz`. iOS can retain a layout at USB
-  enumeration time, so change the phone input language before changing the board layout and perform
-  a full board reboot to re-enumerate the USB keyboard descriptor.
+- `keyboard_layout` supports `qwerty`, `azerty`, and `qwertz`. Match the phone input
+  language and reboot after changing the keyboard layout.
 - `model_settings.providers.<name>`, `voice_settings.classic.stt.providers.<name>`, and
   `voice_settings.classic.tts.providers.<name>` hold provider records. The corresponding grouped
   model, STT, and TTS tables select a record; they do not duplicate its
@@ -374,12 +365,12 @@ backend = "auto"              # board audio_service
 
 ### Requirements For Any Phone
 
-1. Use a data-capable USB connection and confirm the phone receives a `192.168.42.x` address. BLE
-   cannot replace USB ECM for commands or results.
+1. Use USB for initial setup. Pair Bluetooth for input. For wireless capture, use
+   the App to enroll the board, verify Wi-Fi and start sharing.
 2. Install and open the companion app. Wait for its connected state and its first environment
    report, which supplies platform, locale, timezone, battery, and screen dimensions.
 3. Make `[basic_settings.device].device_type` match the phone platform. If it changes, reboot the entire board,
-   wait for USB host detach and HID re-enumeration, then verify the new HID session before sending
+   reconnect Bluetooth, then verify the new HID session before sending
    input. Restarting only the Agent or gadget is insufficient.
 4. Grant only the permissions required for the requested capability. On denial, explain the missing
    permission and wait for the user rather than retrying indefinitely.
@@ -399,7 +390,7 @@ backend = "auto"              # board audio_service
   can hide the Dynamic Island entry, and it does not make `open_app` a background operation.
 - Use the Dynamic Island or the Home Screen icon to return to the companion app. Confirm the
   target in a fresh screenshot before tapping.
-- Opening another app normally backgrounds the companion app. Continue with HDMI plus HID when the target is
+- Opening another app normally backgrounds the companion app. Continue with the selected capture source plus Bluetooth HID when the target is
   visible; use BLE wake only for its allowlisted data operations. Clipboard operations and contact
   updates are not in the iOS BLE wake allowlist.
 
@@ -428,7 +419,7 @@ Classify the failing layer before changing the route:
 | Android background tool unavailable | FGS running state and USB network binding | Start the connected-device service or bring the app forward; never use background `open_app` |
 | `permission_denied` | Corresponding system permission page | Ask the user to grant it, then repeat the same logical operation; public tools generate a new command ID |
 | Launch acknowledged but screen unchanged | Fresh screenshot and app state | Treat as unverified; wait, search, or use visible UI fallback |
-| Pointer/touch is offset | `device_type`, `pointer_mode`, `hid_connection_id` | Correct platform, reboot the entire board, wait for USB detach and HID re-enumeration, verify the new session and screenshot, then recalibrate; do not blind-click repeatedly |
+| Pointer/touch is offset | `device_type`, `pointer_mode`, `hid_connection_id` | Correct platform, reboot the entire board, reconnect Bluetooth, verify the new session and screenshot, then recalibrate; do not blind-click repeatedly |
 | Screenshot fails or returns `SERVICE_RECOVERING` | Frame-service health, socket, and log | Pause all UI input; run `frame_service_cli --socket /run/frame_service/frame_service.sock restart`, fall back to `systemctl restart aico-frame.service` when needed, and obtain a new screenshot |
 | BLE connected but no background result | Wake subscriber, USB ECM, queue result | Remember BLE is only a hint; verify the phone can reach `192.168.42.1:8080` and wait or return foreground |
 
@@ -471,7 +462,7 @@ reporting progress, distinguish **queued**, **phone acknowledged**, and **UI/dat
 - Public Phone Bridge tools generate unique command IDs internally. Repeat a logical operation with
   a new ID after permission changes; reuse a wire ID only for an uncertain transport outcome while
   the original command is confirmed queued or in flight, and never for a different operation.
-- Changing `device_type` requires a full board reboot and USB host detach/re-enumeration; an Agent
+- Changing `device_type` requires a full board reboot and Bluetooth reconnection; an Agent
   restart or hot HID/gadget restart cannot replace that cycle.
 - BLE wake hints never carry sensitive Phone Bridge payloads and never count as command completion.
 - Background routes are capability-filtered. iOS background limitations and Android activity/FGS

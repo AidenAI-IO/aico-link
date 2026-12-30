@@ -1,0 +1,176 @@
+package agent
+
+import (
+	"aico-agent/internal/agent/screenprovider"
+	"context"
+	"encoding/json"
+	"net/http"
+	"time"
+
+	"aico-agent/internal/agent/mnk"
+	"aico-agent/internal/ble"
+)
+
+// This provider has no USB devices, runtime crop state or USB profile gate.
+type iosCaptureInput struct {
+	*mnk.HIDProvider
+	text coordinateManualKeyboardText
+}
+
+func newIOSCaptureInput(socket string) *iosCaptureInput {
+	keyboard := newBLEDevice(socket, ble.KeyboardReport)
+	return &iosCaptureInput{
+		HIDProvider: mnk.NewTouchpadHIDProvider(
+			newBLEDevice(socket, ble.TouchpadReport), keyboard, newBLEDevice(socket, ble.ConsumerReport),
+			nil, mnk.DefaultKeyboardLayout, nil,
+		),
+		text: coordinateManualKeyboardText{&KeyboardTextTool{dev: keyboard, keyboardLayout: mnk.DefaultKeyboardLayout}},
+	}
+}
+
+type iosFrameRef struct {
+	Peer   string `json:"peer"`
+	Source string `json:"source"`
+	Seq    uint64 `json:"frame_seq"`
+	Width  int    `json:"width"`
+	Height int    `json:"height"`
+}
+
+func (r iosFrameRef) validFrame() bool {
+	return r.Peer != "" && r.Seq != 0 && (r.Source == "sck" || r.Source == "replaykit" || r.Source == "projection" || r.Source == "airplay" || r.Source == "adb") && r.Width > 0 && r.Width < r.Height
+}
+
+type iosControlRequest struct {
+	coordinateDebugScreenshotOptions
+	iosFrameRef
+	Refresh bool     `json:"refresh"`
+	Type    string   `json:"type"`
+	X       *int     `json:"x"`
+	Y       *int     `json:"y"`
+	EndX    *int     `json:"end_x"`
+	EndY    *int     `json:"end_y"`
+	Text    string   `json:"text"`
+	Keys    []string `json:"keys"`
+}
+
+func (r iosControlRequest) valid() bool {
+	if !r.validFrame() || r.CropBlackBars {
+		return false
+	}
+	if r.Type == "keyboard_text" || r.Type == "keyboard_tap" {
+		return r.X == nil && r.Y == nil && r.EndX == nil && r.EndY == nil && validateCoordinateKeyboardEvent(coordinatePointerEvent{Type: r.Type, Keys: r.Keys, Text: r.Text}) == nil
+	}
+	if r.Text != "" || len(r.Keys) != 0 {
+		return false
+	}
+	valid := func(v *int) bool { return v != nil && *v >= 0 && *v <= 1000 }
+	switch r.Type {
+	case "home", "app_switch":
+		return r.X == nil && r.Y == nil && r.EndX == nil && r.EndY == nil
+	case "tap", "long_press", "double_tap":
+		return valid(r.X) && valid(r.Y) && r.EndX == nil && r.EndY == nil
+	case "swipe":
+		return valid(r.X) && valid(r.Y) && valid(r.EndX) && valid(r.EndY)
+	}
+	return false
+}
+
+func (p *iosCaptureInput) send(ctx context.Context, r iosControlRequest) error {
+	switch r.Type {
+	case "home", "app_switch":
+		platform := "ios"
+		if r.Source == "projection" || r.Source == "adb" {
+			platform = "android"
+		}
+		return runCoordinateNavigation(ctx, p, platform, r.Type)
+	case "keyboard_tap":
+		return p.Keypress(ctx, r.Keys)
+	case "keyboard_text":
+		return p.text.KeyboardText(ctx, r.Text)
+	}
+	x, y := float64(*r.X), float64(*r.Y)
+	switch r.Type {
+	case "double_tap":
+		return p.DoubleClick(ctx, x, y, mnk.ButtonLeft)
+	case "swipe":
+		return p.SwipeWithDuration(ctx, [][2]float64{{x, y}, {float64(*r.EndX), float64(*r.EndY)}}, mnk.ButtonLeft, 350)
+	case "long_press":
+		return p.Click(ctx, x, y, mnk.ButtonLeft, 600)
+	default:
+		return p.Click(ctx, x, y, mnk.ButtonLeft, 0)
+	}
+}
+
+func (s *Server) iosPeerReady(ctx context.Context, peer string) bool {
+	status, err := s.bluetoothStatusRequest()(ctx, s.bluetoothServiceSocketPath())
+	return s.iosInput != nil && err == nil && status.HIDReady && status.TrustedDeviceAddr == peer && status.ConnectedDeviceAddr == peer
+}
+
+func (s *Server) matchingIOSFrame(ctx context.Context, r iosFrameRef, snapshot bool) uint64 {
+	meta, _, info, err := s.link().LatestFrameWithFormat("jpeg", 0, false, screenprovider.CropHint{})
+	if err != nil || ctx.Err() != nil {
+		return 0
+	}
+	// Allow more time to pick a point on a Debug snapshot than a live frame.
+	maxLag := uint64(30)
+	if snapshot {
+		maxLag = 225
+	}
+	if info.Backend != r.Source || int(meta.Width) != r.Width || int(meta.Height) != r.Height || meta.Seq < r.Seq || meta.Seq-r.Seq > maxLag {
+		return 0
+	}
+	return meta.Seq
+}
+
+func (s *Server) handleIOSControl(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	var req iosControlRequest
+	r.Body = http.MaxBytesReader(w, r.Body, 4096)
+	if !s.readCoordinateDebugRequest(w, r, &req) {
+		return
+	}
+	if !req.valid() {
+		writeCoordinateDebugTapError(w, 400, "Invalid phone action, coordinates or portrait frame.")
+		return
+	}
+	release, _, _ := s.runtime.devicePermission.tryAcquire("")
+	if release == nil {
+		writeCoordinateDebugTapError(w, 409, "Device input is busy.")
+		return
+	}
+	defer release()
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	if !s.iosPeerReady(ctx, req.Peer) {
+		writeCoordinateDebugTapError(w, 409, "Check the paired phone and Bluetooth HID connection.")
+		return
+	}
+	before := s.matchingIOSFrame(ctx, req.iosFrameRef, req.Refresh)
+	if before == 0 {
+		writeCoordinateDebugTapError(w, 409, "Screen changed or expired. Refresh before sending input.")
+		return
+	}
+	if err := s.runtime.recoverCoordinatePointer(ctx); err != nil {
+		writeCoordinateDebugTapError(w, 409, "Previous contact release is pending.")
+		return
+	}
+	if err := s.iosInput.send(r.Context(), req); err != nil {
+		writeCoordinateDebugTapError(w, 502, "BLE action outcome unknown. Check the phone before retrying.")
+		return
+	}
+	response := coordinateDebugTapResponse{OK: true, ActionType: req.Type}
+	if req.Refresh {
+		// A failed refresh never triggers another input attempt.
+		if sleepWithContext(r.Context(), 180*time.Millisecond) != nil {
+			return
+		}
+		snap, err := s.captureIOSDebug(r.Context(), req.coordinateDebugScreenshotOptions)
+		if err != nil || snap.FrameSeq <= before || snap.CaptureBackend != req.Source {
+			response.Error = "No new frame. Capture again."
+		} else {
+			response.Screenshot = &coordinateDebugPostActionScreenshotResult{coordinateDebugScreenshotResult: *snap}
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(response)
+}
