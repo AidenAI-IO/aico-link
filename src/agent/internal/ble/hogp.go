@@ -95,11 +95,12 @@ var touchpadMap = []byte{
 // BlueZ broadcasts Value changes to subscribers, with no peer argument in
 // StartNotify. Only send when exactly one connected, trusted bond exists.
 type hidState struct {
-	mu        sync.Mutex
-	peer      dbus.ObjectPath
-	devices   func() (managedObjects, error)
-	suspended bool
-	inputs    map[byte]*hidInput
+	mu            sync.Mutex
+	peer          dbus.ObjectPath
+	devices       func() (managedObjects, error)
+	peerChangedAt time.Time
+	suspended     bool
+	inputs        map[byte]*hidInput
 }
 
 type hidRead struct{ value []byte }
@@ -114,7 +115,6 @@ type hidInput struct {
 	path           dbus.ObjectPath
 	subscriptionMu sync.Mutex
 	subscriber     dbus.ObjectPath
-	subscribedAt   time.Time
 }
 
 func (r *hidInput) StartNotify() *dbus.Error { return r.subscribe(true) }
@@ -127,24 +127,32 @@ func (r *hidInput) subscribe(enabled bool) *dbus.Error {
 	defer r.subscriptionMu.Unlock()
 	b := r.backend
 	var subscriber dbus.ObjectPath
+	var failure *dbus.Error
 	if enabled {
 		objects, err := b.hid.devices()
 		if err != nil {
-			return dbus.NewError("org.bluez.Error.Failed", nil)
+			failure = dbus.NewError("org.bluez.Error.Failed", nil)
+		} else if connected := connectedDevicePaths(objects); len(connected) != 1 {
+			failure = dbus.NewError("org.bluez.Error.NotAuthorized", nil)
+		} else {
+			subscriber = connected[0]
 		}
-		connected := connectedDevicePaths(objects)
-		if len(connected) != 1 {
-			return dbus.NewError("org.bluez.Error.NotAuthorized", nil)
-		}
-		subscriber = connected[0]
 	}
 	b.hid.mu.Lock()
 	defer b.hid.mu.Unlock()
-	r.subscriber = subscriber
-	r.subscribedAt = time.Now()
+	if enabled && subscriber != b.hid.peer {
+		// Stop all reports until a rescan confirms a unique trusted peer.
+		// An ambiguous callback cannot replace a known bond's subscription.
+		b.hid.peer = ""
+		b.hid.peerChangedAt = time.Now()
+		b.hid.suspended = false
+	}
+	if failure == nil {
+		r.subscriber = subscriber
+	}
 	b.updateHIDReadyLocked()
 	b.requestRescan()
-	return nil
+	return failure
 }
 
 type hidControl struct{ backend *blueZBackend }
@@ -262,6 +270,12 @@ func (b *blueZBackend) reconcileHID(objects managedObjects, trusted dbus.ObjectP
 		peer = trusted
 	}
 	b.hid.mu.Lock()
+	// StartNotify observed a different or ambiguous central after this
+	// scan started. Its queued rescan will reconcile the newer snapshot.
+	if b.hid.peerChangedAt.After(scanStarted) {
+		b.hid.mu.Unlock()
+		return nil
+	}
 	if b.hid.peer != peer {
 		b.hid.suspended = false
 	}
@@ -269,7 +283,7 @@ func (b *blueZBackend) reconcileHID(objects managedObjects, trusted dbus.ObjectP
 	// A bonded central retains its CCC across disconnects. A subscription
 	// can also precede pairing completion or arrive during this rescan.
 	for _, input := range b.hid.inputs {
-		if !input.subscriber.IsValid() || input.subscribedAt.After(scanStarted) {
+		if !input.subscriber.IsValid() {
 			continue
 		}
 		device := objects[input.subscriber][blueZDeviceInterface]

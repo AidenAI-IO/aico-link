@@ -152,6 +152,55 @@ func TestHIDReplacementBeforeRescan(t *testing.T) {
 	}
 }
 
+func TestHIDDirectReplacementBlocksStaleReports(t *testing.T) {
+	b, bus := newTestHID(t, true)
+	phones := fakePhone()
+	b.hid.devices = func() (managedObjects, error) { return phones, nil }
+	scan := func(peer dbus.ObjectPath) {
+		t.Helper()
+		b.trustedDevice = peer
+		if err := b.reconcileHID(phones, peer, len(phones), time.Time{}, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	scan(testPhone)
+	for _, r := range b.hid.inputs {
+		if err := r.StartNotify(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !b.service.Status().HIDReady {
+		t.Fatal("first phone not ready")
+	}
+	const next = dbus.ObjectPath("/org/bluez/hci0/dev_00_11_22_33_44_66")
+	stale := time.Now()
+	phones[next] = fakePhone()[testPhone]
+	if err := b.hid.inputs[KeyboardReport].StartNotify(); err == nil {
+		t.Fatal("accepted ambiguous subscription")
+	}
+	key := make([]byte, 8)
+	if b.service.Status().HIDReady || b.service.sendHID(KeyboardReport, key) == nil || bus.Len() != 0 {
+		t.Fatal("sent to ambiguous peers before rescan")
+	}
+	if err := b.reconcileHID(fakePhone(), testPhone, 1, time.Time{}, stale); err != nil {
+		t.Fatal(err)
+	}
+	if b.service.Status().HIDReady {
+		t.Fatal("older scan re-enabled the previous peer")
+	}
+	delete(phones, testPhone)
+	if err := b.hid.inputs[KeyboardReport].StartNotify(); err != nil {
+		t.Fatal(err)
+	}
+	scan(next)
+	if b.service.Status().HIDReady || b.service.sendHID(TouchpadReport, make([]byte, 11)) == nil || bus.Len() != 0 {
+		t.Fatal("replacement inherited the previous phone's pointer subscription")
+	}
+	if err := b.hid.inputs[TouchpadReport].StartNotify(); err != nil || !b.service.Status().HIDReady {
+		t.Fatal("replacement did not become ready")
+	}
+}
+
 func TestHIDAndroidScreen(t *testing.T) {
 	b, bus := newTestHIDService(t, NewBoardService(8, "Android"))
 	if b.hid.inputs[TouchscreenReport] == nil || b.hid.inputs[TouchpadReport] != nil {
