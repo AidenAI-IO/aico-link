@@ -153,7 +153,8 @@ grep -Eq '^[[:space:]]*debootstrap \\' \
 for package in \
     systemd-sysv udev dbus kmod libpam-systemd openssh-server sudo adb iproute2 iputils-arping \
     wpasupplicant bluez systemd-resolved systemd-timesyncd dnsmasq-base \
-    e2fsprogs dosfstools exfatprogs util-linux-extra v4l-utils libdrm2 python3 python3-pip; do
+    e2fsprogs dosfstools exfatprogs util-linux-extra v4l-utils libdrm2 python3 python3-pip \
+    poppler-utils poppler-data fonts-wqy-microhei; do
     grep -qx "${package}" "${SYSTEM_DIR}/packages.list" \
         || fail "production package list is missing ${package}"
 done

@@ -111,6 +111,15 @@ suites:
     required: true
     timeout_seconds: 30
 
+  - name: pdf-skill
+    class: deterministic
+    paths: [src/agent/config/skills/pdf, benchmark/suites/pdf/fixtures, tests/test_pdf_skill.py]
+    command: python3 tests/test_pdf_skill.py
+    quick: true
+    dependencies: [python3, pdfinfo, pdftotext, pdftoppm]
+    required: true
+    timeout_seconds: 120
+
   - name: benchmark-python
     ci_shard: benchmark
     class: deterministic

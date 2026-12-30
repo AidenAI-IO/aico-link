@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
 from typing import Any
 from runner.agent_client import (
     AgentClient,
@@ -236,6 +237,7 @@ def per_task_setup(
     consolidation_expectation: Any = None,
     environment_url: str | None = None,
     benchmark_task_id: str | None = None,
+    suite_dir: Path | None = None,
 ) -> dict[str, Any] | None:
     if isinstance(setup, dict):
         try:
@@ -247,6 +249,7 @@ def per_task_setup(
             client, setup, prompt_prefix=prompt_prefix,
             consolidation_expectation=consolidation_expectation,
             environment_url=environment_url, benchmark_task_id=benchmark_task_id,
+            suite_dir=suite_dir,
         )
     except SetupAssertionError as e:
         # Only explicit behavior assertions are scoreable. Seeding, transport,
@@ -265,6 +268,7 @@ def _per_task_setup(
     consolidation_expectation: Any = None,
     environment_url: str | None = None,
     benchmark_task_id: str | None = None,
+    suite_dir: Path | None = None,
 ) -> dict[str, Any] | None:
     if setup is None:
         return
@@ -308,6 +312,7 @@ def _per_task_setup(
                     ),
                     environment_url=environment_url,
                     benchmark_task_id=benchmark_task_id,
+                    suite_dir=suite_dir,
                 )
                 if item_result is not None:
                     item_type = str(item_result.get("type") or "").strip()
@@ -383,6 +388,9 @@ def _per_task_setup(
         return
     if setup_type == "seed_notification":
         return _per_task_setup_seed_notification(client, setup)
+    if setup_type == "shared_files":
+        _per_task_setup_shared_files(client, setup, suite_dir)
+        return
     if setup_type == "assert_memory":
         _per_task_setup_assert_memory(client, setup)
         return
@@ -522,6 +530,29 @@ def _per_task_setup_agent_prompt(client: AgentClient, setup: dict[str, Any], *, 
             client.clear_history()
         except AgentRequestError as e:
             raise ResetError(f"setup agent_prompt clear_history failed: {e}") from e
+
+
+def _per_task_setup_shared_files(
+    client: AgentClient, setup: dict[str, Any], suite_dir: Path | None
+) -> None:
+    """Upload suite files the way a user shares them with the Agent."""
+    if suite_dir is None:
+        raise ResetError("shared_files requires the suite directory")
+    timeout = int(setup.get("timeout_sec", 60))
+    for relative in setup["files"]:
+        path = suite_dir / relative
+        try:
+            data = path.read_bytes()
+        except OSError as e:
+            raise ResetError(f"shared_files cannot read {path}: {e}") from e
+        # A setup retry or an earlier run on the same device may have uploaded
+        # it already. Uploading again would publish it under a suffixed name.
+        existing = client.read_shared_file(path.name, timeout=timeout)
+        if existing == data:
+            continue
+        if existing is not None:
+            raise ResetError(f"shared_files: a different {path.name!r} already exists on the Agent")
+        client.upload_shared_file(path.name, data, timeout=timeout)
 
 
 def _per_task_setup_seed_memory(client: AgentClient, setup: dict[str, Any]) -> None:

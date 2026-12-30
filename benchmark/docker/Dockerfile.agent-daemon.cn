@@ -22,6 +22,11 @@ RUN CGO_ENABLED=0 GOOS=linux go build -o daemon ./cmd/daemon && \
 FROM swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/python:3.13-slim AS agent-daemon-runtime
 
 COPY --from=agent-daemon-builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+# Match the controller's PDF tools and fonts (scripts/debian-system/packages.list).
+RUN sed -i 's#http://deb.debian.org#http://mirrors.huaweicloud.com#g' /etc/apt/sources.list.d/debian.sources && \
+    apt-get update && apt-get install -y --no-install-recommends \
+    poppler-utils poppler-data fonts-wqy-microhei && \
+    rm -rf /var/lib/apt/lists/*
 COPY --from=agent-daemon-builder /build/daemon /usr/local/bin/daemon
 COPY --from=agent-daemon-builder /build/device-cli /usr/local/bin/device-cli
 COPY --from=agent-daemon-builder /build/benchmark-mcu /usr/local/bin/benchmark-mcu
@@ -30,7 +35,7 @@ COPY benchmark/docker/agent-daemon-entrypoint.sh /usr/local/bin/agent-daemon-ent
 RUN ln -sf /usr/local/bin/python3 /usr/bin/python3
 RUN chmod +x /usr/local/bin/agent-daemon-entrypoint
 RUN useradd --system --create-home --uid 10001 agent && \
-    mkdir -p /app && chown -R agent:agent /app
+    mkdir -p /app /share && chown -R agent:agent /app /share
 
 WORKDIR /app
 EXPOSE 8080

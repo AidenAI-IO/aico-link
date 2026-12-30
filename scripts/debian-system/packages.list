@@ -51,5 +51,10 @@ libmpg123-0t64
 libstdc++6
 v4l-utils
 libdrm2
+# PDF skill: text extraction and page rendering, plus CJK encoding maps and a
+# fallback font for PDFs that do not embed their Chinese fonts.
+poppler-utils
+poppler-data
+fonts-wqy-microhei
 file
 tzdata

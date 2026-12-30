@@ -7,6 +7,7 @@ services:
       - /tmp:exec,mode=1777
       - /home/agent:exec,uid=10001,mode=0700
       - /app:exec,uid=10001,mode=0755
+      - /share:uid=10001,mode=0755
     # The worker attaches to this start only. Do not retain a second,
     # cross-task log on the container.
     logging:

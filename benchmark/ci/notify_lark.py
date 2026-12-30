@@ -30,6 +30,7 @@ CAPABILITY_LABELS = {
     "UI operation": "界面操作",
     "Device integration": "设备集成",
     "Shell utilities": "Shell 工具",
+    "Document reading": "文档阅读",
     "Realtime collaboration": "实时协作",
     "Other": "其他",
 }

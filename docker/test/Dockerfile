@@ -38,6 +38,8 @@ RUN dpkg --add-architecture armhf \
         ninja-build \
         openssl \
         patch \
+        poppler-data \
+        poppler-utils \
         python3 \
         python3-pip \
         python3-venv \
