@@ -52,6 +52,23 @@ func TestChatImageIsStoredOnce(t *testing.T) {
 	if err != nil || fresh.Path == first {
 		t.Fatalf("reused a changed file: %+v (%v)", fresh, err)
 	}
+	if repeat, err := saveChatImage("photo.png", "image/png", []byte("same")); err != nil || repeat.Path != fresh.Path {
+		t.Fatalf("collision copy not reused: %+v (%v)", repeat, err)
+	}
+}
+
+func TestChatImageRequiresUploadRecord(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("AICO_SHARE_DIR", dir)
+	if err := os.Mkdir(filepath.Join(dir, sharedUploadsManifest+".tmp"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := saveChatImage("photo.png", "image/png", []byte("same")); err == nil {
+		t.Fatal("published without a manifest")
+	}
+	if files, err := os.ReadDir(filepath.Join(dir, chatImagesDir)); err != nil || len(files) != 0 {
+		t.Fatalf("untracked files: %v (%v)", files, err)
+	}
 }
 
 func TestChatImageFolderIsNotFollowedAsLink(t *testing.T) {
@@ -99,6 +116,9 @@ func TestChatImageCleanerDeletesOnlyOldChatImages(t *testing.T) {
 	if size, err := cleaner.EstimateReclaimable(context.Background()); err != nil || size != uint64(len("expired")) || !chatImageExists(expired) {
 		t.Fatalf("estimate = %d, %v", size, err)
 	}
+	if info, err := os.Stat(unsynced); err != nil || info.ModTime().Unix() != 1000 {
+		t.Fatal("estimate changed the image timestamp")
+	}
 	if freed, err := cleaner.Clean(context.Background()); err != nil || freed != uint64(len("expired")) {
 		t.Fatalf("clean = %d, %v", freed, err)
 	}
@@ -123,15 +143,18 @@ func TestChatImageCleanerDeletesOldestBeyondLimit(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("AICO_SHARE_DIR", dir)
 	now := time.Now()
-	oldest := saveTestChatImage(t, dir, "a.png", "1111", now.Add(-3*time.Hour))
+	oldest := saveTestChatImage(t, dir, "a.png", "11", time.Unix(1000, 0))
 	middle := saveTestChatImage(t, dir, "b.png", "2222", now.Add(-2*time.Hour))
-	newest := saveTestChatImage(t, dir, "c.png", "3333", now.Add(-time.Hour))
+	newest := saveTestChatImage(t, dir, "c.png", "333333", now.Add(-time.Hour))
 	cleaner := NewChatImageCleaner(1)
 	cleaner.maxBytes = 8
-	if freed, err := cleaner.Clean(context.Background()); err != nil || freed != 4 {
+	if estimate, err := cleaner.EstimateReclaimable(t.Context()); err != nil || estimate != 6 {
+		t.Fatalf("estimate = %d, %v", estimate, err)
+	}
+	if freed, err := cleaner.Clean(context.Background()); err != nil || freed != 6 {
 		t.Fatalf("clean = %d, %v", freed, err)
 	}
-	if chatImageExists(oldest) || !chatImageExists(middle) || !chatImageExists(newest) {
+	if chatImageExists(oldest) || chatImageExists(middle) || !chatImageExists(newest) {
 		t.Fatal("wrong image deleted")
 	}
 }

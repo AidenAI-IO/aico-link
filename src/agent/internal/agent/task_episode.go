@@ -35,8 +35,7 @@ type TaskEpisode struct {
 	ID            string `yaml:"id" json:"id"`
 	TaskID        string `yaml:"task_id,omitempty" json:"task_id,omitempty"`
 	TaskCreatedAt string `yaml:"task_created_at,omitempty" json:"task_created_at,omitempty"`
-	// HistoryHidden is set when the user deleted the task from the history but
-	// an active memory still cites this episode as evidence.
+	// HistoryHidden excludes a deleted task from history until retention removes the episode.
 	HistoryHidden       bool                   `yaml:"history_hidden,omitempty" json:"history_hidden,omitempty"`
 	Status              string                 `yaml:"status" json:"status"`
 	StartedAt           string                 `yaml:"started_at" json:"started_at"`

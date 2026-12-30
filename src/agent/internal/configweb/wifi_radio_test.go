@@ -2,6 +2,7 @@ package configweb
 
 import (
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -62,6 +63,35 @@ case "$5" in down) echo INTERFACE_DISABLED > 'STATE' ;; up) echo SCANNING > 'STA
 			t.Fatalf("enabled=%t: live status=%v", enabled, live)
 		}
 	}
+}
+
+func TestWiFiRadioWithoutSupplicant(t *testing.T) {
+	server := radioServer(t, "exit 0")
+	bin := os.Getenv("PATH")
+	if err := os.Remove(filepath.Join(bin, "wpa_cli")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "iw"), []byte("#!/bin/sh\necho 'Not connected.'\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	server.options.WiFiInterface = "missing-test"
+	if _, known := server.queryWiFiStatus()["enabled"]; known {
+		t.Fatal("missing interface reported a radio state")
+	}
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, iface := range interfaces {
+		if iface.Flags&net.FlagLoopback != 0 && iface.Flags&net.FlagUp != 0 {
+			server.options.WiFiInterface = iface.Name
+			if code, payload := putRadio(server, `{"enabled":true}`); code != http.StatusOK {
+				t.Fatalf("%d: %v", code, payload)
+			}
+			return
+		}
+	}
+	t.Skip("no active loopback")
 }
 
 func TestWiFiRadioReportsFailures(t *testing.T) {

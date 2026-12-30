@@ -789,7 +789,7 @@
 /* ---- Conversation & tools ------------------------------------------------ */
 
 .ds-row__label--danger {
-  color: var(--color-destructive);
+  color: var(--color-danger);
 }
 
 /* A small disc badge at the start of a row, e.g. the tool-settings gear. */

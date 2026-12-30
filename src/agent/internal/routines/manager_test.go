@@ -662,11 +662,14 @@ func TestStopRunKeepsRepeatingSchedule(t *testing.T) {
 	for _, tc := range []struct {
 		interval int64
 		want     string
-	}{{3600, "scheduled"}, {0, "cancelled"}} {
+	}{{3600, "scheduled"}, {0, "cancelled"}, {0, "completed"}} {
 		started := make(chan struct{})
 		m, fake, clock := newTestManager(t, func(ctx context.Context, _ Routine) (string, error) {
 			close(started)
 			<-ctx.Done()
+			if tc.want == "completed" {
+				return "done", nil
+			}
 			return "", ctx.Err()
 		})
 		r := saveRoutine(t, m, time.Minute, tc.interval)
@@ -688,7 +691,7 @@ func TestStopRunKeepsRepeatingSchedule(t *testing.T) {
 			t.Fatal(err)
 		}
 		stopped := waitRoutine(t, m, r.ID, tc.want)
-		if stopped.Error != "" {
+		if stopped.Error != "" || (tc.want == "completed" && stopped.Result != "done") {
 			t.Fatalf("stopped run reports an error: %+v", stopped)
 		}
 		if tc.interval > 0 && !stopped.RunAt.Equal(r.RunAt.Add(time.Hour)) {
