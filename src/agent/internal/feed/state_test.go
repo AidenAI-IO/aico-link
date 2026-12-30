@@ -144,3 +144,15 @@ func TestStateRoundTrip(t *testing.T) {
 		t.Fatalf("LoadState = %+v, %v", got, err)
 	}
 }
+
+func TestFullEvalStaysDueUntilARequestedOneFinishes(t *testing.T) {
+	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	state := RunState{LastFullEvalAt: now.Add(-time.Hour)}
+	if state.FullEvalDue(now) {
+		t.Fatal("a recent full evaluation is due again")
+	}
+	state.FullRequested = true
+	if !state.FullEvalDue(now) {
+		t.Fatal("a requested full evaluation is not due")
+	}
+}

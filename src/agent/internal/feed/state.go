@@ -55,6 +55,10 @@ type RunState struct {
 	// LastFullEvalAt is the last finished evaluation that included the daily
 	// sources.
 	LastFullEvalAt time.Time `json:"last_full_eval_at,omitzero"`
+	// FullRequested marks a full evaluation requested before its daily
+	// deadline. Until one finishes, retries and follow-ups stay full, as
+	// they do for a scheduled full evaluation.
+	FullRequested bool `json:"full_requested,omitempty"`
 	// LastDiscoveryAt detects clock rollback independently of the local day.
 	LastDiscoveryAt time.Time      `json:"last_discovery_at,omitzero"`
 	Discovery       DiscoveryUsage `json:"discovery,omitzero"`
@@ -92,7 +96,7 @@ func (s RunState) NextEvalAt(now time.Time) time.Time {
 // FullEvalDue reports whether the next evaluation must include the daily
 // sources and run without new material.
 func (s RunState) FullEvalDue(now time.Time) bool {
-	return s.LastFullEvalAt.IsZero() || clockSetBack(s.LastFullEvalAt, now) || now.Sub(s.LastFullEvalAt) >= FullInterval
+	return s.FullRequested || s.LastFullEvalAt.IsZero() || clockSetBack(s.LastFullEvalAt, now) || now.Sub(s.LastFullEvalAt) >= FullInterval
 }
 
 // DiscoveryUsage counts new items and notification reservations for one local

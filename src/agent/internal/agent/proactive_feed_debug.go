@@ -68,7 +68,9 @@ type feedDebugCall struct {
 	InputBytes  int       `json:"input_bytes"`
 	Output      string    `json:"output,omitempty"`
 	OutputBytes int       `json:"output_bytes"`
-	Error       string    `json:"error,omitempty"`
+	// OutputClipped reports that Output is a preview of a longer result.
+	OutputClipped bool   `json:"output_clipped,omitempty"`
+	Error         string `json:"error,omitempty"`
 	// URLs are the pages the result showed, which items may cite.
 	URLs []string `json:"urls,omitempty"`
 }
@@ -122,6 +124,12 @@ func (l *feedDebugLog) start(kind, id string, setup func(*feedDebugRun)) *feedTr
 	list := &l.evaluations
 	if kind == feedDebugDelivery {
 		list = &l.deliveries
+	} else {
+		// Only the latest evaluation keeps material, even one that ends
+		// before collecting its own.
+		for _, older := range l.evaluations {
+			older.Material = nil
+		}
 	}
 	*list = append(*list, run)
 	if len(*list) > feedDebugKeep {
@@ -214,8 +222,8 @@ func (r *feedDebugRun) repeatedBy(next *feedDebugRun) bool {
 		r.Outcome == next.Outcome && r.Detail == next.Detail && slices.Equal(r.ItemIDs, next.ItemIDs)
 }
 
-// setMaterial keeps the material of this evaluation and drops that of older
-// ones.
+// setMaterial keeps the material of this evaluation; starting it already
+// dropped that of older ones.
 func (t *feedTrace) setMaterial(material any) {
 	if t == nil {
 		return
@@ -232,9 +240,6 @@ func (t *feedTrace) setMaterial(material any) {
 	}
 	t.log.mu.Lock()
 	defer t.log.mu.Unlock()
-	for _, run := range t.log.evaluations {
-		run.Material = nil
-	}
 	t.run.Material = encoded
 }
 
@@ -248,6 +253,7 @@ func (t *feedTrace) call(caller, tool, input, output string, err error, started 
 		DurationMS: time.Since(started).Milliseconds(),
 		Input:      clipFeedDebugText(input, feedDebugTextLimit), InputBytes: len(input),
 		Output: clipFeedDebugText(output, feedDebugTextLimit), OutputBytes: len(output),
+		OutputClipped: len(output) > feedDebugTextLimit,
 	}
 	if err != nil {
 		call.Error = err.Error()

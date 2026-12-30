@@ -39,7 +39,15 @@ func (s *Server) handleDebugFeedRun(w http.ResponseWriter, r *http.Request) {
 	}
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+	// An empty body runs a regular check; anything after the object is malformed.
+	err := decoder.Decode(&req)
+	switch {
+	case errors.Is(err, io.EOF):
+		err = nil
+	case err == nil && !errors.Is(decoder.Decode(&struct{}{}), io.EOF):
+		err = errors.New("unexpected data after the request")
+	}
+	if err != nil {
 		http.Error(w, "invalid run request", http.StatusBadRequest)
 		return
 	}

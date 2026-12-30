@@ -1,6 +1,6 @@
 import { useAtomValue } from "jotai";
 import { useEffect, useState, type ReactNode } from "react";
-import { HTTPError, requestJSON } from "../api/client";
+import { HTTPError, requestJSON, send } from "../api/client";
 import { Loading } from "../ui/Loading";
 import {
   feedDebugAtom,
@@ -397,7 +397,7 @@ function CallView({ call }: { call: FeedDebugCall }) {
         <pre>{call.input || "(none)"}</pre>
         <h5>
           Result · {bytes(call.output_bytes)}
-          {call.output_bytes > (call.output?.length ?? 0) && " (preview)"}
+          {call.output_clipped && " (preview)"}
         </h5>
         <pre>{call.output || "(empty)"}</pre>
         {Boolean(call.urls?.length) && (
@@ -434,8 +434,12 @@ function RunDetail({ id, live }: { id: string; live: boolean }) {
         setError("");
         if (!next.finished_at) timer = setTimeout(load, 2000);
       } catch (cause) {
-        if (!controller.signal.aborted)
-          setError(cause instanceof Error ? cause.message : "Unavailable");
+        if (controller.signal.aborted) return;
+        setError(cause instanceof Error ? cause.message : "Unavailable");
+        // A running evaluation keeps changing, so a failed read is retried
+        // until it ends; a run no longer kept (404) is gone for good.
+        const gone = cause instanceof HTTPError && cause.status === 404;
+        if (live && !gone) timer = setTimeout(load, 2000);
       }
     }
     void load();
@@ -444,11 +448,17 @@ function RunDetail({ id, live }: { id: string; live: boolean }) {
       clearTimeout(timer);
     };
   }, [id, live]);
-  if (error)
-    return <p className="feed-muted">Could not load the run ({error}).</p>;
-  if (!run) return <Loading label="Loading run" variant="line" />;
+  if (!run)
+    return error ? (
+      <p className="feed-muted">Could not load the run ({error}).</p>
+    ) : (
+      <Loading label="Loading run" variant="line" />
+    );
   return (
     <div className="feed-run-detail">
+      {error && (
+        <p className="feed-muted">Could not refresh the run ({error}).</p>
+      )}
       {run.detail && <p className="feed-error">{run.detail}</p>}
       {Boolean(run.item_ids?.length) && (
         <p className="feed-muted feed-ids">
@@ -687,13 +697,11 @@ export function FeedDebugPanel() {
     setRequesting(true);
     setNotice("");
     try {
-      const response = await fetch("/api/debug/feed/run", {
+      await send("/api/debug/feed/run", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ full }),
       });
-      if (!response.ok)
-        throw new HTTPError(response.status, (await response.text()).trim());
       setNotice(full ? "Full review requested." : "Evaluation requested.");
     } catch (cause) {
       setNotice(

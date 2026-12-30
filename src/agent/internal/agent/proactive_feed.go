@@ -293,7 +293,12 @@ func (s *proactiveFeedService) evaluateOnce(ctx context.Context, manual *feedMan
 	generation, state := s.snapshot()
 	now := s.now()
 	cfg := s.config()
-	full, recheck := state.FullEvalDue(now) || manual.fullReview(), state.RecheckDue(now)
+	full, recheck := state.FullEvalDue(now), state.RecheckDue(now)
+	if manual.fullReview() && !full {
+		// A retry or follow-up of this run must finish the full review.
+		full = true
+		s.update(generation, func(st *feed.RunState) { st.FullRequested = true })
+	}
 	trigger := feedTriggerScheduled
 	if recheck {
 		trigger = feedTriggerRecheck
@@ -489,7 +494,7 @@ func (s *proactiveFeedService) commitEvaluation(generation uint64, now time.Time
 		state.Progress = material.progress
 		state.CappedMaterial = ""
 		if full {
-			state.LastFullEvalAt = now
+			state.LastFullEvalAt, state.FullRequested = now, false
 		}
 	}
 	state.LastTickAt, state.LastEvalAt = now, now

@@ -32,6 +32,60 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
+function feedSnapshot(evaluations: object[], evaluating = false) {
+  return {
+    now: "2026-12-21T10:00:05Z",
+    enabled: true,
+    notification_frequency: "medium",
+    sources: { calendar: true, location: false, health: false },
+    timezone: "Asia/Shanghai",
+    schedule: {
+      next_eval_at: "2026-12-21T14:00:00Z",
+      next_trigger: "scheduled",
+      full_eval_due: false,
+      recheck_due: false,
+      discovery: { items_left: 2, notifications_left: 0 },
+    },
+    state: { last_tick_at: "2026-12-21T10:00:00Z", failures: 0 },
+    state_unsaved: false,
+    runtime: { evaluating, manual_pending: false, route_blocked: false },
+    notifications: {
+      pending: 0,
+      next_slot_at: "2026-12-21T10:00:00Z",
+      slot_open: true,
+    },
+    phone: {
+      connected: true,
+      app_state: "background",
+      foreground: false,
+      reported: true,
+      known: true,
+      connected_apps: ["calendar"],
+    },
+    items: [
+      {
+        id: "feed_1",
+        title: "Thu 12/24 09:40 CA925 to Tokyo",
+        kind: "ordinary",
+        dedupe_key: "trip:tokyo",
+        created_at: "2026-12-21T10:00:02Z",
+        trigger: "scheduled",
+        notification: { status: "pending" },
+        feedback_topic: "travel_prep",
+        feedback: "like",
+        feedback_used: true,
+      },
+    ],
+    feed_preferences: {
+      ordinary: { prefer: ["travel_prep"] },
+      discovery: { overall: "less", avoid: ["exhibitions"] },
+    },
+    dismissed: [],
+    evaluations,
+    deliveries: [],
+  };
+}
+
 describe("diagnostic views", () => {
   it("keeps separate board microphone previews and releases them and active capture on exit", () => {
     const sockets: Socket[] = [];
@@ -242,57 +296,7 @@ describe("diagnostic views", () => {
       call_count: 1,
     };
     let evaluating = false;
-    const snapshot = () => ({
-      now: "2026-12-21T10:00:05Z",
-      enabled: true,
-      notification_frequency: "medium",
-      sources: { calendar: true, location: false, health: false },
-      timezone: "Asia/Shanghai",
-      schedule: {
-        next_eval_at: "2026-12-21T14:00:00Z",
-        next_trigger: "scheduled",
-        full_eval_due: false,
-        recheck_due: false,
-        discovery: { items_left: 2, notifications_left: 0 },
-      },
-      state: { last_tick_at: "2026-12-21T10:00:00Z", failures: 0 },
-      state_unsaved: false,
-      runtime: { evaluating, manual_pending: false, route_blocked: false },
-      notifications: {
-        pending: 0,
-        next_slot_at: "2026-12-21T10:00:00Z",
-        slot_open: true,
-      },
-      phone: {
-        connected: true,
-        app_state: "background",
-        foreground: false,
-        reported: true,
-        known: true,
-        connected_apps: ["calendar"],
-      },
-      items: [
-        {
-          id: "feed_1",
-          title: "Thu 12/24 09:40 CA925 to Tokyo",
-          kind: "ordinary",
-          dedupe_key: "trip:tokyo",
-          created_at: "2026-12-21T10:00:02Z",
-          trigger: "scheduled",
-          notification: { status: "pending" },
-          feedback_topic: "travel_prep",
-          feedback: "like",
-          feedback_used: true,
-        },
-      ],
-      feed_preferences: {
-        ordinary: { prefer: ["travel_prep"] },
-        discovery: { overall: "less", avoid: ["exhibitions"] },
-      },
-      dismissed: [],
-      evaluations: [run],
-      deliveries: [],
-    });
+    const snapshot = () => feedSnapshot([run], evaluating);
     const fetch = vi.fn(async (url: string, options?: RequestInit) => {
       if (url === "/api/debug/feed/run") {
         evaluating = true;
@@ -362,6 +366,79 @@ describe("diagnostic views", () => {
       (screen.getByRole("button", { name: "Run now" }) as HTMLButtonElement)
         .disabled,
     ).toBe(true);
+  });
+  it("keeps polling a running feed run after a failed detail request", async () => {
+    const run = {
+      id: "run_live",
+      type: "evaluation",
+      trigger: "scheduled",
+      started_at: "2026-12-21T10:00:00Z",
+      call_count: 1,
+    };
+    let attempts = 0;
+    const fetch = vi.fn(async (url: string) => {
+      if (url !== "/api/debug/feed/runs/run_live")
+        return json(feedSnapshot([run], true));
+      attempts++;
+      if (attempts === 1) return new Response("busy", { status: 503 });
+      return json({
+        ...run,
+        calls: [
+          {
+            tool: "weather",
+            caller: "model",
+            started_at: "2026-12-21T10:00:01Z",
+            duration_ms: 3,
+            input_bytes: 0,
+            output: "北京",
+            output_bytes: 6,
+          },
+        ],
+      });
+    });
+    vi.stubGlobal("fetch", fetch);
+    render(
+      <Provider store={createStore()}>
+        <FeedDebugPanel />
+      </Provider>,
+    );
+    await flush();
+    fireEvent.click(screen.getByRole("button", { name: /Regular check/ }));
+    await flush();
+    expect(screen.getByText(/Could not load the run/)).toBeTruthy();
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+    expect(attempts).toBe(2);
+    expect(screen.getByText("weather")).toBeTruthy();
+    // A complete multi-byte result is not a preview.
+    expect(screen.getByText(/Result · 6 B/).textContent).not.toContain(
+      "preview",
+    );
+  });
+  it("gives up on a manual run request that never answers", async () => {
+    const fetch = vi.fn(async (url: string, options?: RequestInit) => {
+      if (url === "/api/debug/feed/run")
+        return new Promise<Response>((_, reject) =>
+          options?.signal?.addEventListener("abort", () =>
+            reject(new DOMException("The request timed out.", "AbortError")),
+          ),
+        );
+      return json(feedSnapshot([]));
+    });
+    vi.stubGlobal("fetch", fetch);
+    render(
+      <Provider store={createStore()}>
+        <FeedDebugPanel />
+      </Provider>,
+    );
+    await flush();
+    fireEvent.click(screen.getByRole("button", { name: "Run now" }));
+    await flush();
+    const runNow = () =>
+      screen.getByRole("button", { name: "Run now" }) as HTMLButtonElement;
+    expect(runNow().disabled).toBe(true);
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(screen.getByText(/Could not start the evaluation/)).toBeTruthy();
+    expect(runNow().disabled).toBe(false);
   });
   it("retries an episode detail after failure using read-only requests", async () => {
     let attempts = 0;

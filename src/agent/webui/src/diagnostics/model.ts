@@ -159,6 +159,8 @@ export interface FeedDebugCall {
   input_bytes: number;
   output?: string;
   output_bytes: number;
+  // output_clipped reports that output is a preview of a longer result.
+  output_clipped?: boolean;
   error?: string;
   urls?: string[];
 }

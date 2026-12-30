@@ -164,6 +164,18 @@ func TestFeedDebugLogKeepsRecentRunsAndOnlyTheLatestMaterial(t *testing.T) {
 	if _, ok := log.detail(ids[0]); ok {
 		t.Fatal("a run beyond the limit is still kept")
 	}
+	// A delivery leaves the material alone; the next evaluation drops it even
+	// if it ends before collecting its own.
+	log.start(feedDebugDelivery, "delivery", nil).finish(feedOutcomeSent, "")
+	if runs := log.summaries(feedDebugEvaluation); !runs[0].HasMaterial {
+		t.Fatal("a delivery dropped the latest material")
+	}
+	log.start(feedDebugEvaluation, "skipped", nil).finish(feedOutcomeNoNewMaterial, "")
+	for _, run := range log.summaries(feedDebugEvaluation) {
+		if run.HasMaterial {
+			t.Fatalf("run %q keeps material after a newer evaluation started", run.ID)
+		}
+	}
 }
 
 func TestFeedTraceClipsCallsAndKeepsTheirURLs(t *testing.T) {
@@ -176,7 +188,7 @@ func TestFeedTraceClipsCallsAndKeepsTheirURLs(t *testing.T) {
 	if call.Tool != "web_search" || call.Caller != feedCallerModel || call.Input != `{"query":"q"}` || call.Error != "partial" {
 		t.Fatalf("call = %+v", call)
 	}
-	if call.OutputBytes != len(output) || len(call.Output) > feedDebugTextLimit+len("…") || !strings.HasSuffix(call.Output, "…") {
+	if call.OutputBytes != len(output) || !call.OutputClipped || len(call.Output) > feedDebugTextLimit+len("…") || !strings.HasSuffix(call.Output, "…") {
 		t.Fatalf("output kept %d of %d bytes", len(call.Output), call.OutputBytes)
 	}
 	if strings.Join(call.URLs, " ") != "https://example.com/a?x=1&y=2 https://example.com/b" {
@@ -184,6 +196,14 @@ func TestFeedTraceClipsCallsAndKeepsTheirURLs(t *testing.T) {
 	}
 	if run.CallCount != 1 {
 		t.Fatalf("call count = %d", run.CallCount)
+	}
+	// A result just over the limit is clipped even though the preview, with
+	// its ellipsis, is not shorter than the result.
+	trace.call(feedCallerModel, "web_scraper", "", strings.Repeat("a", feedDebugTextLimit+1), nil, time.Now())
+	trace.call(feedCallerModel, "weather", "", "北京", nil, time.Now())
+	run, _ = log.detail("run")
+	if !run.Calls[1].OutputClipped || run.Calls[2].OutputClipped {
+		t.Fatalf("clipped = %t, %t; want only the long result clipped", run.Calls[1].OutputClipped, run.Calls[2].OutputClipped)
 	}
 }
 
@@ -337,6 +357,11 @@ func TestFeedDebugHTTP(t *testing.T) {
 	if rec := serve(server.handleDebugFeedRun, http.MethodPost, "/api/debug/feed/run", `{"fast":true}`); rec.Code != http.StatusBadRequest {
 		t.Fatalf("unknown field = %d, want bad request", rec.Code)
 	}
+	for _, body := range []string{`{"full":true} x`, `{"full":true}{}`} {
+		if rec := serve(server.handleDebugFeedRun, http.MethodPost, "/api/debug/feed/run", body); rec.Code != http.StatusBadRequest {
+			t.Fatalf("trailing data %q = %d, want bad request", body, rec.Code)
+		}
+	}
 	if rec := serve(server.handleDebugFeedRun, http.MethodGet, "/api/debug/feed/run", ""); rec.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("GET run = %d", rec.Code)
 	}
@@ -404,5 +429,33 @@ func TestFeedDebugSnapshotShowsFeedbackAndPreferences(t *testing.T) {
 	}
 	if got := feedback[untouched.ID]; got.Feedback != "" || got.FeedbackUsed {
 		t.Fatalf("untouched item = %+v", got)
+	}
+}
+
+func TestProactiveFeedFinishesACappedManualFullReview(t *testing.T) {
+	h := newFeedHarness(t)
+	now := h.clock.now()
+	h.saveState(feed.RunState{LastTickAt: now.Add(-time.Hour), LastFullEvalAt: now.Add(-time.Hour)})
+	var full []bool
+	gather := h.service.gather
+	h.service.gather = func(ctx context.Context, cfg Config, req feedCollectRequest) (*feedMaterial, error) {
+		full = append(full, req.full)
+		return gather(ctx, cfg, req)
+	}
+	h.evaluate = func(_ context.Context, work *feedAgentRun) error {
+		work.capped = len(full) == 1
+		return nil
+	}
+	h.runManual(true)
+	if state := h.state(); state.RecheckAt.IsZero() || !state.FullEvalDue(h.clock.now()) {
+		t.Fatalf("state = %+v, want the capped full review still due", state)
+	}
+	h.clock.add(feed.FollowUpDelay)
+	h.service.evaluateOnce(context.Background(), nil)
+	if len(full) != 2 || !full[1] {
+		t.Fatalf("full = %v, want the follow-up to finish the full review", full)
+	}
+	if state := h.state(); state.FullEvalDue(h.clock.now()) || !state.LastFullEvalAt.Equal(h.clock.now()) {
+		t.Fatalf("state = %+v, want the full review finished", state)
 	}
 }
