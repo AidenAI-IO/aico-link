@@ -140,9 +140,9 @@ func (r *workerLoopReview) observe(ex *ToolCallExecutionResult, d TerminationDec
 	if tool != s.tool || action != s.action || relation == "named_target" || hash != s.resultHash {
 		*s = workerStall{tool: tool, action: action, firstQuery: query, resultHash: hash, empty: empty}
 	}
-	// Notices only fire once per tier. Keep ownership until progress even
-	// when subsequent calls have no notice text.
-	s.guarded = s.guarded || d.Tier != TierNone || d.Notice != ""
+	// A tier can outlive this streak. Only a notice raised during the
+	// streak gives the guard ownership of its remaining calls.
+	s.guarded = s.guarded || d.Notice != ""
 	if len(s.steps) == unchangedCallLimit {
 		s.steps = s.steps[1:]
 	}
@@ -231,8 +231,6 @@ func (r *workerLoopReview) before(ctx context.Context, call ToolCall, policy *Te
 	if d := policy.CheckBeforeIteration(ctx, 0, 0); d.Stop {
 		r.stop = d
 		return reviewRejection("The execution budget expired. This call did not run."), false
-	} else if d.Tier != TierNone {
-		return ToolResult{}, true
 	}
 	verdict := r.review(ctx, call, policy)
 	if verdict == "" {

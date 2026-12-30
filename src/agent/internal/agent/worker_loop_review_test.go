@@ -96,6 +96,35 @@ func TestWorkerLoopReviewSkipsHandledOrProgressingCalls(t *testing.T) {
 	}
 }
 
+func TestWorkerLoopReviewDoesNotInheritEarlierNotice(t *testing.T) {
+	const goal = "Check whether Ada exists. Exact name only."
+	lookup := &stubTool{name: "lookup", output: "same result"}
+	noop := &stubTool{name: "noop"}
+	contacts := &stubTool{name: toolBridgeContacts, output: `{"ok":true,"contacts":[]}`}
+	// The repeat raises a notice. The empty observation ends that streak
+	// without clearing the termination policy's intervention tier.
+	m := &scriptedModel{responses: []*llms.ContentResponse{
+		toolCallResponse("first", lookup.name, "{}"),
+		toolCallResponse("repeat", lookup.name, "{}"),
+		toolCallResponse("empty", noop.name, "{}"),
+	}}
+	for i, q := range []string{"Ada", "Ad", "A", ""} {
+		m.responses = append(m.responses, toolCallResponse(fmt.Sprint(i), contacts.name, fmt.Sprintf(`{"action":"query","query":%q}`, q)))
+	}
+	m.responses = append(m.responses, contentResponse(`{"decision":"stop","reason":"blocked"}`))
+	rt := &Runtime{models: m}
+	_, err := rt.Run(t.Context(), RunRequest{Input: goal, Worker: &agenttask.Request{
+		Prompt: goal, Kind: agenttask.KindBackground,
+		Tools: []agenttask.Tool{agenttask.Bind(lookup), agenttask.Bind(noop), agenttask.Bind(contacts)},
+	}})
+	if len(m.messages) < 3 || !runtimeModelCallContains(m.messages[2], "Loop guard:") {
+		t.Fatal("expected a loop guard notice after the repeated lookup")
+	}
+	if !errors.Is(err, errWorkerIncomplete) || len(contacts.inputs) != 3 || !runtimeModelCallContains(m.messages[len(m.messages)-1], "unfiltered") {
+		t.Fatalf("expected review before unfiltered lookup, contacts=%d err=%v", len(contacts.inputs), err)
+	}
+}
+
 func TestWorkerLoopReviewRepeatedObservation(t *testing.T) {
 	const stop = `{"decision":"stop","reason":"blocked"}`
 	m := &scriptedModel{}
