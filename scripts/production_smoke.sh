@@ -86,6 +86,7 @@ frame_dynamic=$(readelf -dW "$BUILD_DIR/bin/frame_service")
 grep -q 'RUNPATH.*\$ORIGIN/../lib' <<<"$frame_dynamic" \
     || fail 'frame_service has no expected relative RUNPATH'
 
+bash "$REPO_ROOT/scripts/build-agent-webui.sh" --native
 pushd "$REPO_ROOT/src/agent" >/dev/null
 readonly agent_bins=(agent ble_service ota abctl)
 for executable in "${agent_bins[@]}"; do

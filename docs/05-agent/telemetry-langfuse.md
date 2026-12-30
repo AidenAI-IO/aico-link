@@ -140,6 +140,7 @@ Components: Langfuse Web + Worker, Postgres, ClickHouse, Redis, MinIO (screensho
 To verify the exporter itself against a running Langfuse, run the opt-in end-to-end test. It exports a synthetic episode through the production exporter and reads the resulting trace back through the Langfuse API:
 
 ```bash
+bash scripts/build-agent-webui.sh
 cd src/agent
 AICO_LANGFUSE_LIVE=1 \
 LANGFUSE_BASE_URL=http://localhost:3000 \

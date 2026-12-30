@@ -665,6 +665,7 @@ than an Agent shell task. A judge API key is required for the effect run.
 For a lower-level performance snapshot, run the deterministic Go benchmarks:
 
 ```bash
+bash scripts/build-agent-webui.sh
 cd src/agent
 go test ./internal/agent -run '^$' -bench 'BenchmarkNotification' -benchmem
 ```

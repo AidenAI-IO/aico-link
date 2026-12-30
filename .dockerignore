@@ -7,6 +7,7 @@
 build/
 build-*/
 **/node_modules/
+src/agent/internal/agent/web_ui/assets/
 src/config_web/dist/
 output/
 # output/ only matches the context root, so the Buildroot build tree under

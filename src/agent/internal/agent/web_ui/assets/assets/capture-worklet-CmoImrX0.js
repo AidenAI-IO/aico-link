@@ -1,1 +1,0 @@
-(function(){var e=class extends AudioWorkletProcessor{process(e){let t=e[0]?.[0];return t?.length&&this.port.postMessage(t.slice()),!0}};registerProcessor(`aico-voice-capture`,e)})();
