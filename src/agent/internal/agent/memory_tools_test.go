@@ -1147,6 +1147,8 @@ func TestRecallJournalPagesAndActiveTurn(t *testing.T) {
 		req := fmt.Sprint(i)
 		user := Message{Type: "user", RequestID: req, Content: "topic " + req, Timestamp: at}
 		if i == 11 {
+			// The excerpt drops the end of a long message, never its files.
+			user.Content += strings.Repeat("长", 1700)
 			user.Attachments = []MessageAttachment{
 				{Kind: "image", Name: "photo.png", Path: "/share/photo-a1b2.png", Data: "inline-data"},
 				{Kind: "file", Path: "/share/report.csv"},
@@ -1183,10 +1185,11 @@ func TestRecallJournalPagesAndActiveTurn(t *testing.T) {
 	if len(photo.Results) != 1 || photo.Results[0].ChunkID != latest.Results[0].ChunkID {
 		t.Fatalf("attachment lookup = %+v", photo)
 	}
-	summary := photo.Results[0].Summary
-	if !strings.Contains(summary, "/share/photo-a1b2.png") || !strings.Contains(summary, "/share/report.csv") ||
-		strings.Contains(summary, "inline-data") || strings.Contains(summary, "recording.wav") {
-		t.Fatalf("unexpected recalled attachments: %s", summary)
+	for _, summary := range []string{latest.Results[0].Summary, photo.Results[0].Summary} {
+		if !strings.Contains(summary, "/share/photo-a1b2.png") || !strings.Contains(summary, "/share/report.csv") ||
+			strings.Contains(summary, "inline-data") || strings.Contains(summary, "recording.wav") {
+			t.Fatalf("unexpected recalled attachments: %s", summary)
+		}
 	}
 	day := `{"start_time":"2026-12-12T00:00:00Z","end_time":"2026-12-13T00:00:00Z","offset":%d}`
 	first := call(fmt.Sprintf(day, 0))

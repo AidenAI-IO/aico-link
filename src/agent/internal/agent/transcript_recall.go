@@ -54,6 +54,7 @@ type recalledTurns struct {
 	results      []ChunkRecallResult
 	turn         ChunkRecallResult
 	text         []string
+	attachments  []string // Kept apart from text so a long turn cannot cut them off.
 	limit        int
 	legacyBefore time.Time
 }
@@ -89,10 +90,10 @@ func (r *recalledTurns) finish() {
 		return
 	}
 	hit := r.turn
-	hit.Summary = strings.Join(r.text, "\n")
+	text, attachments := strings.Join(r.text, "\n"), r.attachments
 	r.turn = ChunkRecallResult{}
-	r.text = nil
-	if !matchesChunkQuery(chunkIndexEntry{ID: hit.ChunkID, Summary: hit.Summary}, r.query) {
+	r.text, r.attachments = nil, nil
+	if !matchesChunkQuery(chunkIndexEntry{ID: hit.ChunkID, Summary: strings.Join(append([]string{text}, attachments...), "\n")}, r.query) {
 		return
 	}
 	r.seen[hit.ChunkID] = true
@@ -101,7 +102,7 @@ func (r *recalledTurns) finish() {
 	if i >= r.limit {
 		return
 	}
-	hit.Summary = turnExcerpt(hit.Summary, r.query)
+	hit.Summary = strings.Join(append([]string{turnExcerpt(text, r.query)}, attachments...), "\n")
 	r.results = append(r.results, ChunkRecallResult{})
 	copy(r.results[i+1:], r.results[i:])
 	r.results[i] = hit
@@ -206,7 +207,7 @@ func (r *recalledTurns) readHistory(ctx context.Context, s *MultiSessionChunkSto
 			// Keep the turn ID based on the original text, even for older bookmarks.
 			if r.turn.ChunkID != "" {
 				for _, path := range row.paths {
-					r.text = append(r.text, "attachment: "+path)
+					r.attachments = append(r.attachments, "user attachment: "+path)
 				}
 			}
 		}
