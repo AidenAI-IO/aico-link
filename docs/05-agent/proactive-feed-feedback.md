@@ -67,7 +67,7 @@ Green nodes mark new or changed behavior. Dashed gray nodes retain existing beha
 
 When nothing fits, pass `unclassified` explicitly. Older items missing the field also read as `unclassified`. Unclassified reactions are kept for display but do not score.
 
-Updating an item with the same `dedupe_key` preserves its `kind` and any concrete topic. If the stored topic is empty or `unclassified`, an update may upgrade it to a valid concrete topic.
+Updating an item with the same `dedupe_key` preserves its `kind` and any concrete topic. If the topic is empty or `unclassified`, an update can assign a concrete topic. Existing feedback then counts toward that topic if it is within 30 days of the original reaction and all required sources are authorized.
 
 ### Feedback storage and evaluation input
 

@@ -173,7 +173,7 @@ sidebar_position: 20
 
 ## 反馈与偏好
 
-在 Agent Web UI 的 **For you** 中点击 Like 或 Dislike 即可反馈，再次点击同一按钮可撤销。条目保留在列表中。旧条目缺少 `feedback_topic` 时按 `unclassified` 读取。未分类或超过 30 天的反馈仅在客户端展示。
+在 Agent Web UI 的 **For you** 中点击 Like 或 Dislike 即可反馈，再次点击同一按钮可撤销。条目保留在列表中。旧条目缺少 `feedback_topic` 时按 `unclassified` 读取。条目未分类或反馈已满 30 天时，反馈仅在客户端展示。补齐主题后，已有反馈可在原有 30 天有效期内参与计分。
 
 板端立即保存反馈，在下一次模型评估时按当前数据源权限计算偏好。反馈不触发额外评估。必要操作、期限和风险优先。更新同一条目时，单条反馈优先于主题偏好。若 `discovery.overall` 为 `less`，模型仅在高度匹配时新增发现。详见[主动动态反馈](proactive-feed-feedback.md)。
 

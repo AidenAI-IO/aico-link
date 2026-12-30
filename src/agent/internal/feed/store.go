@@ -291,7 +291,7 @@ func (s *Store) PublishFrom(in Item, base *Item) (Item, error) {
 	feedback := s.feedback
 	if record, ok := feedback[item.ID]; ok {
 		feedback = maps.Clone(feedback)
-		feedback[item.ID] = record.withSources(item)
+		feedback[item.ID] = record.withItemMetadata(item)
 	}
 	err = s.commitFeedback(s.pruned(next), s.dismissed, feedback)
 	s.mu.Unlock()

@@ -62,7 +62,8 @@ type FeedbackRecord struct {
 	RequiresSources []string  `json:"requires_sources,omitempty"`
 }
 
-func (r FeedbackRecord) withSources(item Item) FeedbackRecord {
+func (r FeedbackRecord) withItemMetadata(item Item) FeedbackRecord {
+	r.Kind, r.Topic = item.Kind, item.FeedbackTopic
 	sources := slices.Clone(r.RequiresSources)
 	for _, source := range item.Sources {
 		switch source.Type {
@@ -156,17 +157,17 @@ func (s *Store) SetFeedback(id, value string) (Item, error) {
 		return Item{}, ErrFeedbackTarget
 	}
 	it := s.items[i]
-	old := s.feedback[id]
-	if old.Value == value {
+	record := s.feedback[id]
+	if record.Value == value {
 		s.mu.Unlock()
 		return it, nil
 	}
-	r := FeedbackRecord{Value: value, At: now, Kind: it.Kind, Topic: it.FeedbackTopic, RequiresSources: old.RequiresSources}
+	record.Value, record.At = value, now
 	next := maps.Clone(s.feedback)
 	if next == nil {
 		next = make(map[string]FeedbackRecord)
 	}
-	next[id] = r.withSources(it)
+	next[id] = record.withItemMetadata(it)
 	items := s.items
 	if it.Kind == KindDiscovery && value == Dislike && it.Notification.Status == NotifyPending {
 		// Keep the cancellation in delivery history independently of the vote.

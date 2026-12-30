@@ -64,6 +64,48 @@ func TestFeedbackPersistsWithoutChangingContentOrDelivery(t *testing.T) {
 	}
 }
 
+func TestFeedbackFollowsFirstConcreteTopic(t *testing.T) {
+	s, c, dir := newTestStore(t)
+	it := item("Outing")
+	it.DedupeKey = "outing"
+	it.Sources = []Source{{Type: SourceCalendar}}
+	original, err := s.Publish(it)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.SetFeedback(original.ID, Like); err != nil {
+		t.Fatal(err)
+	}
+	shared := []string{SourceCalendar, SourceLocation}
+	before := s.Snapshot()
+	if before.Feedback(original.ID) != Like || before.Preferences(shared) != nil || before.ModelFeedback(original.ID, shared) != "" {
+		t.Fatal("unclassified feedback should be visible only to the client")
+	}
+
+	c.add(time.Hour)
+	it.FeedbackTopic = "travel_prep"
+	it.Sources = []Source{{Type: SourceLocation}}
+	if _, err = s.PublishFrom(it, &original); err != nil {
+		t.Fatal(err)
+	}
+	s, err = Open(dir, c.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after := s.Snapshot()
+	prefs := after.Preferences(shared)
+	if prefs == nil || prefs.Ordinary == nil || !slices.Equal(prefs.Ordinary.Prefer, []string{"travel_prep"}) || after.ModelFeedback(original.ID, shared) != Like {
+		t.Fatalf("existing feedback did not count for the assigned topic: %+v", after.feedback)
+	}
+	if after.Preferences(shared[:1]) != nil || after.Preferences(shared[1:]) != nil {
+		t.Fatal("scoring requires both the original and updated sources")
+	}
+	c.add(feedbackWindow - time.Hour)
+	if s.Snapshot().Preferences(shared) != nil {
+		t.Fatal("assigning a topic extended the feedback window")
+	}
+}
+
 func TestDiscoveryFeedbackAndSkipAreAtomic(t *testing.T) {
 	s, c, dir := newTestStore(t)
 	it := item("Concert")
