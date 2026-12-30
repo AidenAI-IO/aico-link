@@ -2,6 +2,7 @@ package contextmanager
 
 import (
 	"aico-agent/internal/agent/messages"
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,6 +10,12 @@ import (
 
 	"github.com/google/uuid"
 )
+
+type memoryAttachmentStore struct{}
+
+func (memoryAttachmentStore) StoreAttachment(mimeType string, data []byte) (messages.Attachment, error) {
+	return messages.Attachment{MIMEType: mimeType, FileSize: int64(len(data)), Data: bytes.Clone(data)}, nil
+}
 
 type attachmentStore struct {
 	root string

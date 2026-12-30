@@ -87,6 +87,9 @@ type realtimeDelegations struct {
 	// Only the latest request can end the session. Re-engagement while
 	// the router is running invalidates a close, not ordinary task work.
 	latestRequest string
+	// Only delegations originating in this typed turn inherit its files.
+	attachments    []realtimevoice.DelegationAttachment
+	attachmentTurn string
 }
 
 // This state belongs to the session loop. Partial speech may start a
@@ -526,6 +529,11 @@ func (d *realtimeDelegations) enqueue(ctx context.Context, wg *sync.WaitGroup, e
 		}
 		d.seen[id] = true
 		d.latestRequest = id
+		// Bind the files now: a newer message can replace them while this
+		// request waits for an earlier decision.
+		if event.Delegation.TurnID != "" && event.Delegation.TurnID == d.attachmentTurn {
+			event.Delegation.Attachments = d.attachments
+		}
 	} else {
 		// A withdrawn request must not start work when its decision arrives.
 		if d.boundTaskID(id) == "" && slices.ContainsFunc(d.pending, func(queued pendingDelegation) bool {
@@ -886,6 +894,7 @@ func (d *realtimeDelegations) dispatch(ctx context.Context, event realtimevoice.
 		default:
 			return agenttask.Task{}, errInvalidDelegationPlan
 		}
+		next.Prompt = withAttachmentPaths(next.Prompt, request.Attachments)
 		next.Cause = agenttask.Cause{TurnID: request.TurnID, ResponseID: event.ResponseID, ItemID: event.ItemID, CallID: request.ID}
 	}
 	if withdrawal && len(stops) == 1 {
@@ -929,6 +938,19 @@ func (d *realtimeDelegations) dispatch(ctx context.Context, event realtimevoice.
 		logging.Infof("agent", "realtime", "delegation_guard reason=completed_gui_step delegation_id=%s", request.ID)
 	}
 	return task, err
+}
+
+// withAttachmentPaths names every file sent with the request in the goal, so the
+// Worker finds them even when the voice model or the helper dropped a path.
+func withAttachmentPaths(goal string, files []realtimevoice.DelegationAttachment) string {
+	if len(files) == 0 {
+		return goal
+	}
+	goal += "\n\nFiles the user sent with this request:"
+	for _, file := range files {
+		goal += "\n- " + file.Path
+	}
+	return goal
 }
 
 // Only the active delegation can receive a milestone. Unlike a result,

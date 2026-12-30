@@ -2582,10 +2582,25 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 		chatMode = ""
 		chatText.Reset()
 		chatTranscript.Reset()
-		if err := appendRealtimeUserMessage(userContext, command.request.Message); err != nil {
-			return fmt.Errorf("persist realtime chat: %w", err)
+		attachments := command.request.Attachments
+		if len(attachments) == 0 {
+			if err := appendRealtimeUserMessage(userContext, command.request.Message); err != nil {
+				return fmt.Errorf("persist realtime chat: %w", err)
+			}
+		} else {
+			if err := userContext.AppendMessage(agent.RealtimeUserMessage(userContext, command.request.Message, attachments)); err != nil {
+				return fmt.Errorf("persist realtime chat: %w", err)
+			}
 		}
-		if err := textSession.SendText(command.ctx, command.request.Message); err != nil {
+		delegations.attachments = agent.RealtimeDelegationAttachments(attachments)
+		delegations.attachmentTurn = currentTurnID
+		acceptsImages := session.ImageTextSender != nil && realtimevoice.SupportsImageInput(providerName, cfg.VoiceModel.Model)
+		text, images := agent.RealtimeChatInput(command.request.Message, attachments, acceptsImages)
+		send := func() error { return textSession.SendText(command.ctx, text) }
+		if len(images) > 0 {
+			send = func() error { return session.ImageTextSender.SendTextWithImages(command.ctx, text, images) }
+		}
+		if err := send(); err != nil {
 			return fmt.Errorf("send realtime chat: %w", err)
 		}
 		requestResponse()

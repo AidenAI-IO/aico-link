@@ -114,7 +114,7 @@ func LoadContextManagerFromCurrentSession(sessionFolder string) (*ContextManager
 
 // NewInMemory creates an isolated transcript for a single worker run.
 func NewInMemory(initial []messages.Message) *ContextManager {
-	return &ContextManager{currentSession: session.New(newSessionID(), "", initial)}
+	return &ContextManager{currentSession: session.NewWithStores(newSessionID(), "", initial, memoryAttachmentStore{}, nil)}
 }
 
 // NewContextManager creates a new context manager and saves the session ID to the session folder as current session.
@@ -232,7 +232,7 @@ func newContextManagerRevisionFromMessageList(sessionFolder, parentSessionID, ac
 		// persisted revision, usage on retained messages measured the
 		// transcript before the rewrite and is not current.
 		return &ContextManager{
-			currentSession:     session.NewWithTokenPersistence(newSessionID(), parentSessionID, messageList, nil, nil, nil, len(messageList), nil),
+			currentSession:     session.NewWithTokenPersistence(newSessionID(), parentSessionID, messageList, memoryAttachmentStore{}, nil, nil, len(messageList), nil),
 			activationParentID: activationParentID,
 			parentVersion:      parentVersion,
 			parentVersionSet:   true,
@@ -280,6 +280,18 @@ func newContextManagerFromMessageList(sessionFolder, sessionID, parentSessionID,
 	}
 	initialMessages := messages.CloneList(messageList)
 	for i := range initialMessages {
+		// A worker waiting for user takeover must be resumable from disk.
+		for j, attachment := range initialMessages[i].Attachments {
+			if len(attachment.Data) == 0 {
+				continue
+			}
+			stored, err := attachmentStore.StoreAttachment(attachment.MIMEType, attachment.Data)
+			if err != nil {
+				return nil, err
+			}
+			stored.Source = attachment.Source
+			initialMessages[i].Attachments[j] = stored
+		}
 		if initialMessages[i].Timestamp.IsZero() {
 			initialMessages[i].Timestamp = now
 		}
@@ -753,7 +765,7 @@ func (c *ContextManager) MessageListWindow(selectRange func(sessionID string, vi
 	return window
 }
 
-// StoreAttachment persists attachment bytes on disk and returns metadata only.
+// StoreAttachment keeps attachment bytes for the lifetime of the session.
 func (c *ContextManager) StoreAttachment(mimeType string, data []byte) (messages.Attachment, error) {
 	if c == nil {
 		return messages.Attachment{}, fmt.Errorf("attachment store is unavailable")

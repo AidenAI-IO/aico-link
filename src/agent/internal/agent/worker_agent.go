@@ -131,7 +131,7 @@ func workerToolRequiresDevice(name string) bool {
 	case toolAicoStatus, "audio_volume", "schedule", "recall_memory", "save_memory", "forget_memory",
 		"recall_session_chunks", "recall_device_memory", "inspect_episode",
 		"skill_list", "skill_read", "skill_manage", "skill_mark_used",
-		"weather", "wikipedia", "web_scraper", "web_search":
+		"weather", "wikipedia", "web_scraper", "web_search", toolReadImage:
 		return false
 	default:
 		return true

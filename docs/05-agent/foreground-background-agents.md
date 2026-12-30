@@ -266,7 +266,9 @@ and an update arriving after the agent loop's last steer check.
 
 Recap and background tasks run in an in-memory conversation that holds only
 the task's system prompt, its tools and this run's user message, and they do
-not take the Worker lane. A GUI task runs in a Worker execution session: a
+not take the Worker lane. Images returned by `read_image` stay in memory for
+the next model call. If the worker saves its transcript for user takeover,
+it saves those images alongside the transcript. A GUI task runs in a Worker execution session: a
 child Runtime with its own conversation under `sessions/workers/<task_id>/`,
 serialized with other device work on the Worker lane. Neither touches the user
 conversation. A task that carries its own system prompt and tools runs with

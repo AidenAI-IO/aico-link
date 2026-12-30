@@ -396,6 +396,13 @@ type Delegation struct {
 	Objective  string              `json:"objective,omitempty"`
 	Reason     string              `json:"reason,omitempty"`
 	Context    []DelegationMessage `json:"context,omitempty"`
+	// The client supplies only the files sent with this turn.
+	Attachments []DelegationAttachment `json:"attachments,omitempty"`
+}
+
+type DelegationAttachment struct {
+	Path     string `json:"path"`
+	MIMEType string `json:"mime_type,omitempty"`
 }
 
 type DelegationMessage struct {

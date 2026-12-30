@@ -51,6 +51,10 @@ func ConvertMessageList(messageList []Message) []llms.MessageContent {
 			})
 		}
 		for _, attachment := range message.Attachments {
+			if len(attachment.Data) > 0 {
+				newMessage.Parts = append(newMessage.Parts, llms.BinaryPart(attachment.MIMEType, attachment.Data))
+				continue
+			}
 			filePath := strings.TrimSpace(attachment.FilePath)
 			if filePath == "" {
 				continue

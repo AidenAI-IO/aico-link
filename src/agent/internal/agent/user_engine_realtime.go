@@ -28,7 +28,7 @@ func (r *Runtime) bindRealtimeUserEngine(handler RealtimeChatHandler) RealtimeCh
 		return nil
 	}
 	r.userController.Bind(engineMode, useragent.EngineFunc[RunRequest, RunResult](func(ctx context.Context, req RunRequest) (RunResult, error) {
-		events, err := handler(ctx, RealtimeChatRequest{RequestID: req.RequestID, Message: req.Input})
+		events, err := handler(ctx, RealtimeChatRequest{RequestID: req.RequestID, Message: req.Input, Attachments: req.Attachments})
 		if err != nil {
 			return RunResult{}, err
 		}
@@ -67,7 +67,7 @@ func (r *Runtime) bindRealtimeUserEngine(handler RealtimeChatHandler) RealtimeCh
 		go func() {
 			defer close(events)
 			var terminal *RealtimeChatEvent
-			_, err := r.userController.SubmitExpected(ctx, RunRequest{Input: req.Message, RequestID: req.RequestID, realtimeEventHandler: func(runCtx context.Context, event RealtimeChatEvent) {
+			_, err := r.userController.SubmitExpected(ctx, RunRequest{Input: req.Message, Attachments: req.Attachments, RequestID: req.RequestID, realtimeEventHandler: func(runCtx context.Context, event RealtimeChatEvent) {
 				if event.Type == RealtimeChatEventDone || event.Type == RealtimeChatEventError {
 					copy := event
 					terminal = &copy
