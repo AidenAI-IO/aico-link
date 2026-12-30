@@ -113,6 +113,40 @@ func TestProgressFollowsAppliedGoalUntilTaskStops(t *testing.T) {
 	}
 }
 
+func TestCancelAllWithdrawsCommentaryDuringFinishRetry(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.json")
+	queue, err := eventqueue.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A directory in place of the queue file prevents the terminal rename.
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runner := &fakeRunner{started: make(chan string, 1), release: make(chan struct{}), result: "done"}
+	m := NewManager(runner)
+	defer m.Close()
+	if err := m.SetDeliveryQueue(queue); err != nil {
+		t.Fatal(err)
+	}
+	task, err := m.Submit(Request{Prompt: "check orders", AllowCommentary: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-runner.started
+	m.recordStep(task.ID, Step{Kind: "progress", Detail: "first order shipped", Announce: true})
+	close(runner.release)
+	m.runs.Wait()
+	pending := queue.ListPending()
+	if len(pending) != 1 || pending[0].Kind != EventProgress {
+		t.Fatalf("expected only the finding while the finish retries: %+v", pending)
+	}
+	m.CancelAll()
+	if _, ok := m.ResolveProgress(pending[0].Event); ok || len(queue.ListPending()) != 0 {
+		t.Fatal("voice stop left commentary pending during finish retry")
+	}
+}
+
 // A result whose persistence is being retried settles in memory once the
 // queue is detached, instead of writing through a missing queue.
 func TestFinishRetryAfterQueueDetach(t *testing.T) {

@@ -1108,9 +1108,6 @@ func (m *Manager) CancelAll() []Task {
 		if err := m.deliveryQueue.Withdraw(id); err != nil {
 			logSettlementFailure(id, err)
 		}
-		if item := m.tasks[taskID]; item != nil {
-			m.clearProgressLocked(item)
-		}
 	}
 	for taskID := range m.pendingTakeovers() {
 		id := TakeoverEventID(taskID)
@@ -1122,6 +1119,9 @@ func (m *Manager) CancelAll() []Task {
 		if item.task.Silent {
 			continue
 		}
+		// A finish still retrying its write has no queued result yet, but
+		// its spoken findings must also be withdrawn on voice stop.
+		m.clearProgressLocked(item)
 		if item.suspended {
 			// The next queue must not resume it either.
 			item.suspended, item.silent = false, true

@@ -362,7 +362,7 @@ GPT-Live、Qwen Live 和 Moss Live 都通过 `session.thinking.append` 静默发
 GPT-Live 还支持[在一次客户端委派中多次更新](https://developers.openai.com/api/docs/guides/live-delegation#receive-a-client-delegation)。
 Worker 的每条 `<commentary>` 都通过 `session.commentary.append` 发送标签内的文字，
 沿用同一个 `delegation_id`，每次追加使用新的 `event_id`。这不会关闭委派或确认最终结果已送达。
-需要用户操作时，Worker 会给出最终回答，而不是发送进展。
+Worker 向用户请求协助时，该请求是最终回答，而不是中间进展。
 
 其他提供商会等到会话空闲。支持文本输入的提供商先接收私有消息，再接收回复请求。
 通知回复是私有语音，播放排空后才确认，不会加入用户可见的对话历史。
