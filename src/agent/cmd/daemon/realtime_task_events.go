@@ -85,7 +85,7 @@ func (e *realtimeTaskEvents) reconcile() {
 }
 
 func (e *realtimeTaskEvents) acknowledge(id string) {
-	if err := e.queue.Ack(id); err != nil {
+	if err := e.tasks.AckDelivery(e.queue, id); err != nil {
 		logging.Warnf("agent", "realtime", "Persist acknowledgement for %s: %v", id, err)
 		if e.acking == nil {
 			e.acking = make(map[string]struct{})
@@ -177,6 +177,10 @@ func (e *realtimeTaskEvents) pushUpdates(progress func(agenttask.Task) (bool, er
 		}
 		return nil
 	}
+	// A task can finish between two ResolveProgress calls, making an
+	// unbound finding eligible for session-wide delivery. Retry from the
+	// first deferred finding on the next wake rather than overtaking it.
+	deferred := make(map[string]bool)
 	for _, record := range e.queue.ListPending() {
 		if _, settling := e.acking[record.ID]; settling {
 			continue
@@ -184,7 +188,7 @@ func (e *realtimeTaskEvents) pushUpdates(progress func(agenttask.Task) (bool, er
 		switch {
 		case record.Kind == agenttask.EventProgress && progress != nil:
 			task, ok := e.tasks.ResolveProgress(record.Event)
-			if !ok {
+			if !ok || deferred[task.ID] {
 				continue
 			}
 			sent, err := progress(task)
@@ -192,11 +196,14 @@ func (e *realtimeTaskEvents) pushUpdates(progress func(agenttask.Task) (bool, er
 				return err
 			}
 			if !sent {
+				if task.AnnounceProgress {
+					deferred[task.ID] = true
+				}
 				continue
 			}
 		case record.Kind == agenttask.EventFinished && finished != nil:
 			task, ok := agenttask.DecodeFinished(record.Event)
-			if !ok {
+			if !ok || deferred[task.ID] {
 				continue
 			}
 			if err := finished(task); err != nil {

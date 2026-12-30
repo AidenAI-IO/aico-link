@@ -118,7 +118,7 @@ api_key = "$OPENAI_API_KEY"
 # base_url = "https://api.anthropic.com/v1"
 # Then edit the [model_settings.model] section below to select it:
 # provider = "claude-main"
-# model = "claude-sonnet-4-6"
+# model = "claude-sonnet-5-6"
 
 # For Moonshot Kimi K3, use the "kimi" (global) or "kimi-cn" (mainland China)
 # provider. Each uses its built-in Moonshot endpoint, so only model + api_key
@@ -142,10 +142,10 @@ api_key = "$OPENAI_API_KEY"
 # type = "volcengine"      # https://ark.cn-beijing.volces.com/api/v3
 # api_key = "$ARK_API_KEY"
 # Set [model_settings.model].provider = "ark-main" to select it.
-# model = "doubao-seed-2-1-pro-260628"
+# model = "doubao-seed-2-1-pro-260915"
 # Ark treats an omitted reasoning_effort as "high", which delays the first
 # streamed token; the registry pins "low" for the model above. Ark accepts
-# minimal/low/medium/high ("none" is not an Ark level).
+# none/minimal/low/medium/high/xhigh/max (none and minimal disable reasoning).
 # reasoning_effort = "minimal"
 
 # For DeepSeek, use the built-in OpenAI-compatible endpoint. DeepSeek's API

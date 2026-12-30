@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <string>
 #include <string.h>
 
 namespace aico {
@@ -103,108 +104,142 @@ static uint8_t clamp_u8(int value) {
     return static_cast<uint8_t>(value);
 }
 
-static void yuv_to_rgb(uint8_t y, uint8_t u, uint8_t v, uint8_t* rgb) {
+enum class PixelOrder { Rgb, Bgr };
+
+template <PixelOrder Order>
+static void yuv_to_rgb(uint8_t y, uint8_t u, uint8_t v, uint8_t* dst) {
     const int c = static_cast<int>(y) - 16;
     const int d = static_cast<int>(u) - 128;
     const int e = static_cast<int>(v) - 128;
     const int c298 = (c < 0 ? 0 : c) * 298;
-    rgb[0] = clamp_u8((c298 + 409 * e + 128) >> 8);
-    rgb[1] = clamp_u8((c298 - 100 * d - 208 * e + 128) >> 8);
-    rgb[2] = clamp_u8((c298 + 516 * d + 128) >> 8);
+    const uint8_t r = clamp_u8((c298 + 409 * e + 128) >> 8);
+    const uint8_t g = clamp_u8((c298 - 100 * d - 208 * e + 128) >> 8);
+    const uint8_t b = clamp_u8((c298 + 516 * d + 128) >> 8);
+    if (Order == PixelOrder::Bgr) {
+        dst[0] = b;
+        dst[1] = g;
+        dst[2] = r;
+    } else {
+        dst[0] = r;
+        dst[1] = g;
+        dst[2] = b;
+    }
+}
+
+static bool is_packed_yuv_format(const std::string& pixel_format) {
+    return pixel_format == "uyvy" || pixel_format == "yuyv";
+}
+
+static bool is_planar_yuv_format(const std::string& pixel_format) {
+    return pixel_format == "nv12" || pixel_format == "nv16";
+}
+
+// Validates a complete compact YUV frame against the available byte count.
+// Chroma pairs require even widths, and NV12 also requires an even height for
+// its subsampled plane. The size check uses 64-bit arithmetic so 32-bit targets
+// reject frames whose compact layout would overflow size_t.
+static bool valid_compact_yuv_frame(const FrameMetadata& metadata,
+                                    size_t frame_bytes) {
+    if (metadata.width == 0 || metadata.height == 0 ||
+        (metadata.width & 1U) != 0) {
+        return false;
+    }
+    const bool packed = is_packed_yuv_format(metadata.pixel_format);
+    const bool planar = is_planar_yuv_format(metadata.pixel_format);
+    if ((!packed && !planar) ||
+        (metadata.pixel_format == "nv12" && (metadata.height & 1U) != 0)) {
+        return false;
+    }
+
+    const uint64_t pixels =
+        static_cast<uint64_t>(metadata.width) * metadata.height;
+    const uint64_t max_bytes = std::numeric_limits<size_t>::max();
+    if (metadata.pixel_format == "nv12") {
+        const uint64_t chroma = pixels / 2U;
+        if (pixels > max_bytes || chroma > max_bytes - pixels) {
+            return false;
+        }
+        return frame_bytes >= static_cast<size_t>(pixels + chroma);
+    }
+    if (pixels > max_bytes / 2U) {
+        return false;
+    }
+    return frame_bytes >= static_cast<size_t>(pixels * 2U);
+}
+
+// Converts validated compact YUV pixels straight into dst rows. The RGB buffer
+// and direct-to-BMP paths share this loop; pixel writes stay inline instead of
+// allocating an intermediate frame or calling a per-pixel callback.
+template <PixelOrder Order>
+static void convert_yuv_pixels(const FrameMetadata& metadata,
+                               const std::vector<uint8_t>& frame,
+                               uint8_t* dst,
+                               size_t dst_stride) {
+    const uint32_t width = metadata.width;
+    const uint32_t height = metadata.height;
+    if (is_packed_yuv_format(metadata.pixel_format)) {
+        const bool uyvy = metadata.pixel_format == "uyvy";
+        size_t src = 0;
+        for (uint32_t y = 0; y < height; ++y) {
+            uint8_t* row = dst + static_cast<size_t>(y) * dst_stride;
+            for (uint32_t x = 0; x < width; x += 2) {
+                uint8_t y0;
+                uint8_t u;
+                uint8_t y1;
+                uint8_t v;
+                if (uyvy) {
+                    u = frame[src++];
+                    y0 = frame[src++];
+                    v = frame[src++];
+                    y1 = frame[src++];
+                } else {
+                    y0 = frame[src++];
+                    u = frame[src++];
+                    y1 = frame[src++];
+                    v = frame[src++];
+                }
+                yuv_to_rgb<Order>(y0, u, v, row + static_cast<size_t>(x) * 3);
+                yuv_to_rgb<Order>(y1, u, v, row + static_cast<size_t>(x + 1) * 3);
+            }
+        }
+        return;
+    }
+
+    const bool is_nv12 = metadata.pixel_format == "nv12";
+    const size_t y_plane_size = static_cast<size_t>(width) * height;
+    const uint8_t* y_plane = frame.data();
+    const uint8_t* uv_plane = frame.data() + y_plane_size;
+    for (uint32_t y = 0; y < height; ++y) {
+        const uint32_t uv_row = is_nv12 ? (y / 2) : y;
+        uint8_t* row = dst + static_cast<size_t>(y) * dst_stride;
+        for (uint32_t x = 0; x < width; ++x) {
+            const size_t y_index = static_cast<size_t>(y) * width + x;
+            const size_t uv_index = static_cast<size_t>(uv_row) * width + (x & ~1U);
+            yuv_to_rgb<Order>(y_plane[y_index], uv_plane[uv_index],
+                              uv_plane[uv_index + 1],
+                              row + static_cast<size_t>(x) * 3);
+        }
+    }
 }
 
 bool convert_frame_to_rgb(const FrameMetadata& metadata,
                           const std::vector<uint8_t>& frame,
                           std::vector<uint8_t>* rgb) {
-    if (!rgb || metadata.width == 0 || metadata.height == 0 || metadata.pixel_format.empty()) {
+    if (!rgb || !valid_compact_yuv_frame(metadata, frame.size())) {
         return false;
     }
 
     const uint32_t width = metadata.width;
     const uint32_t height = metadata.height;
-    const size_t pixels = static_cast<size_t>(width) * height;
-    rgb->assign(pixels * 3, 0);
-
-    if (metadata.pixel_format == "uyvy" || metadata.pixel_format == "yuyv") {
-        if ((width & 1U) != 0 || frame.size() < pixels * 2) {
-            return false;
-        }
-        size_t src = 0;
-        size_t dst = 0;
-        while (src + 3 < frame.size() && dst + 5 < rgb->size()) {
-            uint8_t y0;
-            uint8_t u;
-            uint8_t y1;
-            uint8_t v;
-            if (metadata.pixel_format == "uyvy") {
-                u = frame[src++];
-                y0 = frame[src++];
-                v = frame[src++];
-                y1 = frame[src++];
-            } else {
-                y0 = frame[src++];
-                u = frame[src++];
-                y1 = frame[src++];
-                v = frame[src++];
-            }
-            yuv_to_rgb(y0, u, v, rgb->data() + dst);
-            yuv_to_rgb(y1, u, v, rgb->data() + dst + 3);
-            dst += 6;
-        }
-        return true;
-    }
-
-    if (metadata.pixel_format == "nv12" || metadata.pixel_format == "nv16") {
-        const bool is_nv12 = metadata.pixel_format == "nv12";
-        const size_t y_plane_size = pixels;
-        const size_t uv_plane_size = is_nv12 ? pixels / 2 : pixels;
-        if (frame.size() < y_plane_size + uv_plane_size) {
-            return false;
-        }
-        const uint8_t* y_plane = frame.data();
-        const uint8_t* uv_plane = frame.data() + y_plane_size;
-        for (uint32_t y = 0; y < height; ++y) {
-            const uint32_t uv_row = is_nv12 ? (y / 2) : y;
-            for (uint32_t x = 0; x < width; ++x) {
-                const size_t y_index = static_cast<size_t>(y) * width + x;
-                const size_t uv_index = static_cast<size_t>(uv_row) * width + (x & ~1U);
-                yuv_to_rgb(y_plane[y_index], uv_plane[uv_index], uv_plane[uv_index + 1],
-                           rgb->data() + y_index * 3);
-            }
-        }
-        return true;
-    }
-
-    return false;
-}
-
-static bool supported_crop_format(const FrameMetadata& metadata) {
-    return metadata.pixel_format == "uyvy" || metadata.pixel_format == "yuyv" ||
-           metadata.pixel_format == "nv12" || metadata.pixel_format == "nv16";
-}
-
-static bool valid_crop_frame(const FrameMetadata& metadata,
-                             size_t frame_bytes) {
-    if (metadata.width == 0 || metadata.height == 0 ||
-        (metadata.width & 1U) != 0 || !supported_crop_format(metadata)) {
+    const uint64_t pixels = static_cast<uint64_t>(width) * height;
+    const uint64_t max_bytes = std::numeric_limits<size_t>::max();
+    if (pixels > max_bytes / 3U) {
         return false;
     }
-    if (metadata.pixel_format == "nv12" && (metadata.height & 1U) != 0) {
-        return false;
-    }
-    size_t required = static_cast<size_t>(metadata.width) * metadata.height;
-    if (metadata.pixel_format == "uyvy" || metadata.pixel_format == "yuyv" ||
-        metadata.pixel_format == "nv16") {
-        required *= 2U;
-    } else {
-        required += required / 2U;
-    }
-    return frame_bytes >= required;
-}
-
-static bool valid_crop_frame(const FrameMetadata& metadata,
-                             const std::vector<uint8_t>& frame) {
-    return valid_crop_frame(metadata, frame.size());
+    rgb->assign(static_cast<size_t>(pixels) * 3U, 0);
+    convert_yuv_pixels<PixelOrder::Rgb>(
+        metadata, frame, rgb->data(), static_cast<size_t>(width) * 3U);
+    return true;
 }
 
 static FrameLumaView compact_luma(const FrameMetadata& metadata,
@@ -326,7 +361,7 @@ static bool resolve_crop_metadata(const FrameMetadata& metadata,
                                   uint32_t crop_width,
                                   uint32_t crop_height,
                                   FrameMetadata* cropped_metadata) {
-    if (!cropped_metadata || !valid_crop_frame(metadata, frame_bytes) ||
+    if (!cropped_metadata || !valid_compact_yuv_frame(metadata, frame_bytes) ||
         crop_width == 0 || crop_height == 0 || crop_x + crop_width > metadata.width ||
         crop_y + crop_height > metadata.height || (crop_x & 1U) != 0 ||
         (crop_width & 1U) != 0) {
@@ -477,7 +512,8 @@ bool crop_frame_center(const FrameMetadata& metadata,
                        uint32_t target_height,
                        FrameMetadata* cropped_metadata,
                        std::vector<uint8_t>* cropped_frame) {
-    if (!cropped_metadata || !cropped_frame || !valid_crop_frame(metadata, frame) ||
+    if (!cropped_metadata || !cropped_frame ||
+        !valid_compact_yuv_frame(metadata, frame.size()) ||
         target_width == 0 || target_height == 0) {
         return false;
     }
@@ -504,7 +540,7 @@ bool resolve_frame_center_crop(const FrameMetadata& metadata,
                                uint32_t target_width,
                                uint32_t target_height,
                                FrameMetadata* cropped_metadata) {
-    if (!cropped_metadata || !valid_crop_frame(metadata, frame_bytes) ||
+    if (!cropped_metadata || !valid_compact_yuv_frame(metadata, frame_bytes) ||
         target_width == 0 || target_height == 0) {
         return false;
     }
@@ -691,7 +727,7 @@ bool resolve_frame_center_aspect_auto_crop(const FrameMetadata& metadata,
                                            uint32_t screen_width,
                                            uint32_t screen_height,
                                            FrameMetadata* cropped_metadata) {
-    if (!cropped_metadata || !valid_crop_frame(metadata, frame) ||
+    if (!cropped_metadata || !valid_compact_yuv_frame(metadata, frame.size()) ||
         !screen_width || !screen_height) return false;
     return resolve_aspect_crop(metadata, compact_luma(metadata, frame), frame.size(),
                                screen_width, screen_height, cropped_metadata);
@@ -771,7 +807,7 @@ static bool resolve_black_bars(const FrameMetadata& metadata, const FrameLumaVie
 bool resolve_frame_black_bars_crop(const FrameMetadata& metadata,
                                    const std::vector<uint8_t>& frame,
                                    FrameMetadata* cropped_metadata) {
-    if (!cropped_metadata || !valid_crop_frame(metadata, frame)) return false;
+    if (!cropped_metadata || !valid_compact_yuv_frame(metadata, frame.size())) return false;
     return resolve_black_bars(metadata, compact_luma(metadata, frame), frame.size(), cropped_metadata);
 }
 
@@ -780,7 +816,7 @@ bool resolve_luma_crop(const FrameMetadata& metadata, const FrameLumaView& luma,
                        FrameMetadata* cropped_metadata) {
     if (!cropped_metadata || !luma.data || luma.pixel_step != 1 ||
         metadata.pixel_format != "nv12" || metadata.width > 4096 || metadata.height > 4096 ||
-        metadata.bytes > SIZE_MAX || !valid_crop_frame(metadata, static_cast<size_t>(metadata.bytes)) ||
+        metadata.bytes > SIZE_MAX || !valid_compact_yuv_frame(metadata, static_cast<size_t>(metadata.bytes)) ||
         luma.stride < metadata.width ||
         static_cast<uint64_t>(luma.stride) * (metadata.height - 1) + metadata.width > luma.bytes)
         return false;
@@ -909,15 +945,15 @@ static bool prepare_bmp(uint32_t width,
                         uint32_t height,
                         std::vector<uint8_t>* bmp,
                         uint32_t* row_stride_out) {
-    if (!bmp || width == 0 || height == 0) {
+    if (!bmp || width == 0 || height == 0 ||
+        height > static_cast<uint32_t>(std::numeric_limits<int32_t>::max()) ||
+        width > static_cast<uint32_t>(std::numeric_limits<int32_t>::max())) {
         return false;
     }
-    const uint32_t row_stride = (width * 3U + 3U) & ~3U;
-    const uint64_t image_size = static_cast<uint64_t>(row_stride) * height;
+    const uint64_t row_stride = (static_cast<uint64_t>(width) * 3U + 3U) & ~3ULL;
+    const uint64_t image_size = row_stride * height;
     const uint64_t file_size = 54U + image_size;
-    if (height > static_cast<uint32_t>(std::numeric_limits<int32_t>::max()) ||
-        width > static_cast<uint32_t>(std::numeric_limits<int32_t>::max()) ||
-        file_size > std::numeric_limits<uint32_t>::max()) {
+    if (file_size > std::numeric_limits<uint32_t>::max()) {
         return false;
     }
 
@@ -933,7 +969,7 @@ static bool prepare_bmp(uint32_t width,
     write_u16_le(bmp, 28, 24);
     write_u32_le(bmp, 34, static_cast<uint32_t>(image_size));
     if (row_stride_out) {
-        *row_stride_out = row_stride;
+        *row_stride_out = static_cast<uint32_t>(row_stride);
     }
     return true;
 }
@@ -973,71 +1009,16 @@ bool encode_rgb_to_bmp(const std::vector<uint8_t>& rgb,
 bool encode_frame_to_bmp(const FrameMetadata& metadata,
                          const std::vector<uint8_t>& frame,
                          std::vector<uint8_t>* bmp) {
-    const uint32_t width = metadata.width;
-    const uint32_t height = metadata.height;
-    const size_t pixels = static_cast<size_t>(width) * height;
-    uint32_t row_stride = 0;
-
-    if ((metadata.pixel_format == "uyvy" || metadata.pixel_format == "yuyv") &&
-        width > 0 && height > 0 && (width & 1U) == 0 && frame.size() >= pixels * 2 &&
-        prepare_bmp(width, height, bmp, &row_stride)) {
-        size_t src = 0;
-        for (uint32_t y = 0; y < height; ++y) {
-            const size_t dst_row = 54 + static_cast<size_t>(y) * row_stride;
-            for (uint32_t x = 0; x < width; x += 2) {
-                uint8_t y0;
-                uint8_t u;
-                uint8_t y1;
-                uint8_t v;
-                if (metadata.pixel_format == "uyvy") {
-                    u = frame[src++];
-                    y0 = frame[src++];
-                    v = frame[src++];
-                    y1 = frame[src++];
-                } else {
-                    y0 = frame[src++];
-                    u = frame[src++];
-                    y1 = frame[src++];
-                    v = frame[src++];
-                }
-                uint8_t rgb[3];
-                yuv_to_rgb(y0, u, v, rgb);
-                write_bmp_pixel(bmp, dst_row + static_cast<size_t>(x) * 3, rgb);
-                yuv_to_rgb(y1, u, v, rgb);
-                write_bmp_pixel(bmp, dst_row + static_cast<size_t>(x + 1) * 3, rgb);
-            }
-        }
-        return true;
-    }
-
-    if ((metadata.pixel_format == "nv12" || metadata.pixel_format == "nv16") &&
-        width > 0 && height > 0 && prepare_bmp(width, height, bmp, &row_stride)) {
-        const bool is_nv12 = metadata.pixel_format == "nv12";
-        const size_t y_plane_size = pixels;
-        const size_t uv_plane_size = is_nv12 ? pixels / 2 : pixels;
-        if (frame.size() >= y_plane_size + uv_plane_size) {
-            const uint8_t* y_plane = frame.data();
-            const uint8_t* uv_plane = frame.data() + y_plane_size;
-            for (uint32_t y = 0; y < height; ++y) {
-                const uint32_t uv_row = is_nv12 ? (y / 2) : y;
-                const size_t dst_row = 54 + static_cast<size_t>(y) * row_stride;
-                for (uint32_t x = 0; x < width; ++x) {
-                    const size_t y_index = static_cast<size_t>(y) * width + x;
-                    const size_t uv_index = static_cast<size_t>(uv_row) * width + (x & ~1U);
-                    uint8_t rgb[3];
-                    yuv_to_rgb(y_plane[y_index], uv_plane[uv_index], uv_plane[uv_index + 1], rgb);
-                    write_bmp_pixel(bmp, dst_row + static_cast<size_t>(x) * 3, rgb);
-                }
-            }
-            return true;
-        }
-    }
-
-    std::vector<uint8_t> rgb;
-    if (!convert_frame_to_rgb(metadata, frame, &rgb)) {
+    if (!bmp || !valid_compact_yuv_frame(metadata, frame.size())) {
         return false;
     }
-    return encode_rgb_to_bmp(rgb, metadata.width, metadata.height, bmp);
+
+    uint32_t row_stride = 0;
+    if (!prepare_bmp(metadata.width, metadata.height, bmp, &row_stride)) {
+        return false;
+    }
+    convert_yuv_pixels<PixelOrder::Bgr>(metadata, frame, bmp->data() + 54, row_stride);
+    return true;
 }
 
 bool encode_rgb_to_png(const std::vector<uint8_t>& rgb,

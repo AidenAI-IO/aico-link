@@ -8,7 +8,7 @@ import type { Settings } from '../hooks/settings';
 import { useQuery, useSchema } from '../hooks/query';
 import { displayDefault, matches, optionLabel, optionsFor, sectionFields } from '../lib/schema';
 import type { Field } from '../lib/schema';
-import { msg, resolve } from '../lib/i18n';
+import { getActiveLocale, msg, resolve } from '../lib/i18n';
 import { apiError } from '../api/client';
 import { Dropdown } from '../components/choices';
 import type { Choice } from '../components/choices';
@@ -16,7 +16,14 @@ import { ConfigField, QueryError } from '../components/fields';
 import { ProviderMark, SelectedCheck } from '../components/marks';
 import { Button, Group, Icon, Row, Text } from '../components/ui';
 import { confirmSheet, toast } from '../components/overlays';
-import { CONNECTION_KEYS, ProviderForm, recordsOf, deleteProvider, useCodexStatus } from './Models';
+import {
+  CONNECTION_KEYS,
+  ProviderForm,
+  recordsOf,
+  deleteProvider,
+  useCodexStatus,
+  type ModelCatalogue,
+} from './Models';
 import { SwipeRow } from '../components/SwipeRow';
 import { Loading } from '../components/Loading';
 import { isInitialLoading } from '../state/resource';
@@ -149,6 +156,7 @@ export function VoicePage(props: PageProps) {
   const account = saver.config.model_providers?.[main]?.type === 'openai-codex' ? main : '';
   const login = useCodexStatus(props.model, mode === 'skydive' ? account : '');
   const history = useAtomValue(props.model.modelHistory);
+  const realtime = useRealtimeCatalog(props, saver.config, mode);
   const ready =
     mode === 'skydive' ? login.data?.skydive_eligible : hasModePrerequisites(saver.config, mode);
   async function applyMode() {
@@ -244,7 +252,7 @@ export function VoicePage(props: PageProps) {
         const reference = section(saver.config, KINDS[kind].ref),
           record = recordsOf(saver.config, KINDS[kind].records)[String(reference.provider || '')];
         const type = record?.type || (kind === 'realtime' ? 'qwen' : '');
-        const { model, settings } = voiceFields(saver, schema.data, kind, mode, history);
+        const { model, settings } = voiceFields(saver, schema.data, kind, mode, realtime, history);
         return (
           <Fragment key={kind}>
             <Group
@@ -271,6 +279,7 @@ export function VoicePage(props: PageProps) {
                 }
                 onPress={() => props.navigate(`/voice/providers?kind=${kind}`)}
               />
+              {realtime.fetchRealtimeCatalog && <QueryError inGroup {...realtime.catalog} />}
               {model || (
                 <Row
                   label={msg('voice.model', '模型')}
@@ -423,13 +432,65 @@ export function VoiceProviderEdit(props: PageProps) {
           </>
         ) : undefined
       }
-      onSaved={async (name) => {
+      onSaved={async (name, complete) => {
         const current = props.model.store.get(props.model.config) || {};
         const selected = section(current, spec.ref).provider;
-        if (!selected || selected === name) await chooseRecord(saver, kind, name, mode, current);
+        // Adding a provider is choosing it, unless it still lacks its key.
+        // Editing one that is not in use leaves the selection alone.
+        if (!selected || selected === name || (!existing && complete))
+          await chooseRecord(saver, kind, name, mode, current);
       }}
     />
   );
+}
+
+function useRealtimeCatalog(props: PageProps, config: Settings['config'], mode: VoiceMode) {
+  const localeRevision = useAtomValue(props.model.locale);
+  const name = String(section(config, 'voice_model').provider || '');
+  const record = recordsOf(config, 'voice_model_providers')[name];
+  const fetchRealtimeCatalog = mode === 'realtime' && record?.type === 'openrouter';
+  const catalog = useQuery(
+    (signal) =>
+      fetchRealtimeCatalog
+        ? props.model.send<ModelCatalogue>(
+            `/api/models?${new URLSearchParams({
+              provider: 'openrouter',
+              kind: 'realtime',
+              locale: getActiveLocale(),
+              ...(name ? { record: name } : {}),
+            })}`,
+            { signal },
+          )
+        : Promise.resolve({ models: [] } as ModelCatalogue),
+    [
+      fetchRealtimeCatalog,
+      name,
+      record?.base_url,
+      record?.endpoint,
+      record?.has_api_key,
+      props.model,
+      localeRevision,
+    ],
+  );
+  const catalogModels = (catalog.data?.models || []).map((entry) =>
+    entry.recommended
+      ? {
+          ...entry,
+          name: entry.name || entry.id,
+          description: [resolve(msg('provider.recommended', '推荐')), entry.description || '']
+            .filter(Boolean)
+            .join(' · '),
+        }
+      : entry,
+  );
+  const catalogStatus = fetchRealtimeCatalog ? catalog.data?.status : undefined;
+  const catalogMessage =
+    catalogStatus === 'auth_failed'
+      ? msg('model.catalog_auth_failed', '厂商拒绝了 API Key，请核对密钥')
+      : catalogStatus === 'access_denied'
+        ? msg('model.catalog_access_denied', '当前凭证无权访问厂商模型列表')
+        : undefined;
+  return { catalog, catalogModels, catalogMessage, fetchRealtimeCatalog };
 }
 
 /** The editable fields of a kind's current provider: its model, and the rest. */
@@ -438,12 +499,14 @@ function voiceFields(
   schema: import('../lib/schema').Schema | null | undefined,
   kind: VoiceKind,
   mode: VoiceMode,
+  realtime: ReturnType<typeof useRealtimeCatalog>,
   history: Record<string, string[]>,
 ): { model: ReactNode; settings: ReactNode[] } {
   const spec = KINDS[kind];
   const name = String(section(saver.config, spec.ref).provider || ''),
     record = recordsOf(saver.config, spec.records)[name];
   if (!record) return { model: null, settings: [] };
+  const { catalogModels, catalogMessage, fetchRealtimeCatalog } = realtime;
   const ctx = Object.fromEntries(
     Object.entries(record).map(([key, value]) => [`${spec.records}.${key}`, value]),
   );
@@ -466,13 +529,17 @@ function voiceFields(
       type={record.type}
       chevron={chevron}
       {...(field.key === 'model' ? { label: msg('voice.model', '模型'), description: null } : {})}
+      status={field.key === 'model' ? catalogMessage : undefined}
+      showAllOnFocus={field.key === 'model' && fetchRealtimeCatalog}
       suggestions={
         field.key === 'model'
           ? withModelHistory(
-              optionsFor(field, record.type).map((option) => ({
-                id: option.value,
-                name: resolve(optionLabel(spec.records, field.key, option)),
-              })),
+              fetchRealtimeCatalog && catalogModels.length
+                ? catalogModels
+                : optionsFor(field, record.type).map((option) => ({
+                    id: option.value,
+                    name: resolve(optionLabel(spec.records, field.key, option)),
+                  })),
               history[modelScope(spec.records, name, record)],
             )
           : undefined

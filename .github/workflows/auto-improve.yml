@@ -38,6 +38,7 @@ jobs:
     runs-on: aiden-hosted-02
     timeout-minutes: 150
     env:
+      AUTO_IMPROVE_REVIEW_AGENT: ${{ vars.AUTO_IMPROVE_REVIEW_AGENT || 'opencode' }}
       https_proxy: ${{ secrets.BENCHMARK_HTTPS_PROXY }}
       no_proxy: localhost,127.0.0.1,::1,host.docker.internal
     outputs:
@@ -95,15 +96,24 @@ jobs:
           --out "$AUTO_IMPROVE_WORK_ROOT/auto-improve-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}/source"
           --source-run "$SOURCE_RUN" --branch main
       - uses: actions/setup-node@v4
-        if: steps.discover.outputs.found == 'true'
+        if: steps.discover.outputs.found == 'true' && env.AUTO_IMPROVE_REVIEW_AGENT != 'chat-completions'
         with:
           node-version: '24.22.1'
       - name: Install the read-only review CLI
-        if: steps.discover.outputs.found == 'true'
+        if: steps.discover.outputs.found == 'true' && env.AUTO_IMPROVE_REVIEW_AGENT != 'chat-completions'
         run: |
           prefix="$AUTO_IMPROVE_WORK_ROOT/auto-improve-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}/cli"
-          npm install --global --prefix "$prefix" --no-fund --no-audit '@anthropic-ai/claude-code@2.1.308'
-          echo "AUTO_IMPROVE_CLAUDE=$prefix/bin/claude" >> "$GITHUB_ENV"
+          case "$AUTO_IMPROVE_REVIEW_AGENT" in
+            opencode)
+              npm install --global --prefix "$prefix" --no-fund --no-audit 'opencode-ai@1.19.6'
+              echo "AUTO_IMPROVE_OPENCODE=$prefix/bin/opencode" >> "$GITHUB_ENV"
+              ;;
+            claude-code)
+              npm install --global --prefix "$prefix" --no-fund --no-audit '@anthropic-ai/claude-code@2.1.308'
+              echo "AUTO_IMPROVE_CLAUDE=$prefix/bin/claude" >> "$GITHUB_ENV"
+              ;;
+            *) echo "::error::Unsupported review agent"; exit 1 ;;
+          esac
       - name: Diagnose, reproduce and audit findings
         id: driver
         if: steps.discover.outputs.found == 'true'

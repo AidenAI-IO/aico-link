@@ -24,6 +24,12 @@ type lanAccessRequest struct {
 	CurrentPassword string `json:"current_password"`
 }
 
+// lanAddress is one IPv4 address that LAN clients can open.
+type lanAddress struct {
+	Interface string `json:"interface"`
+	IP        string `json:"ip"`
+}
+
 func (s *Server) lanAccessStatus(r *http.Request) map[string]any {
 	return map[string]any{
 		"ok":           true,
@@ -31,7 +37,53 @@ func (s *Server) lanAccessStatus(r *http.Request) map[string]any {
 		"password_set": s.lanAccess.PasswordSet(),
 		"via_usb":      s.lanAccessRequestFromUSB(r),
 		"min_length":   lanaccess.MinPasswordLength,
+		"addresses":    lanAddresses(s.options.USBInterface),
 	}
+}
+
+// lanAddresses lists the board's current IPv4 addresses on its local networks.
+func lanAddresses(usbInterface string) []lanAddress {
+	result := []lanAddress{}
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		logging.Warnf("config_web", "lan_access", "list network interfaces: %v", err)
+		return result
+	}
+	for _, iface := range interfaces {
+		if !isLANInterface(iface, usbInterface) {
+			continue
+		}
+		addresses, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		result = append(result, lanIPv4(iface.Name, addresses)...)
+	}
+	return result
+}
+
+// isLANInterface leaves out the USB link, which works without LAN access, and
+// tunnels such as Tailscale, which have their own page.
+func isLANInterface(iface net.Interface, usbInterface string) bool {
+	return iface.Flags&net.FlagUp != 0 &&
+		iface.Flags&net.FlagRunning != 0 &&
+		iface.Flags&(net.FlagLoopback|net.FlagPointToPoint) == 0 &&
+		iface.Name != usbInterface
+}
+
+func lanIPv4(name string, addresses []net.Addr) []lanAddress {
+	var result []lanAddress
+	for _, address := range addresses {
+		network, ok := address.(*net.IPNet)
+		if !ok {
+			continue
+		}
+		// Excludes link-local addresses, which mean DHCP has not answered.
+		if ip := network.IP.To4(); ip != nil && ip.IsGlobalUnicast() {
+			result = append(result, lanAddress{Interface: name, IP: ip.String()})
+		}
+	}
+	return result
 }
 
 // securityManager reports whether r may change the security settings and

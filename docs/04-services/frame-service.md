@@ -430,17 +430,22 @@ Android shows **Back**, **Home**, and **App switcher** buttons; iOS shows **Home
 and **App switcher**. These reuse the configured quick-action bindings and run
 without a post-action screenshot. The live stream supplies visual feedback.
 
-Control subscriptions add `control=1` to the video URL. Frame Service computes
-an active rectangle from bounded NV12 luma samples in the exact immutable DMA
-image being encoded. Rotations with unchanged HDMI dimensions therefore do not
-reuse a previous frame's rectangle. The same RTP timestamp carries that frame's
-`X-Frame-Active-{X,Y,Width,Height}` headers in source pixels, plus
-`X-Frame-Touchpad-Turn` for an iOS touchpad. No periodic JPEG stream is needed.
-The browser maps CSS-scaled video pixels through the crop into this activity
-region, excludes black bars, and converts to the MNK 0–1000 scale. An image whose
-bounds cannot be established, including a fully black image, omits the active
-rectangle and pauses pointer control. Near-black edges remain subject to the
-luma detector's content-dependent limitations.
+Control subscriptions add `control=1` to the video URL. For each H.264/H.265
+subscription, Frame Service samples NV12 luma on the first encoded frame and
+then on the first frame at least 200 ms after each sample (up to 5 Hz).
+It samples immediately after capture resumes or the source dimensions change.
+Intervening frames reuse the last result, so pointer mapping can lag a phone
+rotation until the next sample. Reused bounds do not change the shared iOS
+touchpad orientation. The video frame rate is unchanged.
+
+Each frame's RTP timestamp links it to `X-Frame-Active-{X,Y,Width,Height}`
+headers in source pixels, plus `X-Frame-Touchpad-Turn` for an iOS touchpad.
+No periodic JPEG stream is needed. The browser maps CSS-scaled video pixels
+through the crop into this active region, excludes black bars, and converts
+to the MNK 0–1000 scale. If a sample cannot establish bounds, for example
+on a fully black image, frames omit the active rectangle and pointer control
+pauses until a sample succeeds.
+Near-black edges can still confuse the luma detector.
 
 The page opens a same-origin WebSocket at
 `/api/coordinate-debug/control/ws`. The server's `ready` response reports the

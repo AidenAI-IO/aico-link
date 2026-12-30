@@ -280,17 +280,19 @@ reasoning_effort = "low"  # gemini-3.8-flash: low/medium/high
 ```
 
 **Gemini 模型**：
-- `gemini-3.8-flash`：能力最强的 Flash 模型，适合复杂任务
-- `gemini-3.7-flash`、`gemini-3.6-flash`、`gemini-3.5-flash`：较早的 Flash 世代
+- `gemini-3.8-flash`：能力最强的 Flash 模型，适合复杂任务（默认）
+- `gemini-helium`、`gemini-4-hydrogen`、`gemini-4-neon`、`gemini-4-carbon`：较新的 Gemini 模型
+- `gemini-3.7-flash`、`gemini-3.6-flash`、`gemini-3.5-flash`、`gemini-3.5-flash-lite`：较早的 Flash 世代
 - `gemini-2.5-flash`、`gemini-2.5-pro`：Gemini 2.5 系列模型
 
-**思考/推理**：Gemini 3.x 和 2.5 模型通过 `reasoning_effort` 支持内部推理：
-- `minimal`：最快，推理最少；Gemini 3.6 和 3.5 Flash 支持
+**思考/推理**：Gemini 模型通过 `reasoning_effort` 支持内部推理：
+- `minimal`：最快，推理最少；Gemini Helium、3.6 Flash、3.5 Flash 和 3.5 Flash-Lite 支持
 - `low`：速度与质量平衡（语音的默认值）
 - `medium`：更充分的推理
-- `high`：最大推理深度
+- `high`：深度推理
+- `xhigh`：最大推理深度；Gemini Helium、4 Hydrogen 和 4 Neon 支持
 
-在原生 Interactions 模式下，Gemini 3.8 Flash、3.7 Flash 和 Gemini 2.5 模型使用 `low`、`medium` 或 `high`。Gemini 3 模型和 Gemini 2.5 Pro 无法关闭思考。
+在原生 Interactions 模式下，Gemini 4 Carbon、3.8 Flash、3.7 Flash 和 Gemini 2.5 模型使用 `low`、`medium` 或 `high`。Gemini 3 及更新的模型和 Gemini 2.5 Pro 无法关闭思考。
 
 **API key**：从 [Google AI Studio](https://aistudio.google.com/apikey) 获取
 
@@ -558,8 +560,8 @@ model = "gpt-5.5"
 | `responses_context_edit_clear_thinking` | 为 true 时，添加方舟的 `clear_thinking` 编辑，删除之前的思考轮次。 |
 | `responses_truncation` | 兼容 OpenAI 的 Responses 截断策略。空值/`disabled` 保持 API 默认行为；`auto` 允许 OpenAI 或 OpenRouter 丢弃最旧的输入。该字段不会发送给方舟或 DeepSeek。 |
 | `responses_include` | 可选的数组，包含提供商支持的 Responses include 值。在无状态推理模式下，如果支持，请使用 `reasoning.encrypted_content`，以便 Aico 重放完整的不透明推理项。DeepSeek 不支持 `include`；其纯文本推理项会被直接重放。Aico 使用 `previous_response_id` 实现提供商管理的串联，并有意不暴露单独的 `conversation` 资源 ID：本地会话记录始终是权威来源，不能被意外地跨会话共享。 |
-| `temperature`             | 采样温度。未设置时，默认值取决于模型。Kimi K3 使用其要求的值，Gemini 3 模型使用 Google 文档中的默认值 `1.0`，其他非 Gemini 提供商回退到 `0.2`。没有注册默认值的原生 Gemini 模型会省略 `generation_config.temperature`，由 Google 选择模型默认值。显式设置的值通常优先，并会转发给 Gemini；Google 提醒，将 Gemini 3 的温度从 `1.0` 调低可能导致复杂推理和数学任务出现循环或性能下降。DeepSeek 思考模式不使用温度，因此只要 `reasoning_effort` 不是 `none`，Aico 就会省略它。 |
-| `reasoning_effort`        | 推理强度。未设置表示自动。原生 Anthropic 将支持的强度值映射到自适应思考的 `output_config.effort`，并在工具调用轮次之间保留带签名的思考块。Gemini 将共享的、按模型区分的强度值映射到原生 Interactions 的 `generation_config.thinking_level`；Gemini 3.8/3.7 和 Gemini 2.5 接受 `low`、`medium` 或 `high`。OpenRouter、火山方舟和部分 Gemini 3 模型支持 `minimal`。OpenRouter、OpenAI、Kimi、DeepSeek、Ollama 和 fake 提供商支持 `none`，但原生 Anthropic、方舟和 Gemini Interactions 不支持。DeepSeek 默认使用 `none` 以加快设备交互；显式设置 `low`、`high` 或 `max` 会启用思考并重放 `reasoning_content`。其他模型也可能在 `model_specs.go` 中固定一个较轻的默认值；显式设置的值始终优先。 |
+| `temperature`             | 采样温度。未设置时，默认值取决于模型。Gemini 3 及更新的模型使用 Google 文档中的默认值 `1.0`；不接受自定义温度的模型（例如 Kimi K3、Claude Opus 4.8、Claude 5 和 GPT-6.2 Sol）使用 `1`；其他非 Gemini 模型回退到 `0.2`。没有注册默认值的原生 Gemini 模型会省略 `generation_config.temperature`，由 Google 选择模型默认值。显式设置的值通常优先，并会转发给 Gemini；Google 提醒，将 Gemini 3 的温度从 `1.0` 调低可能导致复杂推理和数学任务出现循环或性能下降。DeepSeek 思考模式不使用温度，因此只要 `reasoning_effort` 不是 `none`，Aico 就会省略它。 |
+| `reasoning_effort`        | 推理强度。未设置表示自动。原生 Anthropic 将支持的强度值映射到自适应思考的 `output_config.effort`，并在工具调用轮次之间保留带签名的思考块。Gemini 将共享的、按模型区分的强度值映射到原生 Interactions 的 `generation_config.thinking_level`；所有 Gemini 模型都接受 `low`、`medium` 和 `high`，部分模型还支持 `minimal` 或 `xhigh`。OpenRouter 和火山方舟也支持 `minimal`。OpenRouter、OpenAI、Kimi、火山方舟、DeepSeek、Ollama 和 fake 提供商支持 `none`，但原生 Anthropic 和 Gemini Interactions 不支持。DeepSeek 默认使用 `none` 以加快设备交互；显式设置 `low`、`high` 或 `max` 会启用思考并重放 `reasoning_content`。其他模型也可能在 `model_specs.go` 中固定一个较轻的默认值；显式设置的值始终优先。 |
 | `reasoning_budget_tokens` | 对于提供数值预算的模型，可选的精确推理 token 预算。`0` 表示使用模型默认值或强度预设。目前只会转换为 Anthropic 原生的 `thinking.budget_tokens` 字段。 |
 | `max_response_tokens`     | 请求时传给模型的最大输出 token 数。默认 `0` 不发送任何限制，由提供商应用其模型默认值；原生 Anthropic 要求 `max_tokens`，因此使用模型公布的输出上限（未知时为 `8192`），输入预算也会预留同样的值。 |
 | `context_window`          | 可选的总上下文窗口覆盖值（单位为 token）。未设置或为 `0` 时使用内置注册表；注册表没有值时使用提供商元数据（OpenRouter、Ollama，其他受支持的提供商使用 models.dev）；再没有则使用内存回退值。 |
@@ -578,7 +580,7 @@ model = "gpt-5.5"
 - **STT：** Whisper、OpenRouter、Google Cloud、腾讯 ASR 和 DashScope 允许重试两次，延迟为 500 ms 和 1 s，每次缓冲 WAV 尝试都有新的 30 秒超时。完整录音会被保留，并在每次尝试时重建。腾讯和 DashScope 的流式上传器会在上传音频之前重试连接/会话建立；一旦开始上传，识别失败仍由现有的完整录音回退机制负责。
 - **TTS：** 通过共享提供商持有者打开的所有提供商会话，在连接建立和合成操作中共享一个两次重试的预算，延迟为 500 ms 和 1 s。第一次写入 PCM 之前的阻塞式建立/合成操作被限制在 30 秒内。输入只保留到音频开始播放为止（最多 256 KiB）；失败的尝试会在重放之前被取消并关闭，且不能结束共享的播放接收端。一旦有任何 PCM 被提交播放，失败就会直接返回，不会重放语音。音频开始后，提供商特定的合成/播放超时仍然适用。
 - **决策模型：** TypeSafe、OpenAI、Gemini 和 OpenRouter 共享两次重试，延迟为 400 ms 和 800 ms，总预算为 15 秒（或更短的调用方截止时间）。
-- **实时语音：** OpenAI、Qwen、Gemini Live、xAI、Moss、阶跃和 Speko 会将失败的连接/会话建立重试两次，延迟为 500 ms 和 1 s。WebSocket 升级失败会保留 HTTP 状态和 `Retry-After`；建立超时和结构化的瞬时服务端错误可以重试。建立过程仍受调用方连接截止时间以及适配器握手/就绪超时的约束。嵌套的 mint 和 WebSocket 请求共享建立预算，Speko 在多次尝试之间保留相同的 mint 幂等键。活动会话中的音频、工具结果和对话轮次从不自动重放。
+- **实时语音：** OpenAI、OpenRouter、Qwen、Gemini Live、xAI、Moss、阶跃和 Speko 会将失败的连接/会话建立重试两次，延迟为 500 ms 和 1 s。WebSocket 升级失败会保留 HTTP 状态和 `Retry-After`；建立超时和结构化的瞬时服务端错误可以重试。建立过程仍受调用方连接截止时间以及适配器握手/就绪超时的约束。嵌套的 mint 和 WebSocket 请求共享建立预算，Speko 在多次尝试之间保留相同的 mint 幂等键。活动会话中的音频、工具结果和对话轮次从不自动重放。
 
 所有这些路径都会遵守更长的有效 `Retry-After`，并在调用方取消时立即停止。未知的提供商业务代码除非经过显式映射，否则都被视为永久失败；仅凭错误消息文本不会触发重试。
 
@@ -634,7 +636,7 @@ api_key = "MOONSHOT_API_KEY"
 ```toml
 [model_settings.model]
 provider = "volcengine"
-model = "doubao-seed-2-1-pro-260628"
+model = "doubao-seed-2-1-pro-260915"
 api_key = "ARK_API_KEY"
 ```
 
@@ -649,14 +651,14 @@ api_key = "$ARK_API_KEY"
 
 [model_settings.model]
 provider = "ark"
-model = "doubao-seed-2-1-pro-260628"
+model = "doubao-seed-2-1-pro-260915"
 ```
 
 方舟还在 `/api/compatible` 提供了 Anthropic 协议端点。本 Agent 始终使用 OpenAI 兼容协议，因此请使用上面的 `/api/v3` 路径。
 
-`reasoning_effort` 接受 `minimal`（无推理）、`low`、`medium` 和 `high`。方舟将省略的值视为 `high`，这会让第一个流式 token 延迟数秒；因此内置注册表为 `doubao-seed-2-1-pro-260628` 固定了默认值 `low`，以保持语音回复的响应速度。显式设置该字段即可覆盖。注意 `none` 不是方舟的等级——请使用 `minimal`。
+对于 Doubao Seed 2.1 Pro 模型，`reasoning_effort` 接受 `none` 或 `minimal`（无推理）、`low`、`medium`、`high`、`xhigh` 和 `max`。方舟将省略的值视为 `high`，这会让第一个流式 token 延迟数秒；因此内置注册表为已注册的豆包模型固定了默认值 `low`，以保持语音回复的响应速度。显式设置该字段即可覆盖。
 
-`doubao-seed-2-1-pro-260628` 的上下文窗口和最大输出已在内置注册表中，因此元数据覆盖项可以保持未设置。其他带日期的版本没有注册；对于这些版本，请显式设置 `context_window` 和 `model_max_output_tokens`，或者添加一个以确切方舟模型 ID 为键的注册表条目。
+`doubao-seed-2-1-pro-260915` 的上下文窗口和最大输出已在内置注册表中，因此元数据覆盖项可以保持未设置。注册表还包含 `doubao-seed-2-2-turbo-261215`、`doubao-seed-2-1-pro-260628`、`doubao-seed-2-1-lite-260915` 和 `deepseek-v4-1-flash-261214`。其他带日期的版本没有注册；对于这些版本，请显式设置 `context_window` 和 `model_max_output_tokens`，或者添加一个以确切方舟模型 ID 为键的注册表条目。
 
 `[voice_settings.classic.tts]` 小节中有一个同样名为 `volcengine` 的无关提供商。它使用独立的 WebSocket 协议，有自己的主机和凭据，因此方舟的 API key 和 Base URL 不能用于它。
 
@@ -778,7 +780,7 @@ SkillOpt 样本分类器（`--sample-classifier typesafe`）可以离线使用 J
 对于具备文本输入能力的提供商，`/api/chat` 可以启动会话，并将排队的文本作为其第一条用户消息发送。Speko S2S 以音频为先；它所委托的原生提供商可能暴露可选的文本能力，但开发板麦克风路径仍是标准的全双工路径。所选的直连提供商负责轮次检测和打断；Speko 不中继 PCM，也不会另外合成一个 VAD 循环。
 使用 `input_mode = "stt"` 可选择现有的 VAD/STT/LLM/TTS 唤醒循环。
 当 `agent.input_mode = "realtime"` 时，Config Web 会渲染选择器。提供商凭据和模型设置位于 `[voice_settings.realtime.providers.<name>]` 中，因此切换选择器永远不会覆盖其他提供商已保存的配置。
-当前的适配器包括 Qwen Live、Speko S2S、OpenAI GPT-Live、Google Gemini Live、xAI Grok Voice、Moss Live、火山引擎 Seed Realtime 和阶跃 StepAudio Realtime。
+当前的适配器包括 Qwen Live、Speko S2S、OpenAI GPT-Live、OpenRouter Realtime、Google Gemini Live、xAI Grok Voice、Moss Live、火山引擎 Seed Realtime 和阶跃 StepAudio Realtime。
 会话始终以内置的实时语音指令开始。如果 `[conversation_settings.agent].prompt` 非空，它会被追加在该基础指令之后，而不会替换它。
 
 | 字段 | 默认值 | 说明 |
@@ -841,6 +843,12 @@ api_key = "$STEPFUN_API_KEY"
 model = "stepaudio-3-realtime"
 voice = "jingdiannvsheng"
 
+[voice_settings.realtime.providers.openrouter-main]
+type = "openrouter"
+api_key = "$OPENROUTER_API_KEY"
+model = "openai/gpt-realtime-2.1"
+voice = "marin"
+
 [voice_settings.realtime]
 provider = "speko-main"
 ```
@@ -859,9 +867,10 @@ provider = "speko-main"
 纯文字会话、环境桥接和其他模型不会发送视频。自定义网关须支持
 [Live WebRTC](realtime-voice.md) 的 HTTPS 会话创建请求，网络须允许 WebRTC 媒体传输。
 
-请配置主模型来执行 Worker 任务。[GPT-Live、Qwen Live 和 Moss Live](realtime-voice.md)
-使用客户端委派，不提供任何前台工具。其他实时提供商仅提供 `delegate` 函数，由同一辅助模型路由。缺少后端凭据时，
-系统也不会将设备操作工具转交给语音模型。
+请配置主模型来执行 Worker 任务。[GPT-Live（含 OpenRouter 上的 `openai/gpt-live-*`）、Qwen Live 和 Moss Live](realtime-voice.md)
+使用客户端委派，不提供任何前台工具。其他实时提供商及 OpenRouter GA 模型仅提供 `delegate` 函数。两种路径都会先匹配本地手机操作规则，未命中时再由同一辅助模型路由。
+需要定位画面上的目标时，即使关闭了实时视频，路由器也可能向辅助模型发送截图。
+缺少后端凭据时，系统也不会将设备操作工具转交给语音模型。
 
 要使用[豆包 Seed Realtime 1.0](https://docs.volcengine.com/docs/zh/doubao-voice/seedrealtime.md)，
 请将上面的选择改为 `provider = "seed"`，或在 Config Web 中选择**火山引擎 · 豆包 Seed Realtime**。
@@ -879,16 +888,47 @@ provider = "speko-main"
 覆盖为 `wss://api.stepfun.ai/v1/realtime`。`stepaudio-3-realtime-preview` 将于 2026 年 12 月 31 日失效。
 阶跃会同时输出文本和音频，因此纯文本实时会话会被拒绝。
 
+要使用 **OpenRouter Realtime**，请将上面的选择改为 `provider = "openrouter-main"`，
+或在 Config Web 中选择 **OpenRouter Realtime**。请使用已开通 Realtime 预览权限的
+Global 区域工作空间的 OpenRouter API Key。适配器连接到
+`wss://openrouter.ai/api/alpha/realtime?model=<author>/<slug>`（可通过 `endpoint`
+覆盖），并根据 `model` 分发协议：
+
+- **OpenAI Realtime GA 事件协议**（双向 24 kHz 单声道 PCM16，提供 `delegate` 函数工具）：支持对话式语音到语音模型，例如
+  `openai/gpt-realtime-2.1`（默认，启用 `gpt-transcribe` 输入转写；若 Azure Voice Live 等上游端点拒绝输入转写则自动回退）、
+  `openai/gpt-realtime-2.1-mini`、`x-ai/grok-voice`、`elevenlabs/realtime-v1-mini`、`elevenlabs/realtime-v1-max`、
+  `qwen/qwen3.8-omni-flash-realtime`、`qwen/qwen-audio-3.1-realtime-*`、
+  `google/gemini-4-live`、`google/gemini-3.8-live`、`google/gemini-live-1`（输出音频和转写，alpha 期间不支持手动取消，回传工具结果后自动继续）、
+  `microsoft/realtime-flash-1`、`microsoft/azure-realtime` 以及 `fish-audio/realtime-1-mini`。近期历史通过指令传入，因为部分上游会拒绝重放条目或对其限流。
+- **GPT-Live 原生 WebSocket 协议**（`openai/gpt-live-1`、`openai/gpt-live-1.2`）：全双工 24 kHz PCM16 音频/文本，使用原生客户端委派
+  （`session.delegation.created` / `session.commentary.append`，无前台工具），通过 `session.start` 指令注入启动历史，
+  并协商 `openrouter-events` 接收会话元数据/费用事件。不支持 WebRTC 屏幕视频；如需使用 `gpt-live-1.2` 共享屏幕，请改用原生的 `openai` 提供商。
+
+OpenRouter 上每个模型的音色各不相同。通过 Config Web 或配置 API 保存不同的 `model` 或 `type` 时会清空 `voice`，
+除非同一次修改也设置了音色；`voice` 留空时使用模型默认音色。手动编辑 TOML 时请同时修改两者。
+OpenRouter 文档没有为 GPT-Live 提供音色选项，因此不会发送 `voice`，并会记录一条警告日志。
+
+单个客户端事件被拒绝（例如 `unsupported_option`）时只记录日志，通话继续。回复请求被拒绝时，会等当前回复结束后重试；如果是限流，则稍等片刻后重试一次。
+如果仍被拒绝，会话会报错结束，因为不会再有回复。OpenRouter 因 30 分钟时长上限、
+服务重启或预扣额度过期而结束会话时，守护进程会带着近期历史自动重连。
+
+Realtime 不支持内容审核，因此 OpenRouter 会跳过对该账号要求审核的上游。没有其他上游可用时，连接会返回 HTTP 403；
+由其他上游接管时，功能可能不同，例如 Azure 上的 GPT-Realtime 不提供用户语音转写。
+
+专用 STT/TTS 模型（`elevenlabs/scribe-*`、`inworld/*`、`assemblyai/*`）和单次延迟通道模型
+（`meta/muse-realtime-voice-*`、`google/gemini-live-duplex-*`）在实时对话模式下会被拒绝。
+选中 OpenRouter 记录时，Config Web 会从 `GET /api/alpha/realtime/models` 获取可用的对话式实时模型；离线或尚未保存密钥时回退到内置推荐列表。
+
 | 字段 | 提供商 | 说明 |
 | ----- | --------- | ----------- |
-| `type` | 全部 | 适配器类型：`qwen`、`speko`、`openai`、`gemini`、`xai`、`moss`、`volcengine` 或 `stepfun`。 |
+| `type` | 全部 | 适配器类型：`qwen`、`speko`、`openai`、`openrouter`、`gemini`、`xai`、`moss`、`volcengine` 或 `stepfun`。 |
 | `api_key` | 全部 | 提供商凭据；支持 `$ENV_VAR` 展开。对于 Gemini Vertex，这里是 OAuth access token。 |
 | `model` / `voice` | 全部 | 提供商特定的模型和音色。Speko 要求显式指定模型；音色可以留空，以使用所选上游的默认值。Moss Live 使用其默认人设，忽略 `voice`。 |
 | `model` / `voice` | Qwen Live | 前台语音模型为 `qwen-audio-4.0-realtime-preview`（默认，双工）或 `qwen-audio-3.1-realtime-flash`。适配器默认音色为 `zhixia`。URL 始终选择 `qwen-audio-3.1-live` 服务。 |
 | `workspace_id` / `region` | Qwen Live | 未通过 `endpoint` 指定路由时，必须填写北京地域的业务空间 ID。地域可留空或填 `cn-beijing`。 |
 | `auth_mode` | Gemini | `api_key`（默认）表示使用 Gemini Developer API，`vertex` 表示使用 Vertex OAuth。 |
 | `project_id` / `location` | Gemini Vertex | 必填的 Google Cloud 项目和 Vertex 区域，例如 `us-central1`。 |
-| `endpoint` | Qwen, OpenAI, Gemini, xAI, Moss, Volcengine, StepFun | 可选的 WebSocket 端点覆盖，主要用于区域网关和协议测试。 |
+| `endpoint` | Qwen, OpenAI, OpenRouter, Gemini, xAI, Moss, Volcengine, StepFun | 可选的 WebSocket 端点覆盖，主要用于区域网关和协议测试。 |
 | `thinking_level` | Gemini | Live Extended Thinking 模型的思考深度：`LOW`（默认）、`MINIMAL`、`MEDIUM` 或 `HIGH`。只适用于支持思考的模型；其他模型会忽略它。 |
 | `upstream_provider` | Speko | 必填的 S2S 上游：`google`（或 `gemini`）或 `xai`，与 `model` 配对。自动路由已禁用，因为它可能选择不受支持的 WebRTC 路由。在 Aico 中，OpenAI 不是受支持的 Speko 路由；请改用顶层的 `openai` 提供商。 |
 | `agent_id` / `base_url` | Speko | 可选的 Speko agent ID 和 API Base URL 覆盖。 |

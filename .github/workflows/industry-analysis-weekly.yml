@@ -38,6 +38,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
+      # Weekly reports use no tools. Keep direct Chat Completions for OpenCode gateways.
+      AUTO_IMPROVE_REVIEW_AGENT: >-
+        ${{ vars.AUTO_IMPROVE_REVIEW_AGENT == 'opencode' && 'chat-completions' ||
+            vars.AUTO_IMPROVE_REVIEW_AGENT || 'chat-completions' }}
       PREVIEW: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
       # A literal path keeps the report outside the checkout and readable to workflow checks.
       WORK_DIR: /tmp/industry-analysis
@@ -59,11 +63,11 @@ jobs:
           OSS_ACCESS_KEY_SECRET: ${{ secrets.OSS_ACCESS_KEY_SECRET }}
         run: python -m scripts.industry_analysis_publish restore --workdir "$WORK_DIR" --run "$GITHUB_RUN_NUMBER"
       - uses: actions/setup-node@v4
-        if: steps.restore.outputs.committed != 'true'
+        if: steps.restore.outputs.committed != 'true' && env.AUTO_IMPROVE_REVIEW_AGENT == 'claude-code'
         with:
           node-version: '24.22.1'
       - name: Install the review CLI
-        if: steps.restore.outputs.committed != 'true'
+        if: steps.restore.outputs.committed != 'true' && env.AUTO_IMPROVE_REVIEW_AGENT == 'claude-code'
         run: npm install --global --no-fund --no-audit '@anthropic-ai/claude-code@2.1.308'
       - name: Analyze changed feedback
         if: steps.restore.outputs.committed != 'true'

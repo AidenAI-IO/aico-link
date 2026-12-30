@@ -224,7 +224,12 @@ export function ModelsPage(props: PageProps) {
   const on = !!(decision.enabled && decision.has_api_key);
   return (
     <div className="ds-screen">
-      <MainProviderCard name={name} record={record} onPress={() => props.navigate('/model/main')} />
+      <MainProviderCard
+        model={saver.config.model?.model}
+        name={name}
+        record={record}
+        onPress={() => props.navigate('/model/main')}
+      />
       <Group footnote={msg('model.section_auxiliary', '辅助模型（可选）')}>
         <Row
           label={msg('model.decision', '决策模型')}
@@ -240,10 +245,12 @@ export function ModelsPage(props: PageProps) {
 
 /** The main model's provider under its heading. */
 function MainProviderCard({
+  model,
   name,
   record,
   onPress,
 }: {
+  model?: string;
   name: string;
   record?: ProviderRecord;
   onPress: () => void;
@@ -261,6 +268,7 @@ function MainProviderCard({
               : msg('model.not_set', '未设置')
         }
         leading={type ? <ProviderMark type={type} /> : undefined}
+        value={model}
         action="open-main-provider"
         chevron
         onPress={onPress}
@@ -591,7 +599,8 @@ export function ProviderForm({
   existingName?: string;
   mode?: VoiceMode;
   back: string;
-  onSaved?: (name: string) => Promise<void>;
+  /** `complete`: every secret this provider asks for is typed or stored. */
+  onSaved?: (name: string, complete: boolean) => Promise<void>;
   afterSavePath?: (name: string) => string;
   actions?: ReactNode;
 }) {
@@ -670,7 +679,12 @@ export function ProviderForm({
     setBusy(true);
     try {
       if (await saveRecord(name, record)) {
-        await onSaved?.(name);
+        await onSaved?.(
+          name,
+          shown.every(
+            (field) => !field.secret || record[field.key] || existing?.[`has_${field.key}`],
+          ),
+        );
         props.navigate(afterSavePath?.(name) || back, { replace: true });
       }
     } finally {
@@ -767,6 +781,7 @@ export function ProviderForm({
                       : fieldLabel(recordSection, field)
                 }
                 secret={field.secret}
+                revealed
                 value={String(value)}
                 disabled={busy}
                 placeholder={

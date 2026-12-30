@@ -57,6 +57,11 @@
   color: var(--color-ink-secondary);
 }
 
+/* A note between groups lines up with the group captions, not the card edge. */
+.ds-group__note--page {
+  padding-inline: calc(var(--layout-page-margin) + var(--space-xs));
+}
+
 /* An inset notice aligned with the surrounding settings rows. */
 .ds-inline-status {
   display: flex;
@@ -250,6 +255,12 @@
 /* A value the row itself changes: opened as a sheet or edited in place. */
 .ds-row__value--accent {
   color: var(--color-accent);
+}
+
+/* A value people copy, such as an address: long-press selects it on a phone. */
+.ds-row--selectable .ds-row__value {
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .ds-row__value--success {
@@ -998,7 +1009,15 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-sm);
+  /*
+   * Shrink with the accessory: without this a long name kept its
+   * full width and ran past the card, clipping the name and the chevron.
+   */
   min-width: 0;
+}
+
+.ds-row__value-with-mark > .ds-mark {
+  flex: none;
 }
 
 /* An unconfigured provider: listed, but visibly not yet usable. */
@@ -1302,6 +1321,15 @@
 .ds-button-pair__item {
   flex: 1;
   min-width: 0;
+  /*
+   * Half-width buttons: the full-width padding and type size wrapped labels
+   * such as "Create backup" onto two left-aligned lines on a phone. Smaller
+   * type and padding keep them on one line; the narrowest screens still wrap,
+   * centred.
+   */
+  padding-inline: var(--space-md);
+  font-size: var(--font-body-sm);
+  text-align: center;
 }
 
 /* ---- Storage ------------------------------------------------------------- */

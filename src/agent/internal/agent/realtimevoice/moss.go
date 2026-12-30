@@ -377,7 +377,7 @@ func (s *mossSession) writeMessage(ctx context.Context, messageType int, payload
 }
 
 func (s *mossSession) readLoop() {
-	s.failure.watchClose(s.conn)
+	s.failure.watchClose(s.conn, transportCloseCause)
 	defer close(s.events)
 	defer close(s.errs)
 	defer s.closeOnce.Do(func() { close(s.done); _ = s.conn.Close() })

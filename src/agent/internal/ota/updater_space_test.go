@@ -1,9 +1,12 @@
 package ota
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestUpdaterRejectsNegativeDownloadSafetyMargin(t *testing.T) {
@@ -283,67 +287,90 @@ func TestUpdaterChecksActualCapacityBeforeAssetDownload(t *testing.T) {
 	}
 }
 
-func TestUpdaterCapacityCreditsResumablePartialDownload(t *testing.T) {
-	env := newUpdaterTestEnv(t)
-	assets := map[string][]byte{
-		"boot_a.img": []byte("boot-a-v2"),
-		"boot_b.img": []byte("boot-b-v2"),
-		"rootfs.img": []byte("rootfs-v2"),
-	}
-	manifest := env.signedManifest(assets, nil)
-	if err := os.MkdirAll(env.downloadDir, 0o755); err != nil {
-		t.Fatalf("MkdirAll(downloadDir) error = %v", err)
-	}
-	partial := assets["boot_b.img"][:5]
-	if err := os.WriteFile(filepath.Join(env.downloadDir, "boot_b.img.part"), partial, 0o644); err != nil {
-		t.Fatalf("WriteFile(partial) error = %v", err)
-	}
+func TestUpdaterResumesOnlyMatchingArchives(t *testing.T) {
+	const name = "boot_b.img.tar.gz"
+	const offset = 64
+	image := []byte("boot-b-v2")
+	archive := testTarGzImage(t, "boot_b.img", image)
+	repacked := bytes.Clone(archive)
+	repacked[4]++ // Change the gzip timestamp while keeping the image and archive size identical.
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/repos/AidenAI-IO/aico-link/releases/latest") {
-			var release struct {
-				Assets []githubAsset `json:"assets"`
+	for _, tc := range []struct {
+		name      string
+		first     []byte
+		wantRange string
+	}{
+		{"matching archive", archive, fmt.Sprintf("bytes=%d-", offset)},
+		{"repacked archive", repacked, ""},
+		{"legacy partial", nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newUpdaterTestEnv(t)
+			serve := func(body []byte, interrupt bool) {
+				assets := map[string][]byte{
+					"boot_a.img": []byte("boot-a-v2"),
+					"boot_b.img": image,
+					"rootfs.img": []byte("rootfs-v2"),
+				}
+				manifest := env.signedManifest(assets, func(m *Manifest) {
+					m.Parts[0].AssetB = testCompressedManifestAsset(name, body, image)
+				})
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					switch r.URL.Path {
+					case "/manifest.json":
+						_, _ = w.Write(manifest)
+					case "/" + name:
+						if interrupt {
+							w.Header().Set("Content-Length", fmt.Sprint(len(body)))
+							_, _ = w.Write(body[:offset])
+							return
+						}
+						if got := r.Header.Get("Range"); got != tc.wantRange {
+							t.Errorf("Range = %q, want %q", got, tc.wantRange)
+						}
+						http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(body))
+					case "/rootfs.img":
+						_, _ = w.Write(assets["rootfs.img"])
+					default:
+						http.NotFound(w, r)
+					}
+				}))
+				t.Cleanup(server.Close)
+				env.config.ManifestURL = server.URL + "/manifest.json"
 			}
-			release.Assets = append(release.Assets, githubAsset{Name: "manifest.json", BrowserDownloadURL: "http://" + r.Host + "/assets/manifest.json"})
-			for name := range assets {
-				release.Assets = append(release.Assets, githubAsset{Name: name, BrowserDownloadURL: "http://" + r.Host + "/assets/" + name})
-			}
-			_ = json.NewEncoder(w).Encode(release)
-			return
-		}
-		if r.URL.Path == "/assets/manifest.json" {
-			_, _ = w.Write(manifest)
-			return
-		}
-		name := strings.TrimPrefix(r.URL.Path, "/assets/")
-		body, ok := assets[name]
-		if !ok {
-			http.NotFound(w, r)
-			return
-		}
-		if name == "boot_b.img" && r.Header.Get("Range") == "bytes=5-" {
-			w.Header().Set("Content-Range", fmt.Sprintf("bytes 5-%d/%d", len(body)-1, len(body)))
-			w.Header().Set("Content-Length", fmt.Sprint(len(body)-5))
-			w.WriteHeader(http.StatusPartialContent)
-			_, _ = w.Write(body[5:])
-			return
-		}
-		w.Header().Set("Content-Length", fmt.Sprint(len(body)))
-		_, _ = w.Write(body)
-	}))
-	t.Cleanup(server.Close)
-	env.config.ReleaseURL = server.URL + "/repos/AidenAI-IO/aico-link/releases/latest"
-	env.config.DownloadSafetyMarginBytes = 64
-	remaining := int64(len(assets["boot_b.img"]) - len(partial) + len(assets["rootfs.img"]))
-	updater := env.updater()
-	updater.availableBytes = func(string) (int64, error) { return remaining + 64, nil }
 
-	result, err := updater.CheckOnce(context.Background())
-	if err != nil {
-		t.Fatalf("CheckOnce() error = %v", err)
-	}
-	if !result.Updated {
-		t.Fatalf("CheckOnce() = %+v, want update", result)
+			if tc.first == nil {
+				if err := os.MkdirAll(env.downloadDir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(env.downloadDir, name+".part"), archive[:offset], 0o644); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				serve(tc.first, true)
+				if _, err := env.updater().CheckOnce(t.Context()); !errors.Is(err, io.ErrUnexpectedEOF) {
+					t.Fatalf("interrupted download = %v, want unexpected EOF", err)
+				}
+			}
+
+			serve(archive, false)
+			updater := env.updater()
+			updater.availableBytes = func(string) (int64, error) {
+				available := int64(len(archive)) + env.config.DownloadSafetyMarginBytes
+				if tc.wantRange != "" {
+					available -= offset
+				}
+				return available, nil
+			}
+			result, err := updater.CheckOnce(t.Context())
+			if err != nil || !result.Updated {
+				t.Fatalf("retry = %+v, err = %v", result, err)
+			}
+			assertFileContent(t, filepath.Join(env.blockDir, "boot_b"), string(image))
+			if entries, err := os.ReadDir(env.downloadDir); err != nil || len(entries) != 0 {
+				t.Fatalf("download cache after update = %v, err = %v", entries, err)
+			}
+		})
 	}
 }
 

@@ -98,8 +98,18 @@ the API) still reach the model as visual input, and are also saved to a separate
 image extension gets one from the MIME type. Sending the same image again reuses
 the saved copy. The Agent receives the saved path
 next to the image, and the history entry carries its `download_url`. A failed
-save is logged and does not stop the turn. Turns sent while a realtime voice
-session handles chat refuse attachments and save nothing.
+save is logged and does not stop the turn.
+
+Turns sent while a realtime voice session handles chat accept the same
+attachments. A voice model that accepts images (currently Gemini 3.8 Live) sees
+them directly. The voice model is asked to delegate only when the request
+requires a file it cannot see. A background Worker can open images with
+`read_image` if its model accepts images. Upload other files through
+`POST /api/files` first; inline data is rejected.
+
+Only files sent in the current turn are automatically attached to a delegation.
+For follow-ups about earlier files, a background Worker can look up the shared
+path in conversation history with `recall_session_chunks`.
 
 Chat images are cleaned up automatically: an image last sent more than 30 days
 ago is deleted, and the oldest go first when the folder exceeds 200 MiB (see

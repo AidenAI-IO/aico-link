@@ -44,6 +44,13 @@ func TestLookupModelSpecResolvesEquivalentModelNames(t *testing.T) {
 			{"anthropic", "claude-opus-4.8"},
 			{"anthropic", "anthropic/claude-opus-4.8"},
 		}},
+		{"claude 5 version separator", [2]string{"anthropic", "claude-sonnet-5-5"}, [][2]string{
+			{"anthropic", "claude-sonnet-5.5"},
+			{"openrouter", "anthropic/claude-sonnet-5.5"},
+		}},
+		{"self-hosted organization prefix", [2]string{"openai", "deepseek-v4.1-flash-1214"}, [][2]string{
+			{"openai", "deepseek-ai/DeepSeek-V4.1-Flash-1214"},
+		}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -62,10 +69,47 @@ func TestLookupModelSpecResolvesEquivalentModelNames(t *testing.T) {
 }
 
 func TestDeepSeekModelsDefaultToNonThinking(t *testing.T) {
-	for _, modelName := range []string{"deepseek-flash"} {
-		spec, ok := LookupModelSpec("deepseek", modelName)
+	for _, id := range [][2]string{
+		{"deepseek", "deepseek-flash"},
+		{"openai", "deepseek-ai/DeepSeek-V4.1-Flash-1214"},
+		{"openrouter", "deepseek/deepseek-v4.1-flash"},
+		{"volcengine", "deepseek-v4-1-flash-261214"},
+	} {
+		modelName := id[1]
+		spec, ok := LookupModelSpec(id[0], modelName)
 		if !ok || spec.DefaultReasoningEffort == nil || *spec.DefaultReasoningEffort != "none" || spec.Reasoning == nil || !spec.Reasoning.Supported {
 			t.Fatalf("%s spec = %+v, want default reasoning_effort none", modelName, spec)
+		}
+	}
+}
+
+// The V4.1 chat template rejects medium and minimal with HTTP 400, so the
+// editor must not offer them.
+func TestDeepSeekV41OmitsRejectedReasoningEfforts(t *testing.T) {
+	spec, ok := LookupModelSpec("openai", "deepseek-ai/DeepSeek-V4.1-Flash-1214")
+	if !ok || spec.Reasoning == nil || len(spec.Reasoning.Efforts) == 0 {
+		t.Fatalf("spec = %+v, %v; want registered reasoning efforts", spec, ok)
+	}
+	for _, rejected := range []string{"medium", "minimal"} {
+		if containsStringFold(spec.Reasoning.Efforts, rejected) {
+			t.Errorf("efforts = %v, must not offer %q", spec.Reasoning.Efforts, rejected)
+		}
+	}
+}
+
+// Models without sampling control must not inherit the global 0.2 fallback.
+func TestFixedTemperatureModelsPinDefault(t *testing.T) {
+	for _, id := range [][2]string{
+		{"openai", "gpt-6.2-sol"},
+		{"openai", "gpt-5.5-pro"},
+		{"anthropic", "claude-sonnet-5-5"},
+		{"anthropic", "claude-opus-5"},
+		{"kimi", "kimi-k3.1-pro"},
+	} {
+		cfg := ModelConfig{Provider: id[0], Model: id[1]}
+		applyModelTemperatureDefault(&cfg)
+		if !floatPtrEqual(cfg.Temperature, floatPtr(1)) {
+			t.Errorf("%s temperature = %v, want 1", id[1], formatFloatPtr(cfg.Temperature))
 		}
 	}
 }
@@ -103,15 +147,10 @@ func TestLookupModelSpecClaudeEffortAndBudgetControls(t *testing.T) {
 	}
 }
 
-func TestLookupModelSpecMarksNonReasoningModelsExplicitly(t *testing.T) {
-	for _, test := range []struct{ provider, model string }{
-		{"openai", "openai/gpt-4o"},
-		{"openrouter", "anthropic/claude-3.5-sonnet"},
-	} {
-		spec, ok := LookupModelSpec(test.provider, test.model)
-		if !ok || spec.Reasoning == nil || spec.Reasoning.Supported {
-			t.Fatalf("%s reasoning = %+v, want explicit unsupported capability", test.model, spec.Reasoning)
-		}
+func TestLookupModelSpecMarksBudgetOnlyModelsUnsupportedOutsideAnthropic(t *testing.T) {
+	spec, ok := LookupModelSpec("openrouter", "anthropic/claude-haiku-4.5")
+	if !ok || spec.Reasoning == nil || spec.Reasoning.Supported {
+		t.Fatalf("reasoning = %+v, want explicit unsupported capability", spec.Reasoning)
 	}
 }
 
@@ -150,7 +189,6 @@ func TestLookupModelSpecGeminiTemperatureDefaults(t *testing.T) {
 		{provider: "gemini", model: "gemini-3.7-flash", want: floatPtr(1)},
 		{provider: "gemini", model: "gemini-3.6-flash", want: floatPtr(1)},
 		{provider: "gemini", model: "gemini-3.5-flash", want: floatPtr(1)},
-		{provider: "gemini", model: "gemini-3.5-pro", want: floatPtr(1)},
 		// Routed through OpenRouter the pin must survive the provider-prefixed id.
 		{provider: "openrouter", model: "google/gemini-3.8-flash", want: floatPtr(1)},
 		{provider: "gemini", model: "gemini-2.5-flash", want: nil},

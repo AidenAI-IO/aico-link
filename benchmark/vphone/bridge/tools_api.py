@@ -14,6 +14,7 @@ from mobile_tool_validation import (
     decode_tool_input,
     directional_swipe_end,
     normalized_point_arg,
+    parse_tool_input,
     swipe_timing_options,
     unknown_tool_fields,
 )
@@ -202,7 +203,7 @@ class VPhoneToolsAPIHandler:
             return
         raw_input = decode_tool_input(request_body)
         try:
-            tool_input = _parse_tool_input(raw_input, tool_name)
+            tool_input = parse_tool_input(raw_input, tool_name)
         except ValueError as exc:
             self._send_json(handler, 400, {"error": "invalid_input", "output": str(exc), "is_error": True})
             return
@@ -643,22 +644,6 @@ class VPhoneToolsAPIHandler:
             handler.send_header("Connection", "close")
         handler.end_headers()
         handler.wfile.write(data)
-
-
-def _parse_tool_input(raw_input: str, tool_name: str) -> dict[str, Any]:
-    if raw_input.strip() in {"", "null", "{}"}:
-        return {}
-    try:
-        parsed = json.loads(raw_input)
-    except json.JSONDecodeError as exc:
-        if tool_name == "keyboard_text":
-            return {"text": raw_input.strip()}
-        raise ValueError(f"tool input must be valid JSON: {raw_input}") from exc
-    if isinstance(parsed, str) and tool_name == "keyboard_text":
-        return {"text": parsed}
-    if not isinstance(parsed, dict):
-        raise ValueError("tool input must be a JSON object")
-    return parsed
 
 
 def _normalized_point_arg(

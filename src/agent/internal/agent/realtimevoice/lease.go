@@ -107,6 +107,12 @@ func (s *leasedGeminiSession) SendToolResultWithImages(ctx context.Context, id, 
 func (s *leasedGeminiSession) SendText(ctx context.Context, text string) error {
 	return s.text.SendText(ctx, text)
 }
+func (s *leasedGeminiSession) SendTextWithImages(ctx context.Context, text string, images []Image) error {
+	if sender, ok := s.text.(ImageTextSender); ok {
+		return sender.SendTextWithImages(ctx, text, images)
+	}
+	return s.text.SendText(ctx, text)
+}
 func (s *leasedGeminiSession) CreateResponse(ctx context.Context) error {
 	return s.text.CreateResponse(ctx)
 }

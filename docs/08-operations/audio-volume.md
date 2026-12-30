@@ -76,6 +76,18 @@ Expected output:
 - `DAC HPMIX`: `Mono: 2 [100%]`
 - `DAC LINEOUT`: `Mono: 30 [100%]`
 
+## After deep sleep
+
+The RV1106 codec driver restores the pre-suspend `DAC LINEOUT` value on
+resume, including custom settings. Without the maximum-volume script, the
+board defaults to `26` (0 dB). On older kernels, deep sleep can reset it to
+`0` (−39 dB) even when `audio_service` still reports volume `100`.
+
+Compare `amixer -c rv1106acodec sget 'DAC LINEOUT'` before sleep and after
+wake. On an affected kernel, stop playback before restoring the previous
+value, for example `amixer -c rv1106acodec sset 'DAC LINEOUT' 26` for the
+board default. The permanent fix requires a kernel update.
+
 ## Manual Adjustment
 
 ```bash

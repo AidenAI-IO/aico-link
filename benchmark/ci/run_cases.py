@@ -27,7 +27,7 @@ import threading
 import time
 from contextlib import ExitStack, nullcontext
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Collection, Mapping
 
 from ci.plan import (
     BENCHMARK_ROOT,
@@ -213,6 +213,61 @@ def _case_queue(cases: list[SuiteCase], repeats: str, pool_size: int = 0) -> col
         planned.append((work, case))
     planned.sort(key=lambda item: -item[0])
     return collections.deque(case for _, case in planned)
+
+
+def _first_container_wave(
+    phones: collections.deque[SuiteCase],
+    isolated: collections.deque[SuiteCase],
+    *,
+    workers: int,
+    capacity: int,
+    isolated_slots: int,
+    reserved: int,
+) -> list[SuiteCase]:
+    """Choose the container cases that start immediately, consuming their queues.
+
+    Phone cases lead the wave. It leaves a worker for isolated cases only when
+    phone demand reaches capacity and fewer than workers have started. When
+    isolated slots depend on the retained phone networks, wait for the phone
+    cases so their release can admit isolated work.
+    """
+    if not (capacity and isolated and (not isolated_slots or reserved < isolated_slots)):
+        return []
+    wave: list[SuiteCase] = []
+    demand = 0
+    while phones and len(wave) < workers and (len(wave) < workers - 1 or demand < capacity):
+        case = phones.popleft()
+        demand += case.max_concurrency
+        wave.append(case)
+    while isolated and len(wave) < workers:
+        wave.append(isolated.popleft())
+    return wave
+
+
+def _next_container_case_index(
+    pending: list[SuiteCase],
+    running: Collection[SuiteCase],
+    *,
+    reuse: bool,
+    capacity: int,
+    agent_limit: int,
+) -> int | None:
+    """Return the first pending container case allowed to start right now."""
+    if not pending:
+        return None
+    if reuse:
+        # Task leases enforce both pool budgets under reuse.
+        return 0
+    phones = sum(case.max_concurrency for case in running if case.environment == "mobilegym")
+    used = sum(case.max_concurrency for case in running if case.environment == "isolated")
+    available = agent_limit - used - min(capacity, phones)
+    for index, case in enumerate(pending):
+        required = case.max_concurrency
+        if case.environment == "mobilegym":
+            required = min(required, max(0, capacity - phones))
+        if required <= available:
+            return index
+    return None
 
 
 def _phone_subnets(cidr: str, count: int) -> list[str]:
@@ -517,15 +572,10 @@ def run_cases(
 
     # Give both pools a chance to start. If the phones need the only
     # network, run all phone cases before queuing any isolated waiters.
-    first_wave = []
-    if capacity and independent and (not isolated_slots or reserved < isolated_slots):
-        demand = 0
-        while pending_phones and len(first_wave) < workers and (len(first_wave) < workers - 1 or demand < capacity):
-            case = pending_phones.popleft()
-            demand += case.max_concurrency
-            first_wave.append(case)
-        while independent and len(first_wave) < workers:
-            first_wave.append(independent.popleft())
+    first_wave = _first_container_wave(
+        pending_phones, independent, workers=workers, capacity=capacity,
+        isolated_slots=isolated_slots, reserved=reserved,
+    )
 
     emit(
         f"fan-out: {len(cases)} case(s), up to {workers} container case(s) at a time, "
@@ -577,23 +627,13 @@ def run_cases(
         phone_cases_left = len(phone_cases)
         while pending or running:
             while pending and len(running) < workers:
-                # With reuse, task leases enforce both pool budgets. A
-                # standalone Compose run still needs case-level admission.
-                if reuse:
-                    case = pending[0]
-                else:
-                    phones = sum(item.max_concurrency for item in running.values() if item.environment == "mobilegym")
-                    used = sum(item.max_concurrency for item in running.values() if item.environment == "isolated")
-                    available = agent_limit - used - min(capacity, phones)
-                    for case in pending:
-                        required = case.max_concurrency
-                        if case.environment == "mobilegym":
-                            required = min(required, max(0, capacity - phones))
-                        if required <= available:
-                            break
-                    else:
-                        break
-                pending.remove(case)
+                index = _next_container_case_index(
+                    pending, running.values(), reuse=reuse,
+                    capacity=capacity, agent_limit=agent_limit,
+                )
+                if index is None:
+                    break
+                case = pending.pop(index)
                 running[container_executor.submit(execute_and_publish, case)] = case
             done, _ = concurrent.futures.wait(running, return_when=concurrent.futures.FIRST_COMPLETED)
             for future in done:

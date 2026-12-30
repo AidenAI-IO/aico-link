@@ -12,10 +12,10 @@ import (
 
 // handleRealtimeChatAsync starts a realtime run and retains its result for
 // polling after the run releases its cancellation state.
-func (s *Server) handleRealtimeChatAsync(w http.ResponseWriter, req ChatRequest, input TurnInput) {
+func (s *Server) handleRealtimeChatAsync(w http.ResponseWriter, req ChatRequest, input TurnInput, attachments []MessageAttachment) {
 	requestID := req.RequestID
 	episodeID := s.runtime.NewEpisodeID()
-	userMsg := messageFromTurnInput(input, episodeID, requestID, nil, time.Now())
+	userMsg := messageFromTurnInput(input, episodeID, requestID, attachments, time.Now())
 	pending := &chatPendingResult{messages: make([]Message, 0), history: []Message{userMsg}}
 
 	s.pendingResultsMu.Lock()
@@ -118,7 +118,7 @@ func (s *Server) handleRealtimeChatAsync(w http.ResponseWriter, req ChatRequest,
 			fail("realtime voice session is unavailable")
 			return
 		}
-		events, err := handler(runCtx, RealtimeChatRequest{RequestID: requestID, Message: input.InputText})
+		events, err := handler(runCtx, RealtimeChatRequest{RequestID: requestID, Message: input.InputText, Attachments: input.Attachments})
 		if err != nil {
 			fail(err.Error())
 			return
@@ -150,14 +150,14 @@ func (s *Server) handleRealtimeChatAsync(w http.ResponseWriter, req ChatRequest,
 
 // handleRealtimeChatStream keeps a realtime run registered until the event
 // stream ends so cancellation can find and stop it.
-func (s *Server) handleRealtimeChatStream(w http.ResponseWriter, r *http.Request, req ChatRequest, input TurnInput) {
+func (s *Server) handleRealtimeChatStream(w http.ResponseWriter, r *http.Request, req ChatRequest, input TurnInput, attachments []MessageAttachment) {
 	stream, ok := newChatStreamWriter(w)
 	if !ok {
 		http.Error(w, "Streaming unsupported", http.StatusInternalServerError)
 		return
 	}
 	episodeID := s.runtime.NewEpisodeID()
-	userMessage := messageFromTurnInput(input, episodeID, req.RequestID, nil, time.Now())
+	userMessage := messageFromTurnInput(input, episodeID, req.RequestID, attachments, time.Now())
 	runCtx, cancel := context.WithCancel(context.Background())
 	if !s.registerActiveRunWithoutSteers(req.RequestID, cancel) {
 		cancel()
@@ -207,7 +207,7 @@ func (s *Server) handleRealtimeChatStream(w http.ResponseWriter, r *http.Request
 		stream.Write(ChatStreamEvent{Type: RealtimeChatEventError, RequestID: req.RequestID, EpisodeID: episodeID, Error: "realtime voice session is unavailable", History: s.webHistoryTurnSnapshot()})
 		return
 	}
-	events, err := handler(runCtx, RealtimeChatRequest{RequestID: req.RequestID, Message: input.InputText})
+	events, err := handler(runCtx, RealtimeChatRequest{RequestID: req.RequestID, Message: input.InputText, Attachments: input.Attachments})
 	if err != nil {
 		finishTask(false, err.Error())
 		stream.Write(ChatStreamEvent{Type: RealtimeChatEventError, RequestID: req.RequestID, EpisodeID: episodeID, Error: err.Error(), History: s.webHistoryTurnSnapshot()})

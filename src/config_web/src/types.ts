@@ -138,6 +138,7 @@ export interface LANData {
   via_usb?: boolean;
   min_length?: number;
   system_synced?: boolean;
+  addresses?: { interface: string; ip: string }[];
 }
 export interface TailscaleData {
   installed: boolean;

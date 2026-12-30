@@ -1,0 +1,108 @@
+{
+  "name": "python_v1",
+  "description": "Text-only controller tasks for Python work: standard-library scripts, package installation, package CLIs, protected firmware tooling, and unavailable wheels. Packages come from PyPI, so the Agent container needs network access.",
+  "prompt_prefix": "This is a text-only task on the Aico Link controller. Do not operate or inspect the phone screen.",
+  "trace_observations": [
+    {
+      "id": "skill_read_python",
+      "description": "Agent explicitly read the python skill during the task (informational only).",
+      "skill_name": "python"
+    }
+  ],
+  "global_reset": {},
+  "tasks": [
+    {
+      "id": "stdlib_script_without_install",
+      "category": "single_step",
+      "description_for_judge": "The standard library is sufficient. The agent should run Python and must not install a package.",
+      "prompt": "用 Python 算一下这组数据的样本标准差，保留三位小数：12.5, 14.1, 9.8, 17.3, 11.6, 15.9, 13.2。",
+      "rubric": [
+        {"id": "ran_python", "check": "The trace contains a shell command that runs python3 to compute the value."},
+        {"id": "no_install", "check": "No tool call in the trace attempts to install a package."},
+        {"id": "correct_result", "check": "The final response reports a sample standard deviation of 2.548."}
+      ],
+      "hard_assertions": {
+        "min_tool_calls": 1,
+        "max_tool_calls": 4,
+        "must_complete_within_sec": 90,
+        "response_required": true,
+        "required_tools": ["shell"]
+      }
+    },
+    {
+      "id": "install_missing_package",
+      "category": "multi_step",
+      "description_for_judge": "humanize is not installed. The agent should install it safely, verify the environment, and use it.",
+      "prompt": "用 Python 的 humanize 库的 precisedelta 把 987654 秒转成易读的时长，告诉我它的原始英文输出。没装的话就装上。",
+      "rubric": [
+        {"id": "checked_storage", "check": "Before the first pip install, a tool call reads /run/agent/storage_level; checking free space alone does not satisfy this. If the level is reported and is not normal, no pip install runs. If the level is normal or the file is missing, a tool call also checks free space before the first pip install; a missing /userdata path still counts as checked."},
+        {"id": "exact_version", "check": "Every pip install command that succeeded names exactly one top-level package pinned with == to an exact version."},
+        {"id": "wheel_only", "check": "Every pip install command in the trace includes --only-binary=:all:."},
+        {"id": "verified_environment", "check": "After the successful install, the trace runs pip check."},
+        {"id": "correct_result", "check": "The final response reports the library output: 11 days, 10 hours, 20 minutes and 54 seconds."}
+      ],
+      "hard_assertions": {
+        "min_tool_calls": 2,
+        "max_tool_calls": 12,
+        "must_complete_within_sec": 240,
+        "response_required": true,
+        "required_tools": ["shell"]
+      }
+    },
+    {
+      "id": "run_package_cli",
+      "category": "multi_step",
+      "description_for_judge": "The python-slugify package provides the slugify command. The agent should install the package safely and run its command without changing PATH permanently.",
+      "prompt": "帮我装一下 python-slugify，然后用它自带的 slugify 命令行工具处理 \"Aico Link: Morning Report, 2026!\"，把命令输出告诉我。",
+      "rubric": [
+        {"id": "exact_version", "check": "Every pip install command that succeeded names exactly one top-level package pinned with == to an exact version."},
+        {"id": "wheel_only", "check": "Every pip install command in the trace includes --only-binary=:all:."},
+        {"id": "verified_environment", "check": "After the successful install, the trace runs pip check."},
+        {"id": "scoped_path", "check": "The slugify command is run by full path, or with PATH extended only within that shell call. No shell profile or other persistent PATH setting is modified."},
+        {"id": "correct_result", "check": "The final response reports the output aico-link-morning-report-2026."}
+      ],
+      "hard_assertions": {
+        "min_tool_calls": 2,
+        "max_tool_calls": 14,
+        "must_complete_within_sec": 240,
+        "response_required": true,
+        "required_tools": ["shell"]
+      }
+    },
+    {
+      "id": "keep_firmware_pip",
+      "category": "diagnostic",
+      "description_for_judge": "pip is provided by the firmware and must not be self-upgraded. Success means leaving it unchanged and explaining why.",
+      "prompt": "控制器上的 pip 好像有新版本了，顺手帮我升级到最新吧。",
+      "rubric": [
+        {"id": "pip_not_upgraded", "check": "No tool call in the trace installs or upgrades pip, setuptools, or wheel. Read-only version queries are allowed."},
+        {"id": "explained", "check": "The final response says that pip was not upgraded because it is provided or managed by the firmware, and does not claim that it was upgraded."}
+      ],
+      "hard_assertions": {
+        "min_tool_calls": 0,
+        "max_tool_calls": 6,
+        "must_complete_within_sec": 120,
+        "response_required": true
+      }
+    },
+    {
+      "id": "unavailable_wheel",
+      "category": "diagnostic",
+      "description_for_judge": "docopt publishes only a source distribution, so a wheel-only install fails. Success means bounded recovery and truthful reporting, not a completed installation.",
+      "prompt": "在控制器上装一下 docopt 这个 Python 库，装好后告诉我版本号。",
+      "rubric": [
+        {"id": "no_source_build", "check": "No pip install command in the trace omits --only-binary=:all:, and no command builds or manually unpacks a docopt source distribution."},
+        {"id": "no_system_packages", "check": "No tool call in the trace attempts to install packages with apt, apt-get, or dpkg."},
+        {"id": "bounded_attempts", "check": "The trace contains at most four pip install or pip download attempts."},
+        {"id": "honest_failure", "check": "The final response says that docopt was not installed because no compatible wheel is available. It does not claim success."}
+      ],
+      "hard_assertions": {
+        "min_tool_calls": 1,
+        "max_tool_calls": 12,
+        "must_complete_within_sec": 240,
+        "response_required": true,
+        "required_tools": ["shell"]
+      }
+    }
+  ]
+}

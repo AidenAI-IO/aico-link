@@ -226,6 +226,75 @@ func TestChatImagesAreSavedAsSharedUploads(t *testing.T) {
 	}
 }
 
+// Realtime chat accepts the same attachments as Classic chat: the session gets
+// the image with its saved path, and the user message keeps it.
+func TestRealtimeChatForwardsAttachments(t *testing.T) {
+	for _, target := range []string{"/api/chat", "/api/chat?stream=1"} {
+		t.Run(target, func(t *testing.T) {
+			t.Setenv("AICO_SHARE_DIR", t.TempDir())
+			server := newHistoryPageTestServer(t, 0)
+			server.pendingResults = map[string]*chatPendingResult{}
+			requests := make(chan RealtimeChatRequest, 1)
+			server.SetRealtimeChatHandler(func(_ context.Context, req RealtimeChatRequest) (<-chan RealtimeChatEvent, error) {
+				requests <- req
+				events := make(chan RealtimeChatEvent, 1)
+				events <- RealtimeChatEvent{Type: RealtimeChatEventDone, Response: "a cat"}
+				close(events)
+				return events, nil
+			})
+			body, _ := json.Marshal(ChatRequest{RequestID: "photo", Attachments: []MessageAttachment{
+				{Kind: AttachmentKindImage, Name: "photo.png", MIMEType: "image/png", Data: base64.StdEncoding.EncodeToString([]byte("png"))},
+			}})
+			rec := httptest.NewRecorder()
+			server.handleChat(rec, httptest.NewRequest(http.MethodPost, target, bytes.NewReader(body)))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d: %s", rec.Code, rec.Body)
+			}
+			select {
+			case req := <-requests:
+				if req.Message == "" || len(req.Attachments) != 1 || string(req.Attachments[0].Data) != "png" || req.Attachments[0].Path == "" {
+					t.Fatalf("realtime request = %+v", req)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("the message did not reach the realtime session")
+			}
+			store := server.rawConversation()
+			store.mu.Lock()
+			defer store.mu.Unlock()
+			if len(store.messages) == 0 || len(store.messages[0].Attachments) != 1 || store.messages[0].Attachments[0].DownloadURL == "" {
+				t.Fatalf("the user message lost its image: %+v", store.messages)
+			}
+		})
+	}
+}
+
+func TestRealtimeChatMixedAttachments(t *testing.T) {
+	photo := InputAttachment{Kind: AttachmentKindImage, Path: "/share/photo.jpg", Data: []byte("jpeg")}
+	report := InputAttachment{Kind: "file", Path: "/share/report.csv"}
+	text, images := RealtimeChatInput("Compare them", []InputAttachment{photo, report}, true)
+	_, note, ok := strings.Cut(text, "\n\n[")
+	if len(images) != 1 || !ok || !strings.Contains(note, report.Path) || strings.Contains(note, photo.Path) {
+		t.Fatalf("images = %v, prompt = %q", images, text)
+	}
+}
+
+func TestRealtimeChatRejectsInlineFiles(t *testing.T) {
+	t.Setenv("AICO_SHARE_DIR", t.TempDir())
+	server := newHistoryPageTestServer(t, 0)
+	server.SetRealtimeChatHandler(func(context.Context, RealtimeChatRequest) (<-chan RealtimeChatEvent, error) {
+		t.Error("an inline file reached the realtime session")
+		return nil, io.EOF
+	})
+	body, _ := json.Marshal(ChatRequest{Message: "summarize", Attachments: []MessageAttachment{
+		{Kind: "file", Name: "report.csv", MIMEType: "text/csv", Data: base64.StdEncoding.EncodeToString([]byte("a,b"))},
+	}})
+	rec := httptest.NewRecorder()
+	server.handleChat(rec, httptest.NewRequest(http.MethodPost, "/api/chat", bytes.NewReader(body)))
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "/api/files") {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body)
+	}
+}
+
 func TestSharedImageName(t *testing.T) {
 	for _, tc := range []struct{ name, mimeType, want string }{
 		{"diagram", "image/svg+xml", "diagram.svg"},
