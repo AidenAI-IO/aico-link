@@ -97,7 +97,7 @@ var touchpadMap = []byte{
 type hidState struct {
 	mu        sync.Mutex
 	peer      dbus.ObjectPath
-	bond      dbus.ObjectPath
+	devices   func() (managedObjects, error)
 	suspended bool
 	inputs    map[byte]*hidInput
 }
@@ -110,19 +110,38 @@ func (r *hidRead) ReadValue(options map[string]dbus.Variant) ([]byte, *dbus.Erro
 
 type hidInput struct {
 	hidRead
-	backend   *blueZBackend
-	path      dbus.ObjectPath
-	notifying bool
+	backend        *blueZBackend
+	path           dbus.ObjectPath
+	subscriptionMu sync.Mutex
+	subscriber     dbus.ObjectPath
+	subscribedAt   time.Time
 }
 
 func (r *hidInput) StartNotify() *dbus.Error { return r.subscribe(true) }
 func (r *hidInput) StopNotify() *dbus.Error  { return r.subscribe(false) }
 
 func (r *hidInput) subscribe(enabled bool) *dbus.Error {
+	// BlueZ provides no device argument to StartNotify. Identify the sole
+	// connected central now, even if the rescan worker still sees its predecessor.
+	r.subscriptionMu.Lock()
+	defer r.subscriptionMu.Unlock()
 	b := r.backend
+	var subscriber dbus.ObjectPath
+	if enabled {
+		objects, err := b.hid.devices()
+		if err != nil {
+			return dbus.NewError("org.bluez.Error.Failed", nil)
+		}
+		connected := connectedDevicePaths(objects)
+		if len(connected) != 1 {
+			return dbus.NewError("org.bluez.Error.NotAuthorized", nil)
+		}
+		subscriber = connected[0]
+	}
 	b.hid.mu.Lock()
 	defer b.hid.mu.Unlock()
-	r.notifying = enabled
+	r.subscriber = subscriber
+	r.subscribedAt = time.Now()
 	b.updateHIDReadyLocked()
 	b.requestRescan()
 	return nil
@@ -146,6 +165,7 @@ func (c *hidControl) WriteValue(data []byte, options map[string]dbus.Variant) *d
 }
 
 func (b *blueZBackend) exportHID() error {
+	b.hid.devices = b.getManagedObjects
 	b.hid.inputs = make(map[byte]*hidInput)
 	_, err := b.exportGattObject(hidServicePath, blueZGattServiceInterface, prop.Map{
 		blueZGattServiceInterface: {
@@ -226,11 +246,12 @@ func (b *blueZBackend) exportHID() error {
 
 func (b *blueZBackend) updateHIDReadyLocked() {
 	ready := b.hidAllowedLocked() &&
-		b.hid.inputs[KeyboardReport].notifying && b.hid.inputs[b.service.pointerReport].notifying
+		b.hid.inputs[KeyboardReport].subscriber == b.hid.peer &&
+		b.hid.inputs[b.service.pointerReport].subscriber == b.hid.peer
 	b.service.status.update(func(s *RuntimeStatus) { s.HIDReady = ready })
 }
 
-func (b *blueZBackend) reconcileHID(objects managedObjects, trusted dbus.ObjectPath, bonds int, opened time.Time) error {
+func (b *blueZBackend) reconcileHID(objects managedObjects, trusted dbus.ObjectPath, bonds int, opened, scanStarted time.Time) error {
 	if !b.service.hidEnabled {
 		return nil
 	}
@@ -245,16 +266,16 @@ func (b *blueZBackend) reconcileHID(objects managedObjects, trusted dbus.ObjectP
 		b.hid.suspended = false
 	}
 	b.hid.peer = peer
-	// BlueZ retains CCC subscriptions for a bonded central. Keep them
-	// through link loss, but never transfer them to a replacement bond.
-	if b.hid.bond.IsValid() && (bonds != 1 || trusted != b.hid.bond) {
-		for _, r := range b.hid.inputs {
-			r.notifying = false
+	// A bonded central retains its CCC across disconnects. A subscription
+	// can also precede pairing completion or arrive during this rescan.
+	for _, input := range b.hid.inputs {
+		if !input.subscriber.IsValid() || input.subscribedAt.After(scanStarted) {
+			continue
 		}
-		b.hid.bond = ""
-	}
-	if bonds == 1 && trusted.IsValid() {
-		b.hid.bond = trusted
+		device := objects[input.subscriber][blueZDeviceInterface]
+		if !variantBool(device, "Paired") && !variantBool(device, "Connected") {
+			input.subscriber = ""
+		}
 	}
 	b.hid.mu.Unlock()
 	// System Bluetooth pairing has no companion Wake subscription.
@@ -280,7 +301,7 @@ func (b *blueZBackend) notifyHID(id byte, value []byte) error {
 	b.hid.mu.Lock()
 	defer b.hid.mu.Unlock()
 	input := b.hid.inputs[id]
-	if !b.hidAllowedLocked() || input == nil || !input.notifying {
+	if !b.hidAllowedLocked() || input == nil || input.subscriber != b.hid.peer {
 		return fmt.Errorf("%w: BLE HID report %d requires a single trusted, subscribed phone", ErrBluetoothUnavailable, id)
 	}
 	// Send keystrokes only to BlueZ's unique bus owner. Never cache them

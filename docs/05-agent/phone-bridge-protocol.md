@@ -162,7 +162,9 @@ The board writes the latest complete environment to the `environment` field of
 Agent runtime context and internal routing. The status also reports
 `hid_connection_id`, a board-generated identifier for the current Bluetooth
 HID session. It is stable across WebSocket and HTTP transport changes and is
-cleared when the BLE service reports that HID is no longer ready. Runtime context carries compact
+cleared when the Agent observes a not-ready HID status. A failed BLE query
+or a loss and recovery between polls that no other refresh observes leaves
+the ID unchanged and may preserve cached screen dimensions. Runtime context carries compact
 state facts such as connection status, app foreground/background state,
 return-entry visibility, PiP/Dynamic Island visibility state, Android FGS
 Bridge state, system type/version, language/region/timezone, screen dimensions,

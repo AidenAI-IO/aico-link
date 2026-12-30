@@ -36,6 +36,7 @@ func newTestHIDService(t *testing.T, service *Service) (*blueZBackend, *hidTestB
 	if err := b.exportObjects(); err != nil {
 		t.Fatal(err)
 	}
+	b.hid.devices = func() (managedObjects, error) { return fakePhone(), nil }
 	service.setBackend(b)
 	return b, bus
 }
@@ -49,7 +50,7 @@ func fakePhone() managedObjects {
 func StartTestHID(t *testing.T) (string, func() map[byte][][]byte) {
 	t.Helper()
 	b, bus := newTestHID(t, true)
-	if err := b.reconcileHID(fakePhone(), testPhone, 1, time.Time{}); err != nil {
+	if err := b.reconcileHID(fakePhone(), testPhone, 1, time.Time{}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	ids := make(map[dbus.ObjectPath]byte)

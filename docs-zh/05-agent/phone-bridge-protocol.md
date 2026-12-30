@@ -151,7 +151,8 @@ App 也可以主动发送事件消息。事件复用 `BridgeCommandResponse` 的
 并保留 `app_state`、`return_entry`、`return_entry_available`、`pip_bridge_enabled`
 和 `fgs_bridge_enabled`，供 Agent 运行时上下文和内部路由使用。状态中还报告
 `hid_connection_id`，这是开发板为当前蓝牙 HID 会话生成的标识符。它在 WebSocket
-和 HTTP 传输切换时保持不变，并在 BLE 服务报告 HID 不再就绪时被清除。运行时上下文携带
+和 HTTP 传输切换时保持不变，并在 Agent 观察到 HID 不再就绪时被清除。
+如果 BLE 查询失败，或 HID 在两次轮询间中断并恢复且没有其他刷新观察到中断，标识符保持不变，缓存的尺寸也可能继续有效。运行时上下文携带
 紧凑的状态事实，例如连接状态、App 前台/后台状态、返回入口可见性、PiP/灵动岛可见状态、
 Android FGS Bridge 状态、系统类型/版本、语言/地区/时区、屏幕尺寸，以及已确认可打开的
 第三方候选 App。每次对话运行前，Agent 会根据实时的 Phone Bridge 和 BLE 能力，单独

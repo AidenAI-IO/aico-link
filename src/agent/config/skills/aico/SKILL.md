@@ -420,7 +420,7 @@ Classify the failing layer before changing the route:
 | `permission_denied` | Corresponding system permission page | Ask the user to grant it, then repeat the same logical operation; public tools generate a new command ID |
 | Launch acknowledged but screen unchanged | Fresh screenshot and app state | Treat as unverified; wait, search, or use visible UI fallback |
 | Pointer/touch is offset | `device_type`, `pointer_mode`, `hid_connection_id` | Correct platform, reboot the entire board, reconnect Bluetooth, verify the new session and screenshot, then recalibrate; do not blind-click repeatedly |
-| Screenshot fails or returns `SERVICE_RECOVERING` | Frame-service health, socket, and log | Pause all UI input; run `frame_service_cli --socket /run/frame_service/frame_service.sock restart`, fall back to `systemctl restart aico-frame.service` when needed, and obtain a new screenshot |
+| Screenshot fails or returns `SERVICE_RECOVERING` | Selected screen source | Pause input. For wireless, check Wi-Fi and restore the active sharing session in Aico App. For HDMI, check the frame service as described below. Obtain a fresh screenshot before resuming input. |
 | BLE connected but no background result | Wake subscriber, board network, queue result | Remember BLE is only a hint; verify the phone can reach the Agent over USB or authenticated Wi-Fi and wait or return foreground |
 
 Useful non-destructive checks include:
@@ -433,8 +433,13 @@ frame_service_cli --socket /run/frame_service/frame_service.sock health
 ls -l /run/frame_service/frame_service.sock /run/audio_service/audio_service.sock /run/ble_service/ble_service.sock
 ```
 
-If a screenshot still fails after the read-only checks, recover the owning frame service before
-sending any UI input:
+When a screenshot fails, pause UI input and check the selected source in Aico App.
+
+- In wireless mode, check Wi-Fi connectivity and the active receiver. Restore screen sharing
+  in Aico App, reconnect AirPlay or wireless ADB if selected, and verify a fresh screenshot
+  before resuming input. The wireless path does not use `frame_service`.
+- For wired HDMI capture, check the frame service status, socket and log. If the screenshot
+  still fails, restart the frame service with the following command.
 
 ```sh
 frame_service_cli --socket /run/frame_service/frame_service.sock restart

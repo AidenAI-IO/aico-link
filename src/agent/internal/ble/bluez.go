@@ -775,6 +775,7 @@ func (b *blueZBackend) rescanBluetoothState() error {
 	b.stateMu.Lock()
 	opened := b.pairingOpenedAt
 	b.stateMu.Unlock()
+	scanStarted := time.Now()
 	objects, err := b.getManagedObjects()
 	if err != nil {
 		return err
@@ -791,7 +792,7 @@ func (b *blueZBackend) rescanBluetoothState() error {
 		trustedProps = objects[trusted][blueZDeviceInterface]
 	}
 	b.updateDeviceStatus(trusted, trustedProps, bondedCount)
-	if err := b.reconcileHID(objects, trusted, bondedCount, opened); err != nil {
+	if err := b.reconcileHID(objects, trusted, bondedCount, opened, scanStarted); err != nil {
 		return err
 	}
 	if !b.connectionsEnabled() {

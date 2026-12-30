@@ -34,7 +34,7 @@ func TestHIDProfileAndReportGuards(t *testing.T) {
 	}
 	rescan := func(devices managedObjects, bonds int) {
 		t.Helper()
-		if err := b.reconcileHID(devices, testPhone, bonds, time.Time{}); err != nil {
+		if err := b.reconcileHID(devices, testPhone, bonds, time.Time{}, time.Now()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -108,12 +108,56 @@ func TestHIDProfileAndReportGuards(t *testing.T) {
 	}
 }
 
+func TestHIDReplacementBeforeRescan(t *testing.T) {
+	for _, earlyPointer := range []bool{true, false} {
+		b, _ := newTestHID(t, true)
+		scan := func(objects managedObjects, peer dbus.ObjectPath, started time.Time) {
+			t.Helper()
+			b.trustedDevice = peer
+			if err := b.reconcileHID(objects, peer, len(objects), time.Time{}, started); err != nil {
+				t.Fatal(err)
+			}
+		}
+		subscribe := func(id byte) {
+			t.Helper()
+			if err := b.hid.inputs[id].StartNotify(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		scan(fakePhone(), testPhone, time.Now())
+		subscribe(KeyboardReport)
+		subscribe(TouchpadReport)
+		stale := time.Now()
+		const next = dbus.ObjectPath("/org/bluez/hci0/dev_00_11_22_33_44_66")
+		replacement := managedObjects{next: fakePhone()[testPhone]}
+		b.hid.devices = func() (managedObjects, error) { return replacement, nil }
+		subscribe(KeyboardReport)
+		if earlyPointer {
+			subscribe(TouchpadReport)
+		}
+		if b.service.Status().HIDReady {
+			t.Fatal("replacement subscription used for previous phone")
+		}
+		scan(nil, "", stale)
+		scan(replacement, next, time.Now())
+		if b.service.Status().HIDReady != earlyPointer {
+			t.Fatal("wrong subscription owner after replacement")
+		}
+		if !earlyPointer {
+			subscribe(TouchpadReport)
+			if !b.service.Status().HIDReady {
+				t.Fatal("replacement keyboard subscription lost")
+			}
+		}
+	}
+}
+
 func TestHIDAndroidScreen(t *testing.T) {
 	b, bus := newTestHIDService(t, NewBoardService(8, "Android"))
 	if b.hid.inputs[TouchscreenReport] == nil || b.hid.inputs[TouchpadReport] != nil {
 		t.Fatal("wrong Android descriptor")
 	}
-	if err := b.reconcileHID(fakePhone(), testPhone, 1, time.Time{}); err != nil {
+	if err := b.reconcileHID(fakePhone(), testPhone, 1, time.Time{}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	for _, r := range b.hid.inputs {
