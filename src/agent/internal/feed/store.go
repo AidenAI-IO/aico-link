@@ -82,6 +82,9 @@ const (
 	NotifyFailed  = "failed"
 )
 
+// A user cancellation applies to the item ID even after a content update.
+const skipCancelledByUser = "cancelled by user"
+
 type Source struct {
 	Type string `json:"type"`
 	// Ref identifies the cited record: a memory ID, a notification context
@@ -275,8 +278,9 @@ func (s *Store) PublishFrom(in Item, base *Item) (Item, error) {
 		// Only a requested time still ahead reschedules a delivered item; a
 		// past one, even after the delivery, is the matter already notified.
 		requested := in.NotifyAt.After(now) && (old.Notification.At == nil || in.NotifyAt.After(*old.Notification.At))
-		disliked := old.Kind == KindDiscovery && s.feedback[old.ID].Value == Dislike
-		if disliked || (old.Delivered() && !requested) {
+		cancelled := old.Notification.Status == NotifySkipped && old.Notification.Reason == skipCancelledByUser
+		keepDiscovery := old.Kind == KindDiscovery && (cancelled || s.feedback[old.ID].Value == Dislike)
+		if keepDiscovery || (old.Delivered() && !requested) {
 			item.NotifyAt, item.Notification = old.NotifyAt, old.Notification
 		}
 		next[index] = item

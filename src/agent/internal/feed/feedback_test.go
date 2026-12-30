@@ -93,15 +93,66 @@ func TestDiscoveryFeedbackAndSkipAreAtomic(t *testing.T) {
 	if len(s.Pending()) != 0 {
 		t.Fatal("in-flight evaluation requeued a disliked item")
 	}
-	if _, err = s.SetFeedback(original.ID, Like); err != nil {
-		t.Fatal(err)
-	}
-	if err = s.WithdrawFeedback(original.ID); err != nil {
-		t.Fatal(err)
-	}
-	got, _ := s.Get(original.ID)
-	if got.Notification.Status != NotifySkipped || got.Body != it.Body || s.Snapshot().Feedback(got.ID) != "" {
-		t.Fatalf("after withdrawal: %+v", got)
+}
+
+func TestDiscoveryCorrectionAfterSkip(t *testing.T) {
+	for _, op := range []string{"withdraw", "like", "reset", "delivery window"} {
+		t.Run(op, func(t *testing.T) {
+			s, c, dir := newTestStore(t)
+			it := item("Concert")
+			it.DedupeKey, it.Kind, it.FeedbackTopic = "show", KindDiscovery, "live_music"
+			original, err := s.Publish(it)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if op != "delivery window" {
+				if _, err = s.SetFeedback(original.ID, Dislike); err != nil {
+					t.Fatal(err)
+				}
+			}
+			wantVote := ""
+			switch op {
+			case "withdraw":
+				err = s.WithdrawFeedback(original.ID)
+			case "like":
+				wantVote = Like
+				_, err = s.SetFeedback(original.ID, Like)
+			case "reset":
+				err = s.ResetFeedback()
+			case "delivery window":
+				c.add(PendingNotificationTTL)
+				err = s.SkipStaleNotifications()
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			s, err = Open(dir, c.now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			base, ok := s.Get(original.ID)
+			if !ok || base.Notification.Status != NotifySkipped {
+				t.Fatalf("after %s: %+v", op, base)
+			}
+			if vote := s.Snapshot().Feedback(original.ID); vote != wantVote {
+				t.Fatalf("vote = %q, want %q", vote, wantVote)
+			}
+			it.Body = "New venue"
+			it.NotifyAt = c.now().Add(time.Hour)
+			got, err := s.PublishFrom(it, &base)
+			if err != nil || got.ID != original.ID || got.Body != it.Body {
+				t.Fatalf("correction: %+v, %v", got, err)
+			}
+			if op == "delivery window" {
+				if got.Notification.Status != NotifyPending || !got.NotifyAt.Equal(it.NotifyAt) {
+					t.Fatalf("missed window prevented rescheduling: %+v", got)
+				}
+				return
+			}
+			if got.Notification.Status != NotifySkipped || !got.NotifyAt.Equal(base.NotifyAt) || len(s.Pending()) != 0 {
+				t.Fatalf("correction requeued a cancelled discovery: %+v", got.Notification)
+			}
+		})
 	}
 }
 

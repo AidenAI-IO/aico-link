@@ -169,8 +169,8 @@ func (s *Store) SetFeedback(id, value string) (Item, error) {
 	next[id] = r.withSources(it)
 	items := s.items
 	if it.Kind == KindDiscovery && value == Dislike && it.Notification.Status == NotifyPending {
-		// Delivery history survives a feedback reset. Do not copy the vote into it.
-		it.Notification = Notification{Status: NotifySkipped, At: &now}
+		// Keep the cancellation in delivery history independently of the vote.
+		it.Notification = Notification{Status: NotifySkipped, At: &now, Reason: skipCancelledByUser}
 		items = slices.Clone(items)
 		items[i] = it
 	}

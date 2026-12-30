@@ -179,7 +179,7 @@ type Preferences struct {
 | 待发时收到 Dislike | 原子保存反馈并将 `pending` 改为 `skipped`，保留条目 |
 | 已发送或已在应用内展示后收到 Dislike | 保留 `sent` 或 `in_app` 及投递历史 |
 | 同一 ID 更新，当前反馈仍为 Dislike | `PublishFrom` 按存储中的最新反馈保留通知状态，禁止重新置为 `pending` |
-| 撤销 Dislike、改为 Like 或重置反馈 | 不补发已跳过的通知 |
+| 撤销 Dislike、改为 Like 或重置反馈 | 后续更正同一 ID 时只更新内容，用户已取消的通知保持 `skipped`，重启后仍然有效 |
 | 新 ID | 按原通知策略处理 |
 
 涉及通知的反馈写入先获取 `dispatchMu`，再获取存储锁，与投递及评估提交串行执行。若反馈先提交，发送前复查时排除该条目。若投递已完成，保留投递结果。写入失败时反馈和通知状态均不变。

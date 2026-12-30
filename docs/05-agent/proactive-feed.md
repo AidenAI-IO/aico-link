@@ -197,7 +197,7 @@ Delivery outcomes:
 | The App can receive the command in the background | The board sends `notification_send` and marks the item `sent` after the App accepts it. Just before sending, the board excludes deleted, cleared or postponed items, checks that the feed is still enabled and applies the latest frequency setting. An evaluation ready to publish waits for the send to finish. |
 | The App is unreachable or the board fails to send | The item stays `pending`. After an MCU wake, the board waits up to 60 seconds for Wi-Fi and the App. It retries when the phone reconnects or the App's ability to receive commands in the background changes, until the item expires or its notification window passes. The board still schedules a wake-up for items due later. |
 | A pending item without `expires_at` is 24 hours or more past `notify_at` | The item is marked `skipped` and stays in the feed until its 30-day retention ends. |
-| Dislike on a pending discovery | The notification becomes `skipped`. Updates while disliked cannot requeue it. Undoing, changing or resetting the reaction does not resend it. Ordinary notifications are unaffected. |
+| Dislike on a pending discovery | The notification becomes `skipped`. Later corrections to that item cannot requeue it, even if the user withdraws, changes or resets feedback. Ordinary notifications are unaffected. |
 | The item cites phone data the user no longer shares | The item is marked `skipped`. |
 | The item cites phone data, and the App has not reported `connected_apps` yet, or not since it reconnected | The item stays `pending` until the report arrives. Other items are sent. |
 | The App answers and rejects the notification | The item is marked `failed` and is not retried. |

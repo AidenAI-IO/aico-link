@@ -179,7 +179,7 @@ Reactions on ordinary items leave pending notifications intact. Pre-send refresh
 | Dislike before dispatch | Atomically save feedback and change `pending` to `skipped`. Keep the item |
 | Dislike after delivery or in-app display | Preserve `sent` or `in_app` and delivery history |
 | Update to the same ID while Dislike remains active | `PublishFrom` checks the latest stored reaction and preserves the current state. Never requeue as `pending` |
-| Withdraw Dislike, change to Like or reset feedback | Do not resend a skipped notification |
+| Withdraw Dislike, change to Like or reset feedback | Later corrections to the same ID update the content but keep the user-cancelled notification `skipped`, even after a restart |
 | New ID | Apply the existing notification policy |
 
 Feedback writes that affect delivery acquire `dispatchMu` before the store lock to serialize with dispatch and evaluation commits. If the reaction commits first, the final pre-send check excludes the item. If delivery already completed, preserve its outcome. A failed write leaves both the reaction and the notification state intact.
