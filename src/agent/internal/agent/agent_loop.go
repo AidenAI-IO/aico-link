@@ -127,6 +127,7 @@ type AgentLoop struct {
 	// onTakeover runs before a run hands over to the user.
 	onTakeover func()
 	verifyOnly bool
+	loopReview *workerLoopReview
 	// VerifyModel handles read-only post-action verification turns for single
 	// preplanned voice inputs (verifyOnly=true) with minimized reasoning.
 	VerifyModel llms.Model
@@ -194,6 +195,11 @@ func (req RunRequest) runAgentSession(ctx context.Context, loop AgentLoop, worke
 	loop.SteerProvider = req.SteerProvider
 	loop.FinalSteerProvider = req.FinalSteerProvider
 	loop.SteerWaiter = req.SteerWaiter
+	if task := req.Worker; task != nil && !task.Silent && task.Kind != agenttask.KindRecap &&
+		workerModel != nil && loop.loopGuardPolicy().cfg.enabled() {
+		loop.loopReview = &workerLoopReview{model: workerModel}
+		loop.loopReview.resetGoal(task.Prompt)
+	}
 	if req.Worker != nil && req.Worker.Kind == agenttask.KindGUI {
 		loop.firstStep = req.Worker.FirstStep
 		loop.deferredRecall = req.deferredRecall
@@ -352,6 +358,9 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 	// Worker may still need read-only observation. Inputs are guarded below.
 	turnOptions := append([]llms.CallOption{}, callOptions...)
 	turnOptions = append(turnOptions, llms.WithTools(parser.toolsAsLLM()))
+	if l.loopReview != nil && l.loopReview.finalOnly {
+		turnOptions = append(turnOptions, llms.WithToolChoice("none"))
+	}
 	if err := l.guardContextBudgetBeforeLLM(ctx, llmExecutor, turnOptions); err != nil {
 		return "", iterationContinue, err
 	}
@@ -516,6 +525,9 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 			choice.Content = workerReplyText(choice)
 			contentResp, progressOnly = l.workerOutput(ctx, historyResp)
 		}
+		if l.loopReview != nil && l.loopReview.finalOnly && (progressOnly || isEmptyModelTurn(*choice) || len(choice.ToolCalls) != 0 || choice.FuncCall != nil) {
+			return l.finishStopDecision(ctx, policy, policy.terminate(StopReasonLoopDetected, "Worker did not provide a final answer after review"))
+		}
 		if progressOnly {
 			// A standalone progress report consumes a turn, not the task.
 			if err := llmExecutor.AppendMessage(messages.ConvertChoiceToContextManagerMessage(*choice)); err != nil {
@@ -652,6 +664,7 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 	if singleInput && l.firstStepMayBeDeterministic() {
 		toolCtx = context.WithValue(toolCtx, deterministicStepKey{}, true)
 	}
+	var reviewRejected bool
 	toolExecution := l.executeToolCall(toolCtx, ToolCallExecution{
 		Specs:  toolSpecs,
 		Action: action,
@@ -664,10 +677,14 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 				return result, false
 			}
 			result, allowed = DefaultBeforeToolCall(ctx, call)
-			if !allowed || toolExecutionHooks == nil {
-				return result, allowed
+			if allowed && toolExecutionHooks != nil {
+				result, allowed = toolExecutionHooks.BeforeToolCall(ctx, call)
 			}
-			return toolExecutionHooks.BeforeToolCall(ctx, call)
+			if allowed && l.loopReview != nil {
+				result, allowed = l.loopReview.before(ctx, call, policy)
+				reviewRejected = !allowed
+			}
+			return result, allowed
 		},
 		After:          after,
 		Callback:       l.CallbacksHandler,
@@ -682,7 +699,13 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 	}
 	name := toolExecution.Call.Spec.Name
 	// Evaluate the raw device frame before assembling the model's screenshot caption.
-	decision := policy.afterExecution(&toolExecution)
+	var decision TerminationDecision
+	if reviewRejected {
+		decision = l.loopReview.stop
+	} else {
+		decision = policy.afterExecution(&toolExecution)
+		l.loopReview.observe(&toolExecution, decision, policy.lastResultHash)
+	}
 	memoryTurn := l.conact != nil && isConactTool(name) && !toolExecution.Result.IsError() && toolExecution.Error == nil
 	if l.Recorder != nil && memoryTurn && name == conactFold {
 		// A successful fold replaces its own tool exchange with the memory block.
@@ -1195,6 +1218,9 @@ func (l *AgentLoop) persistSteer(ctx context.Context, executor *executor.LLMExec
 	// the model as an empty message while being recorded as the placeholder.
 	l.verifyOnly = false
 	steer.Content = steerHumanMessageContent(steer)
+	if l.loopReview != nil {
+		l.loopReview.resetGoal(steer.Content)
+	}
 
 	// Persist the interrupt notice and new instruction together. The
 	// instruction keeps its send time, which can be earlier than when the loop
