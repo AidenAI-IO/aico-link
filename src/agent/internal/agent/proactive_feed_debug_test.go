@@ -121,12 +121,12 @@ func TestProactiveFeedRecordsEvaluationOutcomes(t *testing.T) {
 	now := h.clock.now()
 	h.saveState(feed.RunState{LastTickAt: now.Add(-5 * time.Hour), LastFullEvalAt: now.Add(-time.Hour)})
 	h.material = func() *feedMaterial { return &feedMaterial{} }
-	h.service.evaluateOnce(context.Background(), nil)
+	h.service.evaluateOnce(context.Background())
 
 	h.material = func() *feedMaterial { return &feedMaterial{newReasons: []string{"conversation"}} }
 	h.evaluate = func(context.Context, *feedAgentRun) error { return errSilentTaskUnconfirmed }
 	h.clock.add(feed.TickInterval)
-	h.service.evaluateOnce(context.Background(), nil)
+	h.service.evaluateOnce(context.Background())
 
 	runs := h.service.debug.summaries(feedDebugEvaluation)
 	if len(runs) != 2 {
@@ -451,7 +451,7 @@ func TestProactiveFeedFinishesACappedManualFullReview(t *testing.T) {
 		t.Fatalf("state = %+v, want the capped full review still due", state)
 	}
 	h.clock.add(feed.FollowUpDelay)
-	h.service.evaluateOnce(context.Background(), nil)
+	h.service.evaluateOnce(context.Background())
 	if len(full) != 2 || !full[1] {
 		t.Fatalf("full = %v, want the follow-up to finish the full review", full)
 	}

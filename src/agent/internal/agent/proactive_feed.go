@@ -278,7 +278,7 @@ func (s *proactiveFeedService) maybeEvaluate() {
 	go func() {
 		defer s.wg.Done()
 		defer cancel()
-		s.evaluateOnce(ctx, manual)
+		s.runEvaluation(ctx, manual)
 		s.mu.Lock()
 		s.evaluating, s.evalCancel, s.evalWakeAt = false, nil, time.Time{}
 		s.mu.Unlock()
@@ -286,10 +286,16 @@ func (s *proactiveFeedService) maybeEvaluate() {
 	}()
 }
 
-// evaluateOnce runs independently of foreground work and live voice. A manual
-// run calls the model even without new material. The outcome is recorded for
-// the debug page.
-func (s *proactiveFeedService) evaluateOnce(ctx context.Context, manual *feedManualRun) (outcome, detail string) {
+// evaluateOnce runs one scheduled evaluation independently of foreground work
+// and live voice.
+func (s *proactiveFeedService) evaluateOnce(ctx context.Context) {
+	s.runEvaluation(ctx, nil)
+}
+
+// runEvaluation runs one evaluation, scheduled or requested from the debug
+// page. A manual run calls the model even without new material. The outcome is
+// recorded for the debug page.
+func (s *proactiveFeedService) runEvaluation(ctx context.Context, manual *feedManualRun) (outcome, detail string) {
 	generation, state := s.snapshot()
 	now := s.now()
 	cfg := s.config()

@@ -294,7 +294,7 @@ func TestProactiveFeedDiscoveryDocumentChanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.service.evaluateOnce(context.Background(), nil) // Full review sets the baseline.
+	h.service.evaluateOnce(context.Background()) // Full review sets the baseline.
 	check := func(want ...string) {
 		t.Helper()
 		// Exercise repeated regular checks within one full evaluation interval.
@@ -320,7 +320,7 @@ func TestProactiveFeedDiscoveryDocumentChanges(t *testing.T) {
 			}
 			return nil
 		}
-		h.service.evaluateOnce(context.Background(), nil)
+		h.service.evaluateOnce(context.Background())
 		if h.evals != calls+1 {
 			t.Fatal("a document edit should trigger a regular review")
 		}

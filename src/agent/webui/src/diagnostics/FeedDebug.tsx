@@ -425,10 +425,22 @@ function RunDetail({ id, live }: { id: string; live: boolean }) {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     async function load() {
+      // Each attempt has its own timeout, so a stalled read cannot stop the
+      // retries; unmounting still cancels it.
+      const attempt = new AbortController();
+      const cancel = () => attempt.abort();
+      controller.signal.addEventListener("abort", cancel);
+      const deadline = setTimeout(
+        () =>
+          attempt.abort(
+            new DOMException("the request timed out", "TimeoutError"),
+          ),
+        10000,
+      );
       try {
         const next = await requestJSON<FeedDebugRun>(
           `/api/debug/feed/runs/${encodeURIComponent(id)}`,
-          { signal: controller.signal },
+          { signal: attempt.signal },
         );
         setRun(next);
         setError("");
@@ -440,6 +452,9 @@ function RunDetail({ id, live }: { id: string; live: boolean }) {
         // until it ends; a run no longer kept (404) is gone for good.
         const gone = cause instanceof HTTPError && cause.status === 404;
         if (live && !gone) timer = setTimeout(load, 2000);
+      } finally {
+        clearTimeout(deadline);
+        controller.signal.removeEventListener("abort", cancel);
       }
     }
     void load();

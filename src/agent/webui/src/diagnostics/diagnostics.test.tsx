@@ -414,6 +414,41 @@ describe("diagnostic views", () => {
       "preview",
     );
   });
+  it("times out a stalled run detail request and tries again", async () => {
+    const run = {
+      id: "run_stall",
+      type: "evaluation",
+      trigger: "scheduled",
+      started_at: "2026-12-21T10:00:00Z",
+      call_count: 0,
+    };
+    let attempts = 0;
+    const fetch = vi.fn(async (url: string, options?: RequestInit) => {
+      if (url !== "/api/debug/feed/runs/run_stall")
+        return json(feedSnapshot([run], true));
+      attempts++;
+      if (attempts === 1)
+        return new Promise<Response>((_, reject) =>
+          options?.signal?.addEventListener("abort", () =>
+            reject(new DOMException("The request timed out.", "AbortError")),
+          ),
+        );
+      return json({ ...run, detail: "collecting material" });
+    });
+    vi.stubGlobal("fetch", fetch);
+    render(
+      <Provider store={createStore()}>
+        <FeedDebugPanel />
+      </Provider>,
+    );
+    await flush();
+    fireEvent.click(screen.getByRole("button", { name: /Regular check/ }));
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(screen.getByText(/Could not load the run/)).toBeTruthy();
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+    expect(attempts).toBe(2);
+    expect(screen.getByText("collecting material")).toBeTruthy();
+  });
   it("gives up on a manual run request that never answers", async () => {
     const fetch = vi.fn(async (url: string, options?: RequestInit) => {
       if (url === "/api/debug/feed/run")
