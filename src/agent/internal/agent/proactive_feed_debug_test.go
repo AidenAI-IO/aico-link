@@ -459,3 +459,20 @@ func TestProactiveFeedFinishesACappedManualFullReview(t *testing.T) {
 		t.Fatalf("state = %+v, want the full review finished", state)
 	}
 }
+
+func TestProactiveFeedManualRunRetriesDroppedMaterial(t *testing.T) {
+	h := newFeedHarness(t)
+	now := h.clock.now()
+	key := h.material().key()
+	h.saveState(feed.RunState{LastTickAt: now.Add(-time.Hour), LastFullEvalAt: now.Add(-time.Hour), Failures: feedMaxFailures, FailedMaterial: key})
+	h.runManual(false)
+	if h.evals != 1 {
+		t.Fatalf("evals = %d, want a manual run to call the model on material past the failure limit", h.evals)
+	}
+	if state := h.state(); state.Failures != 0 || state.FailedMaterial != "" {
+		t.Fatalf("state = %+v, want the successful run to clear the failures", state)
+	}
+	if runs := h.service.debug.summaries(feedDebugEvaluation); runs[0].Outcome != feedOutcomeCommitted {
+		t.Fatalf("outcome = %q, want committed", runs[0].Outcome)
+	}
+}

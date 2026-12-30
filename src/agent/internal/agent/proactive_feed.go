@@ -357,7 +357,9 @@ func (s *proactiveFeedService) runEvaluation(ctx context.Context, manual *feedMa
 		return feedOutcomeNoNewMaterial, ""
 	}
 	key := material.key()
-	if state.FailedMaterial == key && state.Failures >= feedMaxFailures {
+	// A manual run is an explicit request to call the model, so only
+	// scheduled runs give up on material that keeps failing.
+	if manual == nil && state.FailedMaterial == key && state.Failures >= feedMaxFailures {
 		s.warn("dropping material after %d failed evaluations", state.Failures)
 		s.update(generation, func(st *feed.RunState) {
 			st.Progress = material.progress
