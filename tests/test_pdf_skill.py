@@ -80,7 +80,7 @@ def fits_inline(output: str) -> bool:
 
     Larger results are cut to a preview, losing text and the continuation.
     """
-    cjk = len(re.findall(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7a3]", output))
+    cjk = len(re.findall(r"[\u1100-\u11ff\u3040-\u30ff\u3400-\u9fff\ua960-\ua97f\uac00-\ud7ff]", output))
     size = len(output.encode())
     return size <= 8 * 1024 and cjk + (size - 3 * cjk + 3) // 4 <= 2000
 
@@ -174,6 +174,27 @@ class PDFSkillTest(unittest.TestCase):
         out = self.ok("search", path, *terms)
         self.assertTrue(fits_inline(out))
         self.assertIn("complete: true", out)
+
+    def test_following_cut_page_lists_finds_every_hit(self):
+        terms = [f"needle{letter}" for letter in "abcdefghij"]
+        path = make_pdf(self.dir / "a.pdf", [terms if page % 2 else ["filler"] for page in range(300)])
+        args, found = [], set()
+        for _ in range(10):
+            out = self.ok("search", path, *args, *terms)
+            self.assertTrue(fits_inline(out))
+            listed = re.search(r'"needlea": pages ([\d, ]+)', out).group(1)
+            found |= {int(page) for page in re.findall(r"\d+", listed)}
+            more = re.search(r"page lists cut.*(--pages) (\S+)\)", out)
+            if not more:
+                break
+            self.assertNotIn("the page lists above include them", out)
+            args = list(more.groups())
+        self.assertEqual(found, set(range(2, 301, 2)))
+
+    def test_search_accepts_terms_that_start_with_a_dash(self):
+        path = make_pdf(self.dir / "a.pdf", [["Storage -40 C"], ["filler"]])
+        self.assertIn('"-40 C": pages 1', self.ok("search", path, "--", "-40 C"))
+        self.assertIn('"-40": pages 1', self.ok("search", path, "--pages", "1", "--", "-40", "torque"))
 
     def test_search_accepts_a_page_list(self):
         path = make_pdf(self.dir / "a.pdf", [[f"needle{page}"] for page in range(1, 7)])
@@ -276,18 +297,21 @@ class PDFSkillTest(unittest.TestCase):
     def test_following_the_continuation_reads_every_line_once(self):
         lines = [[f"p{page}line{i:02d}" for i in range(40)] for page in range(3)]
         path = make_pdf(self.dir / "a.pdf", lines)
-        args = ["read", str(path), "--pages", "1-3"]
-        seen = []
-        for _ in range(40):
-            code, out, err = self.in_process(*args, TEXT_BUDGET=300)
-            self.assertEqual(code, 0, err)
-            self.assertLess(len(out.encode()), 1000)
-            seen += re.findall(r"p\dline\d\d", out)
-            more = re.search(r"continue with: (--pages \S+ --from-line \d+)", out)
-            if not more:
-                break
-            args = ["read", str(path), *more.group(1).split()]
-        self.assertEqual(seen, sum(lines, []))
+        for mode in ("layout", "flow", "tsv"):
+            with self.subTest(mode=mode):
+                args = ["read", str(path), "--pages", "1-3", "--mode", mode]
+                seen = []
+                for _ in range(80):
+                    code, out, err = self.in_process(*args, TEXT_BUDGET=300)
+                    self.assertEqual(code, 0, err)
+                    self.assertLess(len(out.encode()), 1000)
+                    self.assertEqual("\t" in out, mode == "tsv")
+                    seen += re.findall(r"p\dline\d\d", out)
+                    more = re.search(r"continue with: (.*)\]", out)
+                    if not more:
+                        break
+                    args = ["read", str(path), *more.group(1).split()]
+                self.assertEqual(seen, sum(lines, []))
 
     def test_a_full_read_fits_in_a_tool_result(self):
         for name, line in (("latin", "word " * 18), ("dense", "x" * 90)):
@@ -297,7 +321,9 @@ class PDFSkillTest(unittest.TestCase):
                 self.assertIn("continue with:", out)
                 self.assertTrue(fits_inline(out))
         module = load_script()
-        self.assertGreaterEqual(module.cost("温度"), 8)
+        # The Agent counts each of these as a whole token.
+        for char in "温あア가\u1100\u11a8\ua960\ud7b0":
+            self.assertGreaterEqual(module.cost(char), 4, hex(ord(char)))
 
     def test_read_accepts_a_page_list_and_continues_it(self):
         path = make_pdf(self.dir / "a.pdf", [[f"page{page}"] * 3 for page in range(1, 8)])
@@ -319,6 +345,25 @@ class PDFSkillTest(unittest.TestCase):
         out = self.ok("read", path, "--pages", "1", "--mode", "tsv")
         self.assertRegex(out, r"left\ttop\twidth\theight\ttext")
         self.assertRegex(out, r"[\d.]+\t[\d.]+\t[\d.]+\t[\d.]+\tHello")
+
+    def test_tsv_mode_splits_words_too_long_for_a_tool_result(self):
+        word = "x" * 9000
+        path = make_pdf(self.dir / "a.pdf", [["Hello"]])
+        module = load_script()
+        row = "\t".join(["5", *["1"] * 5, "10", "20", "30", "40", "100", word])
+        with mock.patch.object(module, "page_texts", lambda *_: [row]):
+            args, seen = [], ""
+            for _ in range(10):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    self.assertEqual(module.main(["read", str(path), "--pages", "1", "--mode", "tsv", *args]), 0)
+                self.assertTrue(fits_inline(out.getvalue()))
+                seen += "".join(re.findall(r"x{5,}", out.getvalue()))
+                more = re.search(r"(--from-line) (\d+)\]", out.getvalue())
+                if not more:
+                    break
+                args = list(more.groups())
+        self.assertEqual(seen, word)
 
     # render
 

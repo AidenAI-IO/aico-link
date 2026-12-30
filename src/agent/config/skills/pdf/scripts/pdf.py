@@ -51,7 +51,7 @@ IMAGE_MAX_AGE = 3600
 IMAGE_EDGE = 1280
 MAX_ZOOM = 8
 
-CJK = r"[\u2e80-\u9fff\uac00-\ud7ff\uf900-\ufaff\uff00-\uffef]"
+CJK = r"[\u1100-\u11ff\u2e80-\u9fff\ua960-\ua97f\uac00-\ud7ff\uf900-\ufaff\uff00-\uffef]"
 
 deadline = math.inf
 
@@ -188,8 +188,12 @@ def page_texts(pdf: PDF, first: int, last: int, mode: str) -> list[str]:
     return pages
 
 
-def page_list(pages: list[int], limit: float = math.inf) -> str:
-    """Format [1, 2, 3, 7] as "1-3, 7"."""
+def cut_page_list(pages: list[int], limit: float = math.inf) -> tuple[str, int | None]:
+    """Format [1, 2, 3, 7] as "1-3, 7".
+
+    Also return the first page left out because of the limit, if any. At least
+    one range is always included.
+    """
     ranges: list[list[int]] = []
     for page in pages:
         if ranges and page == ranges[-1][1] + 1:
@@ -199,10 +203,14 @@ def page_list(pages: list[int], limit: float = math.inf) -> str:
     out = ""
     for index, (first, last) in enumerate(ranges):
         item = str(first) if first == last else f"{first}-{last}"
-        if len(out) + len(item) > limit:
-            return f"{out} and {len(ranges) - index} more ranges"
+        if out and len(out) + len(item) > limit:
+            return f"{out} and {len(ranges) - index} more ranges", first
         out += f", {item}" if out else item
-    return out
+    return out, None
+
+
+def page_list(pages: list[int], limit: float = math.inf) -> str:
+    return cut_page_list(pages, limit)[0]
 
 
 def page_argument(pages: list[int]) -> str:
@@ -295,16 +303,27 @@ def search(args: argparse.Namespace) -> None:
                     hits[term].append(page)
                     snippets.append((page, f'p.{page} "{term}": {snippet}'))
 
+    hit_lines = []
+    cuts = []
+    for term, found in hits.items():
+        listed, cut = cut_page_list(found, 1500 // len(terms))
+        hit_lines.append(f'"{term}": ' + (f"pages {listed}" if found else "no match"))
+        if cut is not None:
+            cuts.append(cut)
+
     complete = len(done) == pdf.pages
     lines = [f"file: {pdf.name}", f"searched: pages {page_list(done, 300)} of {pdf.pages}"]
     if complete:
-        lines.append("complete: true (the whole document was searched; do not repeat these terms)")
+        repeat = "repeat terms only to list later hits, as given below" if cuts else "do not repeat these terms"
+        lines.append(f"complete: true (the whole document was searched; {repeat})")
     elif len(done) < len(pages):
         lines.append(f"complete: false (out of time; continue with: --pages {page_argument(pages[len(done):])})")
     else:
         lines.append("complete: false (only the requested pages were searched)")
-    for term, found in hits.items():
-        lines.append(f'"{term}": ' + (f"pages {page_list(found, 1500 // len(terms))}" if found else "no match"))
+    lines += hit_lines
+    if cuts:
+        later = page_argument([page for page in done if page >= min(cuts)])
+        lines.append(f"page lists cut (if later hits matter, search the terms with more ranges again with: --pages {later})")
     if skipped:
         lines.append(f'terms not searched: {len(skipped)}, starting with "{skipped[0]}" (too many at once)')
     if no_text:
@@ -345,7 +364,8 @@ def search(args: argparse.Namespace) -> None:
         print(snippet)
         count += 1
     if count < len(rest):
-        print(f"[{len(rest) - count} more excerpts omitted; the page lists above include them]")
+        where = "" if cuts else "; the page lists above include them"
+        print(f"[{len(rest) - count} more excerpts omitted{where}]")
 
 
 # read
@@ -365,16 +385,19 @@ def wrap_line(line: str, limit: int) -> list[str]:
 
 
 def page_lines(text: str, mode: str) -> list[str]:
+    limit = min(MAX_LINE, TEXT_BUDGET)
+    lines: list[str]
     if mode == "tsv":
         rows = [line.split("\t", 11) for line in text.splitlines()]
         # Level 5 rows are words; the others describe the page layout.
         words = ["\t".join(row[6:10] + row[11:]) for row in rows if len(row) == 12 and row[0] == "5"]
-        return ["left\ttop\twidth\theight\ttext", *words] if words else []
-    lines: list[str] = []
+        lines = [part for word in words for part in wrap_line(word, limit)]
+        return ["left\ttop\twidth\theight\ttext", *lines] if lines else []
+    lines = []
     for line in text.split("\n"):
         line = line.rstrip()
         if line or (lines and lines[-1]):
-            lines += wrap_line(line, min(MAX_LINE, TEXT_BUDGET))
+            lines += wrap_line(line, limit)
     while lines and not lines[-1]:
         lines.pop()
     return lines
@@ -423,8 +446,10 @@ def read(args: argparse.Namespace) -> None:
             print(line)
             used += cost(line) + 1
     start = args.from_line
+    # Line numbers differ between modes, so a continuation must keep the mode.
+    mode = "" if args.mode == "layout" else f"--mode {args.mode} "
     for index, page in enumerate(pages):
-        resume = f"--pages {page_argument(pages[index:])} --from-line"
+        resume = f"{mode}--pages {page_argument(pages[index:])} --from-line"
         try:
             lines = page_lines(page_texts(pdf, page, page, args.mode)[0], args.mode)
         except OutOfTime:
