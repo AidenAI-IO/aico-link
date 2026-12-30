@@ -203,7 +203,10 @@ func listChatImagesLocked(root *os.Root) ([]chatImage, error) {
 	if err != nil {
 		return nil, err
 	}
-	uploads := readSharedUploads(root)
+	uploads, err := loadSharedUploads(root)
+	if err != nil {
+		return nil, err
+	}
 	var images []chatImage
 	for _, entry := range entries {
 		rel := path.Join(chatImagesDir, entry.Name())
@@ -269,6 +272,7 @@ func (c *ChatImageCleaner) run(ctx context.Context, clean bool) (uint64, bool, e
 		return cmp.Or(b.modified.Compare(a.modified), cmp.Compare(a.rel, b.rel))
 	})
 	now := c.now()
+	clockReady := !now.Before(chatImageClockFloor)
 	cutoff := now.Add(-chatImageRetention)
 	var kept int64
 	var freed uint64
@@ -278,8 +282,8 @@ func (c *ChatImageCleaner) run(ctx context.Context, clean bool) (uint64, bool, e
 		if err := ctx.Err(); err != nil {
 			return freed, needed, err
 		}
-		reset := image.modified.Before(chatImageClockFloor) && now.After(chatImageClockFloor)
-		if reset || image.modified.After(cutoff) {
+		reset := clockReady && image.modified.Before(chatImageClockFloor)
+		if !clockReady || reset || image.modified.After(cutoff) {
 			// Count the whole eligible prefix, even when one image no longer fits.
 			kept += image.size
 			if kept <= c.maxBytes {

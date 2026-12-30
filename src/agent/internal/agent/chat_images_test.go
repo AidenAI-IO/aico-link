@@ -117,6 +117,29 @@ func TestChatImageRequiresUploadRecord(t *testing.T) {
 	}
 }
 
+func TestChatImageCleanerRequiresReadableManifest(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("AICO_SHARE_DIR", dir)
+	photo := saveTestChatImage(t, dir, "photo.png", "image", time.Now().Add(-31*24*time.Hour))
+	manifest := filepath.Join(dir, sharedUploadsManifest)
+	if err := os.WriteFile(manifest, []byte("["), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cleaner := NewChatImageCleaner(1)
+	if _, err := cleaner.needsCleanup(t.Context()); err == nil {
+		t.Fatal("corrupt manifest reported as no pending work")
+	}
+	if freed, err := cleaner.Clean(t.Context()); err == nil || freed != 0 || !chatImageExists(photo) {
+		t.Fatalf("clean with corrupt manifest = %d, %v", freed, err)
+	}
+	if err := os.Remove(manifest); err != nil {
+		t.Fatal(err)
+	}
+	if freed, err := cleaner.Clean(t.Context()); err != nil || freed != 0 || !chatImageExists(photo) {
+		t.Fatalf("clean with missing manifest = %d, %v", freed, err)
+	}
+}
+
 func TestChatImageFolderIsNotFollowedAsLink(t *testing.T) {
 	dir, outside := t.TempDir(), t.TempDir()
 	t.Setenv("AICO_SHARE_DIR", dir)
@@ -190,11 +213,13 @@ func TestChatImageCleanerDeletesOnlyOldChatImages(t *testing.T) {
 func TestChatImageCleanerDeletesOldestBeyondLimit(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("AICO_SHARE_DIR", dir)
-	now := time.Now()
+	// Before clock sync, only the size limit can evict images.
+	now := time.Unix(1000, 0).Add(31 * 24 * time.Hour)
 	oldest := saveTestChatImage(t, dir, "a.png", "11", time.Unix(1000, 0))
 	middle := saveTestChatImage(t, dir, "b.png", "2222", now.Add(-2*time.Hour))
 	newest := saveTestChatImage(t, dir, "c.png", "333333", now.Add(-time.Hour))
 	cleaner := NewChatImageCleaner(1)
+	cleaner.now = func() time.Time { return now }
 	cleaner.maxBytes = 8
 	if estimate, err := cleaner.EstimateReclaimable(t.Context()); err != nil || estimate != 6 {
 		t.Fatalf("estimate = %d, %v", estimate, err)
@@ -221,12 +246,16 @@ func TestChatImageRetentionAfterClockSync(t *testing.T) {
 			beforeSync := time.Unix(1000, 0)
 			photo := saveTestChatImage(t, dir, "photo.png", "same", beforeSync)
 			synced := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
-			now := synced
+			now := beforeSync.Add(31 * 24 * time.Hour)
 			_, cleaners := runtimeStorageMonitorParts(Config{})
 			for _, cleaner := range cleaners {
 				if cleaner.Name() == "chat_images" {
 					imageCleaner := cleaner.(leveledStorageCleaner).StorageCleaner.(*ChatImageCleaner)
 					imageCleaner.now = func() time.Time { return now }
+					if freed, err := cleaner.Clean(t.Context()); err != nil || freed != 0 {
+						t.Fatalf("cleanup before clock sync = %d, %v", freed, err)
+					}
+					now = synced
 					if size, err := cleaner.EstimateReclaimable(t.Context()); err != nil || size != 0 {
 						t.Fatalf("estimate = %d, %v", size, err)
 					}
