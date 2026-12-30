@@ -52,6 +52,7 @@ type FrameMetadata struct {
 	ActiveY      uint32         `json:"active_y,omitempty"`
 	ActiveWidth  uint32         `json:"active_width,omitempty"`
 	ActiveHeight uint32         `json:"active_height,omitempty"`
+	ActiveCached bool           `json:"active_cached,omitempty"`
 	CaptureTSNS  uint64         `json:"capture_ts_ns,omitempty"`
 	Seq          uint64         `json:"seq"`
 	Width        uint32         `json:"width"`

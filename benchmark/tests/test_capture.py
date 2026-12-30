@@ -2,7 +2,7 @@ import base64
 import json
 from unittest.mock import patch
 
-from runner.capture import take_environment_screenshot
+from runner.capture import read_environment_frame, take_environment_screenshot
 
 
 class FakeResponse:
@@ -56,6 +56,17 @@ def test_take_environment_screenshot_writes_screen_snapshot(tmp_path):
     assert seen["url"] == "http://127.0.0.1:19090/api/providers/screenshot"
     assert seen["headers"]["benchmark-task-id"] == "suite.json:t1"
     assert seen["headers"]["content-type"] == "application/json"
+    assert seen["headers"]["x-aico-benchmark-observer"] == "1"
     assert seen["timeout"] == 7
     assert out.read_bytes() == image
     assert (width, height) == (100, 200)
+
+    seen.clear()
+    with patch("urllib.request.urlopen", fake_urlopen):
+        frame = read_environment_frame(
+            "http://127.0.0.1:19090",
+            benchmark_task_id="suite.json:t1",
+            timeout=7,
+        )
+    assert "x-aico-benchmark-observer" not in seen["headers"]
+    assert (frame["width"], frame["height"]) == (100, 200)

@@ -267,7 +267,7 @@ func (t *RecallMemoryTool) rerankRecallResults(ctx context.Context, query Memory
 	}
 	callCtx, cancel := context.WithTimeout(ctx, memoryRecallRerankTimeout)
 	defer cancel()
-	raw, err := llms.GenerateFromSinglePrompt(callCtx, workflowModel(t.rerankModel), b.String(), llms.WithJSONMode(), llms.WithMaxTokens(256))
+	raw, err := llms.GenerateFromSinglePrompt(callCtx, fastHelperModel(t.rerankModel), b.String(), llms.WithJSONMode(), llms.WithMaxTokens(256))
 	if err != nil {
 		return nil, err
 	}

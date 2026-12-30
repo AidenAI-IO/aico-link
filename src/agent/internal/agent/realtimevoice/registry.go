@@ -101,6 +101,9 @@ func DefaultProviderRegistry() *ProviderRegistry {
 	r.Register(ProviderStepFun, func(c ProviderConfig) Provider {
 		return StepFunProvider{Endpoint: c.Endpoint}
 	})
+	r.Register(ProviderOpenRouter, func(c ProviderConfig) Provider {
+		return OpenRouterProvider{Endpoint: c.Endpoint}
+	})
 	return r
 }
 

@@ -54,6 +54,7 @@ type recalledTurns struct {
 	results      []ChunkRecallResult
 	turn         ChunkRecallResult
 	text         []string
+	attachments  []string // Kept apart from text so a long turn cannot cut them off.
 	limit        int
 	legacyBefore time.Time
 }
@@ -89,10 +90,10 @@ func (r *recalledTurns) finish() {
 		return
 	}
 	hit := r.turn
-	hit.Summary = strings.Join(r.text, "\n")
+	text, attachments := strings.Join(r.text, "\n"), r.attachments
 	r.turn = ChunkRecallResult{}
-	r.text = nil
-	if !matchesChunkQuery(chunkIndexEntry{ID: hit.ChunkID, Summary: hit.Summary}, r.query) {
+	r.text, r.attachments = nil, nil
+	if !matchesChunkQuery(chunkIndexEntry{ID: hit.ChunkID, Summary: strings.Join(append([]string{text}, attachments...), "\n")}, r.query) {
 		return
 	}
 	r.seen[hit.ChunkID] = true
@@ -101,7 +102,7 @@ func (r *recalledTurns) finish() {
 	if i >= r.limit {
 		return
 	}
-	hit.Summary = turnExcerpt(hit.Summary, r.query)
+	hit.Summary = strings.Join(append([]string{turnExcerpt(text, r.query)}, attachments...), "\n")
 	r.results = append(r.results, ChunkRecallResult{})
 	copy(r.results[i+1:], r.results[i:])
 	r.results[i] = hit
@@ -141,9 +142,10 @@ type journalText struct {
 	role    messages.MessageRole
 	content string
 	at      time.Time
+	paths   []string
 }
 
-// Copy only public text while holding the journal lock. Sorting, matching,
+// Copy only public text and shared paths while holding the journal lock. Sorting, matching,
 // and any reads of legacy files run outside the publisher's critical section.
 func (s *conversationStore) recallSnapshot(boundary recallBoundary, query ChunkRecallQuery) (string, []journalText, time.Time) {
 	s.mu.Lock()
@@ -168,7 +170,15 @@ func (s *conversationStore) recallSnapshot(boundary recallBoundary, query ChunkR
 		if !include || row.Status == "streaming" || row.IsError {
 			continue
 		}
-		list = append(list, journalText{messages.MessageRole(row.Type), row.Content, row.Timestamp})
+		entry := journalText{role: messages.MessageRole(row.Type), content: row.Content, at: row.Timestamp}
+		if row.Type == "user" {
+			for _, attachment := range row.Attachments {
+				if _, err := sharedRelativePath(attachment.Path); err == nil {
+					entry.paths = append(entry.paths, attachment.Path)
+				}
+			}
+		}
+		list = append(list, entry)
 	}
 	return s.sessionID, list, first
 }
@@ -194,6 +204,12 @@ func (r *recalledTurns) readHistory(ctx context.Context, s *MultiSessionChunkSto
 				return err
 			}
 			r.add(id, "conversation", messages.Message{Role: row.role, Content: row.content, Timestamp: row.at})
+			// Keep the turn ID based on the original text, even for older bookmarks.
+			if r.turn.ChunkID != "" {
+				for _, path := range row.paths {
+					r.attachments = append(r.attachments, "user attachment: "+path)
+				}
+			}
 		}
 		r.finish()
 		// Only revisions predating the presentation journal can add older

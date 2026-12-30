@@ -17,15 +17,19 @@ type ConversationSnapshot struct {
 // items to replay after negotiation. Never send both forms of the same turn,
 // or put replayable history in a Speko credential mint request.
 func (h ConversationSnapshot) Prepare(provider string, cfg *SessionConfig) []ContextItem {
-	switch provider {
-	case ProviderOpenAI:
+	switch {
+	case provider == ProviderOpenAI:
 		cfg.InitialMessages = h.Recent
 		if h.Reference != "" {
 			cfg.Instructions += "\n\n" + h.Reference
 		}
 		return nil
-	case ProviderMoss, ProviderQwen, ProviderSkydive:
-		// These providers accept instructions but no history items. MOSS
+	case provider == ProviderMoss, provider == ProviderQwen, provider == ProviderSkydive,
+		normalizeProviderName(provider) == ProviderOpenRouter:
+		// These providers accept instructions but no history items. OpenRouter
+		// is one of them because its upstreams disagree: GPT-Live has no item
+		// events, Gemini refuses assistant messages, and ElevenLabs limits the
+		// rate of client events and drops some of a replay. MOSS
 		// limits session.instructions to 16,000 Unicode characters. Drop
 		// whole blocks rather than truncating quoted data or the base prompt.
 		for _, block := range []string{h.Reference, h.transcript()} {

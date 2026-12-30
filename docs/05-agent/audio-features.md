@@ -66,6 +66,27 @@ Runs the Classic continuous voice session alongside the HTTP server and Web UI
 5. TTS synthesizes the reply while the mic stays open for barge-in;
 6. Session ends on listen timeout, max turns, an idle listen-button press, a successful `wait_for_wakeup` after goodbye/standby intent, or process stop. A spoken farewell without that tool call does not end the session.
 
+Classic plays the same rising ready tone as Realtime when recording starts,
+without a connecting pulse.
+
+In Realtime voice mode, connections that take less than 500 ms play only the
+rising ready tone. If Wi-Fi recovery or provider setup takes longer, a soft
+pulse starts after 500 ms and repeats every 1.33 seconds on the selected
+speaker. It stops when the session is ready or 15 seconds after wakeup,
+whichever comes first. This limit silences only the pulse: a later successful
+connection still plays the ready tone.
+
+The device starts microphone capture after the ready tone.
+A browser can buffer microphone audio while connecting. If the capture
+formats match, the session keeps up to the most recent 10 seconds of audio.
+
+Cancelling or failing to connect stops the pulse without a ready tone.
+Provider reconnections within the same conversation do not replay either cue.
+The pulse is adapted
+from [FunnyDude's 5 Blip UI](https://opengameart.org/content/5-blip-ui-sound-effects)
+and the ready tone from [Kenney's Interface Sounds](https://opengameart.org/content/interface-sounds).
+Both sources are [CC0](https://creativecommons.org/publicdomain/zero/1.0/).
+
 Continuous Classic and Realtime voice conversations play a short falling tone
 on the session speaker when they return to standby normally. Speaker mute
 silences the cue. Individual turns, interruptions, provider reconnections and
@@ -340,7 +361,7 @@ The selected provider name lives in `[voice_settings.classic.tts]`; provider-spe
 
 All TTS providers are called through a unified streaming session: the Agent writes LLM output fragments to the adapter, and the adapter decides when to send to the backend. Fish Audio, Alicloud, and Volcengine are true streaming WebSocket links; the Minimax WebSocket adapter buffers internally at sentence boundaries before sending, so the upper layer doesn't need to distinguish between “true streaming” or “sentence-level streaming”. The runtime can switch providers via `POST /api/settings/tts`; playback that has already started will continue using the old provider, and subsequent requests will use the new provider.
 
-Classic foreground responses begin with one `<tts>...</tts>` block, followed by the user-facing text. This applies both to final answers and to progress content emitted with tool calls. The spoken and visible forms do not need to be identical. [Workers](foreground-background-agents.md) return written answers without speech markup. They can optionally report milestones with `<progress>...</progress>`; the foreground handles speech.
+Classic foreground responses begin with one `<tts>...</tts>` block, followed by the user-facing text. This applies both to final answers and to progress content emitted with tool calls. The spoken and visible forms do not need to be identical. [Workers](foreground-background-agents.md) return written answers without speech markup. They can report quiet milestones with `<progress>...</progress>` or request a spoken update with `<commentary>...</commentary>` on GPT-Live client delegations. The foreground handles speech.
 
 A leading TTS block streams as its bytes arrive. If another block starts before visible text, it replaces the earlier speech immediately; the prompt still calls for exactly one leading block per response. When a closing `</tts>` tag arrives, the runtime flushes the provider so short MiniMax speech does not wait for the remaining visible response. At a tool-call response boundary, the streamed block is finalized before the tool event is handled, preventing the same progress speech from being played again through the tool-event path while still preserving `voice_tool_call_speech` and tool-specific suppression such as `wait_for_wakeup`. Tags after visible text and missing closing tags remain runtime compatibility fallbacks for older or malformed model output, but they are not valid prompt output. If the model omits the closing tag, the response boundary acts as an implicit `</tts>` and flushes the remaining speech instead of dropping it.
 

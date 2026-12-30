@@ -91,13 +91,15 @@ was given.
 
 ## Installing and Using Packages
 
-The Agent prompt tells the model to prefer the standard library and installed
-packages. When installation is necessary, it should use one exact top-level
-version, require a wheel, and verify the resulting environment:
+The bundled `python` skill holds the package guidance. The system prompt has no
+separate Python rule; the skill's catalog description tells the model to read it
+before installing anything. The skill prefers the standard library and installed
+packages. When installation is necessary, it requires one exact top-level
+version, a wheel, and a check of the resulting environment:
 
 ```bash
-/usr/bin/python3 -m pip install --only-binary=:all: 'packaging==24.2'
-/usr/bin/python3 -m pip check
+python3 -m pip install --only-binary=:all: 'packaging==24.2'
+python3 -m pip check
 ```
 
 `pip check` should use a bounded Shell timeout of at least 120 seconds. The
@@ -107,7 +109,7 @@ Agent should avoid installation while `/run/agent/storage_level` is not
 Python imports use the managed user site automatically:
 
 ```bash
-/usr/bin/python3 script.py
+python3 script.py
 ```
 
 Package CLIs are not added to the global `PATH`. Add the user-base `bin`
@@ -176,13 +178,13 @@ incompatible after OTA, reinstall that package before using the CLI.
 ## Verification
 
 Host coverage verifies environment inheritance, directory permissions, Shell
-TMPDIR propagation, cleanup levels, symlink safety, and prompt guidance.
+TMPDIR propagation, cleanup levels, and symlink safety.
 
 On a board, verify the complete path with:
 
-1. `/usr/bin/python3 -m pip --version`.
+1. `python3 -m pip --version`.
 2. Install an exact wheel through Agent Shell and run `pip check`.
-3. Import the package with `/usr/bin/python3` and invoke any CLI with scoped
+3. Import the package with `python3` and invoke any CLI with scoped
    `PATH`.
 4. Restart the Agent and confirm the package remains available.
 5. Confirm normal/force cleanup preserves packages and Emergency cleanup clears

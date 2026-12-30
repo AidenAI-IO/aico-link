@@ -84,6 +84,7 @@ private:
     uint32_t active_capture_sessions_;
     std::atomic<uint64_t> stream_generation_;
     uint64_t recovery_generation_;
+    uint64_t invalidated_through_seq_ = 0;
     std::shared_ptr<const FrameBufferFrame> stream_frame_;
     std::function<void()> restart_handler_;
     uint64_t on_demand_latest_seq_;

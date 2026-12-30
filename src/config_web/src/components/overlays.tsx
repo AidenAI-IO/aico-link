@@ -61,6 +61,16 @@ export function confirmSheet(spec: Omit<Confirmation, 'done'>): Promise<boolean>
   if (store.get(confirmation)) return Promise.resolve(false);
   return new Promise((done) => store.set(confirmation, { ...spec, done }));
 }
+/**
+ * Whether a restart's progress dialog is up (and has not failed). It already
+ * says the device is restarting and that the page comes back on its own, so
+ * the connection guard stays out of the way instead of stacking a second
+ * dialog over it when the link drops.
+ */
+export function useRestartProgressShown() {
+  const wait = useAtomValue(progress, { store });
+  return Boolean(wait && !wait.failed);
+}
 export function showProgress(title: TextSpec, body: TextSpec) {
   store.set(progress, { title, body });
   return {

@@ -1,5 +1,5 @@
 import type { DeviceState } from '../state/device';
-import type { LANData } from '../types';
+import type { LANData, TextSpec } from '../types';
 import { useState } from 'react';
 import { apiError } from '../api/client';
 import { FieldInput } from '../components/fields';
@@ -9,6 +9,12 @@ import { Modal, toast } from '../components/overlays';
 import { Button, Text, Group, InlineStatus, Row, Switch } from '../components/ui';
 import { isInitialLoading } from '../state/resource';
 
+function interfaceLabel(name: string): TextSpec {
+  if (/^wl/.test(name)) return 'Wi-Fi';
+  if (/^e(th|n)/.test(name)) return msg('lan.interface_wired', '有线网络');
+  return name;
+}
+
 export function SecurityPage({
   model,
   password = false,
@@ -17,8 +23,6 @@ export function SecurityPage({
   password?: boolean;
 }) {
   const resource = useAtomValue(model.resources.lan.view);
-  const wifi = useAtomValue(model.resources.wifi.view);
-  const status = wifi.data?.wifi_status;
   const { data, stale, busy } = resource;
   const loading = isInitialLoading(resource);
   const [sheet, setSheet] = useState<'set' | 'clear' | null>(null);
@@ -74,6 +78,29 @@ export function SecurityPage({
           </Row>
           {resource.error && <InlineStatus error message={resource.error} />}
         </Group>
+        {data?.enabled && !stale && data.addresses && (
+          <Group
+            caption={msg('lan.addresses', '访问地址')}
+            note={
+              data.addresses.length
+                ? msg('lan.addresses_help', '在同一局域网的设备上，用浏览器打开这些地址。')
+                : null
+            }
+          >
+            {data.addresses.length ? (
+              data.addresses.map(({ interface: name, ip }) => (
+                <Row
+                  key={`${name}-${ip}`}
+                  label={interfaceLabel(name)}
+                  value={`http://${ip}`}
+                  className="ds-row--selectable"
+                />
+              ))
+            ) : (
+              <Row label={msg('lan.addresses_none', '未连接到局域网')} />
+            )}
+          </Group>
+        )}
         {!stale && data?.board_id && (
           <Group
             note={msg(
@@ -81,9 +108,6 @@ export function SecurityPage({
               '在 Aico App 的无线设置中选择同一 Wi-Fi 下的 Aico Link，或手动输入 IP 地址。核对两端的验证码后，在手机上输入设备密码。',
             )}
           >
-            {!wifi.stale && status?.connected && status.ip_address && (
-              <Row label={msg('ui.ip_address', 'IP 地址')} value={status.ip_address} />
-            )}
             <Row
               label={msg('lan.board_id', '设备验证码')}
               value={data.board_id.match(/.{1,4}/g)?.join(' ')}

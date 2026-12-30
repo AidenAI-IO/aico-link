@@ -96,6 +96,8 @@ type Message struct {
 	// outside any user turn. Providers see an ordinary assistant message;
 	// clients render it as a proactive message.
 	Proactive bool `json:"proactive,omitempty"`
+	// Preplanned skips the initial planning observation on this append only.
+	Preplanned bool `json:"-"`
 }
 
 // Usage is the provider-neutral token usage recorded for an LLM response.
@@ -173,9 +175,10 @@ func CloneList(messageList []Message) []Message {
 	return cloned
 }
 
-// Attachment tracks file metadata for message attachments. Binary content is stored on disk
-// and only loaded when ConvertToStandardMessageList is called.
+// Attachment references a file in persisted sessions. In-memory workers share
+// immutable bytes across transcript snapshots until the session is saved.
 type Attachment struct {
+	Data     []byte `json:"-"`
 	MIMEType string `json:"mime_type"`
 	FileSize int64  `json:"file_size"`
 	FilePath string `json:"file_path"`

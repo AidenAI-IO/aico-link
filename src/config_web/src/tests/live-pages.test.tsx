@@ -1,4 +1,12 @@
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  within,
+} from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { Provider } from 'jotai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -12,6 +20,7 @@ import { RequireConfig } from '../pages/Settings';
 import { ValueField } from '../components/fields';
 import { App } from '../app/App';
 import { applyLocale } from '../lib/data';
+import { APIError } from '../api/client';
 import { AgentLogsPage } from '../pages/Advanced';
 import { VoicePage } from '../pages/Voice';
 import { SecurityPage } from '../pages/Security';
@@ -20,6 +29,7 @@ import { ApplicationStatus } from '../components/ApplicationStatus';
 import { SwipeRow } from '../components/SwipeRow';
 import { OverlayHost } from '../components/overlays';
 import * as apply from '../lib/apply';
+import { clearExpectedRestart, useExpectedRestart } from '../lib/expectedRestart';
 import * as wifiAPI from '../api/wifi';
 
 vi.mock('../api/wifi', async (original) => ({
@@ -68,8 +78,32 @@ it.each([
     act(() =>
       value.resources.application.publish({ ...applied, state: 'failed', error: 'Rejected' }),
     );
-    expect(screen.getByText('配置尚未生效，请检查 Agent 日志')).toBeTruthy();
+    // A failed apply reads as an error, with the Agent's reason under it.
+    expect(screen.getByRole('alert').textContent).toBe('配置尚未生效，请检查 Agent 日志');
+    expect(screen.getByText('Rejected').className).toBe('ds-inline-status__detail');
     expect(screen.getByRole('button', { name: '重试应用' })).toBeTruthy();
+    act(() =>
+      value.resources.application.publish({
+        ...applied,
+        state: 'failed',
+        error:
+          'agent config reload request failed: Post "http://127.0.0.1:8080/api/internal/config/reload": dial tcp 127.0.0.1:8080: connect: connection refused',
+      }),
+    );
+    expect(screen.getByText('Agent 未运行或正在重启，暂时无法读取，请稍后重试。')).toBeTruthy();
+    expect(screen.queryByText(/dial tcp/)).toBe(null);
+    // A failed apply that still needs a reboot offers the reboot as well.
+    act(() =>
+      value.resources.application.publish({
+        ...applied,
+        state: 'failed',
+        reboot_required: true,
+        error: 'Rejected',
+      }),
+    );
+    expect(screen.getByRole('button', { name: '重试应用' })).toBeTruthy();
+    if (local || container) expect(screen.queryByRole('button', { name: '重启设备' })).toBe(null);
+    else expect(screen.getByRole('button', { name: '重启设备' })).toBeTruthy();
     act(() => value.resources.application.publish(applied));
     expect(screen.queryByRole('status')).toBe(null);
     await act(() => value.resources.application.refresh());
@@ -227,7 +261,7 @@ describe('live React views', () => {
     const send = vi
       .fn()
       .mockResolvedValueOnce({ ota_update_running: false })
-      .mockRejectedValueOnce(new Error('Update in progress'))
+      .mockRejectedValueOnce(Object.assign(new APIError('Update in progress'), { status: 409 }))
       .mockResolvedValue({});
     const value = model(send);
     mount(
@@ -255,15 +289,53 @@ describe('live React views', () => {
       fireEvent.click(dialog.getByRole('button', { name: 'Reboot into recovery' }));
       await act(flush);
     }
+    const expected = renderHook(() => useExpectedRestart());
     await confirmRecovery();
     expect(screen.getByText('Update in progress')).toBeTruthy();
+    expect(expected.result.current).toBeNull();
     await confirmRecovery();
+    expect(expected.result.current).toBe('recovery');
+    act(() => clearExpectedRestart());
     expect(restart).toHaveBeenCalledTimes(1);
     expect(send).toHaveBeenCalledTimes(2);
     expect(send).toHaveBeenLastCalledWith('/api/device/reboot-recovery', { method: 'POST' });
     expect(reboot.getAttribute('aria-disabled')).toBe('true');
     expect(recovery.getAttribute('aria-disabled')).toBe('true');
     expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it.each([
+    { name: 'accepted', error: null, expected: 'reset' },
+    { name: 'without a reply', error: new Error('Failed to fetch'), expected: 'reset' },
+    {
+      name: 'already pending',
+      error: Object.assign(new APIError('queued'), { status: 409, reset_pending: true }),
+      expected: 'reset',
+    },
+    {
+      name: 'refused',
+      error: Object.assign(new APIError('busy'), { status: 409 }),
+      expected: null,
+    },
+  ])('expects a restart after a factory reset unless it is refused: $name', async (test) => {
+    applyLocale('en-US', false);
+    const value = model(async (path) => {
+      if (path === '/api/config/reset' && test.error) throw test.error;
+      return {};
+    });
+    mount(
+      value,
+      <>
+        <AdvancedPage {...props(value, '/advanced')} />
+        <OverlayHost />
+      </>,
+    );
+    const expected = renderHook(() => useExpectedRestart());
+    fireEvent.click(document.querySelector('[data-action="reset-config"]')!);
+    fireEvent.click(within(screen.getByRole('dialog')).getAllByRole('button')[0]);
+    await act(flush);
+    expect(expected.result.current).toBe(test.expected);
+    act(() => clearExpectedRestart());
   });
 
   it('only opens the terminal while a device password is confirmed', () => {
@@ -298,12 +370,13 @@ describe('live React views', () => {
   it('shows the phone setup IP and verification code only while available', () => {
     const value = model(vi.fn());
     const lan = { enabled: true, password_set: true, via_usb: true };
-    value.resources.wifi.publish({
-      wifi_status: { connected: true, state: 'COMPLETED', ip_address: '192.168.1.7' },
+    value.resources.lan.publish({
+      ...lan,
+      board_id: '0123456789abcdef',
+      addresses: [{ interface: 'wlan0', ip: '192.168.1.7' }],
     });
-    value.resources.lan.publish({ ...lan, board_id: '0123456789abcdef' });
     mount(value, <SecurityPage model={value} />);
-    expect(screen.getByText('192.168.1.7')).toBeTruthy();
+    expect(screen.getByText('http://192.168.1.7')).toBeTruthy();
     expect(screen.getByText('设备验证码')).toBeTruthy();
     expect(screen.getByText('0123 4567 89ab cdef')).toBeTruthy();
     act(() => value.resources.lan.publish({ ...lan, enabled: false }));
@@ -358,6 +431,26 @@ describe('live React views', () => {
       expect(screen.queryByRole('dialog')).toBe(null);
     },
   );
+
+  it('lists the LAN addresses only while LAN access is on', () => {
+    const value = model();
+    const lan = { enabled: false, password_set: true, via_usb: true };
+    const addresses = [
+      { interface: 'wlan0', ip: '192.168.1.23' },
+      { interface: 'eth0', ip: '10.0.0.5' },
+    ];
+    value.resources.lan.publish({ ...lan, addresses });
+    mount(value, <SecurityPage model={value} />);
+    expect(screen.queryByText('http://192.168.1.23')).toBeNull();
+    act(() => value.resources.lan.publish({ ...lan, enabled: true, addresses }));
+    expect(screen.getByText('http://192.168.1.23')).toBeTruthy();
+    expect(screen.getByText('http://10.0.0.5')).toBeTruthy();
+    expect(screen.getByText('有线网络')).toBeTruthy();
+    act(() => value.resources.lan.publish({ ...lan, enabled: true, addresses: [] }));
+    expect(screen.getByText('未连接到局域网')).toBeTruthy();
+    act(() => value.resources.lan.publish({ ...lan, enabled: true }));
+    expect(screen.queryByText('访问地址')).toBeNull();
+  });
 
   it('keeps delete reachable by keyboard while retaining swipe presentation', () => {
     const remove = vi.fn();
@@ -712,6 +805,62 @@ describe('live React views', () => {
       expect(send.mock.calls.filter(([, options]) => options?.method === 'PATCH')).toHaveLength(2);
     },
   );
+  it.each([
+    { name: 'a new provider with its key', query: 'type=openai', key: 'new-key', switches: true },
+    { name: 'a new provider without a key', query: 'type=openai', url: 'https://x.example' },
+    { name: 'a saved provider that is not in use', query: 'name=spare', key: 'new-key' },
+  ])('switches to a voice provider only when it is added: $name', async (test) => {
+    const config = {
+      agent: { input_mode: 'realtime' },
+      voice_model: { provider: 'demo' },
+      voice_model_providers: {
+        demo: { type: 'qwen', has_api_key: true },
+        spare: { type: 'gemini', has_api_key: true },
+      } as Record<string, Record<string, unknown>>,
+    };
+    const patches: Record<string, unknown>[] = [];
+    const value = model(async (path, options) => {
+      if (path === '/api/config/plan') return { apply: 'live' };
+      if (path === '/api/config/schema')
+        return {
+          sections: [
+            {
+              name: 'voice_model_providers',
+              fields: [{ key: 'api_key', secret: true }, { key: 'base_url' }],
+            },
+          ],
+        };
+      if (options?.method === 'PATCH') {
+        const patch = JSON.parse(String(options.body)).config;
+        patches.push(patch);
+        for (const [name, record] of Object.entries(patch.voice_model_providers || {})) {
+          const { api_key, ...rest } = record as Record<string, unknown>;
+          config.voice_model_providers[name] = {
+            has_api_key: false,
+            ...config.voice_model_providers[name],
+            ...rest,
+            ...(api_key ? { has_api_key: true } : {}),
+          };
+        }
+        if (patch.voice_model) config.voice_model = patch.voice_model;
+        return { config: { ...config }, state: 'applied', apply: 'live' };
+      }
+      if (path === '/api/config') return { config, config_valid: true };
+      return { state: 'applied' };
+    });
+    window.history.replaceState({}, '', `/voice/providers/edit?kind=realtime&${test.query}`);
+    mount(value, <App model={value} />);
+    await act(flush);
+    const [key, url] = document.querySelectorAll<HTMLInputElement>('.ds-form-card input');
+    if (test.key) fireEvent.change(key, { target: { value: test.key } });
+    if (test.url) fireEvent.change(url, { target: { value: test.url } });
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    await act(flush);
+    await act(flush);
+    expect(patches[0]).toHaveProperty('voice_model_providers');
+    expect(patches.some((patch) => 'voice_model' in patch)).toBe(!!test.switches);
+    expect(config.voice_model.provider).toBe(test.switches ? 'openai' : 'demo');
+  });
   it('uses the system proxy by default and restores focus when dismissing the join sheet', async () => {
     const value = model();
     value.publishWiFi(wifi('Home'));

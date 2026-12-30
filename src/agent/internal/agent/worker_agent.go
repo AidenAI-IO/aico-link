@@ -131,7 +131,7 @@ func workerToolRequiresDevice(name string) bool {
 	case toolAicoStatus, "audio_volume", "schedule", "recall_memory", "save_memory", "forget_memory",
 		"recall_session_chunks", "recall_device_memory", "inspect_episode",
 		"skill_list", "skill_read", "skill_manage", "skill_mark_used",
-		"weather", "wikipedia", "web_scraper", "web_search":
+		"weather", "wikipedia", "web_scraper", "web_search", toolReadImage:
 		return false
 	default:
 		return true
@@ -238,7 +238,7 @@ func (r *Runtime) runWorker(ctx context.Context, req RunRequest) (result RunResu
 	input := req.Input
 	systemPrompt := task.SystemPrompt
 	if visible {
-		systemPrompt += "\n\n" + workerReportInstructions
+		systemPrompt += "\n\n" + workerReportInstructions(task.AllowCommentary)
 		systemPrompt, tools = withFinishTool(ctx, systemPrompt, tools)
 	}
 	conversation := []messages.Message{{Role: messages.MessageRoleSystem, Content: systemPrompt}}

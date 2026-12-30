@@ -457,6 +457,23 @@ func (c Config) RealtimeProviderType() string {
 	return normalizeVoiceModelProviderType(provider)
 }
 
+// RealtimeModel returns the realtime model ID from the resolved voice config or
+// the referenced provider record when the config has not been expanded yet.
+func (c Config) RealtimeModel() string {
+	if c.VoiceModel.ActiveProviderRecord == "" {
+		if record, ok := c.VoiceModelProviders[strings.TrimSpace(c.VoiceModel.Provider)]; ok {
+			if model := strings.TrimSpace(record.Model); model != "" {
+				return model
+			}
+			if normalizeVoiceModelProviderType(record.Type) != defaultVoiceModelProvider &&
+				strings.TrimSpace(c.VoiceModel.Model) == defaultVoiceModelModel {
+				return ""
+			}
+		}
+	}
+	return strings.TrimSpace(c.VoiceModel.Model)
+}
+
 // RealtimeVoiceOnly identifies providers that cannot accept typed prompts.
 func (c Config) RealtimeVoiceOnly() bool {
 	descriptor, _ := realtimevoice.LookupProviderDescriptor(c.RealtimeProviderType())

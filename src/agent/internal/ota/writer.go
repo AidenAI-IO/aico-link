@@ -207,62 +207,20 @@ func isTarGzImagePath(path string) bool {
 }
 
 func openTarGzPartitionImage(path string) (io.ReadCloser, int64, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, 0, err
-	}
-	expectedImageName := expectedTarGzImageName(path)
-	if !strings.HasSuffix(strings.ToLower(expectedImageName), ".img") {
-		_ = file.Close()
-		return nil, 0, fmt.Errorf("tar.gz image %s does not name an .img file", path)
-	}
-	imageSize, err := validateTarGzPartitionImage(file, path, expectedImageName)
-	if err != nil {
-		_ = file.Close()
-		return nil, 0, err
-	}
-	if _, err := file.Seek(0, io.SeekStart); err != nil {
-		_ = file.Close()
-		return nil, 0, fmt.Errorf("seek tar.gz image %s: %w", path, err)
-	}
-	gz, err := newImageGzipReader(file)
-	if err != nil {
-		_ = file.Close()
-		return nil, 0, fmt.Errorf("open gzip image %s: %w", path, err)
-	}
-	tr := tar.NewReader(gz)
-	for {
-		header, err := tr.Next()
-		if err == io.EOF {
-			_ = gz.Close()
-			_ = file.Close()
-			return nil, 0, fmt.Errorf("tar.gz image %s contains no .img file", path)
-		}
-		if err != nil {
-			_ = gz.Close()
-			_ = file.Close()
-			return nil, 0, fmt.Errorf("read tar.gz image %s: %w", path, err)
-		}
-		if header.FileInfo().IsDir() {
-			continue
-		}
-		if header.Typeflag != tar.TypeReg && header.Typeflag != tar.TypeRegA {
-			_ = gz.Close()
-			_ = file.Close()
-			return nil, 0, fmt.Errorf("tar.gz image %s contains unsupported entry %q", path, header.Name)
-		}
-		if filepath.Base(header.Name) != expectedImageName {
-			_ = gz.Close()
-			_ = file.Close()
-			return nil, 0, fmt.Errorf("tar.gz image %s entry %q, want %s", path, header.Name, expectedImageName)
-		}
-		return &tarGzImageReader{path: path, file: file, gz: gz, tar: tr}, imageSize, nil
-	}
+	return openTarGzPartitionImageArchive(path, true)
 }
 
 // openTarGzPartitionImageStreaming opens the named image entry and validates
 // remaining archive entries as the returned reader is consumed.
 func openTarGzPartitionImageStreaming(path string) (io.ReadCloser, int64, error) {
+	return openTarGzPartitionImageArchive(path, false)
+}
+
+// openTarGzPartitionImageArchive opens the tar.gz image. When validate is set,
+// it pre-scans the complete archive and seeks back before locating the image
+// entry; otherwise the first entry is located directly and the returned reader
+// validates the remaining entries as it is consumed.
+func openTarGzPartitionImageArchive(path string, validate bool) (io.ReadCloser, int64, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, 0, err
@@ -272,38 +230,56 @@ func openTarGzPartitionImageStreaming(path string) (io.ReadCloser, int64, error)
 		_ = file.Close()
 		return nil, 0, fmt.Errorf("tar.gz image %s does not name an .img file", path)
 	}
+	var imageSize int64
+	if validate {
+		if imageSize, err = validateTarGzPartitionImage(file, path, expectedImageName); err != nil {
+			_ = file.Close()
+			return nil, 0, err
+		}
+		if _, err := file.Seek(0, io.SeekStart); err != nil {
+			_ = file.Close()
+			return nil, 0, fmt.Errorf("seek tar.gz image %s: %w", path, err)
+		}
+	}
 	gz, err := newImageGzipReader(file)
 	if err != nil {
 		_ = file.Close()
 		return nil, 0, fmt.Errorf("open gzip image %s: %w", path, err)
 	}
 	tr := tar.NewReader(gz)
+	header, err := firstTarGzImageHeader(tr, path, expectedImageName)
+	if err != nil {
+		_ = gz.Close()
+		_ = file.Close()
+		return nil, 0, err
+	}
+	if !validate {
+		imageSize = header.Size
+	}
+	return &tarGzImageReader{path: path, file: file, gz: gz, tar: tr}, imageSize, nil
+}
+
+// firstTarGzImageHeader advances tr to the first non-directory entry after
+// checking that it is the expected regular image file.
+func firstTarGzImageHeader(tr *tar.Reader, path string, expectedImageName string) (*tar.Header, error) {
 	for {
 		header, err := tr.Next()
 		if err == io.EOF {
-			_ = gz.Close()
-			_ = file.Close()
-			return nil, 0, fmt.Errorf("tar.gz image %s contains no .img file", path)
+			return nil, fmt.Errorf("tar.gz image %s contains no .img file", path)
 		}
 		if err != nil {
-			_ = gz.Close()
-			_ = file.Close()
-			return nil, 0, fmt.Errorf("read tar.gz image %s: %w", path, err)
+			return nil, fmt.Errorf("read tar.gz image %s: %w", path, err)
 		}
 		if header.FileInfo().IsDir() {
 			continue
 		}
 		if header.Typeflag != tar.TypeReg && header.Typeflag != tar.TypeRegA {
-			_ = gz.Close()
-			_ = file.Close()
-			return nil, 0, fmt.Errorf("tar.gz image %s contains unsupported entry %q", path, header.Name)
+			return nil, fmt.Errorf("tar.gz image %s contains unsupported entry %q", path, header.Name)
 		}
 		if filepath.Base(header.Name) != expectedImageName {
-			_ = gz.Close()
-			_ = file.Close()
-			return nil, 0, fmt.Errorf("tar.gz image %s entry %q, want %s", path, header.Name, expectedImageName)
+			return nil, fmt.Errorf("tar.gz image %s entry %q, want %s", path, header.Name, expectedImageName)
 		}
-		return &tarGzImageReader{path: path, file: file, gz: gz, tar: tr}, header.Size, nil
+		return header, nil
 	}
 }
 

@@ -348,17 +348,19 @@ reasoning_effort = "low"  # gemini-3.8-flash: low/medium/high
 ```
 
 **Gemini models**:
-- `gemini-3.8-flash`: Most capable Flash model for complex tasks
-- `gemini-3.7-flash`, `gemini-3.6-flash`, `gemini-3.5-flash`: Earlier Flash generations
+- `gemini-3.8-flash`: Most capable Flash model for complex tasks (default)
+- `gemini-helium`, `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-carbon`: Newer Gemini models
+- `gemini-3.7-flash`, `gemini-3.6-flash`, `gemini-3.5-flash`, `gemini-3.5-flash-lite`: Earlier Flash generations
 - `gemini-2.5-flash`, `gemini-2.5-pro`: Gemini 2.5 series models
 
-**Thinking/reasoning**: Gemini 3.x and 2.5 models support internal reasoning through `reasoning_effort`:
-- `minimal`: Fastest, least reasoning; supported by Gemini 3.6 and 3.5 Flash
+**Thinking/reasoning**: Gemini models support internal reasoning through `reasoning_effort`:
+- `minimal`: Fastest, least reasoning; supported by Gemini Helium, 3.6 Flash, 3.5 Flash, and 3.5 Flash-Lite
 - `low`: Balanced speed and quality (default for voice)
 - `medium`: More thorough reasoning
-- `high`: Maximum reasoning depth
+- `high`: Deep reasoning
+- `xhigh`: Maximum reasoning depth; supported by Gemini Helium, 4 Hydrogen, and 4 Neon
 
-Gemini 3.8 Flash, 3.7 Flash, and the Gemini 2.5 models use `low`, `medium`, or `high` in native Interactions mode. Gemini 3 models and Gemini 2.5 Pro cannot disable thinking.
+Gemini 4 Carbon, 3.8 Flash, 3.7 Flash, and the Gemini 2.5 models use `low`, `medium`, or `high` in native Interactions mode. Gemini 3 and newer models and Gemini 2.5 Pro cannot disable thinking.
 
 **API key**: Get from [Google AI Studio](https://aistudio.google.com/apikey)
 
@@ -693,8 +695,8 @@ loop, including memory recap Workers, still use the main model.
 | `responses_context_edit_clear_thinking` | When true, adds Ark's `clear_thinking` edit and removes previous thinking turns. |
 | `responses_truncation` | OpenAI-compatible Responses truncation policy. Empty/`disabled` preserves the API default; `auto` lets OpenAI or OpenRouter discard the oldest input. This field is not sent to Ark or DeepSeek. |
 | `responses_include` | Optional array of provider-supported Responses include values. In stateless reasoning mode, use `reasoning.encrypted_content` when supported so Aico can replay the complete opaque reasoning item. DeepSeek does not support `include`; its plain-text reasoning items are replayed directly. Aico uses `previous_response_id` for provider-managed chaining and intentionally does not expose the separate `conversation` resource ID: the local session transcript remains authoritative and must not be shared across sessions accidentally. |
-| `temperature`             | Sampling temperature. When unset, the default is model-dependent. Kimi K3 uses its required value, Gemini 3 models use Google's documented default of `1.0`, and other non-Gemini providers fall back to `0.2`. Native Gemini models without a registered default omit `generation_config.temperature` so Google can choose the model default. An explicit value normally takes precedence and is forwarded to Gemini; Google warns that lowering Gemini 3 temperature from `1.0` may cause looping or degraded performance on complex reasoning and math. DeepSeek thinking mode does not use temperature, so Aico omits it whenever `reasoning_effort` is not `none`. |
-| `reasoning_effort`        | Reasoning effort. Unset is auto. Native Anthropic maps supported effort values to adaptive thinking `output_config.effort` and preserves signed thinking blocks across tool-call turns. Gemini maps the shared model-specific effort values to native Interactions `generation_config.thinking_level`; Gemini 3.8/3.7 and Gemini 2.5 accept `low`, `medium`, or `high`. `minimal` is supported by OpenRouter, Volcengine Ark, and selected Gemini 3 models. `none` is supported by OpenRouter, OpenAI, Kimi, DeepSeek, Ollama, and the fake provider, but not by native Anthropic, Ark, or Gemini Interactions. DeepSeek defaults to `none` for faster device interactions; explicit `low`, `high`, or `max` enables thinking with `reasoning_content` replay. Other models may also pin a lighter default in `model_specs.go`; an explicit value always wins. |
+| `temperature`             | Sampling temperature. When unset, the default is model-dependent. Gemini 3 and newer models use Google's documented default of `1.0`; models that do not accept a custom temperature (such as Kimi K3, Claude Opus 4.8, Claude 5, and GPT-6.2 Sol) use `1`; other non-Gemini models fall back to `0.2`. Native Gemini models without a registered default omit `generation_config.temperature` so Google can choose the model default. An explicit value normally takes precedence and is forwarded to Gemini; Google warns that lowering Gemini 3 temperature from `1.0` may cause looping or degraded performance on complex reasoning and math. DeepSeek thinking mode does not use temperature, so Aico omits it whenever `reasoning_effort` is not `none`. |
+| `reasoning_effort`        | Reasoning effort. Unset is auto. Native Anthropic maps supported effort values to adaptive thinking `output_config.effort` and preserves signed thinking blocks across tool-call turns. Gemini maps the shared model-specific effort values to native Interactions `generation_config.thinking_level`; all of them accept `low`, `medium`, and `high`, and selected models add `minimal` or `xhigh`. `minimal` is also supported by OpenRouter and Volcengine Ark. `none` is supported by OpenRouter, OpenAI, Kimi, Volcengine Ark, DeepSeek, Ollama, and the fake provider, but not by native Anthropic or Gemini Interactions. DeepSeek defaults to `none` for faster device interactions; explicit `low`, `high`, or `max` enables thinking with `reasoning_content` replay. Other models may also pin a lighter default in `model_specs.go`; an explicit value always wins. |
 | `reasoning_budget_tokens` | Optional exact reasoning-token budget for models that expose a numeric budget. `0` uses the model default or effort preset. It is currently translated only to Anthropic's native `thinking.budget_tokens` field. |
 | `max_response_tokens`     | Maximum output tokens passed to the model on request. Default `0` sends no limit, so the provider applies its model default; native Anthropic, which requires `max_tokens`, uses the model's advertised output limit (or `8192` when unknown), and the input budget reserves that same value. |
 | `context_window`          | Optional total context window override in tokens. Unset or `0` uses the built-in registry, then provider metadata (OpenRouter, Ollama, or models.dev for the other supported providers) when the registry has no value, then memory fallback.                                                                        |
@@ -746,7 +748,7 @@ configuration:
 - **Decision models:** TypeSafe, OpenAI, Gemini, and OpenRouter share two retries
   with 400 ms and 800 ms delays and a 15-second
   overall budget (or a shorter caller deadline).
-- **Realtime:** OpenAI, Qwen, Gemini Live, xAI, Moss, StepFun, and Speko retry failed
+- **Realtime:** OpenAI, OpenRouter, Qwen, Gemini Live, xAI, Moss, StepFun, and Speko retry failed
   connection/session setup twice, with 500 ms and 1 s delays. WebSocket upgrade
   failures preserve HTTP status and `Retry-After`; setup timeouts and structured
   transient server errors are retryable. Setup remains bounded by the caller's
@@ -824,7 +826,7 @@ required. `model` is the Ark model ID, and `api_key` is an Ark API key.
 ```toml
 [model_settings.model]
 provider = "volcengine"
-model = "doubao-seed-2-1-pro-260628"
+model = "doubao-seed-2-1-pro-260915"
 api_key = "ARK_API_KEY"
 ```
 
@@ -850,21 +852,24 @@ api_key = "$ARK_API_KEY"
 
 [model_settings.model]
 provider = "ark"
-model = "doubao-seed-2-1-pro-260628"
+model = "doubao-seed-2-1-pro-260915"
 ```
 
 Ark also exposes an Anthropic-protocol endpoint at `/api/compatible`. This agent
 always speaks the OpenAI-compatible protocol, so use the `/api/v3` path above.
 
-`reasoning_effort` accepts `minimal` (no reasoning), `low`, `medium`, and `high`.
+For the Doubao Seed 2.1 Pro models, `reasoning_effort` accepts `none` or `minimal`
+(no reasoning), `low`, `medium`, `high`, `xhigh`, and `max`.
 Ark treats an omitted value as `high`, which delays the first streamed token by
 several seconds; the built-in registry therefore pins `low` as the default for
-`doubao-seed-2-1-pro-260628` so voice replies stay responsive. Set the field
-explicitly to override. Note that `none` is not an Ark level — use `minimal`.
+the registered Doubao models so voice replies stay responsive. Set the field
+explicitly to override.
 
-The context window and max output for `doubao-seed-2-1-pro-260628` are in the
-built-in registry, so the metadata overrides can stay unset. Other dated releases
-are not registered; for those, set `context_window` and
+The context window and max output for `doubao-seed-2-1-pro-260915` are in the
+built-in registry, so the metadata overrides can stay unset. The registry also
+covers `doubao-seed-2-2-turbo-261215`, `doubao-seed-2-1-pro-260628`,
+`doubao-seed-2-1-lite-260915`, and `deepseek-v4-1-flash-261214`. Other dated
+releases are not registered; for those, set `context_window` and
 `model_max_output_tokens` explicitly, or add a registry entry keyed by the exact
 Ark model ID.
 
@@ -1113,7 +1118,7 @@ Use `input_mode = "stt"` to select the existing VAD/STT/LLM/TTS wakeup loop.
 Config Web renders the selector when `agent.input_mode = "realtime"`. Provider
 credentials and model settings live in `[voice_settings.realtime.providers.<name>]`, so
 switching the selector never overwrites another provider's saved configuration.
-The current adapters are Qwen Live, Speko S2S, OpenAI GPT-Live, Google Gemini Live, xAI Grok Voice, Moss Live, Volcengine Seed Realtime, and StepFun StepAudio Realtime.
+The current adapters are Qwen Live, Speko S2S, OpenAI GPT-Live, OpenRouter Realtime, Google Gemini Live, xAI Grok Voice, Moss Live, Volcengine Seed Realtime, and StepFun StepAudio Realtime.
 The session always starts with the built-in realtime voice instruction. If
 `[conversation_settings.agent].prompt` is non-empty, it is appended after that
 base instruction; it does not replace it.
@@ -1181,6 +1186,12 @@ api_key = "$STEPFUN_API_KEY"
 model = "stepaudio-3-realtime"
 voice = "jingdiannvsheng"
 
+[voice_settings.realtime.providers.openrouter-main]
+type = "openrouter"
+api_key = "$OPENROUTER_API_KEY"
+model = "openai/gpt-realtime-2.1"
+voice = "marin"
+
 [voice_settings.realtime]
 provider = "speko-main"
 ```
@@ -1205,11 +1216,14 @@ environment bridges and other models do not stream video. Custom gateways
 must support HTTPS session creation for [Live WebRTC](realtime-voice.md),
 and the network must allow WebRTC media traffic.
 
-Configure the main model for Worker execution. [GPT-Live, Qwen Live and
-Moss Live](realtime-voice.md) use client delegation without any foreground
-tools. Other realtime providers expose only `delegate` and use the same helper
-model for routing. Missing backend credentials
-do not transfer device tools to the voice model.
+Configure the main model for Worker execution. [GPT-Live (including
+`openai/gpt-live-*` on OpenRouter), Qwen Live and Moss Live](realtime-voice.md)
+use client delegation without any foreground tools. Other realtime providers and
+OpenRouter GA models expose only `delegate`. Both paths check local phone
+commands first before calling the helper model. For requests that need a visible
+target, the router can send a screenshot to the helper model even when live
+video is off. Missing backend credentials do not transfer device tools to the
+voice model.
 
 To use [Doubao Seed Realtime 1.0](https://docs.volcengine.com/docs/zh/doubao-voice/seedrealtime.md),
 select `provider = "seed"` above or choose **Volcengine · Doubao Seed Realtime**
@@ -1230,16 +1244,66 @@ gateway. The `stepaudio-3-realtime-preview` ID expires on 31 December 2026.
 StepFun keeps text and audio output together, so text-only realtime sessions
 are rejected.
 
+To use **OpenRouter Realtime**, select `provider = "openrouter-main"` above or
+choose **OpenRouter Realtime** in Config Web. Use an OpenRouter API key from a
+Global-region workspace enabled for the Realtime alpha preview. The adapter
+connects to `wss://openrouter.ai/api/alpha/realtime?model=<author>/<slug>` (or
+an `endpoint` override) and dispatches protocols by `model`:
+
+- **OpenAI Realtime GA event schema** (24 kHz mono PCM16 both ways, `delegate`
+  function tool): conversational speech-to-speech models such as
+  `openai/gpt-realtime-2.1` (default; enables `gpt-transcribe` caller
+  transcription with automatic fallback if an upstream endpoint such as Azure
+  Voice Live rejects it), `openai/gpt-realtime-2.1-mini`, `x-ai/grok-voice`,
+  `elevenlabs/realtime-v1-mini`, `elevenlabs/realtime-v1-max`,
+  `qwen/qwen3.8-omni-flash-realtime`, `qwen/qwen-audio-3.1-realtime-*`,
+  `google/gemini-4-live`, `google/gemini-3.8-live`, `google/gemini-live-1` (audio output with transcripts, no manual cancellation
+  during alpha; auto-continues after tool results),
+  `microsoft/realtime-flash-1`, `microsoft/azure-realtime`, and
+  `fish-audio/realtime-1-mini`. Recent history is supplied in the
+  instructions, because some upstreams refuse or rate-limit replayed items.
+- **GPT-Live native WebSocket protocol** (`openai/gpt-live-1`,
+  `openai/gpt-live-1.2`): full-duplex 24 kHz PCM16 audio/text with native client
+  delegation (`session.delegation.created` / `session.commentary.append`, no
+  foreground tools), startup history injected via `session.start` instructions,
+  and `openrouter-events` negotiated for session metadata/cost events. Does not
+  support WebRTC screen video; use the native `openai` provider for
+  `gpt-live-1.2` screen sharing.
+
+Each OpenRouter model has its own voices. Saving a different `model` through
+Config Web or the configuration API clears `voice`, as does changing the provider `type`, unless the same change also
+sets one; an empty `voice` uses the model's default. When editing the TOML file
+by hand, change both. GPT-Live over OpenRouter documents no voice option, so
+`voice` is not sent and a warning is logged.
+
+A refused client event, such as `unsupported_option`, is logged and the call
+continues. A refused reply request is retried after the running reply, or once
+after a short pause when rate-limited. If it is refused for good, the session
+ends with an error, because no reply would follow. The daemon reconnects with recent history when OpenRouter ends a
+session at its 30-minute limit, for a restart, or after an expired spend hold.
+
+OpenRouter skips providers that require content moderation for the account,
+because Realtime does not support it. If no provider is left, the connection
+fails with HTTP 403. If another provider takes over, features can differ:
+GPT-Realtime on Azure has no caller transcripts.
+
+Dedicated STT/TTS models (`elevenlabs/scribe-*`, `inworld/*`, `assemblyai/*`)
+and single-shot deferred-channel models (`meta/muse-realtime-voice-*`,
+`google/gemini-live-duplex-*`) are rejected in realtime conversation mode. When
+an OpenRouter record is selected, Config Web fetches available conversational
+realtime models from `GET /api/alpha/realtime/models`, falling back to built-in
+recommendations when offline or before a key is saved.
+
 | Field | Providers | Description |
 | ----- | --------- | ----------- |
-| `type` | all | Adapter type: `qwen`, `speko`, `openai`, `gemini`, `xai`, `moss`, `volcengine`, or `stepfun`. |
+| `type` | all | Adapter type: `qwen`, `speko`, `openai`, `openrouter`, `gemini`, `xai`, `moss`, `volcengine`, or `stepfun`. |
 | `api_key` | all | Provider credential; supports `$ENV_VAR` expansion. For Gemini Vertex, this is an OAuth access token. |
 | `model` / `voice` | all | Provider-specific model and voice. Speko requires an explicit model; voice may stay empty for the selected upstream default. Moss Live uses its default persona and ignores `voice`. |
 | `model` / `voice` | Qwen Live | Foreground model: `qwen-audio-4.0-realtime-preview` (default, duplex) or `qwen-audio-3.1-realtime-flash`. The adapter defaults to `zhixia`. The URL always selects `qwen-audio-3.1-live`. |
 | `workspace_id` / `region` | Qwen Live | Beijing workspace ID required unless `endpoint` overrides routing. Leave region empty or use `cn-beijing`. |
 | `auth_mode` | Gemini | `api_key` (default) for the Gemini Developer API, or `vertex` for Vertex OAuth. |
 | `project_id` / `location` | Gemini Vertex | Required Google Cloud project and Vertex region, for example `us-central1`. |
-| `endpoint` | Qwen, OpenAI, Gemini, xAI, Moss, Volcengine, StepFun | Optional WebSocket endpoint override, primarily for regional gateways and protocol tests. |
+| `endpoint` | Qwen, OpenAI, OpenRouter, Gemini, xAI, Moss, Volcengine, StepFun | Optional WebSocket endpoint override, primarily for regional gateways and protocol tests. |
 | `thinking_level` | Gemini | Thinking depth for Live Extended Thinking models: `LOW` (default), `MINIMAL`, `MEDIUM`, or `HIGH`. Only applies to models that support thinking; other models ignore it. |
 | `upstream_provider` | Speko | Required S2S upstream: `google` (or `gemini`) or `xai`, paired with `model`. Automatic routing is disabled because it may select an unsupported WebRTC route. OpenAI is not a supported Speko route in Aico; use the top-level `openai` provider instead. |
 | `agent_id` / `base_url` | Speko | Optional Speko agent ID and API base URL override. |

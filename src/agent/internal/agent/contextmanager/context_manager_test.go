@@ -845,3 +845,35 @@ func TestContextManagerSwitchRejectsMissingSession(t *testing.T) {
 		t.Fatalf("session changed after missing-session switch: got %q, want %q", got, originalID)
 	}
 }
+
+func TestWorkerAttachmentSurvivesTakeover(t *testing.T) {
+	worker := NewInMemory(nil)
+	image, err := worker.StoreAttachment("image/png", []byte("pixels"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	image.Source = messages.AttachmentSourceScreenshotObservation
+	if err := worker.AppendMessage(messages.Message{Role: messages.MessageRoleState, Content: "photo", Attachments: []messages.Attachment{image}}); err != nil {
+		t.Fatal(err)
+	}
+	folder := t.TempDir()
+	if err := SaveMessageList(folder, worker.CloneMessageList()); err != nil {
+		t.Fatal(err)
+	}
+	resumed, err := LoadContextManagerFromCurrentSession(folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := resumed.CloneMessageList()
+	stored := list[0].Attachments[0]
+	if stored.Source != image.Source || stored.FilePath == "" || stored.Data != nil {
+		t.Fatalf("saved attachment = %+v", stored)
+	}
+	parts := messages.ConvertMessageList(list)[0].Parts
+	if len(parts) != 2 {
+		t.Fatalf("expected text and image, got %d parts", len(parts))
+	}
+	if part, ok := parts[1].(llms.BinaryContent); !ok || string(part.Data) != "pixels" {
+		t.Fatal("resumed worker lost image")
+	}
+}

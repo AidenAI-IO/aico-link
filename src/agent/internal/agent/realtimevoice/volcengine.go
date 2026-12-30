@@ -125,9 +125,27 @@ type seedSession struct {
 	speaking     bool
 	responseID   string
 	directSpeech bool
+	caption      seedCaption
 
 	toolMu  sync.Mutex
 	pending map[string]*seedToolBatch
+}
+
+// seedCaption is the latest partial transcript of an utterance.
+type seedCaption struct{ item, text string }
+
+// next converts a snapshot into the text added since the previous one.
+func (c *seedCaption) next(item, snapshot string) []Event {
+	previous := ""
+	if c.item == item {
+		previous = c.text
+	}
+	*c = seedCaption{item, snapshot}
+	added, extends := strings.CutPrefix(snapshot, previous)
+	if added == "" {
+		return nil
+	}
+	return []Event{{Kind: EventTranscriptDelta, Role: "user", ItemID: item, TextSource: "audio", Text: added, Revised: !extends}}
 }
 
 type seedInput struct {
@@ -431,7 +449,7 @@ func (s *seedSession) translate(body []byte) []Event {
 	case "input_audio_buffer.committed":
 		return []Event{{Kind: EventInputCommitted, ItemID: e.ItemID}}
 	case "conversation.item.input_audio_transcription.delta":
-		return []Event{{Kind: EventTranscriptDelta, Role: "user", ItemID: e.ItemID, TextSource: "audio", Text: e.Delta}}
+		return s.caption.next(e.ItemID, e.Delta)
 	case "conversation.item.input_audio_transcription.completed":
 		if e.Text == "" {
 			e.Text = e.Transcript

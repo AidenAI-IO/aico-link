@@ -17,6 +17,9 @@ var imageInputModelPrefixes = []string{
 // SupportsImageInput reports whether the realtime model selected for provider
 // accepts images in the conversation. An empty model is the provider default.
 func SupportsImageInput(provider, model string) bool {
+	if normalizeProviderName(provider) == ProviderOpenRouter {
+		return false
+	}
 	model = strings.ToLower(strings.TrimSpace(model))
 	if index := strings.LastIndex(model, "/"); index >= 0 {
 		model = model[index+1:]
@@ -48,6 +51,14 @@ func (i Image) mimeType() string {
 		return mimeType
 	}
 	return "image/jpeg"
+}
+
+// ImageTextSender is an optional session capability for providers that can
+// show the model the images a user sent with a typed message. Like SendText, it
+// does not start a response. Callers use it only for a model SupportsImageInput
+// reports.
+type ImageTextSender interface {
+	SendTextWithImages(ctx context.Context, text string, images []Image) error
 }
 
 // ImageToolResultSender is an optional session capability for providers that

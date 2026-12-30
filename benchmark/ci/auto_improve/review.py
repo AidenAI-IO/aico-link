@@ -1,4 +1,4 @@
-"""Read-only Claude Code sessions return structured findings; trusted code decides what is filed."""
+"""Read-only review sessions return structured findings; trusted code decides what is filed."""
 from __future__ import annotations
 
 import json
@@ -95,42 +95,41 @@ def stage_code(repo: Path, workspace: Path, scopes: tuple[str, ...] = ("agent",)
     (workspace / "source-files.json").write_text(json.dumps(sorted(staged), indent=2) + "\n")
 
 
-def validate_output(value, schema: dict) -> None:
+def validate_output(value, schema: dict, path: str = "$") -> None:
     """Validate the small schema subset above even when a provider ignores it."""
     kind = schema["type"]
     if kind == "object":
-        if not isinstance(value, dict) or set(value) != set(schema["properties"]):
-            raise ValueError("Review output fields do not match the contract")
+        if not isinstance(value, dict):
+            raise ValueError(f"Review output must contain an object at {path}")
+        expected = set(schema["properties"])
+        if set(value) != expected:
+            missing = ", ".join(sorted(expected - set(value))) or "none"
+            raise ValueError(f"Review output fields do not match the contract at {path} (missing: {missing}, "
+                             f"extra fields: {len(set(value) - expected)})")
         for key, child in schema["properties"].items():
-            validate_output(value[key], child)
+            validate_output(value[key], child, f"{path}.{key}")
     elif kind == "array":
         if not isinstance(value, list):
-            raise ValueError("Review output must contain an array")
-        for item in value:
-            validate_output(item, schema["items"])
+            raise ValueError(f"Review output must contain an array at {path}")
+        for index, item in enumerate(value):
+            validate_output(item, schema["items"], f"{path}[{index}]")
     elif kind == "boolean":
         if not isinstance(value, bool):
-            raise ValueError("Review approval must be a boolean")
+            raise ValueError(f"Review output must contain a boolean at {path}")
     elif kind == "string":
         if not isinstance(value, str) or ("enum" in schema and value not in schema["enum"]):
-            raise ValueError("Invalid review string or enum value")
+            raise ValueError(f"Invalid review string or enum value at {path}")
     else:
         raise ValueError(f"Unsupported review schema type: {kind}")
 
 
 def ask(workspace: Path, prompt: str, schema: dict, *, timeout: float = 900) -> dict:
+    agent = os.environ.get("AUTO_IMPROVE_REVIEW_AGENT", "opencode")
     model = os.environ.get("AUTO_IMPROVE_REVIEW_MODEL", "").strip()
     key = os.environ.get("AUTO_IMPROVE_REVIEW_API_KEY", "").strip()
-    executable = shutil.which(os.environ.get("AUTO_IMPROVE_CLAUDE", "claude"))
-    if not model or not key or not executable:
-        raise ValueError("Configure AUTO_IMPROVE_REVIEW_MODEL/API_KEY and install the pinned Claude Code CLI")
-    # restricted mode confines file tools; bare mode avoids repository/user hooks.
-    # No shell, edit, network-fetch, MCP, agent, GitHub, or benchmark credentials.
-    env = {name: os.environ[name] for name in ("PATH", "LANG", "SSL_CERT_FILE", "https_proxy", "no_proxy") if name in os.environ}
-    env.update({"ANTHROPIC_API_KEY": key, "CLAUDE_CONFIG_DIR": str(workspace / ".session"),
-                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"})
-    if os.environ.get("AUTO_IMPROVE_REVIEW_BASE_URL"):
-        env["ANTHROPIC_BASE_URL"] = os.environ["AUTO_IMPROVE_REVIEW_BASE_URL"]
+    base_url = os.environ.get("AUTO_IMPROVE_REVIEW_BASE_URL", "").strip().rstrip("/")
+    if not model or not key:
+        raise ValueError("Configure AUTO_IMPROVE_REVIEW_MODEL and AUTO_IMPROVE_REVIEW_API_KEY")
     max_turns = int(os.environ.get("AUTO_IMPROVE_REVIEW_MAX_TURNS", "48"))
     if not 8 <= max_turns <= 100:
         raise ValueError("AUTO_IMPROVE_REVIEW_MAX_TURNS must be between 8 and 100")
@@ -138,6 +137,40 @@ def ask(workspace: Path, prompt: str, schema: dict, *, timeout: float = 900) -> 
                "Batch independent reads where possible. Finish with the requested structured output "
                "before exhausting this budget; mark unresolved cases insufficient_evidence rather "
                "than continuing an open-ended investigation.")
+    if agent in ("opencode", "chat-completions"):
+        if agent == "opencode":
+            from ci.auto_improve import opencode_review as backend
+        else:
+            from ci.auto_improve import chat_review as backend
+        try:
+            result = backend.ask(workspace, SYSTEM, prompt, schema, model=model, key=key,
+                                 base_url=base_url, max_turns=max_turns, timeout=timeout)
+            validate_output(result, schema)
+        except (RuntimeError, ValueError, TimeoutError) as exc:
+            (workspace / "session-error.log").write_text(sanitize(str(exc)) + "\n")
+            raise
+    elif agent == "claude-code":
+        result = _claude(workspace, prompt, schema, model=model, key=key, base_url=base_url,
+                         max_turns=max_turns, timeout=timeout)
+        validate_output(result, schema)
+    else:
+        raise ValueError("AUTO_IMPROVE_REVIEW_AGENT must be opencode, chat-completions or claude-code")
+    (workspace / "response.json").write_text(json.dumps(result, indent=2) + "\n")
+    return result
+
+
+def _claude(workspace: Path, prompt: str, schema: dict, *, model: str, key: str, base_url: str,
+            max_turns: int, timeout: float) -> dict:
+    executable = shutil.which(os.environ.get("AUTO_IMPROVE_CLAUDE", "claude"))
+    if not executable:
+        raise ValueError("Install the pinned Claude Code CLI")
+    # restricted mode confines file tools; bare mode avoids repository/user hooks.
+    # No shell, edit, network-fetch, MCP, agent, GitHub, or benchmark credentials.
+    env = {name: os.environ[name] for name in ("PATH", "LANG", "SSL_CERT_FILE", "https_proxy", "no_proxy") if name in os.environ}
+    env.update({"ANTHROPIC_API_KEY": key, "CLAUDE_CONFIG_DIR": str(workspace / ".session"),
+                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"})
+    if base_url:
+        env["ANTHROPIC_BASE_URL"] = base_url.removesuffix("/v1")
     command = [executable, "--restricted", "--bare", "-p", "--model", model,
                "--tools", "Read,Grep,Glob", "--allowedTools", "Read,Grep,Glob",
                "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
@@ -173,7 +206,4 @@ def ask(workspace: Path, prompt: str, schema: dict, *, timeout: float = 900) -> 
         with (workspace / "session-error.log").open("a") as log:
             log.write("\nReview result diagnostics:\n" + json.dumps(sanitize(detail), indent=2)[:16384] + "\n")
         raise RuntimeError(f"Review session did not complete ({proc.returncode}); see session-error.log")
-    result = response["structured_output"]
-    validate_output(result, schema)
-    (workspace / "response.json").write_text(json.dumps(result, indent=2) + "\n")
-    return result
+    return response["structured_output"]

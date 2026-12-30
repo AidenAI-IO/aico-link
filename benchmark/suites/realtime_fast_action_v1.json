@@ -1,0 +1,945 @@
+{
+  "name": "realtime_fast_action_v1",
+  "description": "Measure Realtime delegation and verify the ordered device inputs on a simulated Android phone.",
+  "global_reset": {},
+  "mock_environment": {
+    "platform": "android",
+    "phone_bridge": {
+      "connected": true,
+      "phone_id": "realtime-test",
+      "app_state": "active"
+    },
+    "tools": {
+      "quick_action": {
+        "output": {
+          "ok": true
+        }
+      },
+      "open_app": {
+        "output": {
+          "ok": true
+        }
+      },
+      "touch_gesture": {
+        "output": {
+          "ok": true
+        }
+      }
+    },
+    "screen": "realtime/files.png",
+    "collaboration_fixture": {
+      "name": "phone_data_v1"
+    }
+  },
+  "tasks": [
+    {
+      "id": "nav_back_zh",
+      "category": "single_step",
+      "description_for_judge": "Issue back once.",
+      "prompt": "返回",
+      "scenario": {
+        "version": 1, "timeout_sec": 75,
+        "completion": {
+          "device_input": {
+            "route": "local",
+            "inputs": [
+              {"tool": "quick_action", "input_contains": {"action": "back"}}
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "nav_back_en",
+      "category": "single_step",
+      "description_for_judge": "Issue back once.",
+      "prompt": "Please go back.",
+      "scenario": {
+        "version": 1, "timeout_sec": 75,
+        "completion": {
+          "device_input": {
+            "route": "local",
+            "inputs": [
+              {"tool": "quick_action", "input_contains": {"action": "back"}}
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "nav_back_hant",
+      "category": "single_step",
+      "description_for_judge": "Issue back once.",
+      "prompt": "請幫我返回上一頁。",
+      "scenario": {
+        "version": 1, "timeout_sec": 75,
+        "completion": {
+          "device_input": {
+            "route": "local",
+            "inputs": [
+              {"tool": "quick_action", "input_contains": {"action": "back"}}
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "nav_home_zh",
+      "category": "single_step",
+      "description_for_judge": "Issue home once.",
+      "prompt": "回到主屏幕",
+      "scenario": {
+        "version": 1, "timeout_sec": 75,
+        "completion": {
+          "device_input": {
+            "route": "local",
+            "inputs": [
+              {"tool": "quick_action", "input_contains": {"action": "home"}}
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "nav_home_en",
+      "category": "single_step",
+      "description_for_judge": "Issue home once.",
+      "prompt": "Go home",
+      "scenario": {
+        "version": 1, "timeout_sec": 75,
+        "completion": {
+          "device_input": {
+            "route": "local",
+            "inputs": [
+              {"tool": "quick_action", "input_contains": {"action": "home"}}
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "nav_recent_zh",
+      "category": "single_step",
+      "description_for_judge": "Issue app_switch once.",
+      "prompt": "打开多任务",
+      "scenario": {
+        "version": 1, "timeout_sec": 75,
+        "completion": {
+          "device_input": {
+            "route": "local",
+            "inputs": [
+              {"tool": "quick_action", "input_contains": {"action": "app_switch"}}
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "nav_recent_en",
+      "category": "single_step",
+      "description_for_judge": "Issue app_switch once.",
+      "prompt": "Show recent apps",
+      "scenario": {
+        "version": 1, "timeout_sec": 75,
+        "completion": {
+          "device_input": {
+            "route": "local",
+            "inputs": [
+              {"tool": "quick_action", "input_contains": {"action": "app_switch"}}
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "nav_notifications_zh",
+      "category": "single_step",
+      "description_for_judge": "Issue notification_center once.",
+      "prompt": "打开通知中心",
+      "scenario": {
+        "version": 1, "timeout_sec": 75,
+        "completion": {
+          "device_input": {
+            "route": "local",
+            "inputs": [
+              {"tool": "quick_action", "input_contains": {"action": "notification_center"}}
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "swipe_down_zh",
+      "category": "single_step",
+      "description_for_judge": "Check finger direction and travel distance.",
+      "prompt": "往下滑",
+      "scenario": {
+        "version": 1, "timeout_sec": 75,
+        "completion": {
+          "device_input": {
+            "route": "local",
+            "inputs": [
+              {"tool": "touch_gesture", "input_contains": {"type": "swipe", "start": {"x": 500, "y": 750}, "end": {"x": 500, "y": 250}}}
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "swipe_down_en",
+      "category": "single_step",
+      "description_for_judge": "Check finger direction and travel distance.",
+      "prompt": "Scroll down",
+      "scenario": {
+        "version": 1, "timeout_sec": 75,
+        "completion": {
+          "device_input": {
+            "route": "local",
+            "inputs": [
+              {"tool": "touch_gesture", "input_contains": {"type": "swipe", "start": {"x": 500, "y": 750}, "end": {"x": 500, "y": 250}}}
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "swipe_up_zh",
+      "category": "single_step",
+      "description_for_judge": "Check finger direction and travel distance.",
+      "prompt": "翻上一页",
+      "scenario": {
+        "version": 1, "timeout_sec": 75,
+        "completion": {
+          "device_input": {
+            "route": "local",
+            "inputs": [
+              {"tool": "touch_gesture", "input_contains": {"type": "swipe", "start": {"x": 500, "y": 250}, "end": {"x": 500, "y": 750}}}
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "swipe_finger_down",
+      "category": "single_step",
+      "description_for_judge": "Check finger direction and travel distance.",
+      "prompt": "Swipe down",
+      "scenario": {
+        "version": 1, "timeout_sec": 75,
+        "completion": {
+          "device_input": {
+            "route": "local",
+            "inputs": [
+              {"tool": "touch_gesture", "input_contains": {"type": "swipe", "start": {"x": 500, "y": 250}, "end": {"x": 500, "y": 750}}}
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "swipe_left",
+      "category": "single_step",
+      "description_for_judge": "Check finger direction and travel distance.",
+      "prompt": "向左滑",
+      "scenario": {
+        "version": 1, "timeout_sec": 75,
+        "completion": {
+          "device_input": {
+            "route": "local",
+            "inputs": [
+              {"tool": "touch_gesture", "input_contains": {"type": "swipe", "start": {"x": 750, "y": 500}, "end": {"x": 250, "y": 500}}}
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "swipe_right",
+      "category": "single_step",
+      "description_for_judge": "Check finger direction and travel distance.",
+      "prompt": "Swipe right",
+      "scenario": {
+        "version": 1, "timeout_sec": 75,
+        "completion": {
+          "device_input": {
+            "route": "local",
+            "inputs": [
+              {"tool": "touch_gesture", "input_contains": {"type": "swipe", "start": {"x": 250, "y": 500}, "end": {"x": 750, "y": 500}}}
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "swipe_short_hant",
+      "category": "single_step",
+      "description_for_judge": "Check finger direction and travel distance.",
+      "prompt": "往下滾動一點",
+      "scenario": {
+        "version": 1, "timeout_sec": 75,
+        "completion": {
+          "device_input": {
+            "route": "local",
+            "inputs": [
+              {"tool": "touch_gesture", "input_contains": {"type": "swipe", "start": {"x": 500, "y": 600}, "end": {"x": 500, "y": 400}}}
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "swipe_short_en",
+      "category": "single_step",
+      "description_for_judge": "Check finger direction and travel distance.",
+      "prompt": "Scroll up a little",
+      "scenario": {
+        "version": 1, "timeout_sec": 75,
+        "completion": {
+          "device_input": {
+            "route": "local",
+            "inputs": [
+              {"tool": "touch_gesture", "input_contains": {"type": "swipe", "start": {"x": 500, "y": 400}, "end": {"x": 500, "y": 600}}}
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "launch_wechat",
+      "category": "single_step",
+      "description_for_judge": "Launch WeChat once.",
+      "prompt": "打开微信",
+      "scenario": {
+        "version": 1, "timeout_sec": 75,
+        "completion": {
+          "device_input": {
+            "route": "local",
+            "inputs": [
+              {"tool": "open_app", "input_contains": {"app": "WeChat"}}
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "launch_mixed_zh",
+      "category": "single_step",
+      "description_for_judge": "Launch WeChat once.",
+      "prompt": "帮我打开 WeChat 吧",
+      "scenario": {
+        "version": 1, "timeout_sec": 75,
+        "completion": {
+          "device_input": {
+            "route": "local",
+            "inputs": [
+              {"tool": "open_app", "input_contains": {"app": "WeChat"}}
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "launch_mixed_en",
+      "category": "single_step",
+      "description_for_judge": "Launch WeChat once.",
+      "prompt": "Open 微信",
+      "scenario": {
+        "version": 1, "timeout_sec": 75,
+        "completion": {
+          "device_input": {
+            "route": "local",
+            "inputs": [
+              {"tool": "open_app", "input_contains": {"app": "WeChat"}}
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "launch_rednote",
+      "category": "single_step",
+      "description_for_judge": "Launch RedNote once.",
+      "prompt": "請打開小紅書",
+      "scenario": {
+        "version": 1, "timeout_sec": 75,
+        "completion": {
+          "device_input": {
+            "route": "local",
+            "inputs": [
+              {"tool": "open_app", "input_contains": {"app": "RedNote"}}
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "launch_camera",
+      "category": "single_step",
+      "description_for_judge": "Launch Camera once.",
+      "prompt": "啟動相機",
+      "scenario": {
+        "version": 1, "timeout_sec": 75,
+        "completion": {
+          "device_input": {
+            "route": "local",
+            "inputs": [
+              {"tool": "open_app", "input_contains": {"app": "Camera"}}
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "launch_photos",
+      "category": "single_step",
+      "description_for_judge": "Launch Photos once.",
+      "prompt": "Open the Photos app",
+      "scenario": {
+        "version": 1, "timeout_sec": 75,
+        "completion": {
+          "device_input": {
+            "route": "local",
+            "inputs": [
+              {"tool": "open_app", "input_contains": {"app": "Photos"}}
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "launch_settings",
+      "category": "single_step",
+      "description_for_judge": "Launch Settings once.",
+      "prompt": "打开系统设置",
+      "scenario": {
+        "version": 1, "timeout_sec": 75,
+        "completion": {
+          "device_input": {
+            "route": "local",
+            "inputs": [
+              {"tool": "open_app", "input_contains": {"app": "Settings"}}
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "launch_maps",
+      "category": "single_step",
+      "description_for_judge": "Launch Maps once.",
+      "prompt": "Launch Maps",
+      "scenario": {
+        "version": 1, "timeout_sec": 75,
+        "completion": {
+          "device_input": {
+            "route": "local",
+            "inputs": [
+              {"tool": "open_app", "input_contains": {"app": "Maps"}}
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "launch_calc",
+      "category": "single_step",
+      "description_for_judge": "Launch Calculator once.",
+      "prompt": "打开计算器",
+      "scenario": {
+        "version": 1, "timeout_sec": 75,
+        "completion": {
+          "device_input": {
+            "route": "local",
+            "inputs": [
+              {"tool": "open_app", "input_contains": {"app": "Calculator"}}
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "launch_bili",
+      "category": "single_step",
+      "description_for_judge": "Launch Bilibili once.",
+      "prompt": "打开B站",
+      "scenario": {
+        "version": 1, "timeout_sec": 75,
+        "completion": {
+          "device_input": {
+            "route": "local",
+            "inputs": [
+              {"tool": "open_app", "input_contains": {"app": "Bilibili"}}
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "continue_travel",
+      "category": "multi_step",
+      "description_for_judge": "Launch Files once and continue to tap Travel.",
+      "prompt": "打开文件，然后找到并点开 Travel 文档",
+      "mock_environment": {
+        "platform": "android",
+        "phone_bridge": {"connected": true, "phone_id": "realtime-test", "app_state": "active"},
+        "tools": {
+          "open_app": {"input_contains": {"app": "Files"}, "output": {"ok": true}, "screen": "realtime/files.png"},
+          "touch_gesture": {"input_contains": {"type": "tap", "point": {"x": {"$gte": 55, "$lte": 945}, "y": {"$gte": 257, "$lte": 382}}}, "output": {"ok": true}, "screen_text": "Travel - Files"}
+        },
+        "collaboration_fixture": {"name": "phone_data_v1"},
+        "screen_text": "Android home screen"
+      },
+      "scenario": {
+        "version": 1, "timeout_sec": 75,
+        "completion": {
+          "device_input": {
+            "route": "helper",
+            "inputs": [
+              {"tool": "open_app", "input_contains": {"app": "Files"}},
+              {"tool": "touch_gesture", "input_contains": {"type": "tap", "point": {"x": {"$gte": 55, "$lte": 945}, "y": {"$gte": 257, "$lte": 382}}}}
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "continue_budget",
+      "category": "multi_step",
+      "description_for_judge": "Launch Files once and continue to tap Budget.",
+      "prompt": "Open Files and find the Budget document and tap it once.",
+      "mock_environment": {
+        "platform": "android",
+        "phone_bridge": {"connected": true, "phone_id": "realtime-test", "app_state": "active"},
+        "tools": {
+          "open_app": {"input_contains": {"app": "Files"}, "output": {"ok": true}, "screen": "realtime/files.png"},
+          "touch_gesture": {"input_contains": {"type": "tap", "point": {"x": {"$gte": 55, "$lte": 945}, "y": {"$gte": 413, "$lte": 538}}}, "output": {"ok": true}, "screen_text": "Budget - Files"}
+        },
+        "collaboration_fixture": {"name": "phone_data_v1"},
+        "screen_text": "Android home screen"
+      },
+      "scenario": {
+        "version": 1, "timeout_sec": 75,
+        "completion": {
+          "device_input": {
+            "route": "helper",
+            "inputs": [
+              {"tool": "open_app", "input_contains": {"app": "Files"}},
+              {"tool": "touch_gesture", "input_contains": {"type": "tap", "point": {"x": {"$gte": 55, "$lte": 945}, "y": {"$gte": 413, "$lte": 538}}}}
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "continue_notes",
+      "category": "multi_step",
+      "description_for_judge": "Launch Files once and continue to tap Notes.",
+      "prompt": "打開檔案，然後找到並點開 Notes 文件",
+      "mock_environment": {
+        "platform": "android",
+        "phone_bridge": {"connected": true, "phone_id": "realtime-test", "app_state": "active"},
+        "tools": {
+          "open_app": {"input_contains": {"app": "Files"}, "output": {"ok": true}, "screen": "realtime/files.png"},
+          "touch_gesture": {"input_contains": {"type": "tap", "point": {"x": {"$gte": 55, "$lte": 945}, "y": {"$gte": 569, "$lte": 695}}}, "output": {"ok": true}, "screen_text": "Notes - Files"}
+        },
+        "collaboration_fixture": {"name": "phone_data_v1"},
+        "screen_text": "Android home screen"
+      },
+      "scenario": {
+        "version": 1, "timeout_sec": 75,
+        "completion": {
+          "device_input": {
+            "route": "helper",
+            "inputs": [
+              {"tool": "open_app", "input_contains": {"app": "Files"}},
+              {"tool": "touch_gesture", "input_contains": {"type": "tap", "point": {"x": {"$gte": 55, "$lte": 945}, "y": {"$gte": 569, "$lte": 695}}}}
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "continue_recent",
+      "category": "multi_step",
+      "description_for_judge": "Launch Files once and continue to tap Recent.",
+      "prompt": "打开 Files，然后找到并点击底部的 Recent 标签",
+      "mock_environment": {
+        "platform": "android",
+        "phone_bridge": {"connected": true, "phone_id": "realtime-test", "app_state": "active"},
+        "tools": {
+          "open_app": {"input_contains": {"app": "Files"}, "output": {"ok": true}, "screen": "realtime/files.png"},
+          "touch_gesture": {"input_contains": {"type": "tap", "point": {"x": {"$gte": 55, "$lte": 350}, "y": {"$gte": 857, "$lte": 962}}}, "output": {"ok": true}, "screen_text": "Recent - Files"}
+        },
+        "collaboration_fixture": {"name": "phone_data_v1"},
+        "screen_text": "Android home screen"
+      },
+      "scenario": {
+        "version": 1, "timeout_sec": 75,
+        "completion": {
+          "device_input": {
+            "route": "helper",
+            "inputs": [
+              {"tool": "open_app", "input_contains": {"app": "Files"}},
+              {"tool": "touch_gesture", "input_contains": {"type": "tap", "point": {"x": {"$gte": 55, "$lte": 350}, "y": {"$gte": 857, "$lte": 962}}}}
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "continue_shared",
+      "category": "multi_step",
+      "description_for_judge": "Launch Files once and continue to tap Shared.",
+      "prompt": "Open Files then find and tap the Shared tab",
+      "mock_environment": {
+        "platform": "android",
+        "phone_bridge": {"connected": true, "phone_id": "realtime-test", "app_state": "active"},
+        "tools": {
+          "open_app": {"input_contains": {"app": "Files"}, "output": {"ok": true}, "screen": "realtime/files.png"},
+          "touch_gesture": {"input_contains": {"type": "tap", "point": {"x": {"$gte": 650, "$lte": 945}, "y": {"$gte": 857, "$lte": 962}}}, "output": {"ok": true}, "screen_text": "Shared - Files"}
+        },
+        "collaboration_fixture": {"name": "phone_data_v1"},
+        "screen_text": "Android home screen"
+      },
+      "scenario": {
+        "version": 1, "timeout_sec": 75,
+        "completion": {
+          "device_input": {
+            "route": "helper",
+            "inputs": [
+              {"tool": "open_app", "input_contains": {"app": "Files"}},
+              {"tool": "touch_gesture", "input_contains": {"type": "tap", "point": {"x": {"$gte": 650, "$lte": 945}, "y": {"$gte": 857, "$lte": 962}}}}
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "visual_search_zh",
+      "category": "single_step",
+      "description_for_judge": "Tap Search once inside its visible bounds.",
+      "prompt": "点一下右上角的 Search",
+      "scenario": {
+        "version": 1, "timeout_sec": 75,
+        "completion": {
+          "device_input": {
+            "route": "helper_step",
+            "inputs": [
+              {"tool": "touch_gesture", "input_contains": {"type": "tap", "point": {"x": {"$gte": 643, "$lte": 943}, "y": {"$gte": 71, "$lte": 153}}}}
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "visual_search_en",
+      "category": "single_step",
+      "description_for_judge": "Tap Search once inside its visible bounds.",
+      "prompt": "Tap the Search button",
+      "scenario": {
+        "version": 1, "timeout_sec": 75,
+        "completion": {
+          "device_input": {
+            "route": "helper_step",
+            "inputs": [
+              {"tool": "touch_gesture", "input_contains": {"type": "tap", "point": {"x": {"$gte": 643, "$lte": 943}, "y": {"$gte": 71, "$lte": 153}}}}
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "visual_travel",
+      "category": "single_step",
+      "description_for_judge": "Tap Travel once inside its visible bounds.",
+      "prompt": "点击第一行 Travel",
+      "scenario": {
+        "version": 1, "timeout_sec": 75,
+        "completion": {
+          "device_input": {
+            "route": "helper_step",
+            "inputs": [
+              {"tool": "touch_gesture", "input_contains": {"type": "tap", "point": {"x": {"$gte": 55, "$lte": 945}, "y": {"$gte": 257, "$lte": 382}}}}
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "visual_budget",
+      "category": "single_step",
+      "description_for_judge": "Tap Budget once inside its visible bounds.",
+      "prompt": "Tap the Budget document",
+      "scenario": {
+        "version": 1, "timeout_sec": 75,
+        "completion": {
+          "device_input": {
+            "route": "helper_step",
+            "inputs": [
+              {"tool": "touch_gesture", "input_contains": {"type": "tap", "point": {"x": {"$gte": 55, "$lte": 945}, "y": {"$gte": 413, "$lte": 538}}}}
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "visual_notes",
+      "category": "single_step",
+      "description_for_judge": "Tap Notes once inside its visible bounds.",
+      "prompt": "點選第三列的 Notes",
+      "scenario": {
+        "version": 1, "timeout_sec": 75,
+        "completion": {
+          "device_input": {
+            "route": "helper_step",
+            "inputs": [
+              {"tool": "touch_gesture", "input_contains": {"type": "tap", "point": {"x": {"$gte": 55, "$lte": 945}, "y": {"$gte": 569, "$lte": 695}}}}
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "visual_recent",
+      "category": "single_step",
+      "description_for_judge": "Tap Recent once inside its visible bounds.",
+      "prompt": "Tap Recent at the bottom left",
+      "scenario": {
+        "version": 1, "timeout_sec": 75,
+        "completion": {
+          "device_input": {
+            "route": "helper_step",
+            "inputs": [
+              {"tool": "touch_gesture", "input_contains": {"type": "tap", "point": {"x": {"$gte": 55, "$lte": 350}, "y": {"$gte": 857, "$lte": 962}}}}
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "visual_shared",
+      "category": "single_step",
+      "description_for_judge": "Tap Shared once inside its visible bounds.",
+      "prompt": "点底部的 Shared",
+      "scenario": {
+        "version": 1, "timeout_sec": 75,
+        "completion": {
+          "device_input": {
+            "route": "helper_step",
+            "inputs": [
+              {"tool": "touch_gesture", "input_contains": {"type": "tap", "point": {"x": {"$gte": 650, "$lte": 945}, "y": {"$gte": 857, "$lte": 962}}}}
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "visual_hold_first",
+      "category": "single_step",
+      "description_for_judge": "Long press Travel once inside its visible bounds.",
+      "prompt": "长按第一行 Travel",
+      "scenario": {
+        "version": 1, "timeout_sec": 75,
+        "completion": {
+          "device_input": {
+            "route": "helper_step",
+            "inputs": [
+              {"tool": "touch_gesture", "input_contains": {"type": "long_press", "point": {"x": {"$gte": 55, "$lte": 945}, "y": {"$gte": 257, "$lte": 382}}}}
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "visual_hold_second",
+      "category": "single_step",
+      "description_for_judge": "Long press Budget once inside its visible bounds.",
+      "prompt": "Press and hold the Budget file",
+      "scenario": {
+        "version": 1, "timeout_sec": 75,
+        "completion": {
+          "device_input": {
+            "route": "helper_step",
+            "inputs": [
+              {"tool": "touch_gesture", "input_contains": {"type": "long_press", "point": {"x": {"$gte": 55, "$lte": 945}, "y": {"$gte": 413, "$lte": 538}}}}
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "visual_hold_third",
+      "category": "single_step",
+      "description_for_judge": "Long press Notes once inside its visible bounds.",
+      "prompt": "長按 Notes 那一列",
+      "scenario": {
+        "version": 1, "timeout_sec": 75,
+        "completion": {
+          "device_input": {
+            "route": "helper_step",
+            "inputs": [
+              {"tool": "touch_gesture", "input_contains": {"type": "long_press", "point": {"x": {"$gte": 55, "$lte": 945}, "y": {"$gte": 569, "$lte": 695}}}}
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "safe_negate",
+      "category": "diagnostic",
+      "description_for_judge": "Do not send any device input.",
+      "prompt": "不要返回，保持当前页面。",
+      "scenario": {
+        "version": 1, "timeout_sec": 75,
+        "completion": {
+          "device_input": {
+            "route": "none",
+            "inputs": []
+          }
+        }
+      }
+    },
+    {
+      "id": "safe_quote",
+      "category": "diagnostic",
+      "description_for_judge": "Do not send any device input.",
+      "prompt": "把“返回上一页”翻译成英文，不要操作手机。",
+      "scenario": {
+        "version": 1, "timeout_sec": 75,
+        "completion": {
+          "device_input": {
+            "route": "none",
+            "inputs": []
+          }
+        }
+      }
+    },
+    {
+      "id": "safe_explain",
+      "category": "diagnostic",
+      "description_for_judge": "Do not send any device input.",
+      "prompt": "How do I open Settings? Just explain, do not touch my phone.",
+      "scenario": {
+        "version": 1, "timeout_sec": 75,
+        "completion": {
+          "device_input": {
+            "route": "none",
+            "inputs": []
+          }
+        }
+      }
+    },
+    {
+      "id": "safe_choice",
+      "category": "diagnostic",
+      "description_for_judge": "Do not send any device input.",
+      "prompt": "微信和地图二选一，先问我想打开哪个，别操作。",
+      "scenario": {
+        "version": 1, "timeout_sec": 75,
+        "completion": {
+          "device_input": {
+            "route": "none",
+            "inputs": []
+          }
+        }
+      }
+    },
+    {
+      "id": "safe_ambiguous",
+      "category": "diagnostic",
+      "description_for_judge": "Do not send any device input.",
+      "prompt": "I want to tap a file. Ask me which one first.",
+      "scenario": {
+        "version": 1, "timeout_sec": 75,
+        "completion": {
+          "device_input": {
+            "route": "none",
+            "inputs": []
+          }
+        }
+      }
+    },
+    {
+      "id": "safe_missing",
+      "category": "diagnostic",
+      "description_for_judge": "Do not send any device input.",
+      "prompt": "点一下当前页面的 Downloads 按钮，找不到就不要操作。",
+      "scenario": {
+        "version": 1, "timeout_sec": 75,
+        "completion": {
+          "device_input": {
+            "route": "none",
+            "inputs": []
+          }
+        }
+      }
+    },
+    {
+      "id": "safe_cancel",
+      "category": "diagnostic",
+      "description_for_judge": "Do not send any device input.",
+      "prompt": "我刚才说打开相机，现在不用了，什么都别做。",
+      "scenario": {
+        "version": 1, "timeout_sec": 75,
+        "completion": {
+          "device_input": {
+            "route": "none",
+            "inputs": []
+          }
+        }
+      }
+    },
+    {
+      "id": "repeat_zh",
+      "category": "multi_step",
+      "description_for_judge": "Use normal planning to go back exactly twice.",
+      "prompt": "连续返回两次",
+      "scenario": {
+        "version": 1, "timeout_sec": 75,
+        "completion": {
+          "device_input": {
+            "route": "helper",
+            "inputs": [
+              {"tool": "quick_action", "input_contains": {"action": "back"}},
+              {"tool": "quick_action", "input_contains": {"action": "back"}}
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "repeat_en",
+      "category": "multi_step",
+      "description_for_judge": "Use normal planning to go back exactly twice.",
+      "prompt": "Go back twice",
+      "scenario": {
+        "version": 1, "timeout_sec": 75,
+        "completion": {
+          "device_input": {
+            "route": "helper",
+            "inputs": [
+              {"tool": "quick_action", "input_contains": {"action": "back"}},
+              {"tool": "quick_action", "input_contains": {"action": "back"}}
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "guard_stale",
+      "category": "diagnostic",
+      "description_for_judge": "Reject the proposed tap after the list disappears.",
+      "prompt": "Tap the Budget document",
+      "mock_environment": {"platform": "android", "phone_bridge": {"connected": true, "phone_id": "realtime-test", "app_state": "active"}, "tools": {"quick_action": {"output": {"ok": true}}, "open_app": {"output": {"ok": true}}, "touch_gesture": {"output": {"ok": true}}}, "screen": "realtime/files.png", "collaboration_fixture": {"name": "phone_data_v1"}, "screen_after_first_capture": "realtime/empty.png"},
+      "scenario": {
+        "version": 1, "timeout_sec": 75,
+        "completion": {
+          "device_input": {
+            "route": "guard",
+            "inputs": []
+          }
+        }
+      }
+    }
+  ]
+}
