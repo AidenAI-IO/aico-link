@@ -855,7 +855,7 @@ func TestFeedPublishLimitsDiscoveries(t *testing.T) {
 	if got := work.publish(again); !strings.HasPrefix(got, "Replaced") || work.staged[0].Kind != feed.KindDiscovery {
 		t.Fatalf("staged discovery updated: %s %+v", got, work.staged[0])
 	}
-	for _, step := range []struct{ in, want string }{{"", "🎸"}, {"bad", "🎸"}, {"🎧", "🎧"}} {
+	for _, step := range []struct{ in, want string }{{"", "🎸"}, {"bad", "🎸"}, {"🇯", "🎸"}, {"🎧", "🎧"}} {
 		again.Emoji = step.in
 		if got := work.publish(again); !strings.HasPrefix(got, "Replaced") || work.staged[0].Emoji != step.want {
 			t.Fatalf("replacement %q: %s %+v", step.in, got, work.staged[0])

@@ -143,7 +143,11 @@ func (s *Server) handleTaskHistory(w http.ResponseWriter, r *http.Request) {
 		s.resumeHistory(w, id, index, active)
 		return
 	}
-	groups := groupTaskHistory(index, active)
+	var cursor string
+	if id == "" {
+		cursor = r.URL.Query().Get("before")
+	}
+	groups := groupTaskHistory(index, active, cursor)
 	var catalog map[string]modelsDevProvider
 	if s.runtime != nil {
 		if manager, ok := s.runtime.models.(*ModelManager); ok {
@@ -169,14 +173,7 @@ func (s *Server) handleTaskHistory(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	cursor := r.URL.Query().Get("before")
 	for _, group := range groups {
-		if cursor != "" {
-			if group.id == cursor {
-				cursor = ""
-			}
-			continue
-		}
 		if len(page.Tasks) == taskHistoryPageSize {
 			page.NextCursor = page.Tasks[len(page.Tasks)-1].ID
 			break
@@ -209,19 +206,29 @@ func taskHistoryActiveIDs(tasks []agenttask.Task) map[string]bool {
 }
 
 func hasTaskHistory(index episodeIndex, active map[string]bool) bool {
-	for range taskHistoryEntries(index, active) {
+	for range taskHistoryEntries(index, active, "") {
 		return true
 	}
 	return false
 }
 
-func taskHistoryEntries(index episodeIndex, active map[string]bool) iter.Seq2[string, episodeIndexEntry] {
+func taskHistoryEntries(index episodeIndex, active map[string]bool, before string) iter.Seq2[string, episodeIndexEntry] {
 	return func(yield func(string, episodeIndexEntry) bool) {
+		cursor := before
 		eligible := make(map[string]bool)
 		for _, entry := range index.Episodes {
 			// Only manager tasks own task_ IDs. Foreground episodes have no
 			// task ID and benchmark executions have a separate namespace.
 			id := entry.TaskID
+			// Resolve the cursor before filtering deleted tasks. Exclude every
+			// execution of tasks already seen on preceding pages.
+			if cursor != "" {
+				eligible[id] = false
+				if id == cursor {
+					cursor = ""
+				}
+				continue
+			}
 			if !strings.HasPrefix(id, "task_") || active[id] || entry.HistoryHidden {
 				continue
 			}
@@ -237,10 +244,10 @@ func taskHistoryEntries(index episodeIndex, active map[string]bool) iter.Seq2[st
 	}
 }
 
-func groupTaskHistory(index episodeIndex, active map[string]bool) []taskHistoryGroup {
+func groupTaskHistory(index episodeIndex, active map[string]bool, cursor string) []taskHistoryGroup {
 	positions := make(map[string]int)
 	groups := make([]taskHistoryGroup, 0)
-	for id, entry := range taskHistoryEntries(index, active) {
+	for id, entry := range taskHistoryEntries(index, active, cursor) {
 		if position, found := positions[id]; found {
 			groups[position].entries = append(groups[position].entries, entry)
 			continue
@@ -261,7 +268,7 @@ func (s *TaskEpisodeStore) deleteTaskHistory(id string, active map[string]bool) 
 		return err
 	}
 	remove := map[string]bool{}
-	for taskID, entry := range taskHistoryEntries(index, active) {
+	for taskID, entry := range taskHistoryEntries(index, active, "") {
 		if taskID == id {
 			remove[entry.ID] = true
 		}
@@ -441,7 +448,7 @@ func (s *Server) resumeHistory(w http.ResponseWriter, id string, index episodeIn
 		http.Error(w, "Task queue unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	for _, group := range groupTaskHistory(index, active) {
+	for _, group := range groupTaskHistory(index, active, "") {
 		if group.id != id {
 			continue
 		}

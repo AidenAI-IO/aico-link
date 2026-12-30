@@ -213,7 +213,8 @@ func TestAgentTaskHistoryDelete(t *testing.T) {
 	for _, episode := range []TaskEpisode{
 		{ID: "ep_first", TaskID: "task_weather", StartedAt: "2026-11-20T02:40:00Z", EndedAt: "2026-11-20T02:41:00Z"},
 		{ID: "ep_cited", TaskID: "task_weather", StartedAt: "2026-11-20T02:42:00Z", EndedAt: "2026-11-20T02:43:00Z"},
-		{ID: "ep_other", TaskID: "task_other", StartedAt: "2026-11-20T02:44:00Z", EndedAt: "2026-11-20T02:45:00Z"},
+		{ID: "ep_other", TaskID: "task_other", StartedAt: "2026-11-20T02:38:00Z", EndedAt: "2026-11-20T02:39:00Z"},
+		{ID: "ep_newer", TaskID: "task_newer", StartedAt: "2026-11-20T02:44:00Z", EndedAt: "2026-11-20T02:45:00Z"},
 		{ID: "ep_active", TaskID: "task_active", StartedAt: "2026-11-20T02:46:00Z", EndedAt: "2026-11-20T02:47:00Z"},
 	} {
 		episode.UserGoal, episode.Outcome.Success = "Check the weather", true
@@ -258,8 +259,15 @@ func TestAgentTaskHistoryDelete(t *testing.T) {
 	if err := json.Unmarshal(request(http.MethodGet, "").Body.Bytes(), &page); err != nil {
 		t.Fatal(err)
 	}
-	if len(page.Tasks) != 1 || page.Tasks[0].ID != "task_other" {
+	if len(page.Tasks) != 2 || page.Tasks[0].ID != "task_newer" || page.Tasks[1].ID != "task_other" {
 		t.Fatalf("history after delete = %+v", page.Tasks)
+	}
+	var next taskHistoryPage
+	if err := json.Unmarshal(request(http.MethodGet, "?before=task_weather").Body.Bytes(), &next); err != nil {
+		t.Fatal(err)
+	}
+	if len(next.Tasks) != 1 || next.Tasks[0].ID != "task_other" {
+		t.Fatalf("page after deleted cursor = %+v", next.Tasks)
 	}
 	for _, id := range []string{"ep_first", "ep_cited", "ep_other"} {
 		if _, err := os.Stat(filepath.Join(store.rootDir, "2026", id, "episode.yaml")); err != nil {
