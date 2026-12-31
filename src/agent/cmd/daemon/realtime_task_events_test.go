@@ -741,7 +741,7 @@ func testLiveTaskDelivery(t *testing.T, provider string) {
 		}
 		switch provider {
 		case "qwen":
-			send("session.delegation.created", map[string]any{"delegation_id": "launch-id", "summary": "在当前设备上打开短信。"})
+			send("session.delegation.created", map[string]any{"event_id": "launch", "delegation_id": "launch-id", "summary": "在当前设备上打开短信。"})
 		case "openai":
 			send("session.delegation.created", map[string]any{"delegation": map[string]string{"id": "launch-id", "target": "client"}, "offset_ms": 4500})
 		}
