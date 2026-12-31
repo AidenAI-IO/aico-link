@@ -276,6 +276,16 @@ sudo grep -E 'RSSI (low|high)|bgscan simple|within-ESS|Trying to associate' \
 sudo wpa_cli -i wlan0 log_level INFO
 ```
 
+### DNS 缓存
+
+某些 DNS 过滤器在收到 IPv6（`AAAA`）查询时会返回 `NXDOMAIN`，即使该域名有有效的
+IPv4（`A`）记录。`NXDOMAIN` 表示整个域名不存在，缓存这条答复后，后续的 IPv4 查询
+可能无法到达 DNS 服务器。
+
+`/etc/systemd/resolved.conf.d/60-aico.conf` 为 `systemd-resolved` 设置了
+`Cache=no-negative`。开发板仍会缓存成功的解析结果，并使用网络下发的 DNS 服务器。
+重复查询不存在的域名或缺失的记录类型会增加 DNS 流量。
+
 ## Wi-Fi 代理
 
 `aico-wifi-proxy.service` 在 Agent 之前于 `127.0.0.1:18080` 上启动 `agent wifi-proxy`。

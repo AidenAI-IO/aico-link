@@ -25,6 +25,7 @@ and image audits share this inventory; release classification uses the same rule
 | `/etc/systemd/network/{20-wlan0,30-usb0}.network`, `*-aico-*.network` | Network configuration |
 | `/etc/dnsmasq.d/usb0.conf`, `aico*.conf` | USB DHCP settings |
 | `/etc/systemd/journald.conf.d/*-aico.conf` | Logging settings |
+| `/etc/systemd/resolved.conf.d/*-aico.conf` | DNS cache settings |
 | `/etc/tmpfiles.d/aico*.conf`, `/etc/udev/rules.d/*-aico-*.rules` | Directory and device permission rules |
 | `/usr/lib/aico/aico-*` | Aico Link helper scripts, subject to platform exclusions |
 | `/usr/share/aico/hdmi/*.hex` | RK628 runtime EDID profiles for persistent 1080p60/1080p30 selection |

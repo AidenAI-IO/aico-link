@@ -22,6 +22,7 @@
 | `/etc/systemd/network/{20-wlan0,30-usb0}.network`、`*-aico-*.network` | 网络配置 |
 | `/etc/dnsmasq.d/usb0.conf`、`aico*.conf` | USB DHCP 设置 |
 | `/etc/systemd/journald.conf.d/*-aico.conf` | 日志设置 |
+| `/etc/systemd/resolved.conf.d/*-aico.conf` | DNS 缓存设置 |
 | `/etc/tmpfiles.d/aico*.conf`、`/etc/udev/rules.d/*-aico-*.rules` | 目录和设备权限规则 |
 | `/usr/lib/aico/aico-*` | Aico Link 辅助脚本，受平台排除项约束 |
 | `/usr/share/aico/hdmi/*.hex` | 用于持久选择 1080p60/1080p30 的 RK628 运行时 EDID 配置 |
