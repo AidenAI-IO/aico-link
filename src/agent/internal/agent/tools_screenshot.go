@@ -508,6 +508,9 @@ func (t *ScreenshotTool) call(ctx context.Context, args screenshotArgs, waitForR
 	}
 	if ctx.Value(baselineCaptureKey{}) == nil {
 		result.IOSAlert = t.wda.observe(ctx)
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 	}
 	if progress != nil {
 		progress.seq = meta.Seq

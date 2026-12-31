@@ -1671,6 +1671,27 @@ it('updates proactive feed switches when the App connects or disconnects a sourc
   }
 });
 
+it('hides WDA while an Android switch is staged and restores it on revert', async () => {
+  const send = vi.fn(async (path: string, options?: RequestInit) => {
+    const { config } = JSON.parse(String(options?.body));
+    if (path === '/api/config/plan')
+      return { apply: config.device.device_type === 'Android' ? 'reboot' : 'live' };
+    return { apply: 'live', config };
+  });
+  const { model, props, mount } = setup(send, { device: { device_type: 'iOS' } });
+  mount(<BasicPage {...props} />);
+  fireEvent.click(screen.getByText('Device Type'));
+  fireEvent.click(screen.getByText('Android'));
+  await act(flush);
+  expect(screen.queryByText('Input backend')).toBeNull();
+  expect(send.mock.calls.some(([, options]) => options?.method === 'PATCH')).toBe(false);
+  fireEvent.click(screen.getByText('Device Type'));
+  fireEvent.click(screen.getByText('iOS'));
+  await act(flush);
+  expect(screen.getByText('Input backend')).toBeTruthy();
+  model.dispose();
+});
+
 it('selects WDA for iOS and restores Bluetooth when changing platforms', async () => {
   const send = vi.fn(async (_path: string, options?: RequestInit) => {
     const config = JSON.parse(String(options?.body)).config;

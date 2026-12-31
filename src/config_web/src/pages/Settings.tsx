@@ -18,6 +18,8 @@ export function BasicPage(props: PageProps) {
   const config = saver.config;
   const device = String(section(config, 'device').device_type || 'iOS');
   const input = String(section(config, 'hid').input_backend || 'hid');
+  // Platform and input changes must not plan against each other's old values.
+  const [changingPlatform, setChangingPlatform] = useState(false);
   return (
     <div className="ds-screen">
       <Group>
@@ -40,14 +42,18 @@ export function BasicPage(props: PageProps) {
           ]}
           selected={device}
           action="open-device-type"
-          onSelect={(value) =>
-            saver.change('device.device_type', {
-              device: { device_type: value },
-              ...(value !== 'iOS' && input === 'wda' ? { hid: { input_backend: 'hid' } } : {}),
-            })
-          }
+          disabled={changingPlatform || saver.busy}
+          onSelect={(value) => {
+            setChangingPlatform(true);
+            return saver
+              .change('device.device_type', {
+                device: { device_type: value },
+                ...(value !== 'iOS' && input === 'wda' ? { hid: { input_backend: 'hid' } } : {}),
+              })
+              .finally(() => setChangingPlatform(false));
+          }}
         />
-        {device === 'iOS' && input !== 'adb' && (
+        {device === 'iOS' && input !== 'adb' && !saver.isStaged('device.device_type') && (
           <ChoiceRow
             label={msg('config.fields.hid.input_backend.label', '输入后端')}
             selected={input}
@@ -59,9 +65,13 @@ export function BasicPage(props: PageProps) {
                 label: msg('config.fields.hid.input_backend.options.wda', 'iOS · WebDriverAgent'),
               },
             ]}
-            onSelect={(value) =>
-              saver.change('hid.input_backend', { hid: { input_backend: value } })
-            }
+            disabled={changingPlatform || saver.busy}
+            onSelect={(value) => {
+              setChangingPlatform(true);
+              return saver
+                .change('hid.input_backend', { hid: { input_backend: value } })
+                .finally(() => setChangingPlatform(false));
+            }}
           />
         )}
         <ChoiceRow

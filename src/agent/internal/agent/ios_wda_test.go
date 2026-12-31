@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -155,6 +156,33 @@ func TestPhoneLinkWDAInspectionCancellationAndFailure(t *testing.T) {
 	}
 	if alert := c.observe(context.Background()); alert == nil || !alert.Unavailable || calls.Load() != 2 {
 		t.Fatal("failed read was treated as no alert")
+	}
+}
+
+func TestPhoneLinkWDAObservationPropagatesCancellation(t *testing.T) {
+	data, err := encodeJPEG(make([]byte, 12), 2, 2, screenshotJPEGQuality)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"screenshot", "wait_stable"} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			bridge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				cancel()
+				http.Error(w, "locked", http.StatusServiceUnavailable)
+			}))
+			defer bridge.Close()
+			client := &fakeWaitStableFrameClient{jpegData: data}
+			wda := &wdaClient{endpoint: bridge.URL}
+			call := (&ScreenshotTool{client: client, wda: wda}).Call
+			if name == "wait_stable" {
+				call = (&WaitStableScreenTool{client: client, wda: wda, defaults: ScreenStableDefaults{TimeoutMs: 10}}).Call
+			}
+			if out, err := call(ctx, "{}"); !errors.Is(err, context.Canceled) || out != "" {
+				t.Fatalf("cancelled observation returned %d bytes and error %v", len(out), err)
+			}
+		})
 	}
 }
 
