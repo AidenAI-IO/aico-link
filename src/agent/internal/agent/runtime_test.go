@@ -4454,6 +4454,15 @@ func TestNewRuntimeLoadsBundledSkillsSeededOnFirstStartup(t *testing.T) {
 	if _, ok := runtime.skills.GetIndex().Get("alpha"); !ok {
 		t.Fatalf("expected runtime to load skill copied during startup sync")
 	}
+	// A skill installed mid-turn must be usable before another run starts.
+	manage, _ := runtime.tools.Get("skill_manage")
+	read, _ := runtime.tools.Get("skill_read")
+	if _, err := manage.Call(t.Context(), jsonString(skillManageInput{Action: "create", Name: "beta", Content: testSkillB})); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := read.Call(t.Context(), "beta"); err != nil || got != testSkillB {
+		t.Fatalf("read after create = %q, %v", got, err)
+	}
 }
 
 // Every chunk returned by recall came from a span already compacted out of the

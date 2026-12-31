@@ -23,6 +23,11 @@ Agent 会自动从配置目录中发现 `SKILL.md` 文件，在系统提示词�
 configDir/skills/**/SKILL.md
 ```
 
+目录、`skill_list`、`skill_read` 和 `skill_mark_used` 都使用文件头中的 `name`
+识别 Skill。例如，使用 `name: quotes` 即可读取 `skills/finance/quotes/SKILL.md`
+及其配套文件。多个 Skill 同名时，按目录字典序遍历，取最先发现的定义。
+需要通过 `skill_manage` 编辑的 Skill 请放在 `skills/<name>/SKILL.md`。
+
 ## 示例
 
 ```markdown
@@ -102,7 +107,7 @@ Follow the Android-specific login flow.
 - `Available skills` 只显示与当前全局 `device_type` 兼容的 Skill；
 - `skill_list` 和 `skill_read` 默认也会隐藏不兼容的 Skill；
 - 如需显式查看或维护，可向 `skill_list` 或 `skill_read` 传入 `include_incompatible: true`；
-- `skill_manage` 会在 create/edit/patch 时校验 `metadata.device_types`，但仍可管理 `configDir/skills` 下的任意 Skill 文件。
+- `skill_manage` 会在 create/edit/patch 时校验 `metadata.device_types`，也能管理适用于其他设备类型的顶层 Skill。
 
 对于平台专用的工作流，如果说明差异较大，优先使用独立的 Skill，例如 `wechat-login-android` 和 `wechat-login-ios`。只有当大部分流程相同、且正文可以根据全局 `device_type` 清晰分支时，才使用一个带多个 `device_types` 的 Skill。
 

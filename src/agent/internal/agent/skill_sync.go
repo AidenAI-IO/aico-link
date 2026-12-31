@@ -386,7 +386,7 @@ func syncSupportFiles(name, bundledSkillDir, userSkillDir string, manifest *Bund
 	next := make(map[string]string)
 	bundledSet := make(map[string]bool)
 
-	for _, rel := range listSkillLinkedFiles(filepath.Dir(bundledSkillDir), filepath.Base(bundledSkillDir)) {
+	for _, rel := range listSkillLinkedFiles(bundledSkillDir) {
 		bundledSet[rel] = true
 		lastHash, synced := recorded[rel]
 		content, err := os.ReadFile(filepath.Join(bundledSkillDir, filepath.FromSlash(rel)))

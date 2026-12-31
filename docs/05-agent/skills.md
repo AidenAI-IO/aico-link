@@ -23,6 +23,12 @@ Scan rules:
 configDir/skills/**/SKILL.md
 ```
 
+The catalog, `skill_list`, `skill_read`, and `skill_mark_used` identify a skill
+by its frontmatter `name`. For example, use `name: quotes` to read
+`skills/finance/quotes/SKILL.md` and its supporting files. When several
+definitions share a name, the first one found in lexical traversal order wins.
+Keep skills that need editing through `skill_manage` at `skills/<name>/SKILL.md`.
+
 ## Example
 
 ```markdown
@@ -120,7 +126,7 @@ Rules:
 - `Available skills` only shows skills compatible with the current global `device_type`;
 - `skill_list` and `skill_read` also hide incompatible skills by default;
 - For explicit inspection or maintenance, pass `include_incompatible: true` to `skill_list` or `skill_read`;
-- `skill_manage` validates `metadata.device_types` on create/edit/patch, but can still manage any skill file under `configDir/skills`.
+- `skill_manage` validates `metadata.device_types` on create/edit/patch and can manage top-level skills for other device types.
 
 For platform-specific workflows, prefer separate skills such as `wechat-login-android` and `wechat-login-ios` when the instructions differ substantially. Use a single skill with multiple `device_types` only when most of the flow is shared and the body can branch cleanly on the global `device_type`.
 

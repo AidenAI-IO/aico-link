@@ -85,8 +85,8 @@ func updateSkillUsage(path, name string, viewed, used, modified bool) {
 	saveSkillUsage(path, usage)
 }
 
-func applyAutomaticSkillLifecycle(skillsDir, usagePath string, now time.Time) {
-	if skillsDir == "" || usagePath == "" {
+func applyAutomaticSkillLifecycle(index *SkillIndex, usagePath string, now time.Time) {
+	if usagePath == "" {
 		return
 	}
 
@@ -99,7 +99,8 @@ func applyAutomaticSkillLifecycle(skillsDir, usagePath string, now time.Time) {
 	usage := readSkillUsage(usagePath)
 	changed := false
 	for name, entry := range usage {
-		if !shouldAutoManageSkill(filepath.Join(skillsDir, name, "SKILL.md")) {
+		skill, ok := index.Get(name)
+		if !ok || !shouldAutoManageSkill(skill) {
 			continue
 		}
 		reference, ok := skillLifecycleReferenceTime(entry)
@@ -159,11 +160,7 @@ func skillLifecycleScanStatePath(usagePath string) string {
 	return filepath.Join(filepath.Dir(usagePath), "lifecycle_scan.json")
 }
 
-func shouldAutoManageSkill(skillPath string) bool {
-	skill, err := loadSkillMetadata(skillPath)
-	if err != nil {
-		return false
-	}
+func shouldAutoManageSkill(skill *SkillDefinition) bool {
 	return strings.EqualFold(strings.TrimSpace(skill.Source), "agent") ||
 		strings.EqualFold(strings.TrimSpace(skill.CreatedBy), "agent")
 }

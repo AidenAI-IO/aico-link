@@ -29,8 +29,11 @@ func TestSkillDescriptionWarningOnlyWhenIndexing(t *testing.T) {
 	if !strings.Contains(NewSkillManager(index).CatalogSummary(), desc+"!") {
 		t.Fatal("warning should leave the full description available")
 	}
+	if _, err := NewSkillListTool(dir).Call(t.Context(), ""); err != nil {
+		t.Fatal(err)
+	}
 	if logs.String() != warning {
-		t.Fatal("rendering the catalog repeated the warning")
+		t.Fatal("rendering or listing the catalog repeated the warning")
 	}
 }
 
