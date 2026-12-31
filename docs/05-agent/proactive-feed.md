@@ -18,6 +18,8 @@ The board runs one evaluation at a time. If a reminder falls due during an evalu
 - **Automatic retry or follow-up.** If collection fails, a temporary error interrupts evaluation, some items fail to save, or an item or record limit leaves work unfinished, the next check is due 30 minutes from the start of that run. It can call the model even without new material.
 - **Full evaluation.** The first check on a fresh installation is a full evaluation. After a full evaluation succeeds, the next one is due 24 hours from the start of that run. Intermediate checks leave that deadline unchanged. When both checks fall due together, the board runs one full evaluation. It calls the model even without new material and includes health data if shared.
 
+Full evaluations can consider [discoveries](#discoveries) whenever quota remains. Regular checks and their retries and follow-ups also require new conversation, changes to `user.md` or `now.md`, or new or revised memories. Changes to calendar, location, health or notification facts alone do not qualify. All evaluations share the same daily quotas, including manually requested full evaluations.
+
 Saving a conversation message or editing `user.md` or `now.md` leaves the schedule unchanged. At the next check the Agent compares the conversation cursor and document contents with the last saved progress. For example, after a 10:00 check, a conversation at 10:15 and a memory update at 10:30 are reviewed together at 14:00 unless a full evaluation or automatic follow-up is due sooner. A notification due at 11:00 can still be refreshed and sent at 11:00.
 
 The board publishes items only after the model finishes with `DONE`. After three consecutive definitive failures on the same material, the next check drops it. A definitive failure or a drop consumes a due follow-up. An outage leaves the failure count unchanged. If saving an item fails for a reason other than a deleted `dedupe_key`, the board keeps the items already saved and retries with the previous progress.
@@ -38,7 +40,7 @@ Each evaluation sees the following:
 | Material | Scope | Counts as new |
 | --- | --- | --- |
 | Conversation | The conversation after the feed's own cursor, in order: the user's messages and the assistant's text replies, each reply shortened to 300 characters. Tool calls are left out. It keeps the latest 40 user messages with the replies between them. This is the voice conversation in Realtime mode. Messages that context compaction removed since the last evaluation are read from the earlier session revisions. Compaction summaries, scheduled-task prompts and the replies to them are skipped. The replies show what was already answered or done, and let the evaluation reuse what the assistant found. | Only a new user message |
-| `user.md`, `now.md` | Full text | When either changed |
+| `user.md`, `now.md` | Full text for context. Regular checks also receive added or revised entries in `document_changes`. | When either changed |
 | Saved memories | Records added or revised since the last evaluation, at most 30. Records over the limit stay new and are shown by a follow-up evaluation 30 minutes later. | Yes |
 | Notification facts | Facts written by [Notification Memory](notification-context-memory.md) that are new, or that expire within 48 hours. At most 30, new facts first; the same follow-up applies. | When new or revised |
 | Calendar | Up to 30 events in the next 48 hours (`calendar_query`), reduced to id, title, start, end, all-day and location | When the events changed |
@@ -81,7 +83,7 @@ If the model tries to stage an eleventh distinct item, the board rejects it and 
 - A missing `feedback_topic` or a topic that does not match the item kind. Use `unclassified` when no topic fits.
 - A missing `dedupe_key`. Every item needs one, so that a retry of the same material updates the item instead of adding a copy.
 - An invalid `timing`, or `event`/`deadline` without `happens_at`.
-- A malformed time, or a matter whose notification would not come before `expires_at`.
+- A malformed time, an expired item, or an ordinary item whose notification would not come before `expires_at`.
 - A title or body with a relative day such as "tomorrow", once per item. The same words can be part of a name, so the item is accepted when it is published again.
 - An item over the limits: title 80 characters, body 2000, 1–10 sources.
 - A `dedupe_key` the user deleted (see [Items](#items)).
@@ -115,15 +117,20 @@ A new item whose planned notification time has passed is due immediately. The [n
 
 ### Discoveries
 
-A full evaluation may also publish one **discovery** (`kind: "discovery"`): something the user did not ask about but may like, such as an event nearby, something in season or news about an interest. It has no switch of its own. The board enforces these limits:
+A **discovery** (`kind: "discovery"`) suggests something the user did not ask for but might enjoy, such as a nearby event. A full evaluation can draw on any known interest or life fact. A regular check can use only new evidence in `new_conversation`, `document_changes` or `memory_changes`. Without that evidence, the model must skip the search. The model must never infer interests from health data or past whereabouts, or repeat an answer to a question the user just asked.
 
-- A full evaluation can add one new discovery, even if it also updates existing discoveries. Deleting it does not free that slot. Other evaluations can only update existing discoveries.
+The board compares line fingerprints across both documents. Deleting, reordering or moving entries between files adds no discovery evidence. If an older state has only a combined document signature, the first check establishes a baseline without treating existing entries as new.
+
+Both quotas use the **notification day**. From 20:00 local time onward, new discoveries count toward the next day. For example, discoveries published at 23:50 and 00:10 share the next morning's quota. Only the first can notify at 10:00.
+
+- Each evaluation can add at most one discovery. The daily limit is **3 new discoveries**, or **1** when `feed_preferences.discovery.overall` is `less`. Updates use no quota. Deleting an item restores no quota.
+- If a live discovery expires at or before the next notification window, it stays in the feed with status `skipped`. It uses one publication slot and leaves the notification slot available.
+- The first eligible discovery per notification day reserves the notification. Further discoveries appear in the feed with notification status `skipped` and reason `daily discovery notification limit reached`. Corrections cannot requeue either kind of skipped notification.
 - `feed_publish` rejects new discoveries on an `avoid` topic. Corrections to existing discoveries remain possible.
-- It cites a web page, and it has an end (`happens_at` or `expires_at`).
-- It notifies between 10:00 and 20:00 local time; outside these hours it waits until 10:00, also when the frequency or an unreachable phone delayed it.
-- It waits for the notification frequency like any item, but a notification with only a discovery does not count toward it. A discovery therefore never holds back a reminder, and `low` can send one reminder and one discovery on the same day.
+- Each discovery must cite a web page and have an end time (`happens_at` or `expires_at`).
+- Delivery runs from 10:00 until 20:00 local time. Outside these hours, even a delayed notification waits until 10:00. Discoveries respect the notification frequency, but a notification containing only discoveries does not count toward it.
 
-The model is told to rest a discovery on an interest the user expressed or a plain fact about their life, never on health data or past whereabouts, and to publish none when there is no such basis.
+The board records the notification day and both counts in `feed/run-state.json` at publication. An older file with only `last_discovery_at` counts as one discovery and one notification for the corresponding day.
 
 An evaluation may run up to 24 model iterations within 5 minutes.
 

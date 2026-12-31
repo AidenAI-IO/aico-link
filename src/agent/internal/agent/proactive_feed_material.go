@@ -113,6 +113,7 @@ type feedMaterial struct {
 	Conversation      []feedConversationTurn       `json:"new_conversation,omitempty"`
 	UserProfile       string                       `json:"user_md,omitempty"`
 	CurrentMatters    string                       `json:"now_md,omitempty"`
+	DocumentChanges   []string                     `json:"document_changes,omitempty"`
 	MemoryChanges     []feedRecord                 `json:"memory_changes,omitempty"`
 	NotificationFacts []feedRecord                 `json:"notification_facts,omitempty"`
 	Phone             map[string]feedPhoneSnapshot `json:"phone,omitempty"`
@@ -125,6 +126,8 @@ type feedMaterial struct {
 	// DiscoveryOpen allows one discovery in this review; the instructions
 	// for it are added to the prompt.
 	DiscoveryOpen bool `json:"-"`
+	// A feed-only discovery can expire before the next notification window.
+	skipDiscoveryNotification bool
 
 	// newReasons names the sources that changed; empty means nothing new.
 	newReasons []string
@@ -166,6 +169,24 @@ func (s *proactiveFeedService) feedbackSources(cfg Config) []string {
 }
 
 func (m *feedMaterial) hasNew() bool { return len(m.newReasons) > 0 }
+
+// Only changed first-party material can support a discovery on a regular check.
+func (m *feedMaterial) discoverySources() []string {
+	var sources []string
+	for _, reason := range m.newReasons {
+		switch reason {
+		case "conversation":
+			sources = append(sources, "new_conversation")
+		case "documents":
+			if len(m.DocumentChanges) > 0 {
+				sources = append(sources, "document_changes")
+			}
+		case "memory":
+			sources = append(sources, "memory_changes")
+		}
+	}
+	return sources
+}
 
 // key identifies the new material, so repeated failures on the same material
 // can be recognized and the material dropped.
@@ -264,7 +285,7 @@ func (c feedCollector) collect(ctx context.Context, req feedCollectRequest) (*fe
 	if err := c.collectConversation(ctx, m, req.previous.Cursors); err != nil {
 		return nil, err
 	}
-	if err := c.collectDocuments(m, req.previous.Signatures["docs"]); err != nil {
+	if err := c.collectDocuments(m, req.previous); err != nil {
 		return nil, err
 	}
 	if err := c.collectRecords(ctx, m, req.previous.Records, req.now); err != nil {
@@ -403,7 +424,7 @@ func feedConversationAfter(ctx context.Context, folder string, after time.Time) 
 	return list, isScheduledTaskPrompt(strings.TrimSpace(preceding.Content)), nil
 }
 
-func (c feedCollector) collectDocuments(m *feedMaterial, previous string) error {
+func (c feedCollector) collectDocuments(m *feedMaterial, previous feed.Progress) error {
 	docs, err := c.docs.Read()
 	if err != nil {
 		return err
@@ -414,8 +435,19 @@ func (c feedCollector) collectDocuments(m *feedMaterial, previous string) error 
 		signature = feedHash(docs.User + "\x00" + docs.Now)
 	}
 	m.progress.Signatures["docs"] = signature
-	if signature != previous {
+	if signature != previous.Signatures["docs"] {
 		m.newReasons = append(m.newReasons, "documents")
+	}
+	// Legacy progress has only a combined signature. Establish a baseline
+	// before treating any existing entry as newly written.
+	canCompare := previous.Signatures["docs"] == "" || previous.DocumentLines != nil
+	m.progress.DocumentLines = make(map[string]bool)
+	for _, line := range memoryDocLines(docs.User + "\n" + docs.Now) {
+		hash := feedHash(line)
+		if !m.FullEvaluation && canCompare && !previous.DocumentLines[hash] && !m.progress.DocumentLines[hash] {
+			m.DocumentChanges = append(m.DocumentChanges, line)
+		}
+		m.progress.DocumentLines[hash] = true
 	}
 	return nil
 }
