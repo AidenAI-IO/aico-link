@@ -48,6 +48,43 @@ func feedRequest(now time.Time) feedCollectRequest {
 	return feedCollectRequest{now: now, trigger: feedTriggerScheduled}
 }
 
+func TestFeedMaterialIncludesUnclassifiedFeedbackOnlyOnItsItem(t *testing.T) {
+	h := newFeedHarness(t)
+	saved, err := h.store.Publish(stagedFeedItem("Outing"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.service.SetFeedback(saved.ID, feed.Dislike); err != nil {
+		t.Fatal(err)
+	}
+	h.evaluate = func(_ context.Context, work *feedAgentRun) error {
+		data, err := json.Marshal(work.material)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var input struct {
+			Items []struct {
+				ID       string `json:"id"`
+				Topic    string `json:"feedback_topic"`
+				Feedback string `json:"feedback"`
+			} `json:"existing_feed_items"`
+			Preferences json.RawMessage `json:"feed_preferences"`
+		}
+		if err := json.Unmarshal(data, &input); err != nil {
+			t.Fatal(err)
+		}
+		if len(input.Items) != 1 || input.Items[0].ID != saved.ID || input.Items[0].Topic != feed.Unclassified ||
+			input.Items[0].Feedback != feed.Dislike || input.Preferences != nil {
+			t.Fatalf("expected a per-item dislike without topic preferences: %s", data)
+		}
+		return nil
+	}
+	h.service.evaluateOnce(context.Background())
+	if h.evals != 1 {
+		t.Fatal("expected one feed evaluation")
+	}
+}
+
 func TestFeedCollectorReadsConversationAfterCursor(t *testing.T) {
 	folder := filepath.Join(t.TempDir(), "session")
 	manager, err := contextmanager.NewContextManager(folder, "system")
@@ -278,6 +315,84 @@ func TestFeedCollectorClassifiesReplyAcrossCompactionAtMessageLimit(t *testing.T
 			}
 		})
 	}
+}
+
+func TestProactiveFeedDiscoveryDocumentChanges(t *testing.T) {
+	h := newFeedHarness(t)
+	docs := newMemoryDocStore(t.TempDir())
+	collector := feedCollector{docs: docs, location: time.UTC}
+	h.service.gather = func(ctx context.Context, _ Config, req feedCollectRequest) (*feedMaterial, error) {
+		return collector.collect(ctx, req)
+	}
+	if _, err := docs.AddEntry("user.md", "Enjoys jazz", "test", "test"); err != nil {
+		t.Fatal(err)
+	}
+	deadline, err := docs.AddEntry("now.md", "Register by Friday", "test", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.service.evaluateOnce(context.Background()) // Full review sets the baseline.
+	check := func(want ...string) {
+		t.Helper()
+		// Exercise repeated regular checks within one full evaluation interval.
+		h.clock.add(time.Hour)
+		calls := h.evals
+		h.evaluate = func(_ context.Context, work *feedAgentRun) error {
+			if work.material.FullEvaluation {
+				t.Fatal("expected a regular check")
+			}
+			input, err := json.Marshal(work.material)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var review struct {
+				Profile string   `json:"user_md"`
+				Changes []string `json:"document_changes"`
+			}
+			if err := json.Unmarshal(input, &review); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(review.Profile, "Enjoys jazz") || !slices.Equal(review.Changes, want) || work.material.DiscoveryOpen != (len(want) > 0) {
+				t.Fatalf("regular review: profile=%q changes=%q want=%q discovery=%t", review.Profile, review.Changes, want, work.material.DiscoveryOpen)
+			}
+			return nil
+		}
+		h.service.evaluateOnce(context.Background())
+		if h.evals != calls+1 {
+			t.Fatal("a document edit should trigger a regular review")
+		}
+	}
+	updated, _, err := docs.ReplaceEntry("now.md", deadline, "Register by Monday", "test", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("- Register by Monday")
+	pottery, err := docs.AddEntry("user.md", "Learning pottery", "test", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("- Learning pottery")
+	if _, _, err := docs.ReplaceEntry("now.md", pottery, "Learning pottery", "test", "test"); err != nil {
+		t.Fatal(err)
+	}
+	check() // Moving an existing interest between documents adds no evidence.
+	if _, err := docs.DeleteEntry(updated); err != nil {
+		t.Fatal(err)
+	}
+	check()
+
+	// An older installation has a combined signature but no line fingerprints.
+	legacy := h.state()
+	legacy.DocumentLines = nil
+	h.saveState(legacy)
+	if _, err := docs.AddEntry("now.md", "Meet on Saturday", "test", "test"); err != nil {
+		t.Fatal(err)
+	}
+	check()
+	if _, err := docs.AddEntry("now.md", "Started fencing", "test", "test"); err != nil {
+		t.Fatal(err)
+	}
+	check("- Started fencing")
 }
 
 func TestFeedCollectorReportsNewRecordsAndExpiringFacts(t *testing.T) {
@@ -521,13 +636,19 @@ func TestFeedAgentPublishValidation(t *testing.T) {
 	now := time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)
 	work := &feedAgentRun{now: now, material: &feedMaterial{Phone: map[string]feedPhoneSnapshot{feed.SourceCalendar: {Status: feedPhoneUnavailable}}}}
 	memory := []feedSourceArg{{Type: feed.SourceMemory, Ref: "mem_1"}}
-	if got := work.publish(feedAgentAction{Title: "Dentist", Body: "Tue 12/22 9:00", DedupeKey: "dentist", Sources: []feedSourceArg{{Type: feed.SourceCalendar, Ref: "e1"}}}); !strings.HasPrefix(got, "Rejected") {
+	for _, topic := range []string{"", "  ", "invented", "live_music"} {
+		args := feedAgentAction{FeedbackTopic: topic, Title: "Dentist", Body: "Tue 12/22 9:00", DedupeKey: "dentist", Timing: feedTimingNow, Sources: memory}
+		if got := work.publish(args); !strings.HasPrefix(got, "Rejected") {
+			t.Fatalf("ordinary item with topic %q accepted: %s", topic, got)
+		}
+	}
+	if got := work.publish(feedAgentAction{FeedbackTopic: feed.Unclassified, Title: "Dentist", Body: "Tue 12/22 9:00", DedupeKey: "dentist", Sources: []feedSourceArg{{Type: feed.SourceCalendar, Ref: "e1"}}}); !strings.HasPrefix(got, "Rejected") {
 		t.Fatalf("unread calendar cited: %s", got)
 	}
-	if got := work.publish(feedAgentAction{Title: "Dentist", Body: "x", DedupeKey: "k", Sources: memory, HappensAt: "soon"}); !strings.HasPrefix(got, "Rejected") {
+	if got := work.publish(feedAgentAction{FeedbackTopic: feed.Unclassified, Title: "Dentist", Body: "x", DedupeKey: "k", Sources: memory, HappensAt: "soon"}); !strings.HasPrefix(got, "Rejected") {
 		t.Fatalf("bad happens_at accepted: %s", got)
 	}
-	if got := work.publish(feedAgentAction{Title: "No key", Body: "x", Sources: memory}); !strings.HasPrefix(got, "Rejected") {
+	if got := work.publish(feedAgentAction{FeedbackTopic: feed.Unclassified, Title: "No key", Body: "x", Sources: memory}); !strings.HasPrefix(got, "Rejected") {
 		t.Fatalf("item without dedupe_key accepted: %s", got)
 	}
 	for _, tc := range []struct {
@@ -538,34 +659,34 @@ func TestFeedAgentPublishValidation(t *testing.T) {
 		{"deadline without happens_at", feedTimingDeadline},
 		{"unknown timing", "later"},
 	} {
-		if got := work.publish(feedAgentAction{Title: "Meeting", Body: "x", DedupeKey: "k", Timing: tc.timing, Sources: memory}); !strings.HasPrefix(got, "Rejected") {
+		if got := work.publish(feedAgentAction{FeedbackTopic: feed.Unclassified, Title: "Meeting", Body: "x", DedupeKey: "k", Timing: tc.timing, Sources: memory}); !strings.HasPrefix(got, "Rejected") {
 			t.Fatalf("%s accepted: %s", tc.name, got)
 		}
 	}
 	work.material.Dismissed = []feedDismissedSummary{{DedupeKey: "trip:beijing", Title: "Beijing trip"}}
-	if got := work.publish(feedAgentAction{Title: "Beijing trip", Body: "x", DedupeKey: "trip:beijing", Sources: memory}); !strings.HasPrefix(got, "Rejected") {
+	if got := work.publish(feedAgentAction{FeedbackTopic: feed.Unclassified, Title: "Beijing trip", Body: "x", DedupeKey: "trip:beijing", Sources: memory}); !strings.HasPrefix(got, "Rejected") {
 		t.Fatalf("dismissed dedupe_key accepted: %s", got)
 	}
 	for i := range feedMaxItemsPerRun {
 		key := string(rune('a' + i))
-		if got := work.publish(feedAgentAction{Title: "Item " + key, Body: "x", DedupeKey: key, Sources: memory}); !strings.HasPrefix(got, "Staged") {
+		if got := work.publish(feedAgentAction{FeedbackTopic: feed.Unclassified, Title: "Item " + key, Body: "x", DedupeKey: key, Sources: memory}); !strings.HasPrefix(got, "Staged") {
 			t.Fatalf("item %d: %s", i, got)
 		}
 	}
-	if got := work.publish(feedAgentAction{Title: "One too many", Body: "x", DedupeKey: "over", Sources: memory}); !strings.HasPrefix(got, "Rejected") {
+	if got := work.publish(feedAgentAction{FeedbackTopic: feed.Unclassified, Title: "One too many", Body: "x", DedupeKey: "over", Sources: memory}); !strings.HasPrefix(got, "Rejected") {
 		t.Fatalf("item over the cap accepted: %s", got)
 	}
 	if !work.capped {
 		t.Fatal("the rejected item did not mark the review for follow-up")
 	}
-	if got := work.publish(feedAgentAction{Title: "Item b v2", Body: "y", DedupeKey: "b", Sources: memory}); !strings.HasPrefix(got, "Replaced") || work.staged[1].Title != "Item b v2" {
+	if got := work.publish(feedAgentAction{FeedbackTopic: feed.Unclassified, Title: "Item b v2", Body: "y", DedupeKey: "b", Sources: memory}); !strings.HasPrefix(got, "Replaced") || work.staged[1].Title != "Item b v2" {
 		t.Fatalf("dedupe replace: %s %+v", got, work.staged)
 	}
 }
 
 func TestRunFeedEvaluationStagesItemsUntilDone(t *testing.T) {
 	model := &scriptedModel{responses: []*llms.ContentResponse{
-		toolCallResponse("p1", "feed_publish", `{"title":"Tue 12/22 trip to Tokyo","body":"Flight CA925 at 09:40.","dedupe_key":"trip:tokyo","sources":[{"type":"memory","ref":"trip"}]}`),
+		toolCallResponse("p1", "feed_publish", `{"feedback_topic":"travel_prep","title":"Tue 12/22 trip to Tokyo","body":"Flight CA925 at 09:40.","dedupe_key":"trip:tokyo","sources":[{"type":"memory","ref":"trip"}]}`),
 		contentResponse("DONE"),
 	}}
 	runtime := &Runtime{config: Config{ConfigDir: t.TempDir()}, models: &testModelResolver{model: model},
@@ -794,6 +915,7 @@ func TestFeedPublishDerivesTimesFromTheMatter(t *testing.T) {
 			time.Date(2026, 12, 23, 20, 0, 0, 0, zone), time.Date(2026, 12, 24, 18, 0, 0, 0, zone)},
 	} {
 		work := &feedAgentRun{now: now, location: zone, material: &feedMaterial{}, existing: []feed.Item{delivered}}
+		tc.args.FeedbackTopic = "schedule_assist"
 		tc.args.Title, tc.args.Body, tc.args.Sources = "T", "B", []feedSourceArg{{Type: feed.SourceMemory}}
 		if got := work.publish(tc.args); !strings.HasPrefix(got, "Staged") {
 			t.Errorf("%s: %s", tc.name, got)
@@ -807,7 +929,7 @@ func TestFeedPublishDerivesTimesFromTheMatter(t *testing.T) {
 
 func TestFeedPublishSendsBackRelativeDatesOnce(t *testing.T) {
 	work := &feedAgentRun{now: time.Now(), material: &feedMaterial{}}
-	args := feedAgentAction{Title: "明天开会", Body: "10:00", DedupeKey: "meeting", Sources: []feedSourceArg{{Type: feed.SourceMemory}}}
+	args := feedAgentAction{FeedbackTopic: feed.Unclassified, Title: "明天开会", Body: "10:00", DedupeKey: "meeting", Sources: []feedSourceArg{{Type: feed.SourceMemory}}}
 	if got := work.publish(args); !strings.HasPrefix(got, "Rejected") {
 		t.Fatalf("relative date accepted: %s", got)
 	}
@@ -822,7 +944,7 @@ func TestFeedPublishLimitsDiscoveries(t *testing.T) {
 	now := time.Date(2026, 12, 22, 21, 0, 0, 0, zone)
 	web := []feedSourceArg{{Type: feed.SourceWeb, Ref: "https://example.com/show"}}
 	find := func(key string) feedAgentAction {
-		return feedAgentAction{Title: "Show", Body: "B", Kind: feed.KindDiscovery, Priority: feed.PriorityHigh, DedupeKey: key, Sources: web, ExpiresAt: "2026-12-31T22:00:00+08:00"}
+		return feedAgentAction{FeedbackTopic: feed.Unclassified, Title: "Show", Body: "B", Kind: feed.KindDiscovery, Priority: feed.PriorityHigh, DedupeKey: key, Sources: web, ExpiresAt: "2026-12-31T22:00:00+08:00"}
 	}
 	run := func(open bool, existing ...feed.Item) *feedAgentRun {
 		work := &feedAgentRun{now: now, location: zone, material: &feedMaterial{DiscoveryOpen: open}, existing: existing}
@@ -861,17 +983,53 @@ func TestFeedPublishLimitsDiscoveries(t *testing.T) {
 			t.Fatalf("replacement %q: %s %+v", step.in, got, work.staged[0])
 		}
 	}
+	for _, topic := range []string{"travel_prep", "live_music", "exhibitions", ""} {
+		again.FeedbackTopic = topic
+		got := work.publish(again)
+		if topic == "travel_prep" || topic == "" {
+			if !strings.HasPrefix(got, "Rejected") {
+				t.Fatalf("invalid discovery correction with topic %q accepted: %s", topic, got)
+			}
+		} else if !strings.HasPrefix(got, "Replaced") || work.staged[0].FeedbackTopic != "live_music" {
+			t.Fatalf("first concrete topic lost: %s %+v", got, work.staged[0])
+		}
+	}
 	item := work.staged[0]
 	if want := time.Date(2026, 12, 23, 10, 0, 0, 0, zone); !item.NotifyAt.Equal(want) || item.Priority != feed.PriorityNormal {
 		t.Fatalf("notify %s priority %s, want %s and normal", item.NotifyAt, item.Priority, want)
+	}
+	// Avoid applies to new recommendations, never to corrections.
+	work = run(true, item)
+	work.material.Preferences = &feed.Preferences{Discovery: &feed.TopicHints{Avoid: []string{"live_music"}}}
+	concert := find("concert")
+	concert.FeedbackTopic = "live_music"
+	if got := work.publish(concert); !strings.HasPrefix(got, "Rejected") {
+		t.Fatalf("new discovery on an avoided topic accepted: %s", got)
+	}
+	concert.DedupeKey = item.DedupeKey
+	if got := work.publish(concert); !strings.HasPrefix(got, "Staged") || work.staged[0].FeedbackTopic != "live_music" {
+		t.Fatalf("existing discovery correction: %s %+v", got, work.staged)
 	}
 	// An ordinary item stays one: it counts toward the frequency and keeps
 	// its own notification time.
 	ordinary := stagedFeedItem("Show")
 	ordinary.DedupeKey = "show"
 	work = run(true, ordinary)
-	if got := work.publish(find("show")); !strings.HasPrefix(got, "Staged") || work.staged[0].Kind != "" || work.staged[0].Priority != feed.PriorityHigh {
+	if got := work.publish(find("show")); !strings.HasPrefix(got, "Staged") || work.staged[0].Kind != feed.KindOrdinary || work.staged[0].Priority != feed.PriorityHigh {
 		t.Fatalf("ordinary item turned into a discovery: %s %+v", got, work.staged)
+	}
+	// Correcting a new ordinary draft must not consume the discovery slot.
+	work = run(true)
+	draft := find("show")
+	draft.Kind = ""
+	if got := work.publish(draft); !strings.HasPrefix(got, "Staged") || work.staged[0].Kind != feed.KindOrdinary {
+		t.Fatalf("default kind: %s %+v", got, work.staged)
+	}
+	if got := work.publish(find("show")); !strings.HasPrefix(got, "Replaced") || work.staged[0].Kind != feed.KindOrdinary {
+		t.Fatalf("ordinary draft changed kind: %s %+v", got, work.staged)
+	}
+	if got := work.publish(find("fair")); !strings.HasPrefix(got, "Staged") {
+		t.Fatalf("discovery slot consumed by an ordinary draft: %s", got)
 	}
 	// An update keeps the kind and does not notify a delivered item again.
 	old := stagedFeedItem("Show")
@@ -895,7 +1053,7 @@ func TestFeedPublishLimitsDiscoveries(t *testing.T) {
 
 func TestRunFeedEvaluationAcceptsOnlyPagesItSaw(t *testing.T) {
 	publish := func(id, url string) *llms.ContentResponse {
-		return toolCallResponse(id, "feed_publish", fmt.Sprintf(`{"title":"%s","body":"B","dedupe_key":"%s","timing":"now","sources":[{"type":"web","ref":"%s"}]}`, id, id, url))
+		return toolCallResponse(id, "feed_publish", fmt.Sprintf(`{"feedback_topic":"info_brief","title":"%s","body":"B","dedupe_key":"%s","timing":"now","sources":[{"type":"web","ref":"%s"}]}`, id, id, url))
 	}
 	model := &scriptedModel{responses: []*llms.ContentResponse{
 		publish("early", "https://example.com/show?id=1&lang=zh"),
@@ -1024,7 +1182,7 @@ func TestFeedAgentRemoveStagesAndReconcilesWithPublish(t *testing.T) {
 		t.Fatalf("unknown id accepted: %s", got)
 	}
 	// Staging a removal drops an earlier staged update for the same matter.
-	if got := work.publish(feedAgentAction{Title: "Updated", Body: "x", DedupeKey: existing.DedupeKey, Timing: feedTimingNow, Sources: []feedSourceArg{{Type: feed.SourceMemory}}}); !strings.HasPrefix(got, "Staged") {
+	if got := work.publish(feedAgentAction{FeedbackTopic: feed.Unclassified, Title: "Updated", Body: "x", DedupeKey: existing.DedupeKey, Timing: feedTimingNow, Sources: []feedSourceArg{{Type: feed.SourceMemory}}}); !strings.HasPrefix(got, "Staged") {
 		t.Fatalf("publish: %s", got)
 	}
 	if got := work.remove(feedAgentAction{ID: existing.ID}); got != "Staged for removal." {
@@ -1034,7 +1192,7 @@ func TestFeedAgentRemoveStagesAndReconcilesWithPublish(t *testing.T) {
 		t.Fatalf("staged=%+v removed=%v", work.staged, work.removed)
 	}
 	// Republishing the same dedupe_key afterwards cancels the staged removal.
-	if got := work.publish(feedAgentAction{Title: "Keep", Body: "y", DedupeKey: existing.DedupeKey, Timing: feedTimingNow, Sources: []feedSourceArg{{Type: feed.SourceMemory}}}); !strings.HasPrefix(got, "Staged") {
+	if got := work.publish(feedAgentAction{FeedbackTopic: feed.Unclassified, Title: "Keep", Body: "y", DedupeKey: existing.DedupeKey, Timing: feedTimingNow, Sources: []feedSourceArg{{Type: feed.SourceMemory}}}); !strings.HasPrefix(got, "Staged") {
 		t.Fatalf("republish: %s", got)
 	}
 	if len(work.staged) != 1 || len(work.removed) != 0 {

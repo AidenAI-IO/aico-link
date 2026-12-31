@@ -66,9 +66,8 @@ type proactiveFeedService struct {
 	// phoneWanted reports whether an evaluation would read phone data, so
 	// it waits for the phone first.
 	phoneWanted func(cfg Config, full bool) bool
-	// phoneReported reports whether the App has said on this connection what
-	// the user shares.
-	phoneReported func() bool
+	// phoneFacts supplies one sharing snapshot for an entire evaluation.
+	phoneFacts func() CompanionFacts
 	// sharing reports whether the user still shares the phone data an item
 	// cites.
 	sharing   func(Config, feed.Item) feedSharing
@@ -334,11 +333,15 @@ func (s *proactiveFeedService) evaluateOnce(ctx context.Context) {
 	}
 	// Updates must respect the kind and delivery history of every live key,
 	// even when only the newest items fit in the model's input.
-	existing, _ := s.store.List(feed.MaxItems, "")
-	material.FeedItems = summarizeFeedItems(existing[:min(len(existing), feedListLimit)])
+	snapshot := s.store.Snapshot()
+	existing := snapshot.Items
+	material.addFeedSnapshot(snapshot, s.feedbackSources(cfg))
 	material.Dismissed = summarizeDismissals(s.store.Dismissed())
-	material.DiscoveryOpen = full && state.DiscoveryOpen(now)
-	work := &feedAgentRun{now: now, location: s.location(cfg), runID: uuid.NewString(), trigger: trigger, material: material, existing: existing}
+	location := s.location(cfg)
+	remaining, notify := state.DiscoveryQuota(now, location, material.Preferences.FewerDiscoveries())
+	material.DiscoveryOpen = remaining > 0 && (full || len(material.discoverySources()) > 0)
+	material.skipDiscoveryNotification = notify == 0
+	work := &feedAgentRun{now: now, location: location, runID: uuid.NewString(), trigger: trigger, material: material, existing: existing}
 	s.info("evaluation started: trigger=%s new=%v", trigger, material.newReasons)
 	if err := s.evaluate(ctx, work); err != nil {
 		if ctx.Err() != nil {
@@ -379,7 +382,8 @@ func (s *proactiveFeedService) commitEvaluation(generation uint64, now time.Time
 	if generation != s.generation {
 		return
 	}
-	published, removed, failed, discovered := 0, 0, 0, false
+	published, removed, failed := 0, 0, 0
+	state := s.loadStateLocked()
 	// Apply removals before publishing so freed slots are available before
 	// PublishFrom enforces MaxItems capacity pruning.
 	for _, id := range work.removed {
@@ -397,11 +401,26 @@ func (s *proactiveFeedService) commitEvaluation(generation uint64, now time.Time
 			removed++
 		}
 	}
+	// A review can cross the 20:00 cutoff. Charge the notification day at
+	// publication while keeping the review start time for scheduling checks.
+	publishedAt := s.now()
 	for _, item := range work.staged {
 		item.Trigger, item.RunID = work.trigger, work.runID
 		// A refresh can finish after the evaluation took its snapshot. Keep
 		// the newer content and retry the material against a fresh snapshot.
 		base := work.existingItem(item.DedupeKey)
+		newDiscovery := item.Kind == feed.KindDiscovery && base == nil
+		if newDiscovery {
+			remaining, notify := state.DiscoveryQuota(publishedAt, work.zone(), material.Preferences.FewerDiscoveries())
+			if remaining == 0 {
+				continue
+			}
+			if notify == 0 {
+				item.Notification = feed.Notification{Status: feed.NotifySkipped, Reason: feed.SkipDiscoveryLimit}
+			} else {
+				item.NotifyAt = feed.DiscoveryTime(publishedAt, work.zone())
+			}
+		}
 		stored, err := s.store.PublishFrom(item, base)
 		if err != nil {
 			s.warn("publish %q: %v", item.Title, err)
@@ -412,13 +431,9 @@ func (s *proactiveFeedService) commitEvaluation(generation uint64, now time.Time
 			continue
 		}
 		published++
-		if stored.Kind == feed.KindDiscovery && base == nil {
-			discovered = true
+		if newDiscovery {
+			state.RecordDiscovery(publishedAt, work.zone(), stored.Notification.Status == feed.NotifyPending)
 		}
-	}
-	state := s.loadStateLocked()
-	if discovered {
-		state.LastDiscoveryAt = now
 	}
 	if failed > 0 {
 		// The material is evaluated again soon instead of being marked as
@@ -561,6 +576,18 @@ func (s *proactiveFeedService) replaceFeed(change func() error) error {
 	s.routeBlocked = false
 	s.mu.Unlock()
 	return err
+}
+
+// SetFeedback serializes a discovery skip with the last pending check and
+// dispatch. An already completed delivery keeps its actual outcome.
+func (s *proactiveFeedService) SetFeedback(id, value string) (feed.Item, error) {
+	s.dispatchMu.Lock()
+	item, err := s.store.SetFeedback(id, value)
+	s.dispatchMu.Unlock()
+	if err == nil && item.Kind == feed.KindDiscovery && value == feed.Dislike {
+		s.kick()
+	}
+	return item, err
 }
 
 // Delete removes one item; a pending notification for it is dropped with it.
