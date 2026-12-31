@@ -1675,6 +1675,13 @@ func endListenOnWakeup(dialog audioDialogRunner, vadPending, captured []int16, s
 	return nil, captureComplete
 }
 
+// The local speech worker can score a pair of frames with one pipe
+// exchange. Other providers and all barge-in loops keep single-frame timing.
+type batchedVAD interface {
+	VADBatchFrames() int
+	ProcessVADBatch([]int16) ([]int16, error)
+}
+
 // With reports set, the listen also ends, returning no utterance, once a task
 // result is ready to be told and the user is not speaking.
 func captureUtteranceWithTimeout(dialog audioDialogRunner, sigChan chan os.Signal, events <-chan voiceEvent, listenTimeout time.Duration, reports *classicSessionReports) ([]int16, captureOutcome) {
@@ -1682,6 +1689,12 @@ func captureUtteranceWithTimeout(dialog audioDialogRunner, sigChan chan os.Signa
 	if frameSamples <= 0 {
 		logging.Errorf("agent", "listen", "invalid VAD frame size: %d", frameSamples)
 		return nil, captureFailed
+	}
+	process := dialog.ProcessVADFrame
+	batchSamples := frameSamples
+	if batch, ok := dialog.(batchedVAD); ok && batch.VADBatchFrames() > 1 {
+		batchSamples *= batch.VADBatchFrames()
+		process = batch.ProcessVADBatch
 	}
 
 	vadPending := make([]int16, 0, frameSamples*10)
@@ -1803,14 +1816,15 @@ func captureUtteranceWithTimeout(dialog audioDialogRunner, sigChan chan os.Signa
 		}
 
 		consumed := 0
-		for consumed+frameSamples <= len(vadPending) {
-			utterance, err := dialog.ProcessVADFrame(vadPending[consumed : consumed+frameSamples])
-			consumed += frameSamples
+		for consumed+batchSamples <= len(vadPending) {
+			utterance, err := process(vadPending[consumed : consumed+batchSamples])
+			consumed += batchSamples
 			if err != nil {
 				// Recover: Silero helper blips must not close the whole session.
 				logging.Errorf("agent", "vad", "RKNN processing failed, resetting VAD and continuing: %v", err)
 				dialog.ResetVAD()
 				vadPending = vadPending[:0]
+				consumed = 0
 				hasPendingByte = false
 				pendingByte = 0
 				break

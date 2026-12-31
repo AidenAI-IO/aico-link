@@ -26,12 +26,25 @@ Go Agent 支持设备端语音交互，主要由 `internal/agent/audio_client.go
 | 音频客户端 | `audio_client.go` | 连接 `audio_service`，启动录音/播放会话，读写 PCM 数据块 |
 | VAD | `vad.go` + `/usr/lib/aico/rknn_vad` 或 `/usr/lib/aico/cpu_vad` | Silero VAD 语音活动检测；输入固定为 16 kHz、每帧 512 个采样/32 ms，`state` 由 helper 维护 |
 | Smart Turn | `turn_detect.go` + `/usr/lib/aico/smart_turn_helper` | 可选启用的设备端轮次结束概率；仅在设置了 Classic `turn_detection_*` 路径时启用，否则 Silero 只按静音判断端点 |
-| STT | `stt.go`、各提供商的客户端 | OpenAI Whisper、OpenRouter、腾讯云 ASR、Qwen ASR 和 Google Cloud STT；`tencent` / `tencent_asr` 仍作为 `tencent-asr` 的兼容别名保留 |
+| STT | `stt.go`、各提供商的客户端 | OpenAI Whisper、OpenRouter、腾讯云 ASR、Qwen ASR、Google Cloud STT 和可选的本地 [TinyASR](../../tinyasr/README.md)；`tencent` / `tencent_asr` 仍作为 `tencent-asr` 的兼容别名保留 |
 | TTS | `tts/`、`tts_helpers.go` | 可插拔的 TTS 提供商，为已配置的播放后端输出 PCM；必要时自动重采样到目标播放采样率 |
 | 对话管理器 | `audio_dialog.go` | 编排持续开麦的会话录音、VAD（可选 Smart Turn）、STT 轮换、LLM/TTS 以及插话打断 |
 | 语音通知 | `voice_notification.go`、`tts_fallback.go` | 在 TTS 之前添加持久的回复末尾提醒或最终轮次失败的替代回复；最终 TTS 不可用时使用内置的本地 WAV 回退 |
 
 ## 板端模型生命周期
+
+Classic 仅在**当前选中**的 STT 提供商类型为 `tinyasr` 时加载 TinyASR。
+选择云端识别时，即使保留了本地提供商配置并已安装权重，Agent 也只使用独立的
+Silero 进程进行 VAD。从 TinyASR 成功切换到云端识别后，Agent 会停止合并的
+语音进程并释放模型内存。
+
+使用默认 Silero 可执行文件路径时，Classic `tinyasr` 会预加载**一个**
+[单独安装的语音进程](../../tinyasr/README.md)，同时运行 VAD 和简体中文识别。
+确认语音后即开始增量识别，通过声纹准入后才返回最终文本。监听时每次处理两个
+32 毫秒音频帧，打断检测仍逐帧进行。将 Smart Turn 的两个路径都留空，即可按
+`silence_ms`（默认 550 毫秒）静音断句。自定义 VAD 可执行文件仍使用独立 VAD 和
+整句 ASR。语音进程在会话之间保持常驻；在 CMA 为 100 MiB 的板上启用常驻
+RKNN 前，请先停止调试服务并关闭 UI Grounding。
 
 Classic（`stt`）会预加载选定的 Silero VAD 后端。设置
 `turn_detection_model_path` 或 `turn_detection_helper_path` 任一项时，Smart Turn

@@ -316,6 +316,11 @@ model = "whisper-1"
 [voice_settings.classic.stt]
 provider = "openai-main"
 
+# Optional local Chinese STT (see tinyasr/README.md for the separate helper).
+# Set provider = "tinyasr-local" above and leave both Smart Turn paths unset.
+# [voice_settings.classic.stt.providers.tinyasr-local]
+# type = "tinyasr"
+
 # For OpenRouter STT:
 # [voice_settings.classic.stt.providers.openrouter-main]
 # type = "openrouter"

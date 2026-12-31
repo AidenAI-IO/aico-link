@@ -69,7 +69,8 @@ func TestAudioDialogInputReplacementSeparatesVADModelAndSettings(t *testing.T) {
 	}
 }
 
-func TestAudioDialogInputReplacementRestartsExitedVAD(t *testing.T) {
+func writeReloadVADHelper(t *testing.T) string {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "vad")
 	script := `#!/bin/sh
 printf 'READY\n'
@@ -85,6 +86,11 @@ done
 	if err := os.WriteFile(path, []byte(script), 0755); err != nil {
 		t.Fatal(err)
 	}
+	return path
+}
+
+func TestAudioDialogInputReplacementRestartsExitedVAD(t *testing.T) {
+	path := writeReloadVADHelper(t)
 	newDialog := func(threshold float64) *AudioDialog {
 		t.Helper()
 		vad, err := NewAudioVAD(AudioVADConfig{HelperPath: path, SpeechThreshold: threshold})

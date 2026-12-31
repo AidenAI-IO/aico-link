@@ -1491,6 +1491,7 @@ edits them in the provider dialog rather than on the `[voice_settings.classic.tt
 
 STT:
 
+- `provider = "tinyasr"`: experimental local Simplified Chinese STT. Install the [helper and weights](../../tinyasr/README.md) separately. No API key or endpoint is needed;
 - `provider = "openai-whisper"`: currently available;
 - `provider = "openrouter"`: currently available, default endpoint is `https://openrouter.ai/api/v1/audio/transcriptions`, request body uses base64 WAV;
 - `provider = "tencent-asr"`: Tencent Cloud Sentence Recognition (SentenceRecognition), uses `secret_id` / `secret_key`, no `base_url` needed; the legacy values `tencent` / `tencent_asr` are retained only as compatibility aliases;

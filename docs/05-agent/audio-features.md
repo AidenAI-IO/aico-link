@@ -26,12 +26,27 @@ The Go Agent supports device-side voice interaction, primarily consisting of `in
 | Audio client | `audio_client.go` | Connects to `audio_service`, starts recording/playback sessions, reads/writes PCM chunks |
 | VAD | `vad.go` + `/usr/lib/aico/rknn_vad` or `/usr/lib/aico/cpu_vad` | Silero VAD speech activity; input is fixed at 16 kHz, 512 samples/32 ms, with `state` maintained in helper |
 | Smart Turn | `turn_detect.go` + `/usr/lib/aico/smart_turn_helper` | Opt-in on-device turn-complete probability; enabled only when Classic `turn_detection_*` paths are set. Otherwise Silero uses silence-only endpointing |
-| STT | `stt.go`, provider-specific clients | OpenAI Whisper, OpenRouter, Tencent Cloud ASR, Qwen ASR, and Google Cloud STT; `tencent` / `tencent_asr` remain compatibility aliases for `tencent-asr` |
+| STT | `stt.go`, provider-specific clients | OpenAI Whisper, OpenRouter, Tencent Cloud ASR, Qwen ASR, Google Cloud STT, and optional local [TinyASR](../../tinyasr/README.md); `tencent` / `tencent_asr` remain compatibility aliases for `tencent-asr` |
 | TTS | `tts/`, `tts_helpers.go` | Pluggable TTS provider, outputs PCM for the configured playback backend; automatically resamples to the target playback sample rate when necessary |
 | Dialog manager | `audio_dialog.go` | Orchestrates continuous-mic session recording, VAD (optional Smart Turn), STT rotate, LLM/TTS, and barge-in |
 | Voice notifications | `voice_notification.go`, `tts_fallback.go` | Adds a persistent response tail or final-turn failure replacement before TTS, with bundled local WAV fallback when final TTS is unavailable |
 
 ## Board model lifetime
+
+Classic loads TinyASR only when the **selected** STT provider is `tinyasr`.
+With cloud STT, the Agent uses standalone Silero, even if a local provider
+record and its weights are installed. A successful switch from TinyASR to
+cloud STT stops the combined worker and releases its model memory.
+
+With the default Silero executables, Classic `tinyasr` preloads **one**
+[separately installed worker](../../tinyasr/README.md) for both VAD and
+Simplified Chinese recognition. It decodes confirmed speech as it arrives,
+but returns only final text after speaker admission. Listening batches two
+32 ms frames; barge-in still checks every frame. Keep both Smart Turn paths
+empty for `silence_ms` endpointing (default 550 ms). A custom VAD executable
+keeps the separate VAD and one-shot ASR path. The worker stays loaded between
+sessions; stop the debugger and disable UI Grounding before using resident
+RKNN on the 100 MiB CMA board.
 
 Classic (`stt`) preloads the selected Silero VAD backend. Smart Turn preloads
 after VAD if either `turn_detection_model_path` or `turn_detection_helper_path`

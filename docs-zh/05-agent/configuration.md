@@ -1084,6 +1084,7 @@ STT、TTS 和 Realtime 分别按上述规则清理。如果当前语音模式依
 
 STT：
 
+- `provider = "tinyasr"`：实验性本地简体中文语音识别。需单独安装[辅助进程和权重](../../tinyasr/README.md)，不需要 API key 或服务地址；
 - `provider = "openai-whisper"`：当前可用；
 - `provider = "openrouter"`：当前可用，默认端点为 `https://openrouter.ai/api/v1/audio/transcriptions`，请求体使用 base64 WAV；
 - `provider = "tencent-asr"`：腾讯云一句话识别（SentenceRecognition），使用 `secret_id` / `secret_key`，不需要 `base_url`；旧值 `tencent` / `tencent_asr` 仅作为兼容别名保留；
