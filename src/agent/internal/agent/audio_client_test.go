@@ -1,9 +1,12 @@
 package agent
 
 import (
+	"bytes"
 	"encoding/json"
 	"net"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestAudioRequestUsesTopLevelFormatFields(t *testing.T) {
@@ -56,6 +59,94 @@ func TestAudioRequestVolumeField(t *testing.T) {
 
 	if decoded["volume"] != float64(65) {
 		t.Fatalf("volume = %v, want 65", decoded["volume"])
+	}
+}
+
+type recordChunkTestConn struct {
+	net.Conn
+	requests, responses bytes.Buffer
+	writes              int
+}
+
+func (c *recordChunkTestConn) Read(dst []byte) (int, error) { return c.responses.Read(dst) }
+func (c *recordChunkTestConn) SetDeadline(time.Time) error  { return nil }
+func (c *recordChunkTestConn) Write(src []byte) (int, error) {
+	c.writes++
+	return c.requests.Write(src)
+}
+
+func TestAudioRecordChunkReaderFramesAndResponses(t *testing.T) {
+	const (
+		sessionID = uint64(1<<63 + 1)
+		okHeader  = `{"status":"OK","end_of_stream":false}`
+		eosHeader = `{"status":"OK","end_of_stream":true }` // Same length as okHeader.
+	)
+	tests := []struct {
+		name      string
+		timeoutMs uint32
+		header    string
+		payload   string
+		wantPCM   string
+		wantEOS   bool
+		wantErr   string
+	}{
+		{name: "first", header: okHeader, payload: "first", wantPCM: "first"},
+		{name: "repeat", header: okHeader, payload: "second chunk", wantPCM: "second chunk"},
+		{name: "timeout change", timeoutMs: 200, header: okHeader},
+		{name: "timeout status", timeoutMs: 200, header: `{"status":"TIMEOUT"}`, payload: "discard"},
+		{name: "service error", timeoutMs: 200, header: `{"status":"NOT_FOUND"}`, wantErr: "read_record_chunk failed: NOT_FOUND"},
+		{name: "malformed header", timeoutMs: 200, header: `{"status":"OK"`, payload: "discard", wantErr: "unmarshal response:"},
+		{name: "empty header", timeoutMs: 200, wantErr: "unmarshal response:"},
+		{name: "different header of same length", timeoutMs: 200, header: eosHeader, wantEOS: true},
+		{name: "large header", timeoutMs: 200, header: strings.Repeat(" ", 256) + okHeader, payload: "large", wantPCM: "large"},
+		{name: "back to default timeout", header: okHeader, payload: "last", wantPCM: "last"},
+	}
+
+	conn := &recordChunkTestConn{}
+	reader := &AudioRecordChunkReader{conn: conn, sessionID: sessionID}
+	for _, tt := range tests {
+		if err := writeUdsMessage(&conn.responses, udsMessage{HeaderJSON: tt.header, Payload: []byte(tt.payload)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Retain chunks across later reads to verify their payloads are not reused.
+	results := make([]*AudioChunkResult, len(tests))
+	for i, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			conn.writes = 0
+			chunk, err := reader.Read(tt.timeoutMs)
+			if conn.writes != 1 {
+				t.Fatalf("writes = %d, want 1", conn.writes)
+			}
+			msg, reqErr := readUdsMessage(&conn.requests)
+			if reqErr != nil {
+				t.Fatalf("read request frame: %v", reqErr)
+			}
+			var req audioRequest
+			if err := json.Unmarshal([]byte(msg.HeaderJSON), &req); err != nil {
+				t.Fatalf("decode request: %v", err)
+			}
+			if req.Op != "read_record_chunk" || req.SessionID != sessionID || req.TimeoutMs != tt.timeoutMs ||
+				len(msg.Payload) != 0 || conn.requests.Len() != 0 {
+				t.Fatalf("unexpected request frame: %+v", msg)
+			}
+			if tt.wantErr != "" {
+				if chunk != nil || err == nil || !strings.HasPrefix(err.Error(), tt.wantErr) {
+					t.Fatalf("Read() = %+v, %v; want nil and error starting with %q", chunk, err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil || chunk == nil || chunk.EndOfStream != tt.wantEOS {
+				t.Fatalf("Read() = %+v, %v; want chunk with EndOfStream = %t", chunk, err, tt.wantEOS)
+			}
+			results[i] = chunk
+		})
+	}
+	for i, chunk := range results {
+		if chunk != nil && string(chunk.PCM) != tests[i].wantPCM {
+			t.Errorf("%s: retained PCM = %q, want %q", tests[i].name, chunk.PCM, tests[i].wantPCM)
+		}
 	}
 }
 

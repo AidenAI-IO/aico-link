@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -100,10 +101,19 @@ func NewAudioServiceClient(socketPath string) *AudioServiceClient {
 }
 
 // AudioRecordChunkReader reuses one Unix socket for a recording session's
-// long-poll chunk reads.
+// sequential long-poll chunk reads.
 type AudioRecordChunkReader struct {
 	conn      net.Conn
 	sessionID uint64
+
+	requestTimeoutMs uint32
+	requestFrame     []byte
+
+	// Reuse small header storage and remember the last successful header.
+	// Larger headers still use the normal decoder but are not retained.
+	responseScratch  [128]byte
+	cachedOKHeader   []byte
+	cachedOKResponse audioResponse
 }
 
 func (c *AudioServiceClient) OpenRecordChunkReader(sessionID uint64) (*AudioRecordChunkReader, error) {
@@ -122,7 +132,6 @@ func (r *AudioRecordChunkReader) readUntil(timeoutMs uint32, deadline time.Time)
 	if r == nil || r.conn == nil {
 		return nil, fmt.Errorf("record chunk reader is closed")
 	}
-	req := audioRequest{Op: "read_record_chunk", SessionID: r.sessionID, TimeoutMs: timeoutMs}
 	timeout := time.Duration(timeoutMs)*time.Millisecond + 5*time.Second
 	if !deadline.IsZero() {
 		remaining := time.Until(deadline)
@@ -134,7 +143,59 @@ func (r *AudioRecordChunkReader) readUntil(timeoutMs uint32, deadline time.Time)
 		}
 	}
 	_ = r.conn.SetDeadline(time.Now().Add(timeout))
-	return recordChunkResult(exchangeAudioRequest(r.conn, req))
+	if err := r.writeReadRequest(timeoutMs); err != nil {
+		return nil, err
+	}
+	return recordChunkResult(r.readResponse())
+}
+
+func (r *AudioRecordChunkReader) writeReadRequest(timeoutMs uint32) error {
+	// The session ID is fixed for the life of the reader, so only a timeout
+	// change invalidates the frame.
+	if r.requestFrame == nil || r.requestTimeoutMs != timeoutMs {
+		req := audioRequest{Op: "read_record_chunk", SessionID: r.sessionID, TimeoutMs: timeoutMs}
+		header, err := json.Marshal(req)
+		if err != nil {
+			return fmt.Errorf("marshal request: %w", err)
+		}
+		frame := make([]byte, udsPrefixSize+len(header))
+		putUdsPrefix(frame, len(header), 0)
+		copy(frame[udsPrefixSize:], header)
+		r.requestFrame = frame
+		r.requestTimeoutMs = timeoutMs
+	}
+
+	n, err := r.conn.Write(r.requestFrame)
+	if err == nil && n < len(r.requestFrame) {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		if n < udsPrefixSize {
+			return fmt.Errorf("write request: write prefix: %w", err)
+		}
+		return fmt.Errorf("write request: write header: %w", err)
+	}
+	return nil
+}
+
+func (r *AudioRecordChunkReader) readResponse() (*audioResponse, []byte, error) {
+	header, payload, err := readUdsFrame(r.conn, r.responseScratch[:])
+	if err != nil {
+		return nil, nil, fmt.Errorf("read response: %w", err)
+	}
+	if r.cachedOKHeader != nil && bytes.Equal(header, r.cachedOKHeader) {
+		return &r.cachedOKResponse, payload, nil
+	}
+
+	var resp audioResponse
+	if err := json.Unmarshal(header, &resp); err != nil {
+		return nil, nil, fmt.Errorf("unmarshal response: %w", err)
+	}
+	if resp.Status == "OK" && len(header) <= len(r.responseScratch) {
+		r.cachedOKHeader = append(r.cachedOKHeader[:0], header...)
+		r.cachedOKResponse = resp
+	}
+	return &resp, payload, nil
 }
 
 func (r *AudioRecordChunkReader) Close() error {
@@ -278,11 +339,17 @@ type udsMessage struct {
 	Payload    []byte
 }
 
+const udsPrefixSize = 12
+
+func putUdsPrefix(prefix []byte, headerLen, payloadLen int) {
+	binary.LittleEndian.PutUint32(prefix[0:4], uint32(headerLen))
+	binary.LittleEndian.PutUint64(prefix[4:12], uint64(payloadLen))
+}
+
 // writeUdsMessage writes a message in the wire protocol format
-func writeUdsMessage(conn net.Conn, msg udsMessage) error {
-	var prefix [12]byte
-	binary.LittleEndian.PutUint32(prefix[0:4], uint32(len(msg.HeaderJSON)))
-	binary.LittleEndian.PutUint64(prefix[4:12], uint64(len(msg.Payload)))
+func writeUdsMessage(conn io.Writer, msg udsMessage) error {
+	var prefix [udsPrefixSize]byte
+	putUdsPrefix(prefix[:], len(msg.HeaderJSON), len(msg.Payload))
 
 	if _, err := conn.Write(prefix[:]); err != nil {
 		return fmt.Errorf("write prefix: %w", err)
@@ -301,35 +368,44 @@ func writeUdsMessage(conn net.Conn, msg udsMessage) error {
 }
 
 // readUdsMessage reads a message in the wire protocol format
-func readUdsMessage(conn net.Conn) (*udsMessage, error) {
-	var prefix [12]byte
-	if _, err := io.ReadFull(conn, prefix[:]); err != nil {
-		return nil, fmt.Errorf("read prefix: %w", err)
+func readUdsMessage(conn io.Reader) (*udsMessage, error) {
+	var scratch [udsPrefixSize]byte
+	header, payload, err := readUdsFrame(conn, scratch[:])
+	if err != nil {
+		return nil, err
 	}
+	return &udsMessage{HeaderJSON: string(header), Payload: payload}, nil
+}
 
+// readUdsFrame uses scratch for the prefix and, when it fits, the header.
+// Scratch must have room for the prefix. Only the header may alias scratch;
+// PCM and other payloads are allocated per frame and owned by the caller.
+func readUdsFrame(conn io.Reader, scratch []byte) (header, payload []byte, err error) {
+	prefix := scratch[:udsPrefixSize]
+	if _, err := io.ReadFull(conn, prefix); err != nil {
+		return nil, nil, fmt.Errorf("read prefix: %w", err)
+	}
 	headerLen := binary.LittleEndian.Uint32(prefix[0:4])
 	payloadLen := binary.LittleEndian.Uint64(prefix[4:12])
 
-	msg := &udsMessage{}
-
-	// Read header JSON
 	if headerLen > 0 {
-		headerBuf := make([]byte, headerLen)
-		if _, err := io.ReadFull(conn, headerBuf); err != nil {
-			return nil, fmt.Errorf("read header: %w", err)
+		if uint64(headerLen) <= uint64(len(scratch)) {
+			header = scratch[:headerLen]
+		} else {
+			header = make([]byte, headerLen)
 		}
-		msg.HeaderJSON = string(headerBuf)
+		if _, err := io.ReadFull(conn, header); err != nil {
+			return nil, nil, fmt.Errorf("read header: %w", err)
+		}
 	}
 
-	// Read payload
 	if payloadLen > 0 {
-		msg.Payload = make([]byte, payloadLen)
-		if _, err := io.ReadFull(conn, msg.Payload); err != nil {
-			return nil, fmt.Errorf("read payload: %w", err)
+		payload = make([]byte, payloadLen)
+		if _, err := io.ReadFull(conn, payload); err != nil {
+			return nil, nil, fmt.Errorf("read payload: %w", err)
 		}
 	}
-
-	return msg, nil
+	return header, payload, nil
 }
 
 // sendRequest sends a request and receives a response using the UDS wire protocol
