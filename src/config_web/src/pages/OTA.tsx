@@ -190,7 +190,7 @@ export function OTAPage(props: PageProps & { logOnly?: boolean }) {
       <Group joined>
         <div className="ds-product">
           <span className="ds-product__tile" aria-hidden="true">
-            <Icon name="chip" size={22} />
+            <Icon name="cube" size={24} />
           </span>
           <div className="ds-product__body">
             <Text value={msg('ota.current_firmware', '当前固件')} className="ds-product__name" />
@@ -308,7 +308,13 @@ export function OTAPage(props: PageProps & { logOnly?: boolean }) {
           label={msg('ota.health', '启动状态')}
           loading={isInitialLoading(device)}
           value={health[firmware.health_status || ''] || firmware.health_status || '—'}
-          tone={firmware.health_status === 'failed' ? 'danger' : undefined}
+          tone={
+            firmware.health_status === 'failed'
+              ? 'danger'
+              : firmware.health_status === 'success'
+                ? 'success'
+                : undefined
+          }
           description={firmware.health_error}
         />
         {firmware.previous_version &&

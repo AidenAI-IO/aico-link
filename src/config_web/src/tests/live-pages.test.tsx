@@ -167,6 +167,11 @@ function props(value: DeviceState, path: string): PageProps {
 function mount(value: DeviceState, node: ReactNode) {
   return render(<Provider store={value.store}>{node}</Provider>);
 }
+const modeTrigger = () => document.querySelector<HTMLElement>('[data-action="voice-mode"]')!;
+const chooseMode = (label: string) => {
+  fireEvent.click(modeTrigger());
+  fireEvent.click(screen.getByRole('option', { name: new RegExp(`^${label}`) }));
+};
 const wifi = (ssid: string, networks = ['Home', 'Work']) => ({
   wifi_status: { connected: true, state: 'COMPLETED', ssid },
   wifi: { networks: networks.map((name) => ({ ssid: name, has_psk: true, proxy_mode: 'system' })) },
@@ -463,7 +468,7 @@ describe('live React views', () => {
     fireEvent.click(action);
     expect(remove).toHaveBeenCalledOnce();
   });
-  it('distinguishes available and enabled video only on the selected capable model', async () => {
+  it('offers screen video only on the selected capable model', async () => {
     const value = model(async () => ({
       sections: [
         {
@@ -472,6 +477,7 @@ describe('live React views', () => {
             { key: 'model' },
             {
               key: 'screen_video',
+              label: 'Screen video',
               widget: 'boolean',
               visibleWhen: {
                 all: [
@@ -493,12 +499,12 @@ describe('live React views', () => {
     select('video-model', false);
     mount(value, <VoicePage {...props(value, '/voice')} />);
     await act(flush);
-    expect(screen.getByText('支持视频输入，可在 Extra 中设置')).toBeTruthy();
+    const checked = () => screen.getByRole('switch').getAttribute('aria-checked');
+    expect(checked()).toBe('false');
     act(() => select('video-model', true));
-    expect(screen.getByText('已开启屏幕视频共享')).toBeTruthy();
+    expect(checked()).toBe('true');
     act(() => select('audio-only', true));
-    expect(screen.queryByText('已开启屏幕视频共享')).toBe(null);
-    expect(screen.queryByText('支持视频输入，可在 Extra 中设置')).toBe(null);
+    expect(screen.queryByRole('switch')).toBe(null);
   });
   it('keeps a voice model visible on schema failure and retries without implying a fixed provider', async () => {
     let failed = true;
@@ -518,7 +524,7 @@ describe('live React views', () => {
     failed = false;
     fireEvent.click(screen.getByRole('button', { name: '重试' }));
     await act(flush);
-    expect(screen.getByRole('button', { name: '模型 saved-model' })).toBeTruthy();
+    expect(screen.getByDisplayValue('saved-model')).toBeTruthy();
   });
   it.each<{ mode: string; config: Configuration }>([
     { mode: 'realtime', config: { agent: { input_mode: 'stt' } } },
@@ -542,29 +548,32 @@ describe('live React views', () => {
     mount(value, <VoicePage {...page} />);
     await act(flush);
     send.mockClear();
-    fireEvent.click(screen.getByRole('tab', { name: mode === 'stt' ? '经典模式' : '实时模式' }));
+    chooseMode(mode === 'stt' ? '经典模式' : '实时模式');
     expect(page.navigate).not.toHaveBeenCalled();
     await act(flush);
     expect(value.store.get(value.voiceMode)).toBe(mode);
     expect(value.store.get(value.config)?.agent?.input_mode).toBe(config.agent?.input_mode);
     expect(screen.getByText(/此模式尚未启用/).closest('[role="status"]')).toBeTruthy();
-    expect(
-      screen
-        .getByRole('tab', { name: mode === 'stt' ? '经典模式' : '实时模式' })
-        .getAttribute('aria-selected'),
-    ).toBe('true');
+    expect(modeTrigger().textContent).toContain(mode === 'stt' ? '经典模式' : '实时模式');
   });
-  it('moves focus between voice tabs with the arrow keys', () => {
+  it('offers the modes in one menu, most recommended first', () => {
     const value = model();
     value.store.set(value.config, { agent: { input_mode: 'realtime' } });
     mount(value, <VoicePage {...props(value, '/voice')} />);
-    const realtime = screen.getByRole('tab', { name: '实时模式' });
-    realtime.focus();
-    fireEvent.keyDown(realtime, { key: 'ArrowRight' });
-    const classic = screen.getByRole('tab', { name: '经典模式' });
-    expect(document.activeElement).toBe(classic);
-    expect(classic.getAttribute('aria-selected')).toBe('true');
-    expect(screen.getByRole('tab', { name: '实时模式' }).tabIndex).toBe(-1);
+    expect(screen.queryAllByRole('option')).toHaveLength(0);
+    fireEvent.click(modeTrigger());
+    const options = screen.getAllByRole('option');
+    expect(options.map((option) => option.dataset.action)).toEqual([
+      'voice-mode-realtime',
+      'voice-mode-skydive',
+      'voice-mode-stt',
+    ]);
+    expect(document.activeElement).toBe(options[0]);
+    fireEvent.keyDown(options[0], { key: 'End' });
+    expect(document.activeElement).toBe(options[2]);
+    fireEvent.click(options[2]);
+    expect(value.store.get(value.voiceMode)).toBe('stt');
+    expect(document.activeElement).toBe(modeTrigger());
   });
   it.each([
     { container: false, mode: 'skydive', label: 'Skydive' },
@@ -611,7 +620,7 @@ describe('live React views', () => {
       mount(value, <App model={value} />);
       await act(flush);
       expect(screen.queryByRole('button', { name: '应用' })).toBe(null);
-      fireEvent.click(screen.getByRole('tab', { name: label }));
+      chooseMode(label);
       await act(flush);
       expect(screen.queryByText(/classic-only-voice/) !== null).toBe(mode === 'stt');
       expect(send.mock.calls.some(([, options]) => options?.method === 'PATCH')).toBe(false);
@@ -652,11 +661,11 @@ describe('live React views', () => {
     const value = model(send);
     mount(value, <App model={value} />);
     await act(flush);
-    fireEvent.click(screen.getByRole('tab', { name: 'Skydive' }));
+    chooseMode('Skydive');
     await act(flush);
     expect(screen.getByText(/付费 ChatGPT 订阅/)).toBeTruthy();
     expect((screen.getByRole('button', { name: '应用' }) as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.click(screen.getByRole('tab', { name: '实时模式' }));
+    chooseMode('实时模式');
     const apply = screen.getByRole('button', { name: '应用' }) as HTMLButtonElement;
     expect(apply.disabled).toBe(true);
     fireEvent.click(apply);
@@ -677,7 +686,7 @@ describe('live React views', () => {
     expect(apply.disabled).toBe(false);
   });
   it.each([false, true])(
-    'retains voice tabs across subpages and navigation without saving (container: %s)',
+    'retains the previewed voice mode across subpages and navigation without saving (container: %s)',
     async (container) => {
       const config: Configuration = {
         agent: { input_mode: 'stt' },
@@ -699,19 +708,15 @@ describe('live React views', () => {
       const value = model(send, false, container);
       const view = mount(value, <App model={value} />);
       await act(flush);
-      fireEvent.click(screen.getByRole('tab', { name: '实时模式' }));
-      const selected = () =>
-        expect(screen.getByRole('tab', { name: '实时模式' }).getAttribute('aria-selected')).toBe(
-          'true',
-        );
-      for (const label of ['提供商 demo (Qwen Live)', '模型 realtime-model', '更多设置']) {
-        fireEvent.click(screen.getByRole('button', { name: label }));
-        await act(flush);
-        if (label.startsWith('提供商')) expect(screen.getByText('提供商')).toBeTruthy();
-        fireEvent.click(screen.getByRole('button', { name: '返回' }));
-        await act(flush);
-        selected();
-      }
+      chooseMode('实时模式');
+      const selected = () => expect(modeTrigger().textContent).toContain('实时模式');
+      expect(screen.getByDisplayValue('realtime-model')).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: '提供商 demo (Qwen Live)' }));
+      await act(flush);
+      expect(screen.getByText('提供商')).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: '返回' }));
+      await act(flush);
+      selected();
       fireEvent.click(view.container.querySelector('[data-action="open-model"]')!);
       await act(flush);
       fireEvent.click(view.container.querySelector('[data-action="open-voice"]')!);
@@ -719,25 +724,21 @@ describe('live React views', () => {
       selected();
       await act(() => value.resources.snapshot.refresh());
       selected();
-      fireEvent.click(screen.getByRole('tab', { name: '经典模式' }));
+      chooseMode('经典模式');
       fireEvent.click(view.container.querySelector('[data-action="open-stt-providers"]')!);
       await act(flush);
       fireEvent.click(screen.getByRole('button', { name: '返回' }));
       await act(flush);
-      expect(screen.getByRole('tab', { name: '经典模式' }).getAttribute('aria-selected')).toBe(
-        'true',
-      );
+      expect(modeTrigger().textContent).toContain('经典模式');
       expect(send.mock.calls.some(([, options]) => options?.method)).toBe(false);
       expect(value.store.get(value.config)?.agent?.input_mode).toBe('stt');
-      fireEvent.click(screen.getByRole('tab', { name: '实时模式' }));
+      chooseMode('实时模式');
       selected();
       view.unmount();
       const fresh = model(send, false, container);
       fresh.store.set(fresh.config, config);
       mount(fresh, <VoicePage {...props(fresh, '/voice')} />);
-      expect(screen.getByRole('tab', { name: '经典模式' }).getAttribute('aria-selected')).toBe(
-        'true',
-      );
+      expect(modeTrigger().textContent).toContain('经典模式');
     },
   );
   it.each([false, true])(
@@ -773,7 +774,7 @@ describe('live React views', () => {
       const value = model(send, false, container);
       mount(value, <App model={value} />);
       await act(flush);
-      fireEvent.click(screen.getByRole('tab', { name: '实时模式' }));
+      chooseMode('实时模式');
       fireEvent.click(screen.getByRole('button', { name: '提供商 demo (Qwen Live)' }));
       await act(flush);
       fireEvent.click(screen.getByRole('button', { name: 'demo (Qwen Live)' }));
@@ -1166,11 +1167,15 @@ describe('live React views', () => {
     value.publishWiFi(wifi('Home'));
     const view = mount(value, <WiFiPage {...props(value, '/wifi')} />);
     await act(flush);
-    const info = screen.getByRole('button', { name: /Home 网络信息/ });
-    info.focus();
+    const home = () =>
+      view.container.querySelector<HTMLElement>('[data-action="wifi-network-Home"]')!;
+    const row = home();
+    row.focus();
+    expect(screen.queryByRole('button', { name: /^Home 网络信息/ })).toBe(null);
     act(() => value.publishWiFi(wifi('Work')));
-    expect(screen.getByRole('button', { name: /Home 网络信息/ })).toBe(info);
-    expect(document.activeElement).toBe(info);
+    expect(home()).toBe(row);
+    expect(document.activeElement).toBe(row);
+    expect(screen.getByRole('button', { name: /^Home 网络信息/ })).toBeTruthy();
     const cafe = view.container.querySelector<HTMLElement>('[data-action="wifi-network-Cafe"]')!;
     cafe.focus();
     fireEvent.click(cafe);

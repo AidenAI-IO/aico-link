@@ -47,11 +47,11 @@ assert.match(css, /--size-hairline: 0\.5px;/, 'the hairline token must render as
 assert.match(css, /--font-weight-semibold: 600;/, 'font weights must stay unitless');
 
 // 4. Values sampled from the design comps must not silently change.
-assert.equal(tokens.color.canvas, '#F6F8FA', 'page canvas changed from the sampled design value');
-assert.equal(tokens.color.ink, '#111214', 'ink changed from the sampled design value');
-assert.equal(tokens.color.success, '#34C759', 'success green changed from the sampled design value');
-assert.equal(tokens.color.accent, '#4B8EFF', 'accent must match the supplied Wi-Fi glyph SVG');
-assert.equal(tokens.color.primaryFill, '#000000', 'the primary action pill is pure black in the design');
+assert.equal(tokens.color.canvas, '#111214', 'page canvas changed from the sampled design value');
+assert.equal(tokens.color.card, '#212327', 'card changed from the sampled design value');
+assert.equal(tokens.color.ink, '#F3F5F4', 'ink changed from the sampled design value');
+assert.equal(tokens.color.accent, '#91B9F5', 'accent changed from the sampled design value');
+assert.equal(tokens.color.primaryFill, '#F3F4F7', 'the primary action pill is light in the dark design');
 
 // 5. The native target exposes the same shape, so the app can import one object.
 for (const group of ['color', 'space', 'radius', 'size', 'font', 'motion', 'shadow', 'layout']) {

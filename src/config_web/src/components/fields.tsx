@@ -14,7 +14,7 @@ import {
   rangeOptions,
 } from '../lib/schema';
 import { msg, resolve } from '../lib/i18n';
-import { Button, Group, Icon, InlineStatus, Row, Switch, Text } from './ui';
+import { Button, Group, InlineStatus, Row, Switch, Text } from './ui';
 import { toast } from './overlays';
 import { ChoiceRow } from './choices';
 export function QueryError({
@@ -101,7 +101,7 @@ export function FieldInput({
             )}
             aria-pressed={reveal}
           >
-            <Icon name={reveal ? 'eyeOff' : 'eye'} size={18} />
+            <Text value={reveal ? msg('action.hide', '隐藏') : msg('action.show', '显示')} />
           </button>
         )}
       </div>
@@ -341,6 +341,7 @@ export function ValueField({
         <Row
           label={label}
           description={description}
+          descriptionFlush={wide && !wrapModelName && description != null}
           className={wrapModelName ? 'ds-row--editable ds-row--model-name' : 'ds-row--editable'}
         >
           {control}
@@ -379,6 +380,7 @@ export function ConfigField({
   label: labelOverride,
   description,
   suggestions,
+  chevron,
   status,
   showAllOnFocus,
 }: {
@@ -389,15 +391,18 @@ export function ConfigField({
   type?: string;
   save: (value: JsonValue) => Promise<SaveOutcome | void>;
   label?: TextSpec;
-  description?: TextSpec;
+  /** Replaces the schema's help; null leaves it out. */
+  description?: TextSpec | null;
   suggestions?: ModelOption[];
+  /** The accessory of a field that opens a list of choices. */
+  chevron?: 'down';
   status?: TextSpec;
   showAllOnFocus?: boolean;
 }) {
   const [draft, setDraft] = useState<JsonValue | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const label = labelOverride ?? fieldLabel(section, field),
-    help = description ?? fieldHelp(section, field);
+    help = description === undefined ? fieldHelp(section, field) : (description ?? undefined);
   useEffect(
     () => setDraft((current) => (Object.is(current, value) ? undefined : current)),
     [value],
@@ -424,7 +429,7 @@ export function ConfigField({
   }
   if (field.widget === 'boolean')
     return (
-      <Row label={label} description={help}>
+      <Row label={label} description={help} descriptionFlush={help != null}>
         <Switch
           label={label}
           checked={!!shown}
@@ -447,6 +452,7 @@ export function ConfigField({
           label: optionLabel(section, field.key, option),
         }))}
         disabled={busy}
+        chevron={chevron}
         action={`open-${section}.${field.key}`}
         onSelect={(next) =>
           choose(

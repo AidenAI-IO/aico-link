@@ -841,7 +841,9 @@ func TestFeedPublishLimitsDiscoveries(t *testing.T) {
 			t.Errorf("discovery with %s accepted: %s", name, got)
 		}
 	}
-	if got := work.publish(find("show")); !strings.HasPrefix(got, "Staged") {
+	show := find("show")
+	show.Emoji = "🎸"
+	if got := work.publish(show); !strings.HasPrefix(got, "Staged") {
 		t.Fatal(got)
 	}
 	if got := work.publish(find("fair")); !strings.HasPrefix(got, "Rejected") {
@@ -852,6 +854,12 @@ func TestFeedPublishLimitsDiscoveries(t *testing.T) {
 	again.Kind = ""
 	if got := work.publish(again); !strings.HasPrefix(got, "Replaced") || work.staged[0].Kind != feed.KindDiscovery {
 		t.Fatalf("staged discovery updated: %s %+v", got, work.staged[0])
+	}
+	for _, step := range []struct{ in, want string }{{"", "🎸"}, {"bad", "🎸"}, {"🇯", "🎸"}, {"🎧", "🎧"}} {
+		again.Emoji = step.in
+		if got := work.publish(again); !strings.HasPrefix(got, "Replaced") || work.staged[0].Emoji != step.want {
+			t.Fatalf("replacement %q: %s %+v", step.in, got, work.staged[0])
+		}
 	}
 	item := work.staged[0]
 	if want := time.Date(2026, 12, 23, 10, 0, 0, 0, zone); !item.NotifyAt.Equal(want) || item.Priority != feed.PriorityNormal {

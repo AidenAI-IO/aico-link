@@ -64,7 +64,8 @@ export function Row({
   onPress?: () => void;
   action?: string;
   children?: ReactNode;
-  chevron?: boolean;
+  /** `down` marks a row that opens a list of its own choices. */
+  chevron?: boolean | 'down';
   leading?: ReactNode;
   className?: string;
   labelTone?: string;
@@ -115,7 +116,12 @@ export function Row({
           {children}
         </>
       )}
-      {chevron && <Icon name="chevron" className="ds-row__chevron" />}
+      {chevron && (
+        <Icon
+          name="chevron"
+          className={`ds-row__chevron ${chevron === 'down' ? 'ds-row__chevron--down' : ''}`}
+        />
+      )}
     </div>
   );
   return (
@@ -155,32 +161,29 @@ export function Group({
   children,
   note,
   joined = false,
-  captionMarker,
   footnote,
   captionAction,
+  className = '',
 }: {
   caption?: TextSpec;
   children?: ReactNode;
   note?: TextSpec | null;
   joined?: boolean;
-  captionMarker?: string;
   footnote?: TextSpec;
   captionAction?: ReactNode;
+  className?: string;
 }) {
   return (
     <div>
       {caption && (
         <div
-          className={`ds-group__caption ${captionMarker ? 'ds-group__caption--marked' : ''} ${captionAction ? 'ds-group__caption--with-action' : ''}`}
+          className={`ds-group__caption ${captionAction ? 'ds-group__caption--with-action' : ''}`}
         >
-          {captionMarker && (
-            <span className={`ds-group__marker ds-group__marker--${captionMarker}`} />
-          )}
           <Text value={caption} />
           {captionAction}
         </div>
       )}
-      <div className={`ds-group ${footnote ? 'ds-group--noted' : ''}`}>
+      <div className={`ds-group ${footnote ? 'ds-group--noted' : ''} ${className}`}>
         {Children.toArray(children).map((child, index) => (
           <Fragment key={isValidElement(child) ? (child.key ?? index) : index}>
             {index > 0 && !joined && <div className="ds-separator" />}
@@ -191,6 +194,15 @@ export function Group({
       </div>
       {footnote && <Text value={footnote} className="page__note page__note--below" />}
     </div>
+  );
+}
+
+/** The tile behind a menu row's leading icon. */
+export function IconTile({ name }: { name: keyof typeof glyphs }) {
+  return (
+    <span className="ds-row__tile" aria-hidden="true">
+      <Icon name={name} size={15} />
+    </span>
   );
 }
 

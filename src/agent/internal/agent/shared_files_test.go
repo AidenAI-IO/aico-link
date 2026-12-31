@@ -215,7 +215,7 @@ func TestChatImagesAreSavedAsSharedUploads(t *testing.T) {
 	if data, _ := os.ReadFile(filepath.Join(dir, "photo.png")); string(data) != "existing" {
 		t.Fatal("chat image replaced an existing shared file")
 	}
-	listing, _ := listSharedFiles("")
+	listing, _ := listSharedFiles(chatImagesDir)
 	for _, attachment := range input.Attachments {
 		if source := sharedFileSourceByName(listing, filepath.Base(attachment.Path)); source != sharedByUser {
 			t.Fatalf("%s shared_by = %q", attachment.Path, source)

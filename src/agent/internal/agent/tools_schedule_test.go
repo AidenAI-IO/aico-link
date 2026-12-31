@@ -75,6 +75,8 @@ func TestScheduleToolCreateListUpdateCancel(t *testing.T) {
 	}
 	for _, input := range []map[string]any{
 		{"action": "update", "id": saved.Result.ID, "task": "Check again", "delay_s": 120},
+		{"action": "pause", "id": saved.Result.ID},
+		{"action": "resume", "id": saved.Result.ID},
 		{"action": "cancel", "id": saved.Result.ID},
 	} {
 		encoded, _ := json.Marshal(input)
@@ -116,6 +118,9 @@ func TestScheduleToolRejectsInvalidInput(t *testing.T) {
 		`{"action":"create","kind":"background","task":"x","delay_s":864001}`,
 		`{"action":"create","kind":"background","task":"x","delay_s":1,"unknown":true}`,
 		`{"action":"create","kind":"background","task":"x","delay_s":1} {}`,
+		`{"action":"pause","id":"routine_missing"}`,
+		`{"action":"resume","id":"routine_missing"}`,
+		`{"action":"stop","id":"routine_missing"}`,
 		`{"action":"nope"}`,
 	} {
 		if _, err := tool.Call(context.Background(), input); err == nil {

@@ -27,7 +27,7 @@ import {
   ModelPicker,
   DecisionPage,
 } from '../pages/Models';
-import { VoicePage, VoiceProviders, VoiceProviderEdit, VoiceOptions } from '../pages/Voice';
+import { VoicePage, VoiceProviders, VoiceProviderEdit } from '../pages/Voice';
 import { LogsPage, AgentLogsPage, LogLevelPage, RawConfigPage } from '../pages/Advanced';
 import { OverlayHost } from '../components/overlays';
 import { Navigation } from './Navigation';
@@ -102,8 +102,6 @@ function Content(props: PageProps) {
     '/voice': VoicePage,
     '/voice/providers': VoiceProviders,
     '/voice/providers/edit': VoiceProviderEdit,
-    '/voice/model': VoiceOptions,
-    '/voice/extra': VoiceOptions,
     '/advanced/logs': LogsPage,
     '/advanced/logs/agent': AgentLogsPage,
     '/advanced/logs/level': LogLevelPage,
@@ -226,7 +224,7 @@ export function App({ model }: { model: DeviceState }) {
               {header.onBack ? (
                 <button
                   type="button"
-                  className="app__back"
+                  className="ds-round-button"
                   onClick={header.onBack}
                   aria-label={resolve(msg('action.back', '返回'))}
                 >
