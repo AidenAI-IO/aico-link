@@ -154,6 +154,7 @@ Notification body content is sent to the currently configured LLM provider as ex
 Run the core regression suite from `src/agent`:
 
 ```bash
+bash ../../scripts/build-agent-webui.sh
 go test ./internal/agent -count=1
 go vet ./...
 ```

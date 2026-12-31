@@ -1,26 +1,28 @@
 import { Icon } from './ui';
-const marks: Record<string, { file: string; dark?: boolean; full?: boolean }> = {
-  openai: { file: 'openai', dark: true },
-  'openai-codex': { file: 'openai', dark: true },
-  anthropic: { file: 'anthropic', dark: false },
-  openrouter: { file: 'openrouter', dark: true },
-  kimi: { file: 'kimi', dark: true },
-  'kimi-cn': { file: 'kimi', dark: true },
-  volcengine: { file: 'volcengine', dark: false },
-  deepseek: { file: 'deepseek', dark: false },
-  ollama: { file: 'ollama', dark: true },
-  gemini: { file: 'gemini', dark: false },
+/** The tile behind each logo; a dark tint of the brand unless `NEUTRAL`. */
+const NEUTRAL = '#35383D';
+const marks: Record<string, { file: string; tile?: string; mono?: string; full?: boolean }> = {
+  openai: { file: 'openai', tile: NEUTRAL, mono: '#FFFFFF' },
+  'openai-codex': { file: 'openai', tile: NEUTRAL, mono: '#FFFFFF' },
+  anthropic: { file: 'anthropic', tile: '#3A2823' },
+  openrouter: { file: 'openrouter', tile: '#090A0C', mono: '#D1FB00' },
+  kimi: { file: 'kimi', tile: NEUTRAL, mono: '#FFFFFF' },
+  'kimi-cn': { file: 'kimi', tile: NEUTRAL, mono: '#FFFFFF' },
+  volcengine: { file: 'volcengine', tile: '#183647' },
+  deepseek: { file: 'deepseek', tile: '#192342' },
+  ollama: { file: 'ollama', tile: NEUTRAL, mono: '#FFFFFF' },
+  gemini: { file: 'gemini', tile: '#293353' },
   // Voice provider types (speech-to-text, text-to-speech, realtime).
-  'openai-whisper': { file: 'openai', dark: true },
-  qwen: { file: 'qwen', dark: false },
-  'qwen-asr': { file: 'qwen', dark: false },
-  alicloud: { file: 'alibabacloud', dark: false },
-  minimax: { file: 'minimax', dark: false },
-  'minimax-cn': { file: 'minimax', dark: false },
-  'tencent-asr': { file: 'tencentcloud', dark: false },
-  'google-cloud': { file: 'google', dark: false },
-  'fish-audio': { file: 'fishaudio', dark: true },
-  xai: { file: 'xai', dark: true },
+  'openai-whisper': { file: 'openai', tile: NEUTRAL, mono: '#FFFFFF' },
+  qwen: { file: 'qwen', tile: '#FFFFFF' },
+  'qwen-asr': { file: 'qwen', tile: '#FFFFFF' },
+  alicloud: { file: 'alibabacloud', tile: NEUTRAL },
+  minimax: { file: 'minimax', tile: '#FFFFFF' },
+  'minimax-cn': { file: 'minimax', tile: '#FFFFFF' },
+  'tencent-asr': { file: 'tencentcloud', tile: '#FFFFFF' },
+  'google-cloud': { file: 'google', tile: '#293353' },
+  'fish-audio': { file: 'fishaudio', tile: NEUTRAL, mono: '#FFFFFF' },
+  xai: { file: 'xai', tile: NEUTRAL, mono: '#FFFFFF' },
   speko: { file: 'speko', full: true },
   moss: { file: 'moss', full: true },
   stepfun: { file: 'stepfun', full: true },
@@ -40,16 +42,21 @@ export function ProviderMark({ type, tile = false }: { type: string; tile?: bool
         <span className="ds-mark__initial">{(type || '?')[0].toUpperCase()}</span>
       </span>
     );
+  const src = `/assets/icons/model/${mark.file}.svg`;
   return (
     <span
-      className={`ds-mark ${size} ${mark.full ? 'ds-mark--full' : mark.dark ? 'ds-mark--dark' : 'ds-mark--light'}`}
+      className={`ds-mark ${size} ${mark.full ? 'ds-mark--full' : ''}`}
+      style={{ backgroundColor: mark.tile }}
       aria-hidden="true"
     >
-      <img
-        className={`ds-mark__img ${mark.full ? 'ds-mark__img--full' : mark.dark ? 'ds-mark__img--inverted' : ''}`}
-        src={`/assets/icons/model/${mark.file}.svg`}
-        alt=""
-      />
+      {mark.mono ? (
+        <span
+          className="ds-mark__img"
+          style={{ backgroundColor: mark.mono, mask: `url(${src}) center / contain no-repeat` }}
+        />
+      ) : (
+        <img className={`ds-mark__img ${mark.full ? 'ds-mark__img--full' : ''}`} src={src} alt="" />
+      )}
     </span>
   );
 }
@@ -102,5 +109,5 @@ export function IntroTile({ kind }: { kind: 'wifi' | 'language' | 'search' }) {
   );
 }
 export function SelectedCheck() {
-  return <Icon name="check" className="ds-choice-row__check" size={24} />;
+  return <Icon name="checkCircle" className="ds-selected-check" size={24} />;
 }

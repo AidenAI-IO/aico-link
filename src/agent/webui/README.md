@@ -1,9 +1,9 @@
 # Agent Web UI frontend
 
 This package contains the React and Jotai layer for the Agent Web UI served on
-port 8080. Vite writes the checked-in browser bundle to
-`../internal/agent/web_ui/assets/app.js`; the Go Agent embeds that directory in
-its binary.
+port 8080. Vite generates the browser bundle in
+`../internal/agent/web_ui/assets/`. Go embeds that directory in the daemon
+binary, so the device needs no Node.js runtime.
 
 One React root and Jotai provider own the application chrome, activity layer,
 composer, conversation, and shared UI state. Portals preserve the existing layout
@@ -226,19 +226,21 @@ without coupling their display state to model context. The Context debug page co
 
 ## Development
 
-Use the pinned Node.js toolchain from the repository test image:
+Before running Go commands that compile `internal/agent` directly, prepare
+the assets from the repository root. Repeat this step after frontend changes.
 
 ```bash
-npm ci
-npm run check
+bash scripts/build-agent-webui.sh
 ```
 
-`npm run check` runs TypeScript, ESLint, Prettier, Vitest, and the production
-build. Commit source changes, `package-lock.json`, and every changed file under
-`../internal/agent/web_ui/assets/` together, including generated JavaScript and
-CSS and added or removed worklet files. The repository-level required check remains
-`make check` from the repository root.
+The default uses the pinned Docker build stage. With a compatible Node.js and
+npm installation, pass `--native` to build in a temporary directory. Both paths
+replace the generated assets, including hashed audio worklets, without touching
+the host's `node_modules`. The firmware, local launcher, container images and
+Docker test suites build these assets automatically.
 
-The Docker web suite copies this package to a temporary directory and verifies
-that its regenerated embedded artifacts match the committed files. It does not
-replace the host's platform-specific `node_modules`.
+Commit frontend source files and dependency lockfile changes. Git ignores the
+generated assets. For frontend development, run `npm ci` and `npm run check`
+from this directory to type-check, lint, check formatting, build and run Vitest.
+Run `make check` from the repository root to verify the embedded resources
+through the Go HTTP handler as well.

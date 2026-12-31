@@ -381,8 +381,8 @@ type feedDebugSchedule struct {
 type feedDebugItem struct {
 	feed.Item
 	Feedback string `json:"feedback,omitempty"`
-	// FeedbackUsed reports that the model sees the reaction: it has a topic,
-	// is recent, and relies only on phone data the user still shares.
+	// FeedbackUsed reports whether the reaction can accompany this item
+	// in an evaluation, even if the item has no topic.
 	FeedbackUsed bool `json:"feedback_used,omitempty"`
 }
 

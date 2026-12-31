@@ -41,6 +41,7 @@ const (
 	apiConfigBackupImport
 	apiWiFiScan
 	apiWiFiStatus
+	apiWiFiRadio
 	apiWiFiConnect
 	apiWiFiConnectStatus
 	apiWiFiForget
@@ -140,6 +141,7 @@ var apiRoutes = []apiRoute{
 	{apiConfigBackupImport, routeVariant{http.MethodPut, apiPrefix + "/config/backup"}},
 	{apiWiFiScan, routeVariant{http.MethodPost, apiPrefix + "/network/wifi/scan"}},
 	{apiWiFiStatus, routeVariant{http.MethodGet, apiPrefix + "/network/wifi/status"}},
+	{apiWiFiRadio, routeVariant{http.MethodPut, apiPrefix + "/network/wifi/radio"}},
 	{apiWiFiConnect, routeVariant{http.MethodPut, apiPrefix + "/network/wifi/connection"}},
 	{apiWiFiConnectStatus, routeVariant{http.MethodGet, apiPrefix + "/network/wifi/connection"}},
 	{apiWiFiForget, routeVariant{http.MethodDelete, apiPrefix + "/network/wifi/connection"}},
@@ -350,6 +352,8 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 		s.handleWiFiScan(w, r)
 	case apiWiFiStatus:
 		s.handleWiFiStatus(w, r)
+	case apiWiFiRadio:
+		s.handleWiFiRadio(w, r)
 	case apiWiFiConnect:
 		s.handleWiFiConnect(w, r)
 	case apiWiFiConnectStatus:
@@ -451,7 +455,7 @@ func endpointConflictsWithMaintenance(endpoint apiEndpoint) bool {
 	case apiConfigUpdate, apiConfigLocale, apiConfigTest, apiMemoryReset, apiConversationReset,
 		apiConfigReset, apiProactiveFeedClear, apiCodexLogin,
 		apiSTTTestStart, apiSTTTestStop, apiStorageFormat, apiStorageEject,
-		apiConfigBackupImport, apiWiFiScan, apiWiFiConnect, apiWiFiForget,
+		apiConfigBackupImport, apiWiFiScan, apiWiFiRadio, apiWiFiConnect, apiWiFiForget,
 		apiWiFiRegionUpdate,
 		apiSystemEnvironmentPut, apiSystemEnvironmentApply, apiOTAUpdate,
 		apiDeviceReboot, apiDeviceRebootRecovery, apiAgentRestart, apiUSBReenumerate, apiLLMLogImport,

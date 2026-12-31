@@ -64,6 +64,43 @@ func TestFeedbackPersistsWithoutChangingContentOrDelivery(t *testing.T) {
 	}
 }
 
+func TestUnclassifiedFeedbackLifetime(t *testing.T) {
+	s, c, _ := newTestStore(t)
+	it := item("Outing")
+	it.ExpiresAt = ptr(c.now().Add(feedbackWindow + time.Hour))
+	saved, err := s.Publish(it)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetFeedback(saved.ID, Dislike); err != nil {
+		t.Fatal(err)
+	}
+	voted := c.now()
+	for _, tc := range []struct {
+		age  time.Duration
+		want string
+	}{
+		{-time.Second, ""},
+		{0, Dislike},
+		{feedbackWindow - time.Second, Dislike},
+		{feedbackWindow, ""},
+	} {
+		c.at = voted.Add(tc.age)
+		snapshot := s.Snapshot()
+		if got := snapshot.ModelFeedback(saved.ID, nil); got != tc.want || snapshot.Preferences(nil) != nil || snapshot.Feedback(saved.ID) != Dislike {
+			t.Fatalf("age %s: model feedback = %q, want %q, preferences = %+v", tc.age, got, tc.want, snapshot.Preferences(nil))
+		}
+	}
+	// A fresh vote is still discarded when an unclassified item expires.
+	if _, err := s.SetFeedback(saved.ID, Like); err != nil {
+		t.Fatal(err)
+	}
+	c.add(time.Hour)
+	if s.Snapshot().Feedback(saved.ID) != "" {
+		t.Fatal("unclassified feedback outlived its item")
+	}
+}
+
 func TestFeedbackFollowsFirstConcreteTopic(t *testing.T) {
 	s, c, dir := newTestStore(t)
 	it := item("Outing")
@@ -78,8 +115,11 @@ func TestFeedbackFollowsFirstConcreteTopic(t *testing.T) {
 	}
 	shared := []string{SourceCalendar, SourceLocation}
 	before := s.Snapshot()
-	if before.Feedback(original.ID) != Like || before.Preferences(shared) != nil || before.ModelFeedback(original.ID, shared) != "" {
-		t.Fatal("unclassified feedback should be visible only to the client")
+	if before.Feedback(original.ID) != Like || before.ModelFeedback(original.ID, shared) != Like || before.Preferences(shared) != nil {
+		t.Fatal("unclassified feedback should reach the model only on its own item")
+	}
+	if before.ModelFeedback(original.ID, shared[1:]) != "" {
+		t.Fatal("unclassified feedback bypassed calendar permissions")
 	}
 
 	c.add(time.Hour)

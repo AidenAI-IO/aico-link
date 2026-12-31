@@ -132,6 +132,111 @@ export const glyphs: Record<string, { box: string; shapes: Shape[] }> = {
   },
 
   // Bare check stroke, for inline confirmation.
+  voiceBars: {
+    box: '0 0 24 24',
+    shapes: [
+      {
+        tag: 'path',
+        attrs: {
+          d: 'M3 10v4M7.5 7v10M12 3.5v17M16.5 7v10M21 10v4',
+          stroke: 'currentColor',
+          'stroke-width': 2,
+          'stroke-linecap': 'round',
+          'stroke-linejoin': 'round',
+        },
+      },
+    ],
+  },
+  mic: {
+    box: '0 0 24 24',
+    shapes: [
+      {
+        tag: 'path',
+        attrs: {
+          d: 'M12 3a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3ZM5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3',
+          stroke: 'currentColor',
+          'stroke-width': 2,
+          'stroke-linecap': 'round',
+          'stroke-linejoin': 'round',
+        },
+      },
+    ],
+  },
+  close: {
+    box: '0 0 24 24',
+    shapes: [
+      {
+        tag: 'path',
+        attrs: {
+          d: 'M5 5 19 19M19 5 5 19',
+          stroke: 'currentColor',
+          'stroke-width': 2,
+          'stroke-linecap': 'round',
+          'stroke-linejoin': 'round',
+        },
+      },
+    ],
+  },
+  file: {
+    box: '0 0 24 24',
+    shapes: [
+      {
+        tag: 'path',
+        attrs: {
+          d: 'M14 3v5h5M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM9 13h6M9 17h6',
+          stroke: 'currentColor',
+          'stroke-width': 1.8,
+          'stroke-linecap': 'round',
+          'stroke-linejoin': 'round',
+        },
+      },
+    ],
+  },
+  code: {
+    box: '0 0 24 24',
+    shapes: [
+      {
+        tag: 'path',
+        attrs: {
+          d: 'M8 7l-5 5 5 5M16 7l5 5-5 5M13.5 5l-3 14',
+          stroke: 'currentColor',
+          'stroke-width': 1.8,
+          'stroke-linecap': 'round',
+          'stroke-linejoin': 'round',
+        },
+      },
+    ],
+  },
+  remote: {
+    box: '0 0 24 24',
+    shapes: [
+      {
+        tag: 'path',
+        attrs: {
+          d: 'M4 4h7v5H4zM13 15h7v5h-7zM7.5 9v5.5a3 3 0 0 0 3 3H13M16.5 15V9.5a3 3 0 0 0-3-3H11',
+          stroke: 'currentColor',
+          'stroke-width': 1.8,
+          'stroke-linecap': 'round',
+          'stroke-linejoin': 'round',
+        },
+      },
+    ],
+  },
+  link: {
+    box: '0 0 24 24',
+    shapes: [
+      {
+        tag: 'path',
+        attrs: {
+          d: 'M9 15l6-6M11 6l.5-.5a5 5 0 0 1 7 7L18 13M13 18l-.5.5a5 5 0 0 1-7-7L6 11',
+          stroke: 'currentColor',
+          'stroke-width': 1.8,
+          'stroke-linecap': 'round',
+          'stroke-linejoin': 'round',
+        },
+      },
+    ],
+  },
   check: {
     box: '0 0 24 24',
     shapes: [
@@ -189,45 +294,6 @@ export const glyphs: Record<string, { box: string; shapes: Shape[] }> = {
   },
 
   // Device-type glyphs; the basic settings page maps each `device_type` to one.
-  apple: {
-    box: '0 0 24 24',
-    shapes: [
-      outline(
-        'M8.286 7.008c-3.216 0 -4.286 3.23 -4.286 5.92c0 3.229 2.143 8.072 4.286 8.072c1.165 -.05 1.799 -.538 3.214 -.538c1.406 0 1.607 .538 3.214 .538s4.286 -3.229 4.286 -5.381c-.03 -.011 -2.649 -.434 -2.679 -3.23c-.02 -2.335 2.589 -3.179 2.679 -3.228c-1.096 -1.606 -3.162 -2.113 -3.75 -2.153c-1.535 -.12 -3.032 1.077 -3.75 1.077c-.729 0 -2.036 -1.077 -3.214 -1.077',
-      ),
-      outline('M12 4a2 2 0 0 0 2 -2a2 2 0 0 0 -2 2'),
-    ],
-  },
-  android: {
-    box: '0 0 24 24',
-    shapes: [
-      outline('M4 10l0 6'),
-      outline('M20 10l0 6'),
-      outline('M7 9h10v8a1 1 0 0 1 -1 1h-8a1 1 0 0 1 -1 -1v-8a5 5 0 0 1 10 0'),
-      outline('M8 3l1 2'),
-      outline('M16 3l-1 2'),
-      outline('M9 18l0 3'),
-      outline('M15 18l0 3'),
-    ],
-  },
-  windows: {
-    box: '0 0 24 24',
-    shapes: [
-      outline(
-        'M17.8 20l-12 -1.5c-1 -.1 -1.8 -.9 -1.8 -1.9v-9.2c0 -1 .8 -1.8 1.8 -1.9l12 -1.5c1.2 -.1 2.2 .8 2.2 1.9v12.1c0 1.2 -1.1 2.1 -2.2 1.9l0 .1',
-      ),
-      outline('M12 5l0 14'),
-      outline('M4 12l16 0'),
-    ],
-  },
-  monitor: {
-    box: '0 0 18 18',
-    shapes: [
-      outline(
-        'M6.00036 15.75H12.0008M9.0006 12.75V15.75M3.00012 2.25H15.0011C15.8296 2.25 16.5012 2.92157 16.5012 3.75V11.25C16.5012 12.0784 15.8296 12.75 15.0011 12.75H3.00012C2.17163 12.75 1.5 12.0784 1.5 11.25V3.75C1.5 2.92157 2.17163 2.25 3.00012 2.25Z',
-      ),
-    ],
-  },
   terminal: {
     box: '0 0 18 18',
     shapes: [outline('M8.9994 14.2506H14.9988M3 12.7504L7.49955 8.2499L3 3.74939')],
@@ -280,68 +346,8 @@ export const glyphs: Record<string, { box: string; shapes: Shape[] }> = {
   },
 
   // Reveal a secret field's value. Tabler Icons 3.48 `eye`.
-  eye: {
-    box: '0 0 24 24',
-    shapes: [
-      {
-        tag: 'path',
-        attrs: {
-          d: 'M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0',
-          stroke: 'currentColor',
-          'stroke-width': 2,
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-        },
-      },
-      {
-        tag: 'path',
-        attrs: {
-          d: 'M21 12c-2.4 4 -5.4 6 -9 6c-3.6 0 -6.6 -2 -9 -6c2.4 -4 5.4 -6 9 -6c3.6 0 6.6 2 9 6',
-          stroke: 'currentColor',
-          'stroke-width': 2,
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-        },
-      },
-    ],
-  },
 
   // Hide a revealed secret. Tabler Icons 3.48 `eye-off`.
-  eyeOff: {
-    box: '0 0 24 24',
-    shapes: [
-      {
-        tag: 'path',
-        attrs: {
-          d: 'M10.585 10.587a2 2 0 0 0 2.829 2.828',
-          stroke: 'currentColor',
-          'stroke-width': 2,
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-        },
-      },
-      {
-        tag: 'path',
-        attrs: {
-          d: 'M16.681 16.673a8.717 8.717 0 0 1 -4.681 1.327c-3.6 0 -6.6 -2 -9 -6c1.272 -2.12 2.712 -3.678 4.32 -4.674m2.86 -1.146a9.055 9.055 0 0 1 1.82 -.18c3.6 0 6.6 2 9 6c-.666 1.11 -1.379 2.067 -2.138 2.87',
-          stroke: 'currentColor',
-          'stroke-width': 2,
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-        },
-      },
-      {
-        tag: 'path',
-        attrs: {
-          d: 'M3 3l18 18',
-          stroke: 'currentColor',
-          'stroke-width': 2,
-          'stroke-linecap': 'round',
-          'stroke-linejoin': 'round',
-        },
-      },
-    ],
-  },
 
   // Firmware update tile. Tabler Icons 3.48 `cpu`.
   chip: {
@@ -397,13 +403,42 @@ export const glyphs: Record<string, { box: string; shapes: Shape[] }> = {
       {
         tag: 'path',
         attrs: {
-          d: 'M8 10V7.5a4 4 0 0 1 8 0V10',
+          d: 'M8 10.5V7.5a4 4 0 0 1 8 0v3M7 10.5h10a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-5.5a2 2 0 0 1 2-2z',
           stroke: 'currentColor',
-          'stroke-width': 2,
+          'stroke-width': 1.6,
+          'stroke-linecap': 'round',
+          'stroke-linejoin': 'round',
+        },
+      },
+    ],
+  },
+  grid: {
+    box: '0 0 24 24',
+    shapes: [
+      {
+        tag: 'path',
+        attrs: {
+          d: 'M5 5h.01M12 5h.01M19 5h.01M5 12h.01M12 12h.01M19 12h.01M5 19h.01M12 19h.01M19 19h.01',
+          stroke: 'currentColor',
+          'stroke-width': 4,
           'stroke-linecap': 'round',
         },
       },
-      { tag: 'rect', attrs: { x: 5, y: 10, width: 14, height: 10, rx: 2.5, fill: 'currentColor' } },
+    ],
+  },
+  cube: {
+    box: '0 0 24 24',
+    shapes: [
+      {
+        tag: 'path',
+        attrs: {
+          d: 'M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9',
+          stroke: 'currentColor',
+          'stroke-width': 1.7,
+          'stroke-linecap': 'round',
+          'stroke-linejoin': 'round',
+        },
+      },
     ],
   },
 };

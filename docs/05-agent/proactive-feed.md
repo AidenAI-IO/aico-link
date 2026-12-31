@@ -143,6 +143,7 @@ An evaluation may run up to 24 model iterations within 5 minutes.
   "updated_at": "2026-12-21T10:00:00Z",
   "title": "Tue 12/22 09:40 CA925 to Tokyo",
   "body": "CA925 departs 09:40 from PVG T2…",
+  "emoji": "✈️",
   "kind": "ordinary",
   "feedback_topic": "travel_prep",
   "feedback": null,
@@ -157,6 +158,8 @@ An evaluation may run up to 24 model iterations within 5 minutes.
   "run_id": "…"
 }
 ```
+
+`emoji` is one emoji the model picks for the subject of the item. The board drops a value that is not a single emoji, and an update without one keeps the previous emoji. Items without `emoji`, such as those from older firmware, show an icon for their source.
 
 Every item includes `kind`. Its value is `ordinary` for ordinary items and `discovery` for [discoveries](#discoveries). If `feed_publish` omits the field when creating an item, it defaults to `ordinary`. The board reads older items without the field as `ordinary` and writes it on the next save.
 
@@ -176,7 +179,11 @@ Clearing the conversation history (`/api/clear`) clears the feed, feedback, dele
 
 ## Feedback and preferences
 
-In **For you** in the Agent Web UI, select Like or Dislike to react. Select the same button again to undo. The item stays visible. Older items without `feedback_topic` default to `unclassified`. Only the client sees reactions on unclassified items or reactions at least 30 days old. If an update assigns a topic, the original reaction can count for the rest of its 30-day window.
+In **For you** in the Agent Web UI, select Like or Dislike to react. Select the same button again to undo. The item stays visible. Older items without `feedback_topic` default to `unclassified`.
+
+The model sees authorized feedback on the 20 newest live items, including unclassified items. Feedback on an unclassified item applies only to that item until a content update assigns a concrete topic. It can then contribute to `feed_preferences` for the rest of the original 30-day window.
+
+Once a reaction is 30 days old, the board excludes it from model input and preference scoring. The reaction stays stored and visible while the item is live. If a discovery still has a Dislike, updating the same item ID cannot requeue its notification, even after 30 days.
 
 The board saves reactions immediately and applies current source permissions at the next model evaluation. Feedback does not trigger an extra evaluation. Required actions, deadlines and risks take precedence. On updates, individual feedback takes priority over topic preferences. When `discovery.overall` is `less`, the model should add a discovery only for a strong match. See [Proactive Feed Feedback](proactive-feed-feedback.md).
 
@@ -242,7 +249,7 @@ The endpoints return `503` before the feed starts. Every change publishes the se
 
 ## Debugging
 
-Open **Debug → Proactive Feed** (`/debug#feed`) in the Agent web UI. The page shows the configuration, the next evaluation and its trigger, what is left of today's discovery quota, the run state, the notification slot, the phone status, the `feed_preferences` the next evaluation would get, live items with their topic and reaction, and dismissed matters. A reaction marked unused does not reach the model: the item has no topic, the reaction is too old, or it relies on phone data the user no longer shares. It refreshes every 3 seconds.
+Open **Debug → Proactive Feed** (`/debug#feed`) in the Agent web UI. The page refreshes every 3 seconds and shows the configuration, the next evaluation and its trigger, what is left of today's discovery quota, the run state, the notification slot, the phone status, the `feed_preferences` the next evaluation would get, live items with their topic and reaction, and dismissed matters. A reaction is marked unused if it falls outside the 30-day feedback window or requires phone data the user no longer shares. Feedback on an unclassified item can still accompany that item in an evaluation.
 
 **Run now** starts an evaluation at once, and **Run full review** starts a full evaluation. Both are real evaluations. They call the model even without new material, or on material that scheduled checks dropped after repeated failures, commit like a scheduled check, move the next checks, and notify by the usual rules. They share the daily discovery quota, so a manual full review does not add another discovery. A manual full review that hits the item cap or fails stays a full review in its follow-up or retry until one finishes. Their items carry the usual `trigger` (`scheduled`, `recheck`, or `daily`). Only the page's run list marks a run as manual. A run waits for a notification step in progress and is refused while another evaluation runs or the feed is disabled.
 

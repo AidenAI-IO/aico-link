@@ -375,11 +375,13 @@ type ChatRequest struct {
 	PhoneID     string              `json:"phone_id,omitempty"`
 }
 
-// RealtimeChatRequest is the text-only request forwarded to an active
-// realtime voice session.
+// RealtimeChatRequest is a typed message forwarded to an active realtime voice
+// session. Attachments reach the voice model only when it accepts images;
+// otherwise a Worker opens them from their shared paths.
 type RealtimeChatRequest struct {
-	RequestID string
-	Message   string
+	RequestID   string
+	Message     string
+	Attachments []InputAttachment
 }
 
 // RealtimeChatEvent is emitted by a realtime chat handler. Delta events are
@@ -1125,11 +1127,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if handler := s.realtimeChatHandlerSnapshot(); handler != nil {
-		if len(turnInput.Attachments) > 0 {
-			http.Error(w, "realtime chat supports text messages only", http.StatusBadRequest)
-			return
-		}
-		s.handleRealtimeChatAsync(w, req, turnInput)
+		s.handleRealtimeChatAsync(w, req, turnInput, historyAttachments)
 		return
 	}
 	if s.runtime.ConfigSnapshot().Benchmark.RealtimeText {
@@ -2380,11 +2378,7 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if handler := s.realtimeChatHandlerSnapshot(); handler != nil {
-		if len(turnInput.Attachments) > 0 {
-			http.Error(w, "realtime chat supports text messages only", http.StatusBadRequest)
-			return
-		}
-		s.handleRealtimeChatStream(w, r, req, turnInput)
+		s.handleRealtimeChatStream(w, r, req, turnInput, historyAttachments)
 		return
 	}
 	inputText := turnInput.InputText
@@ -4779,10 +4773,15 @@ func (s *Server) resolveRequestInput(req ChatRequest) (TurnInput, []MessageAttac
 	if err != nil {
 		return TurnInput{}, nil, err
 	}
-	// Realtime chat refuses attachments, so do not leave copies behind for it.
-	if s.realtimeChatHandlerSnapshot() == nil {
-		s.shareChatImages(decodedAttachments, historyAttachments)
+	if s.realtimeChatHandlerSnapshot() != nil {
+		// A Worker opens these by path, and inline data has none.
+		for _, attachment := range decodedAttachments {
+			if attachment.Kind != AttachmentKindImage && attachment.Kind != AttachmentKindAudio && attachment.Path == "" {
+				return TurnInput{}, nil, fmt.Errorf("attachment %q must be uploaded through /api/files first", attachment.Name)
+			}
+		}
 	}
+	s.shareChatImages(decodedAttachments, historyAttachments)
 
 	audioAttachment, nonAudioAttachments, err := splitAudioAttachment(decodedAttachments)
 	if err != nil {
@@ -4815,8 +4814,8 @@ func (s *Server) resolveRequestInput(req ChatRequest) (TurnInput, []MessageAttac
 }
 
 // shareChatImages saves each image the user attached to a chat turn into the
-// shared directory, as if it had been uploaded through /api/files, so it shows
-// in the shared file list and the Agent can refer to it by path. The image
+// chat image folder of the shared directory, so it shows in the shared file
+// list and the Agent can refer to it by path. The image
 // still reaches the model as visual input. A failed save only logs: the turn
 // goes ahead without the shared copy. decoded and history are parallel.
 func (s *Server) shareChatImages(decoded []InputAttachment, history []MessageAttachment) {
@@ -4824,7 +4823,7 @@ func (s *Server) shareChatImages(decoded []InputAttachment, history []MessageAtt
 		if decoded[i].Kind != AttachmentKindImage || len(decoded[i].Data) == 0 || decoded[i].Path != "" {
 			continue
 		}
-		item, err := saveSharedUpload(sharedImageName(decoded[i].Name, decoded[i].MIMEType), decoded[i].Data)
+		item, err := saveChatImage(decoded[i].Name, decoded[i].MIMEType, decoded[i].Data)
 		if err != nil {
 			if s.logger != nil {
 				s.logger.Warn("Cannot save chat image to shared files: %v", err)

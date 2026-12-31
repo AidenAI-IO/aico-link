@@ -18,6 +18,7 @@ const dateFormat = new Intl.DateTimeFormat(undefined, {
 });
 
 function feedIcon(item: FeedItem) {
+  if (item.emoji) return item.emoji;
   if (item.kind === "discovery") return "🧭";
   if (item.sources.some((source) => source.type === "calendar")) return "🗓️";
   if (item.sources.some((source) => source.type === "notification"))

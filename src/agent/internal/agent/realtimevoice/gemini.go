@@ -557,8 +557,12 @@ func geminiInlineDataPart(image Image) map[string]any {
 }
 
 func (s *geminiSession) SendText(ctx context.Context, text string) error {
+	return s.SendTextWithImages(ctx, text, nil)
+}
+
+func (s *geminiSession) SendTextWithImages(ctx context.Context, text string, images []Image) error {
 	return s.writeJSON(ctx, map[string]any{"clientContent": map[string]any{
-		"turns":        []map[string]any{{"role": "user", "parts": []map[string]string{{"text": text}}}},
+		"turns":        []map[string]any{{"role": "user", "parts": geminiMessageParts(ContextItem{Content: text, Images: images})}},
 		"turnComplete": false,
 	}})
 }

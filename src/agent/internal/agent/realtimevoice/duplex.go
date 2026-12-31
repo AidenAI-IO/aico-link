@@ -122,8 +122,8 @@ func (s *duplexSession) forwardTurns() {
 }
 
 // Live sends independent, overlapping input and output deltas without
-// transcript.done or response.done. Group quiet gaps for local history and
-// typed-chat completion only; don't commit audio or interrupt the server.
+// transcript.done or response.done. Group quiet gaps for local use without
+// committing audio or interrupting the server.
 func forwardDuplexTurns(label string, timeline *liveTranscript, events <-chan Event, outputEvents chan<- Event, stop <-chan struct{}) {
 	defer close(outputEvents)
 	const quiet = 900 * time.Millisecond
@@ -133,6 +133,11 @@ func forwardDuplexTurns(label string, timeline *liveTranscript, events <-chan Ev
 	defer inputTimer.Stop()
 	defer outputTimer.Stop()
 	var input, output strings.Builder
+	var recentInput string
+	var recentTooLong bool
+	var lastInputAt time.Time
+	var inputConsumed bool
+	var inputTurn, recentTurn uint64
 	var delegations []pendingLiveDelegation
 	var captionGrace <-chan time.Time
 	var responseID, outputSource string
@@ -161,15 +166,40 @@ func forwardDuplexTurns(label string, timeline *liveTranscript, events <-chan Ev
 				anchor = replyID
 			}
 			emit(Event{Kind: EventTranscriptFinal, Role: "user", Text: input.String(), TextSource: "audio", Final: true,
+				AudioTurn: inputTurn, HistoryOnly: inputConsumed, SyntheticFinal: true,
 				ResponseID: anchor, AudioStartMS: inputStart, AudioEndMS: inputEnd})
 			input.Reset()
+			inputConsumed = false
 		}
 	}
-	finishOutput := func() {
+	flushDelegations := func(unfinishedTurn uint64) {
+		if len(delegations) == 0 {
+			return
+		}
+		for _, pending := range delegations {
+			pending.event.AudioTurn = timeline.bind(pending)
+			unfinished := (input.Len() > 0 && pending.event.AudioTurn == inputTurn) ||
+				(unfinishedTurn != 0 && pending.event.AudioTurn == unfinishedTurn)
+			if unfinished {
+				if input.Len() > 0 && pending.event.AudioTurn == inputTurn {
+					inputConsumed = true
+				}
+				if pending.event.Delegation != nil {
+					pending.event.Delegation.CallerPartial = true
+				}
+			}
+			emit(pending.event)
+		}
+		delegations, captionGrace = nil, nil
+	}
+	finishOutput := func(unfinishedTurn uint64) {
 		if responseID == "" {
 			return
 		}
 		outputTimer.Stop()
+		// Emit any delegation buffered for caption grace before ResponseDone
+		// settles the foreground turn.
+		flushDelegations(unfinishedTurn)
 		if output.Len() != 0 {
 			emit(Event{Kind: EventTranscriptFinal, Role: "assistant", ResponseID: responseID, Text: output.String(), TextSource: outputSource, Final: true,
 				AudioStartMS: replyStart, AudioEndMS: outputEnd})
@@ -186,23 +216,36 @@ func forwardDuplexTurns(label string, timeline *liveTranscript, events <-chan Ev
 		case <-inputTimer.C:
 			finishInput()
 		case <-outputTimer.C:
-			finishOutput()
+			finishOutput(0)
 		case <-captionGrace:
-			for _, pending := range delegations {
-				timeline.bind(pending)
-				emit(pending.event)
-			}
-			delegations, captionGrace = nil, nil
+			flushDelegations(0)
 		case e, ok := <-events:
 			if !ok || e.Kind == EventClosed {
+				inputConsumed = true // A disconnected stream may end mid-command.
+				var unfinishedTurn uint64
+				if input.Len() > 0 {
+					unfinishedTurn = inputTurn
+				}
 				finishInput()
-				finishOutput()
+				finishOutput(unfinishedTurn)
 				return
+			}
+			if e.Role == "user" {
+				if input.Len() != 0 && afterGap(e.AudioStartMS, inputEnd) {
+					finishInput()
+				}
+				if input.Len() == 0 {
+					inputTurn++
+					inputStart = e.AudioStartMS
+				}
+				e.AudioTurn = inputTurn
 			}
 			if timeline != nil {
 				switch e.Kind {
 				case EventTranscriptDelta:
-					timeline.record(e)
+					if timeline.record(e) {
+						inputConsumed = true
+					}
 				case EventDelegationCreated:
 					// A caption may arrive just after its delegation. Give
 					// it a bounded window without stalling audio or the UI.
@@ -213,15 +256,37 @@ func forwardDuplexTurns(label string, timeline *liveTranscript, events <-chan Ev
 					continue
 				}
 			}
+			if timeline == nil && e.Kind == EventDelegationCreated && e.Delegation != nil && !e.Delegation.Supplement {
+				// Qwen supplies its own objective. Use only a recent, unconsumed
+				// caption for comparison, without waiting for late ASR.
+				// Supplements and cancellations do not own new speech.
+				if time.Since(lastInputAt) < TranscriptPairWindow {
+					e.AudioTurn = recentTurn
+				}
+				if time.Since(lastInputAt) < 2*time.Second {
+					e.Delegation.CallerTooLong = recentTooLong
+					e.Delegation.CallerText = recentInput
+					e.Delegation.CallerPartial = input.Len() > 0
+				}
+				recentTurn = 0
+				recentInput = ""
+				recentTooLong = false
+				// Late punctuation must not make the same input fresh again.
+				inputConsumed = input.Len() != 0
+			}
 			if e.Role == "user" {
-				if input.Len() != 0 && afterGap(e.AudioStartMS, inputEnd) {
-					finishInput()
-				}
-				if input.Len() == 0 {
-					inputStart = e.AudioStartMS
-				}
 				inputEnd = e.AudioEndMS
 				input.WriteString(e.Text)
+				if timeline == nil && !inputConsumed {
+					recentTurn = inputTurn
+					lastInputAt = time.Now()
+					recentTooLong = input.Len() > 480
+					if recentTooLong {
+						recentInput = ""
+					} else {
+						recentInput = input.String()
+					}
+				}
 				inputTimer.Reset(quiet)
 			} else if e.Kind == EventAudio || e.Kind == EventTranscriptDelta {
 				if e.Kind == EventAudio {
@@ -236,7 +301,7 @@ func forwardDuplexTurns(label string, timeline *liveTranscript, events <-chan Ev
 				// Use the audio timeline as well as wall time: the socket
 				// may deliver several seconds of captions together.
 				if e.Kind == EventTranscriptDelta && output.Len() != 0 && afterGap(e.AudioStartMS, outputEnd) {
-					finishOutput()
+					finishOutput(0)
 				}
 				firstCaption := e.Kind == EventTranscriptDelta && output.Len() == 0
 				if firstCaption && (e.AudioStartMS == 0 || inputStart <= e.AudioStartMS) {

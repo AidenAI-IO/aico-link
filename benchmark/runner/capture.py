@@ -25,7 +25,7 @@ def take_environment_screenshot(
     timeout: int = DEFAULT_SCREENSHOT_TIMEOUT_SEC,
 ) -> tuple[int, int]:
     """Read the environment bridge screenshot provider and write bytes to out_path."""
-    screenshot = read_environment_frame(environment_url, benchmark_task_id, timeout)
+    screenshot = read_environment_frame(environment_url, benchmark_task_id, timeout, observer=True)
     return _write_screenshot_payload(screenshot, out_path, context="screen")
 
 
@@ -33,6 +33,8 @@ def read_environment_frame(
     environment_url: str,
     benchmark_task_id: str | None = None,
     timeout: int = DEFAULT_SCREENSHOT_TIMEOUT_SEC,
+    *,
+    observer: bool = False,
 ) -> dict[str, Any]:
     """Return the bridge frame as base64 `data`, `width`, `height`, and `format`."""
     try:
@@ -40,6 +42,8 @@ def read_environment_frame(
     except ValueError as exc:
         raise CaptureError(str(exc)) from exc
     headers = {"Content-Type": "application/json"}
+    if observer:
+        headers["X-Aico-Benchmark-Observer"] = "1"
     task_id = str(benchmark_task_id or "").strip()
     if task_id:
         headers["benchmark-task-id"] = task_id

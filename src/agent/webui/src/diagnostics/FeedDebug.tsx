@@ -204,7 +204,7 @@ function FeedbackCard({ data }: { data: FeedDebugSnapshot }) {
       hero={plural(rated.length, "reaction")}
       sub={
         rated.length
-          ? `${used} of ${rated.length} on live items used by the model`
+          ? `${used} of ${rated.length} on live items eligible for evaluation`
           : "No reactions on live items"
       }
     >
@@ -612,8 +612,8 @@ function ItemRow({ item, now }: { item: FeedDebugItem; now: number }) {
                 <Tag
                   title={
                     item.feedback_used
-                      ? "Sent to the model"
-                      : "Not sent to the model: no topic, too old, or the phone data it relies on is not shared"
+                      ? "Can be sent to the model with this item"
+                      : "Outside the 30-day feedback window or requires phone data that is not shared"
                   }
                 >
                   {item.feedback === "like" ? "liked" : "disliked"}

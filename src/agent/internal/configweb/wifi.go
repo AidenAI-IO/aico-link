@@ -341,6 +341,7 @@ func (s *Server) observeWiFiStatusContext(ctx context.Context, probeTimeout, add
 				status["detail"] = detail
 				status["state"], status["ssid"], status["ip_address"] = values["wpa_state"], ssid, values["ip_address"]
 				status["connected"] = values["wpa_state"] == "COMPLETED"
+				status["enabled"] = values["wpa_state"] != wifiInterfaceDisabled
 				if status["connected"] == true {
 					observeIPv4(values["ip_address"])
 					if signal, ok := s.queryWiFiLinkSignalContext(ctx); ok {
@@ -350,6 +351,11 @@ func (s *Server) observeWiFiStatusContext(ctx context.Context, probeTimeout, add
 				return status, true
 			}
 		}
+	}
+	// Without supplicant status, association alone cannot distinguish a
+	// disabled interface from an enabled one waiting for a network.
+	if iface, err := net.InterfaceByName(s.options.WiFiInterface); err == nil {
+		status["enabled"] = iface.Flags&net.FlagUp != 0
 	}
 	if commandExists("iw") {
 		result := runCommandContext(ctx, probeTimeout, nil, nil, "iw", "dev", s.options.WiFiInterface, "link")

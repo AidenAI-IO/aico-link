@@ -32,6 +32,10 @@ func TestImageWirePayloads(t *testing.T) {
 	if want := `{"id":"call_1","name":"screenshot","parts":[{"inlineData":{"data":"anBlZw==","mimeType":"image/jpeg"}}],"response":{"image_caption":"screen","result":"ok"}}`; string(gemini) != want {
 		t.Fatalf("gemini function response = %s, want %s", gemini, want)
 	}
+	typed, _ := json.Marshal(geminiMessageParts(ContextItem{Content: "what is this?", Images: []Image{{MIMEType: "image/png", Data: []byte("png")}}}))
+	if want := `[{"text":"what is this?"},{"inlineData":{"data":"cG5n","mimeType":"image/png"}}]`; string(typed) != want {
+		t.Fatalf("typed gemini turn = %s, want %s", typed, want)
+	}
 	// A replayed message whose text is only its image caption keeps the
 	// caption and sends no empty text part.
 	captionOnly := ContextItem{Type: "message", Role: "user", Images: []Image{image}}

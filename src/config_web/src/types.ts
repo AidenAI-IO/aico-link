@@ -3,7 +3,8 @@ import type { DeviceState } from './state/device';
 
 export type TextSpec = string | { key: string; fallback?: string };
 export type Revision = string | number;
-export const voiceModes = ['realtime', 'stt', 'skydive'] as const;
+/** In the order the settings recommend them. */
+export const voiceModes = ['realtime', 'skydive', 'stt'] as const;
 export type VoiceMode = (typeof voiceModes)[number];
 export interface Configuration {
   agent?: {
@@ -137,6 +138,7 @@ export interface LANData {
   via_usb?: boolean;
   min_length?: number;
   system_synced?: boolean;
+  addresses?: { interface: string; ip: string }[];
 }
 export interface TailscaleData {
   installed: boolean;

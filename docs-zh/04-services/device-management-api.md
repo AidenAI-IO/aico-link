@@ -53,6 +53,7 @@ Agent 则读取 Config Web 的存储状态镜像，用于查找归档。Config W
 | 设备 | `POST /api/device/usb/reenumerate` | 重新枚举 USB HID/ECM |
 | 网络 | `POST /api/network/wifi/scan` | 扫描附近的 Wi-Fi 网络 |
 | 网络 | `GET /api/network/wifi/status` | 读取实时无线状态和已保存的配置，不执行扫描或完整设备快照 |
+| 网络 | `PUT /api/network/wifi/radio` | 用 `{"enabled": false}` 或 `{"enabled": true}` 关闭或打开 Wi-Fi，保留已保存的网络 |
 | 网络 | `PUT /api/network/wifi/connection` | 启动一个有时限的异步连接并保存任务 |
 | 网络 | `GET /api/network/wifi/connection?task_id=...` | 轮询连接、持久化和回滚状态 |
 | 网络 | `DELETE /api/network/wifi/connection?ssid=...` | 忽略一个网络，无需依赖 DELETE 请求体 |
@@ -271,6 +272,12 @@ Config Web 是 `StorageManager` 的唯一所有者：它负责检测和挂载 SD
 后者要求 Wi-Fi 已关联、有非链路本地的单播 IPv4 地址，且 Wi-Fi 接口本身有可用的 IPv4 默认路由。
 它不检测 DNS 或互联网连通性。仅供局域网使用的网络即使没有默认路由也可以保持关联。
 
+`PUT /api/network/wifi/radio` 停用或启用无线接口，并返回新的 `wifi_status`。其中的 `enabled` 字段用来区分
+“Wi-Fi 已关闭”和“没有连接网络”。只能通过 `iw` 回退读取时，以及固件没有该端点时，不返回 `enabled`。
+打开 Wi-Fi 的请求会在关联完成前返回，客户端应继续读取状态，直到 `connected` 为真。自动休眠不会重新打开 Wi-Fi；
+扫描、加入网络、修改地区或重启设备会重新打开。通过 Wi-Fi 访问的客户端会断开与设备的连接，USB 连接不受影响。
+已有 Wi-Fi 任务运行时返回 HTTP 409。
+
 `PUT /api/network/wifi/connection` 会立即返回 HTTP 202 和一个 `task_id`。该任务的总截止时间为 120 秒，
 涵盖候选配置的应用、验证、持久化和回滚。客户端轮询 GET 形式，直到状态为 `succeeded` 或 `failed`；
 失败响应会区分候选配置的应用结果和回滚结果。
@@ -343,8 +350,12 @@ USB 客户端无需密码即可配对，未设置密码时所有可达的客户�
 `GET /api/security/lan-access` 永远不会返回密码或其哈希：
 
 ```json
-{"ok": true, "enabled": false, "password_set": false, "via_usb": true, "min_length": 6}
+{"ok": true, "enabled": false, "password_set": false, "via_usb": true, "min_length": 6,
+ "addresses": [{"interface": "wlan0", "ip": "192.168.1.23"}]}
 ```
+
+`addresses` 列出开发板当前在局域网中的 IPv4 地址，无论 LAN 访问是否开启。它不包含回环地址、USB 链路、
+Tailscale 等点对点隧道以及链路本地地址；未连接网络时为空。
 
 已设置设备密码时，`PUT /api/security/lan-access` 接受来自任何已获准客户端的请求；未设置密码时，只接受通过
 USB 的请求（否则返回 `403`），因此局域网客户端无法通过设置第一个密码来占有开发板。它也只接受同源请求。

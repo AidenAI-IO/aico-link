@@ -56,6 +56,7 @@ All public endpoints use the `/api` root without an additional version prefix:
 | Device | `POST /api/device/usb/reenumerate` | Re-enumerate USB HID/ECM |
 | Network | `POST /api/network/wifi/scan` | Scan for nearby Wi-Fi networks |
 | Network | `GET /api/network/wifi/status` | Read live radio status and saved profiles without a scan or full device snapshot |
+| Network | `PUT /api/network/wifi/radio` | Turn Wi-Fi off or on with `{"enabled": false}` or `{"enabled": true}`; saved networks are kept |
 | Network | `PUT /api/network/wifi/connection` | Start a bounded asynchronous connect-and-save task |
 | Network | `GET /api/network/wifi/connection?task_id=...` | Poll connection, persistence, and rollback status |
 | Network | `DELETE /api/network/wifi/connection?ssid=...` | Forget a network without relying on a DELETE request body |
@@ -337,6 +338,15 @@ an active IPv4 default route on the Wi-Fi interface itself. It does not
 test DNS or Internet access. A LAN-only network can remain associated
 without a default route.
 
+`PUT /api/network/wifi/radio` takes the interface down or up and returns the
+new `wifi_status`, whose `enabled` field tells a Wi-Fi that is off from one that
+has no network. `enabled` is absent when only the `iw` fallback could be read,
+and on firmware without this endpoint. Turning Wi-Fi on returns before the
+association completes; read the status until `connected`. Wi-Fi stays off
+through automatic sleep. Scanning, joining a network, changing the region or a
+reboot turns it back on. Clients on Wi-Fi lose their connection to the board;
+the USB link is unaffected. A running Wi-Fi task returns HTTP 409.
+
 `PUT /api/network/wifi/connection` returns HTTP 202 with a `task_id` immediately.
 The task has a 120-second total deadline covering candidate application,
 verification, persistence, and rollback. Clients poll the GET form until the
@@ -458,8 +468,14 @@ board by its IP address; a hostname such as an mDNS `.local` name is refused.
 `GET /api/security/lan-access` never returns the password or its hash:
 
 ```json
-{"ok": true, "enabled": false, "password_set": false, "via_usb": true, "min_length": 6}
+{"ok": true, "enabled": false, "password_set": false, "via_usb": true, "min_length": 6,
+ "addresses": [{"interface": "wlan0", "ip": "192.168.1.23"}]}
 ```
+
+`addresses` lists the board's current IPv4 addresses on local networks, whether
+or not LAN access is on. It leaves out loopback, the USB link, point-to-point
+tunnels such as Tailscale, and link-local addresses, and is empty when no
+network is connected.
 
 `PUT /api/security/lan-access` is accepted from any admitted client while a
 device password is set, and only over USB while none is (`403` otherwise), so a

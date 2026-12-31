@@ -74,14 +74,23 @@ type taskHistoryGroup struct {
 	entries []episodeIndexEntry // Newest execution first.
 }
 
+// handleTaskHistory serves finished background tasks:
+//
+//	GET    /api/agent-tasks/history       finished tasks, newest first
+//	GET    /api/agent-tasks/history/{id}  one finished task with its steps
+//	DELETE /api/agent-tasks/history/{id}  deletes a finished task's record
 func (s *Server) handleTaskHistory(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	if r.Method != http.MethodGet {
-		w.Header().Set("Allow", http.MethodGet)
+	id := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/agent-tasks/history"), "/")
+	if r.Method != http.MethodGet && (r.Method != http.MethodDelete || id == "") {
+		allow := http.MethodGet
+		if id != "" {
+			allow = "GET, DELETE"
+		}
+		w.Header().Set("Allow", allow)
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	id := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/agent-tasks/history"), "/")
 	if strings.Contains(id, "/") {
 		http.NotFound(w, r)
 		return
@@ -96,16 +105,31 @@ func (s *Server) handleTaskHistory(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	var active map[string]bool
+	if tasks := s.agentTaskController(); tasks != nil {
+		active = taskHistoryActiveIDs(tasks.Active())
+	}
+	if r.Method == http.MethodDelete {
+		switch err := store.deleteTaskHistory(id, active); {
+		case errors.Is(err, os.ErrNotExist):
+			http.NotFound(w, r)
+		case err != nil:
+			http.Error(w, "Could not delete the task", http.StatusInternalServerError)
+		default:
+			w.WriteHeader(http.StatusNoContent)
+		}
+		return
+	}
 	index, err := store.loadIndex()
 	if err != nil {
 		http.Error(w, "Task history is unavailable", http.StatusInternalServerError)
 		return
 	}
-	var active map[string]bool
-	if tasks := s.agentTaskController(); tasks != nil {
-		active = taskHistoryActiveIDs(tasks.Active())
+	var cursor string
+	if id == "" {
+		cursor = r.URL.Query().Get("before")
 	}
-	groups := groupTaskHistory(index, active)
+	groups := groupTaskHistory(index, active, cursor)
 	var catalog map[string]modelsDevProvider
 	if s.runtime != nil {
 		if manager, ok := s.runtime.models.(*ModelManager); ok {
@@ -131,14 +155,7 @@ func (s *Server) handleTaskHistory(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	cursor := r.URL.Query().Get("before")
 	for _, group := range groups {
-		if cursor != "" {
-			if group.id == cursor {
-				cursor = ""
-			}
-			continue
-		}
 		if len(page.Tasks) == taskHistoryPageSize {
 			page.NextCursor = page.Tasks[len(page.Tasks)-1].ID
 			break
@@ -168,20 +185,49 @@ func taskHistoryActiveIDs(tasks []agenttask.Task) map[string]bool {
 }
 
 func hasTaskHistory(index episodeIndex, active map[string]bool) bool {
-	for range taskHistoryEntries(index, active) {
+	for range taskHistoryEntries(index, active, "") {
 		return true
 	}
 	return false
 }
 
-func taskHistoryEntries(index episodeIndex, active map[string]bool) iter.Seq2[string, episodeIndexEntry] {
+// Use the same first visible execution that determines the task's list position.
+// After deletion, prefer its saved position over the legacy hidden fallback.
+func taskHistoryCursor(index episodeIndex, before string) int {
+	if before == "" {
+		return -1
+	}
+	fallback := len(index.Episodes) // An unknown cursor yields an empty page.
+	var anchored bool
+	for i, entry := range index.Episodes {
+		if entry.TaskID != before {
+			continue
+		}
+		if !entry.HistoryHidden {
+			return i
+		}
+		if !anchored && (entry.HistoryCursor || i < fallback) {
+			fallback = i
+			anchored = entry.HistoryCursor
+		}
+	}
+	return fallback
+}
+
+func taskHistoryEntries(index episodeIndex, active map[string]bool, before string) iter.Seq2[string, episodeIndexEntry] {
 	return func(yield func(string, episodeIndexEntry) bool) {
+		cursor := taskHistoryCursor(index, before)
 		eligible := make(map[string]bool)
-		for _, entry := range index.Episodes {
+		for i, entry := range index.Episodes {
 			// Only manager tasks own task_ IDs. Foreground episodes have no
 			// task ID and benchmark executions have a separate namespace.
 			id := entry.TaskID
-			if !strings.HasPrefix(id, "task_") || active[id] {
+			if !strings.HasPrefix(id, "task_") || active[id] || entry.HistoryHidden {
+				continue
+			}
+			if i <= cursor {
+				// Exclude older executions of tasks already on preceding pages.
+				eligible[id] = false
 				continue
 			}
 			visible, known := eligible[id]
@@ -196,10 +242,10 @@ func taskHistoryEntries(index episodeIndex, active map[string]bool) iter.Seq2[st
 	}
 }
 
-func groupTaskHistory(index episodeIndex, active map[string]bool) []taskHistoryGroup {
+func groupTaskHistory(index episodeIndex, active map[string]bool, cursor string) []taskHistoryGroup {
 	positions := make(map[string]int)
 	groups := make([]taskHistoryGroup, 0)
-	for id, entry := range taskHistoryEntries(index, active) {
+	for id, entry := range taskHistoryEntries(index, active, cursor) {
 		if position, found := positions[id]; found {
 			groups[position].entries = append(groups[position].entries, entry)
 			continue
@@ -208,6 +254,53 @@ func groupTaskHistory(index episodeIndex, active map[string]bool) []taskHistoryG
 		groups = append(groups, taskHistoryGroup{id: id, entries: []episodeIndexEntry{entry}})
 	}
 	return groups
+}
+
+// Hide the executions on disk as well as in the index so a rebuild cannot
+// resurrect them. Leave physical deletion to retention: a concurrent memory
+// writer may still be committing a reference to any of these episodes.
+func (s *TaskEpisodeStore) deleteTaskHistory(id string, active map[string]bool) error {
+	defer s.lock()()
+	index, err := s.loadIndex()
+	if err != nil {
+		return err
+	}
+	var anchor string
+	for taskID, entry := range taskHistoryEntries(index, active, "") {
+		if taskID == id {
+			anchor = entry.ID
+			break
+		}
+	}
+	if anchor == "" {
+		return os.ErrNotExist
+	}
+	// Hide the list anchor last so a partial write cannot move a visible task.
+	for i := len(index.Episodes) - 1; i >= 0; i-- {
+		entry := &index.Episodes[i]
+		if entry.TaskID != id || entry.HistoryHidden {
+			continue
+		}
+		entry.HistoryCursor = entry.ID == anchor
+		dir, inside := s.entryDir(*entry)
+		if inside {
+			// Recorded with the episode too, so rebuilding the index keeps it.
+			episode, err := s.readEpisodeMetadata(*entry)
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+			if err == nil {
+				episode.HistoryHidden = true
+				episode.HistoryCursor = entry.HistoryCursor
+				if err := writeYAMLAtomic(filepath.Join(dir, "episode.yaml"), episode); err != nil {
+					return err
+				}
+			}
+		}
+		entry.HistoryHidden = true
+	}
+	index.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	return s.writeIndex(index)
 }
 
 func (s *TaskEpisodeStore) readTaskHistory(group taskHistoryGroup, withSteps bool, catalog map[string]modelsDevProvider) (taskHistoryDetail, error) {

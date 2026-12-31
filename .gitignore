@@ -8,8 +8,7 @@
 .claude/
 CLAUDE.md
 *.pcm
-!/src/agent/internal/agent/wakeup.pcm
-!/src/agent/internal/agent/session_end.pcm
+!/src/agent/internal/agent/prompt_sounds/*.pcm
 .env
 
 # Cross-compiled agent binary
@@ -67,4 +66,5 @@ skillopt/runs/
 # VPhone local environment (machine-specific paths/hosts; use vphone.env.example)
 benchmark/vphone/vphone.env
 node_modules
+src/agent/internal/agent/web_ui/assets/
 src/agent/config/conversation/

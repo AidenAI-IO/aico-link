@@ -154,6 +154,7 @@ Temporary 和 Long-Term 使用相同的可检索记录格式。`recall_memory` �
 在 `src/agent` 下运行核心回归测试套件：
 
 ```bash
+bash ../../scripts/build-agent-webui.sh
 go test ./internal/agent -count=1
 go vet ./...
 ```

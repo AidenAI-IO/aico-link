@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -54,6 +55,51 @@ func TestLANAccessStatusDefaultsOff(t *testing.T) {
 	_, body = callLANAccess(t, server, http.MethodGet, "", true)
 	if body["via_usb"] != true {
 		t.Fatalf("USB status: %v", body)
+	}
+}
+
+func TestLANAccessStatusListsAddresses(t *testing.T) {
+	server, _ := newLANAccessServer(t)
+	_, body := callLANAccess(t, server, http.MethodGet, "", true)
+	if _, ok := body["addresses"].([]any); !ok {
+		t.Fatalf("addresses must be a list even when there are none: %v", body)
+	}
+}
+
+func TestLANInterfaceSelection(t *testing.T) {
+	running := net.FlagUp | net.FlagRunning | net.FlagBroadcast
+	for _, test := range []struct {
+		name  string
+		flags net.Flags
+		want  bool
+	}{
+		{"wlan0", running, true},
+		{"eth0", running, true},
+		{"usb0", running, false},
+		{"lo", running | net.FlagLoopback, false},
+		{"tailscale0", running | net.FlagPointToPoint, false},
+		{"wlan0", net.FlagUp, false},
+		{"eth0", net.FlagRunning, false},
+	} {
+		if got := isLANInterface(net.Interface{Name: test.name, Flags: test.flags}, "usb0"); got != test.want {
+			t.Errorf("%s (%v) = %v, want %v", test.name, test.flags, got, test.want)
+		}
+	}
+}
+
+func TestLANIPv4KeepsReachableAddresses(t *testing.T) {
+	var addresses []net.Addr
+	for _, cidr := range []string{"192.168.1.23/24", "169.254.3.4/16", "fe80::1/64", "2001:db8::1/64", "10.0.0.5/8"} {
+		ip, network, err := net.ParseCIDR(cidr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		addresses = append(addresses, &net.IPNet{IP: ip, Mask: network.Mask})
+	}
+	got := lanIPv4("wlan0", addresses)
+	want := []lanAddress{{"wlan0", "192.168.1.23"}, {"wlan0", "10.0.0.5"}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
 	}
 }
 

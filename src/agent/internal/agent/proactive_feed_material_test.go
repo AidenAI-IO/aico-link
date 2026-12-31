@@ -48,6 +48,43 @@ func feedRequest(now time.Time) feedCollectRequest {
 	return feedCollectRequest{now: now, trigger: feedTriggerScheduled}
 }
 
+func TestFeedMaterialIncludesUnclassifiedFeedbackOnlyOnItsItem(t *testing.T) {
+	h := newFeedHarness(t)
+	saved, err := h.store.Publish(stagedFeedItem("Outing"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.service.SetFeedback(saved.ID, feed.Dislike); err != nil {
+		t.Fatal(err)
+	}
+	h.evaluate = func(_ context.Context, work *feedAgentRun) error {
+		data, err := json.Marshal(work.material)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var input struct {
+			Items []struct {
+				ID       string `json:"id"`
+				Topic    string `json:"feedback_topic"`
+				Feedback string `json:"feedback"`
+			} `json:"existing_feed_items"`
+			Preferences json.RawMessage `json:"feed_preferences"`
+		}
+		if err := json.Unmarshal(data, &input); err != nil {
+			t.Fatal(err)
+		}
+		if len(input.Items) != 1 || input.Items[0].ID != saved.ID || input.Items[0].Topic != feed.Unclassified ||
+			input.Items[0].Feedback != feed.Dislike || input.Preferences != nil {
+			t.Fatalf("expected a per-item dislike without topic preferences: %s", data)
+		}
+		return nil
+	}
+	h.service.evaluateOnce(context.Background())
+	if h.evals != 1 {
+		t.Fatal("expected one feed evaluation")
+	}
+}
+
 func TestFeedCollectorReadsConversationAfterCursor(t *testing.T) {
 	folder := filepath.Join(t.TempDir(), "session")
 	manager, err := contextmanager.NewContextManager(folder, "system")
@@ -926,7 +963,9 @@ func TestFeedPublishLimitsDiscoveries(t *testing.T) {
 			t.Errorf("discovery with %s accepted: %s", name, got)
 		}
 	}
-	if got := work.publish(find("show")); !strings.HasPrefix(got, "Staged") {
+	show := find("show")
+	show.Emoji = "🎸"
+	if got := work.publish(show); !strings.HasPrefix(got, "Staged") {
 		t.Fatal(got)
 	}
 	if got := work.publish(find("fair")); !strings.HasPrefix(got, "Rejected") {
@@ -937,6 +976,12 @@ func TestFeedPublishLimitsDiscoveries(t *testing.T) {
 	again.Kind = ""
 	if got := work.publish(again); !strings.HasPrefix(got, "Replaced") || work.staged[0].Kind != feed.KindDiscovery {
 		t.Fatalf("staged discovery updated: %s %+v", got, work.staged[0])
+	}
+	for _, step := range []struct{ in, want string }{{"", "🎸"}, {"bad", "🎸"}, {"🇯", "🎸"}, {"🎧", "🎧"}} {
+		again.Emoji = step.in
+		if got := work.publish(again); !strings.HasPrefix(got, "Replaced") || work.staged[0].Emoji != step.want {
+			t.Fatalf("replacement %q: %s %+v", step.in, got, work.staged[0])
+		}
 	}
 	for _, topic := range []string{"travel_prep", "live_music", "exhibitions", ""} {
 		again.FeedbackTopic = topic

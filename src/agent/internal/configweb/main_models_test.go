@@ -159,7 +159,7 @@ api_key = "relay-key"
 		{"rejected", "POST", "", `{"provider":"openai","api_key":"bad-key"}`, "Bearer bad-key", 401, "fallback", "auth_failed"},
 		{"unreachable", "GET", "provider=openai&record=first", "", "Bearer first-key", 0, "fallback", "unavailable"},
 		{"missing key", "POST", "", `{"provider":"openai"}`, "", 0, "fallback", "missing_key"},
-		{"no recommendations", "POST", "", `{"provider":"kimi"}`, "", 0, "fallback", "missing_key"},
+		{"default not recommended", "POST", "", `{"provider":"kimi"}`, "", 0, "fallback", "missing_key"},
 		{"wrong record type", "GET", "provider=gemini&record=second", "", "", 0, "fallback", "unavailable"},
 		{"manual relay", "GET", "provider=openai&record=relay", "", "", 0, "manual", "manual"},
 	} {
@@ -174,7 +174,7 @@ api_key = "relay-key"
 					return nil, context.DeadlineExceeded
 				}
 				return &http.Response{StatusCode: test.upstreamCode, Body: io.NopCloser(strings.NewReader(
-					`{"data":[{"id":"provider-inventory-only"},{"id":"gpt-4o"},{"id":"gpt-6.1-terra"},{"id":"text-embedding-3-small"}]}`,
+					`{"data":[{"id":"provider-inventory-only"},{"id":"gpt-5.5"},{"id":"gpt-6.1-terra"},{"id":"text-embedding-3-small"}]}`,
 				))}, nil
 			})}
 			resp := httptest.NewRecorder()
@@ -195,21 +195,18 @@ api_key = "relay-key"
 				if len(models) != 3 || models[0].(map[string]any)["recommended"] != true ||
 					models[1].(map[string]any)["id"] != "provider-inventory-only" ||
 					models[1].(map[string]any)["recommended"] != false ||
-					models[2].(map[string]any)["id"] != "gpt-4o" {
+					models[2].(map[string]any)["id"] != "gpt-5.5" {
 					t.Fatalf("expected filtered provider inventory: %s", resp.Body)
 				}
 				if models[2].(map[string]any)["spec"] == nil || models[1].(map[string]any)["spec"] != nil {
 					t.Fatalf("expected registry capabilities only for known models: %s", resp.Body)
 				}
 			case "fallback":
-				if test.name == "no recommendations" {
-					if len(models) != 0 || data["default"] != agent.GetDefaultModelForProvider("kimi") {
-						t.Fatalf("expected separate default and no recommended models: %s", resp.Body)
-					}
-					return
-				}
 				if len(models) == 0 {
 					t.Fatal("missing recommendations")
+				}
+				if test.name == "default not recommended" && data["default"] != agent.GetDefaultModelForProvider("kimi") {
+					t.Fatalf("expected the default to be returned separately: %s", resp.Body)
 				}
 				for _, item := range models {
 					if item.(map[string]any)["recommended"] != true {

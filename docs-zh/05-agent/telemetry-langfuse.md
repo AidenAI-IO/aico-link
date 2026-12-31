@@ -140,6 +140,7 @@ docker compose up -d
 如需针对运行中的 Langfuse 验证导出器本身，请运行可选的端到端测试。它会通过生产环境的导出器导出一个合成 episode，并通过 Langfuse API 读回生成的 trace：
 
 ```bash
+bash scripts/build-agent-webui.sh
 cd src/agent
 AICO_LANGFUSE_LIVE=1 \
 LANGFUSE_BASE_URL=http://localhost:3000 \

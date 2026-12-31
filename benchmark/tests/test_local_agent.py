@@ -33,6 +33,18 @@ def args(tmp_path, monkeypatch):
         "--bridge-port", str(ports[2]), "--share-port", str(ports[3])])
 
 
+def test_native_agent_build_prepares_webui_before_go(args, monkeypatch):
+    commands = []
+    monkeypatch.setattr(launcher.shutil, "which", lambda tool: tool)
+    monkeypatch.setattr(launcher.subprocess, "run", lambda cmd, **kw: commands.append(cmd))
+
+    launcher.agent_binary(args)
+
+    assert commands[0] == ["bash", str(launcher.ROOT / "scripts/build-agent-webui.sh")]
+    assert commands[1][:2] == ["go", "build"]
+    assert commands[1][-1] == "./cmd/daemon"
+
+
 @pytest.mark.parametrize("location", ["sibling", "path", "missing", "legacy"])
 def test_supplied_agent_checks_device_cli(args, tmp_path, monkeypatch, location):
     args.agent_binary = tmp_path / "agent"

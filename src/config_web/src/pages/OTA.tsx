@@ -4,6 +4,7 @@ import type { PageProps, TextSpec } from '../types';
 import { businessReleaseVersion, parseOtaLog, shortVersion } from '../lib/ota';
 import { waitForReboot } from '../lib/apply';
 import { postToHost } from '../lib/host';
+import { clearExpectedRestart, expectRestart } from '../lib/expectedRestart';
 import { confirmSheet } from '../components/overlays';
 import { msg, resolve, t } from '../lib/i18n';
 import { toast } from '../components/overlays';
@@ -103,6 +104,14 @@ export function OTAPage(props: PageProps & { logOnly?: boolean }) {
   useEffect(() => {
     if (pre.current && stick.current) pre.current.scrollTop = pre.current.scrollHeight;
   }, [log, logOnly]);
+  // An update restarts the device (or its services) when it is ready, often
+  // before this page has seen the "rebooting" log line. While one runs, a lost
+  // link is expected. Not cleared on leaving the page: the update keeps going.
+  const updating = Boolean(data?.ota_update_running || rebooting);
+  useEffect(() => {
+    if (updating) expectRestart('update');
+    else if (!stale) clearExpectedRestart('update');
+  }, [updating, stale]);
   async function start() {
     if (
       !(await confirmSheet({
@@ -181,7 +190,7 @@ export function OTAPage(props: PageProps & { logOnly?: boolean }) {
       <Group joined>
         <div className="ds-product">
           <span className="ds-product__tile" aria-hidden="true">
-            <Icon name="chip" size={22} />
+            <Icon name="cube" size={24} />
           </span>
           <div className="ds-product__body">
             <Text value={msg('ota.current_firmware', '当前固件')} className="ds-product__name" />
@@ -299,7 +308,13 @@ export function OTAPage(props: PageProps & { logOnly?: boolean }) {
           label={msg('ota.health', '启动状态')}
           loading={isInitialLoading(device)}
           value={health[firmware.health_status || ''] || firmware.health_status || '—'}
-          tone={firmware.health_status === 'failed' ? 'danger' : undefined}
+          tone={
+            firmware.health_status === 'failed'
+              ? 'danger'
+              : firmware.health_status === 'success'
+                ? 'success'
+                : undefined
+          }
           description={firmware.health_error}
         />
         {firmware.previous_version &&

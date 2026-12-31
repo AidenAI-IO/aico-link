@@ -608,3 +608,94 @@ func TestRoutineGenerationResetAndCorruptState(t *testing.T) {
 		t.Fatal("silently accepted incompatible state")
 	}
 }
+
+func TestPauseHoldsRoutineUntilResume(t *testing.T) {
+	m, fake, clock := newTestManager(t, nil)
+	ctx := context.Background()
+	repeating := saveRoutine(t, m, time.Minute, 3600)
+	once := saveRoutine(t, m, 2*time.Minute, 0)
+	for _, r := range []Routine{repeating, once} {
+		if paused, err := m.Pause(ctx, r.ID); err != nil || paused.Status != "paused" {
+			t.Fatalf("pause = %+v, %v", paused, err)
+		}
+	}
+	if fake.cancels != 1 || m.OwnsTimer() {
+		t.Fatalf("paused routines keep the timer: cancels=%d owns=%t", fake.cancels, m.OwnsTimer())
+	}
+	clock.add(90 * time.Minute)
+	if err := m.reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// Paused routines survive a restart and never become due.
+	reopened, err := Open(m.path, fake, m.run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	reopened.now = clock.now
+	items, _ := reopened.List()
+	if items[0].Status != "paused" || items[1].Status != "paused" {
+		t.Fatalf("items = %+v", items)
+	}
+	resumed, err := reopened.Resume(ctx, repeating.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := repeating.RunAt.Add(2 * time.Hour); resumed.Status != "scheduled" || !resumed.RunAt.Equal(want) {
+		t.Fatalf("resumed = %+v, want next run %s", resumed, want)
+	}
+	if _, err := reopened.Resume(ctx, once.ID); err == nil {
+		t.Fatal("resumed a one-off routine whose time has passed")
+	}
+	if _, err := reopened.Resume(ctx, repeating.ID); err == nil {
+		t.Fatal("resumed a routine that is not paused")
+	}
+	if _, err := reopened.Cancel(ctx, once.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reopened.Pause(ctx, once.ID); err == nil {
+		t.Fatal("paused a cancelled routine")
+	}
+}
+
+func TestStopRunKeepsRepeatingSchedule(t *testing.T) {
+	for _, tc := range []struct {
+		interval int64
+		want     string
+	}{{3600, "scheduled"}, {0, "cancelled"}, {0, "completed"}} {
+		started := make(chan struct{})
+		m, fake, clock := newTestManager(t, func(ctx context.Context, _ Routine) (string, error) {
+			close(started)
+			<-ctx.Done()
+			if tc.want == "completed" {
+				return "done", nil
+			}
+			return "", ctx.Err()
+		})
+		r := saveRoutine(t, m, time.Minute, tc.interval)
+		if _, err := m.StopRun(r.ID); err == nil {
+			t.Fatal("stopped a routine that is not running")
+		}
+		m.Start()
+		clock.add(time.Minute)
+		fake.pages <- wakePage("1", clock.now(), 4)
+		select {
+		case <-started:
+		case <-time.After(3 * time.Second):
+			t.Fatal("routine did not start")
+		}
+		if _, err := m.Pause(context.Background(), r.ID); err == nil {
+			t.Fatal("paused a running routine")
+		}
+		if _, err := m.StopRun(r.ID); err != nil {
+			t.Fatal(err)
+		}
+		stopped := waitRoutine(t, m, r.ID, tc.want)
+		if stopped.Error != "" || (tc.want == "completed" && stopped.Result != "done") {
+			t.Fatalf("stopped run reports an error: %+v", stopped)
+		}
+		if tc.interval > 0 && !stopped.RunAt.Equal(r.RunAt.Add(time.Hour)) {
+			t.Fatalf("next run = %s", stopped.RunAt)
+		}
+	}
+}

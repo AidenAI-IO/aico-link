@@ -65,9 +65,9 @@ flowchart TD
 | `ordinary` | 帮助类型 | `weather_advice`、`commute_traffic`、`travel_prep`、`schedule_assist`、`errand_logistics`、`health_insight`、`info_brief`、`unclassified` |
 | `discovery` | 兴趣主题 | `technology`、`live_music`、`exhibitions`、`film_stage`、`food_dining`、`outdoors_travel`、`sports_fitness`、`reading_culture`、`lifestyle_deals`、`unclassified` |
 
-无法归类时显式指定 `unclassified`。旧条目缺少该字段时按 `unclassified` 读取。未分类的反馈只用于界面展示，不计分。
+无法归类时显式指定 `unclassified`。旧条目缺少该字段时按 `unclassified` 读取。模型在更新未分类条目时可使用该条目的反馈，但该反馈不计入 `feed_preferences`。
 
-更新同一 `dedupe_key` 时，保留原有 `kind` 和具体主题。仅当原主题为空或 `unclassified` 时允许补充具体主题。补齐主题后，已有反馈自动计入该主题，前提是距原反馈时间未满 30 天，且所需数据源均已授权。
+更新同一 `dedupe_key` 时，保留原有 `kind` 和具体主题。未分类条目需要更新内容时，若有匹配的具体主题则补齐。不得仅为补充主题而重新发布。补齐后，若所需数据源均已授权，已有反馈在原有 30 天有效期内计入该主题。
 
 ### 反馈存储与评估输入
 
@@ -97,7 +97,9 @@ type Preferences struct {
 
 板端以 UTC 记录 `at`，将条目引用的手机数据源（`calendar`、`location`、`health`）去重、排序后写入 `requires_sources`。条目更新时合并新增依赖，保留原有依赖。反馈记录不含标题、正文及来源明细。
 
-`feedMaterial` 的 `Preferences *feed.Preferences`（`feed_preferences`）按需计算，省略空列表、空分组和空字段，不单独持久化，也不写入长期记忆。`existing_feed_items`（`feedItemSummary`）包含 `feedback_topic`，仅在反馈已分类、未超期且通过权限检查时附带 `feedback`。
+`feedMaterial` 的 `Preferences *feed.Preferences`（`feed_preferences`）按需计算，省略空列表、空分组和空字段，不单独持久化，也不写入长期记忆。
+
+`existing_feed_items` 包含最新 20 条有效动态。每个条目（`feedItemSummary`）都包含 `feedback_topic`。若 Like 或 Dislike 的提交时间不晚于评估时间、距评估时间未满 30 天且所需数据源均已授权，条目会附带 `feedback`。主题为 `unclassified` 时同样适用。
 
 ### 数据源权限
 
@@ -113,7 +115,7 @@ type Preferences struct {
 
 ### 汇总规则
 
-按反馈时间 `at` 统计最近 30 天的有效反馈，按 `(kind, topic)` 分组，不受模型仅能看到最近 20 条动态的限制。每个条目 ID 只计当前选择，净分 = Like 数 − Dislike 数。
+沿用单条反馈的时间和权限检查，仅统计具体主题与条目类型匹配的反馈。按 `(kind, topic)` 对全部留存记录分组，不受最新 20 条动态的限制。每个条目 ID 只计当前选择，净分 = Like 数 − Dislike 数。
 
 | 主题净分 | 模型输入 | 生成策略 |
 | --- | --- | --- |

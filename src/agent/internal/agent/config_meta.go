@@ -109,10 +109,9 @@ func realtimeVoicePlaceholders() []ConditionalPlaceholder {
 // unset and keeps the resolve-at-load contract in applyModelTemperatureDefault
 // instead of baking a value into agent.toml.
 //
-// Ids are grouped by pinned value so one condition covers every spelling the
-// registry holds (bare name and provider-prefixed). The registry stays the
-// single source of truth: pinning a new model in model_specs.go extends this
-// automatically.
+// Ids are grouped by pinned value so one condition covers every bare model name
+// the registry holds. The registry stays the single source of truth: pinning a
+// new model in model_specs.go extends this automatically.
 func modelTemperaturePlaceholders() []ConditionalPlaceholder {
 	grouped := map[float64][]string{}
 	for id, spec := range modelSpecRegistry {
@@ -356,7 +355,7 @@ func ConfigMeta() ConfigMetadata {
 						Default: defaults.Model.LogRawHTTP},
 					// Reasoning levels differ per provider: "minimal" is supported by
 					// OpenRouter and Volcengine Ark; "none" is the OpenAI-style off
-					// switch that Ark does not recognize. Scope each to the providers
+					// switch, which native Anthropic does not accept. Scope each to the providers
 					// that accept it so the UI cannot save a value the endpoint
 					// rejects; auto plus low/medium/high stay unscoped.
 					{Key: "reasoning_effort", Label: "Reasoning effort", Widget: WidgetSelect,
@@ -364,11 +363,11 @@ func ConfigMeta() ConfigMetadata {
 						Enum: []EnumOption{
 							{Value: "", Label: "auto (default)"},
 							{Value: "minimal", Label: "minimal (no reasoning)", Providers: []string{"openrouter", "volcengine"}},
-							{Value: "none", Label: "none", Providers: []string{"openrouter", "openai", CodexProvider, "kimi", "kimi-cn", "deepseek", "ollama", "fake"}},
+							{Value: "none", Label: "none", Providers: []string{"openrouter", "openai", CodexProvider, "kimi", "kimi-cn", "volcengine", "deepseek", "ollama", "fake"}},
 							{Value: "low", Label: "low"},
 							{Value: "medium", Label: "medium"},
 							{Value: "high", Label: "high"},
-							{Value: "xhigh", Label: "xhigh", Providers: []string{"anthropic", "openrouter", "openai", CodexProvider, "kimi", "kimi-cn", "volcengine"}},
+							{Value: "xhigh", Label: "xhigh", Providers: []string{"anthropic", "openrouter", "openai", CodexProvider, "kimi", "kimi-cn", "volcengine", "gemini"}},
 							{Value: "max", Label: "max", Providers: []string{"anthropic", "openrouter", "openai", "kimi", "kimi-cn", "volcengine", "deepseek"}},
 						},
 						Default: defaults.Model.ReasoningEffort},
@@ -814,7 +813,7 @@ func ConfigMeta() ConfigMetadata {
 						Enum:    enumOptions(SupportedTimezones()...),
 						Default: defaults.TimezoneOrDefault()},
 					{Key: "input_mode", Widget: WidgetSelect,
-						Enum:    enumOptions("realtime", "stt", "skydive"),
+						Enum:    enumOptions("realtime", "skydive", "stt"),
 						Default: defaultInputMode},
 					{Key: "tap_wakeup_enabled", Label: "Double-tap wakeup", Widget: WidgetBoolean,
 						Help:    "Double-tap the button to wake Aico.",

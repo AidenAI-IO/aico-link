@@ -65,9 +65,9 @@ Green nodes mark new or changed behavior. Dashed gray nodes retain existing beha
 | `ordinary` | Type of help | `weather_advice`, `commute_traffic`, `travel_prep`, `schedule_assist`, `errand_logistics`, `health_insight`, `info_brief`, `unclassified` |
 | `discovery` | Interest area | `technology`, `live_music`, `exhibitions`, `film_stage`, `food_dining`, `outdoors_travel`, `sports_fitness`, `reading_culture`, `lifestyle_deals`, `unclassified` |
 
-When nothing fits, pass `unclassified` explicitly. Older items missing the field also read as `unclassified`. Unclassified reactions are kept for display but do not score.
+When no topic fits, pass `unclassified` explicitly. Older items missing the field also read as `unclassified`. The model can use feedback on an unclassified item when updating that item. The feedback does not contribute to `feed_preferences`.
 
-Updating an item with the same `dedupe_key` preserves its `kind` and any concrete topic. If the topic is empty or `unclassified`, an update can assign a concrete topic. Existing feedback then counts toward that topic if it is within 30 days of the original reaction and all required sources are authorized.
+Updating an item with the same `dedupe_key` preserves its `kind` and any concrete topic. When an unclassified item needs a content update, assign a concrete topic if one fits. Never republish solely to assign a topic. Existing feedback then counts toward that topic for the rest of its original 30-day window if all required sources are authorized.
 
 ### Feedback storage and evaluation input
 
@@ -97,7 +97,9 @@ type Preferences struct {
 
 The board sets `at` in UTC and stores the sorted, deduplicated phone sources (`calendar`, `location`, `health`) in `requires_sources`. Updates add new dependencies and retain previous ones. Records exclude titles, bodies and source details.
 
-`feedMaterial` includes `Preferences *feed.Preferences` (`feed_preferences`). The board computes this summary on demand, omits empty lists, groups and fields, and keeps it out of persistent storage and long-term memory. Entries in `existing_feed_items` (`feedItemSummary`) include `feedback_topic`. Only classified, recent and authorized reactions appear as `feedback`.
+`feedMaterial` includes `Preferences *feed.Preferences` (`feed_preferences`). The board computes this summary on demand, omits empty lists, groups and fields, and keeps it out of persistent storage and long-term memory.
+
+`existing_feed_items` contains the 20 newest live items. Each entry (`feedItemSummary`) includes `feedback_topic`. It also includes `feedback` for a Like or Dislike recorded at or before evaluation time, less than 30 days old and authorized for all required sources. This applies even when the topic is `unclassified`.
 
 ### Source permissions
 
@@ -113,7 +115,7 @@ Evaluations and preference queries apply the same check. An empty `requires_sour
 
 ### Aggregation
 
-Group eligible reactions from the past 30 days by `(kind, topic)` using `at`. Include records beyond the 20 newest items the model sees. Count only the current choice per item ID. The net score equals likes minus dislikes.
+Apply the same time and permission checks, then count only reactions with a concrete topic valid for the item's kind. Group by `(kind, topic)` across all retained records, including those beyond the 20 newest items. Count only the current choice per item ID. The net score equals likes minus dislikes.
 
 | Topic net score | Model input | Generation policy |
 | --- | --- | --- |

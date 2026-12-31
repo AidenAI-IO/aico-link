@@ -324,7 +324,7 @@ type StorageCleaner interface {
 }
 ~~~
 
-清理器按 Priority 升序运行。非强制检查通常会先调用 EstimateReclaimable，估算为零时跳过该清理器。清理器还可以额外实现 EmergencyClean，用于只有在有效等级为 Emergency 时才安全的行为。
+清理器按 Priority 升序运行。非强制检查通常会跳过只读的 `EstimateReclaimable` 返回零的清理器。还需要维护元数据的清理器可以实现 `needsCleanup` 来替代这项判断。例如，即使没有可回收的空间，`chat_images` 也会在校时后的首次清理检查中，为校时前保存的图片启动 30 天保留期。清理器还可以额外实现 EmergencyClean，用于只有在有效等级为 Emergency 时才安全的行为。
 
 #### 默认阶段
 
@@ -353,6 +353,7 @@ type StorageCleaner interface {
 | `tool_result_artifacts` | `sessions/backend/` 下过期的工具结果 artifact 和未被引用的单会话 artifact 目录 | 保留仍被已持久化会话引用的 artifact |
 | `temporary_memory_expired` | 超过 `expires_at` 的临时记忆记录 | 重建索引；保留未过期的记录 |
 | `episode_retention` | `memory/episodes/` 下结束超过 30 天的任务 episode，以及超出 1000 条的最旧 episode | 保留运行中的 episode 和被有效记忆引用的 episode |
+| `chat_images` | `/share/chat-images/` 下最后一次发送超过 30 天的聊天图片，以及超出 200 MiB 的最旧图片 | 只删除作为聊天图片保存的文件；不涉及 `/share` 中的其他任何内容 |
 
 通知上下文的各阶段见[通知记忆阶段](#通知记忆阶段)。
 
@@ -603,6 +604,7 @@ StorageMonitor 提供一个 VoiceNotificationSink 接口，用于输出最终的
 常用检查：
 
 ~~~bash
+bash scripts/build-agent-webui.sh
 cd src/agent
 go test ./internal/agent
 ~~~

@@ -48,6 +48,21 @@ the SDK sources remain unchanged. Deploy the rebuilt `mpp_vcodec.ko` and
 `rockit.ko` with the matching kernel. Updating only the application bundle on
 an older platform keeps JPEG on software until these modules are updated.
 
+## Native Agent builds
+
+The Agent embeds its browser assets at compile time. For direct Go builds,
+generate them from the repository root after cloning and after frontend changes.
+
+```bash
+bash scripts/build-agent-webui.sh
+(cd src/agent && go build -o daemon ./cmd/daemon)
+```
+
+The helper uses Docker by default. With Node.js 22.23.2 and npm installed,
+`bash scripts/build-agent-webui.sh --native` also works. The Debian and
+Docker image builds perform this step automatically. Generated files under
+`src/agent/internal/agent/web_ui/assets/` stay out of version control.
+
 ## Debian ARM Cross-Compilation
 
 Build and audit the Debian armhf application bundle with:
@@ -64,7 +79,7 @@ This workflow will:
 
 1. Build the pinned Debian armhf toolchain container and opencv-mobile;
 2. Compile C/C++ programs using `cmake/toolchains/armhf-debian.cmake`;
-3. Install/use Go 1.26.0;
+3. Build the Agent Web UI with the pinned Node.js toolchain and prepare Go 1.26.0;
 4. Cross-compile the Go Agent and BLE daemon for `linux/arm GOARM=7`;
 5. Audit the application and shared-library bundle under `output/debian-apps/`.
 

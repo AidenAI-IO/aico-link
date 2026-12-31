@@ -6,3 +6,5 @@
 !docker/dev/**
 !benchmark/ios_device/quick_actions.json
 !benchmark/iphone_mirroring/quick_actions.json
+**/node_modules/
+src/agent/internal/agent/web_ui/assets/
