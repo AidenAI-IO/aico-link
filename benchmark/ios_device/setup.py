@@ -43,6 +43,22 @@ def probe_project(destination: Path, team: str, bundle: str):
     return project
 
 
+def add_wireless_alert_route(source: Path):
+    commands = source / "WebDriverAgentLib/Commands"
+    alerts = commands / "FBAlertViewCommands.m"
+    session = commands / "FBSessionCommands.m"
+    implementation = "@implementation FBAlertViewCommands"
+    route = '    [[FBRoute GET:@"/wda/alert/buttons"]'
+    session_id = '    @"sessionId" : [FBSession activeSession].identifier'
+    code, info = alerts.read_text(), session.read_text()
+    if code.count(implementation) != 1 or code.count(route) != 1 or info.count(session_id) != 1:
+        raise ValueError("Expected Appium WDA 16.15.3 alert and session commands")
+    shutil.copyfile(Path(__file__).with_name("AicoAlert.h"), commands / "AicoAlert.h")
+    code = code.replace(implementation, '#import "AicoAlert.h"\n' + implementation)
+    alerts.write_text(code.replace(route, '    [[FBRoute GET:@"/aico/alert"] respondWithTarget:self action:@selector(aicoReadAlert:)],\n' + route))
+    session.write_text(info.replace(session_id, '    @"aicoAlertSnapshot" : @YES,\n' + session_id))
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--team-id", required=True, help="Your Apple Development team")
@@ -87,6 +103,7 @@ def main(argv=None):
                 parser.error("Expected Appium WDA 16.15.3 testRunner entry point")
             shutil.copyfile(Path(__file__).with_name("AicoWDAChannel.h"), runner.with_name("AicoWDAChannel.h"))
             runner.write_text('#import "AicoWDAChannel.h"\n' + code.replace(marker, '  if (!AicoStartWDAChannel()) { return; }\n' + marker))
+            add_wireless_alert_route(source)
             # WDA 16.15.3 converts even a JPEG from XCTest back to PNG. Preserve
             # the original JPEG for full-size captures on this private channel.
             capture = source / "WebDriverAgentLib/Utilities/FBScreenshot.m"

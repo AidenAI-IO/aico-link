@@ -162,8 +162,7 @@ def link_handler(bridge):
                     if alert and post:
                         result = device.select_alert(payload.get("alert_id"), payload.get("button"))
                     elif alert:
-                        device._unlocked()
-                        result = {**device.read_alert(), "peer": peer}
+                        result = {**device.read_alert(require_unlocked=True), "peer": peer}
                     else:
                         # Protected prompts can be invisible in the video. Do not
                         # allow a normal gesture or keystroke to hit one blindly.

@@ -505,6 +505,11 @@ def test_install_wireless_runner_with_existing_signing(tmp_path, monkeypatch):
     capture = source / "WebDriverAgentLib/Utilities/FBScreenshot.m"
     capture.parent.mkdir(parents=True)
     capture.write_text("  return [[[FBImageProcessor alloc] init] scaledImageWithData:screenshotData")
+    handlers = source / "WebDriverAgentLib/Commands"
+    handlers.mkdir()
+    alerts = handlers / "FBAlertViewCommands.m"
+    alerts.write_text('@implementation FBAlertViewCommands\n    [[FBRoute GET:@"/wda/alert/buttons"]')
+    (handlers / "FBSessionCommands.m").write_text('    @"sessionId" : [FBSession activeSession].identifier')
     commands = []
     monkeypatch.setattr("ios_device.setup.subprocess.run", lambda command, **kwargs: commands.append(command))
     output = tmp_path / "external-build"
@@ -514,6 +519,11 @@ def test_install_wireless_runner_with_existing_signing(tmp_path, monkeypatch):
     assert "AICO_WDA_CHANNEL" not in capture.read_text()
     assert "AICO_WDA_CHANNEL" in (output / "WebDriverAgent/WebDriverAgentLib/Utilities/FBScreenshot.m").read_text()
     assert "AicoStartWDAChannel()" in (output / "WebDriverAgent/WebDriverAgentRunner/UITestingUITests.m").read_text()
+    copied = output / "WebDriverAgent/WebDriverAgentLib/Commands"
+    assert (copied / "AicoAlert.h").is_file()
+    assert 'GET:@"/aico/alert"' in (copied / alerts.name).read_text()
+    assert "aicoAlertSnapshot" in (copied / "FBSessionCommands.m").read_text()
+    assert "aicoReadAlert" not in alerts.read_text()
     assert not any(arg.startswith("-allowProvisioning") for arg in commands[0])
     assert "test.Wireless" in (output / "WebDriverAgent/WebDriverAgent.xcodeproj/project.pbxproj").read_text()
     assert commands[1][:-1] == ["xcrun", "devicectl", "device", "install", "app", "--device", "phone"]
@@ -622,6 +632,49 @@ def test_wifi_screenshot_preserves_jpeg_and_only_changes_quality_when_needed():
         assert device.screenshot_jpeg(quality) == (jpeg.getvalue(), 117, 253)
     assert [payload["settings"]["screenshotQuality"] for _, path, payload in wda.calls
             if path.endswith("/appium/settings")] == [2, 1]
+
+
+class SnapshotWDA(FakeWDA):
+    def request(self, method, path, payload=None):
+        if path.endswith("/aico/alert"):
+            self.calls.append((method, path, payload))
+            return {"value": self.snapshot}
+        result = super().request(method, path, payload)
+        if path == "/session":
+            result["value"]["aicoAlertSnapshot"] = True
+        return result
+
+
+def test_wireless_snapshot_is_one_read_and_selection_rechecks():
+    wda = SnapshotWDA()
+    device = IOSDevice(wda)
+    wda.snapshot = {"locked": False, "present": True, "text": "Location?", "buttons": ["Once", "No"]}
+    before = device.read_alert(require_unlocked=True)
+    assert wda.calls[1:] == [("GET", "/session/test-session/aico/alert", None)]
+    legacy = FakeWDA()
+    legacy.alert = wda.snapshot
+    assert IOSDevice(legacy).read_alert() == before
+    wda.snapshot["text"] = "Photos?"
+    with pytest.raises(IOSDeviceError) as error:
+        device.select_alert(before["alert_id"], "Once")
+    assert error.value.code == "alert_changed"
+    wda.snapshot = {"locked": False, "present": False}
+    assert device.read_alert(require_unlocked=True) == {"present": False}
+    assert all(method == "GET" for method, _, _ in wda.calls[1:])
+
+
+@pytest.mark.parametrize("value", [
+    None, {"locked": True}, {"present": False}, {"locked": False},
+    {"locked": False, "present": False, "buttons": ["Once"]},
+    {"locked": False, "present": True, "text": "Location?", "buttons": []},
+])
+def test_wireless_snapshot_rejects_unsafe_or_incomplete_reply(value):
+    wda = SnapshotWDA()
+    device = IOSDevice(wda)
+    wda.snapshot = value
+    with pytest.raises((IOSDeviceError, ValueError)):
+        device.read_alert(require_unlocked=True)
+    assert len(wda.calls) == 2
 
 
 def test_link_control_hidden_location_prompt_and_native_input(device):

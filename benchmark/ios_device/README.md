@@ -124,13 +124,29 @@ not identify the paired device.
 
 ### Checking a protected prompt
 
+Rebuild and install the wireless runner after upgrading the bridge to use
+single-request alert inspection. A compatible runner advertises
+`aicoAlertSnapshot` when it creates the WDA session. The bridge then calls
+the session's read-only `GET /aico/alert` route. It checks the lock state
+and reads the text and button labels from one fresh FBAlert snapshot.
+The runner collapses duplicate button aliases with the same label, identifier
+and nonempty frame. The bridge still checks a fresh alert fingerprint and
+requires a unique button label before selection. Older runners use the
+original separate queries, including the accessibility tree for duplicate
+labels. A failed snapshot request never implies permission to send input.
+
 Open an app that requests location and leave the system prompt open.
 Check the preview panel against the phone, including the precision control.
-Repeat with a simultaneous Agent observation. On an iPhone 12 running iOS
-27.2.1, a wireless Mac test returned the precision control and three permission
-choices in about six seconds for both callers together. No choice was sent.
-This measures one read on that network. Allow extra time for accessibility
-tree lookups when iOS reports duplicate labels.
+Repeat with a simultaneous Agent observation. For a timing comparison,
+measure the board Agent's `GET /api/debug/coordinate/ios-alert` response
+while leaving the same prompt open. Compare its fingerprint and buttons
+before and after upgrading the runner. Exclude browser polling delays.
+
+On an iPhone 12 running iOS 27.2.1, three reads of a location prompt had a
+median of 9.18 seconds with the original runner and 2.41 seconds with the
+single-request runner. Ten subsequent reads had a median of 1.65 seconds.
+All returned the same fingerprint, precision toggle and three permission
+choices. This is one board and network, with no button selection.
 
 ### Wireless transport
 
