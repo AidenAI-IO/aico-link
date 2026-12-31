@@ -737,11 +737,12 @@ func newRuntime(cfg Config, initializeForeground func(*Runtime) error) (*Runtime
 
 	rt := newRuntimeWithDeps(cfg, modelManager, NewMemoryManager(memoryDir, WithExtractionConfig(extractionCfg), WithProfileFn(profileFn), WithMemoryProfileDebouncer(debouncer), WithLongTermMemoryStore(longTermStore), WithMemoryLogger(logger)), toolSet, skillIndex)
 
-	// A tool can read a newly installed skill before the next run starts.
+	// Skill tools read from disk. Changes through skill_manage also refresh
+	// the prompt index at the start of the next run.
 	if cfg.ConfigDir != "" {
 		skillsDir := filepath.Join(cfg.ConfigDir, "skills")
 		manifestPath := filepath.Join(cfg.ConfigDir, "skill-state", ".bundled_manifest.json")
-		toolSet.registerSkillTools(skillsDir, manifestPath, rt.deviceTypeFromState, rt.lookupSkill, rt.MarkSkillsDirty)
+		toolSet.RegisterSkillToolsWithDeviceType(skillsDir, manifestPath, rt.deviceTypeFromState, rt.MarkSkillsDirty)
 	}
 	rt.logger = logger
 	rt.profileDebouncer = debouncer
@@ -2207,20 +2208,6 @@ func (r *Runtime) MarkSkillsDirty() {
 	r.skillsReloadMu.Lock()
 	defer r.skillsReloadMu.Unlock()
 	r.skillsDirty = true
-}
-
-func (r *Runtime) lookupSkill(dir, name string) (*SkillDefinition, error) {
-	cfg := r.ConfigSnapshot()
-	if len(cfg.SkillsDirs) == 1 && cfg.SkillsDirs[0] == dir {
-		if err := r.reloadSkillsIfDirty(); err != nil {
-			return nil, err
-		}
-		if skill, ok := r.skills.GetIndex().Get(name); ok && fileExists(skill.FilePath) {
-			return skill, nil
-		}
-	}
-	// External writes and moves do not mark the prompt index dirty.
-	return lookupSkillOnDisk(dir, name)
 }
 
 func (r *Runtime) reloadSkillsIfDirty() error {

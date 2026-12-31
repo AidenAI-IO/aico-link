@@ -696,12 +696,25 @@ func testAgentCreatedSkill(name string) string {
 }
 
 func TestSkillReadToolReadsLinkedFiles(t *testing.T) {
-	dir := t.TempDir()
-	// The first definition wins even when the directory and skill names differ.
+	cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}})
+	dir := filepath.Join(cfg.ConfigDir, "skills")
+	writeSKILL(t, dir, "alpha", testSkillAv2)
+	rt, err := NewRuntime(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+	listTool, _ := rt.tools.Get("skill_list")
+	tool, _ := rt.tools.Get("skill_read")
+	if got, err := tool.Call(t.Context(), "alpha"); err != nil || got != testSkillAv2 {
+		t.Fatalf("initial read = %q, %v", got, err)
+	}
+
+	// A new earlier definition takes precedence even while the original
+	// file remains on disk and the prompt index has not been refreshed.
 	skillDir := filepath.Join(dir, "a-group", "nested")
 	writeSKILL(t, dir, "a-group/nested", testSkillA)
-	writeSKILL(t, dir, "alpha", testSkillAv2)
-	list, err := NewSkillListTool(dir).Call(t.Context(), `{"query":"Alpha skill"}`)
+	list, err := listTool.Call(t.Context(), `{"query":"Alpha skill"}`)
 	if err != nil || strings.Count(list, `"name":"alpha"`) != 1 || strings.Contains(list, "v2") {
 		t.Fatalf("list did not select the first definition: %s, %v", list, err)
 	}
@@ -712,13 +725,11 @@ func TestSkillReadToolReadsLinkedFiles(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(refDir, "notes.md"), []byte("reference notes"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	tool := NewSkillReadTool(dir)
-
 	mainContent, err := tool.Call(context.Background(), `{"name":"alpha"}`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(mainContent, "Linked files available") || !strings.Contains(mainContent, "references/notes.md") {
+	if !strings.HasPrefix(mainContent, testSkillA) || !strings.Contains(mainContent, "references/notes.md") {
 		t.Fatalf("expected main SKILL.md read to list linked files, got:\n%s", mainContent)
 	}
 	// Scripts run from shell, which needs the directory the skill was loaded from.

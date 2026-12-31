@@ -29,9 +29,9 @@ by its frontmatter `name`. For example, use `name: quotes` to read
 definitions share a name, the first one found in lexical traversal order wins.
 Keep skills that need editing through `skill_manage` at `skills/<name>/SKILL.md`.
 
-`skill_list` scans the directory on each call. If a name is missing from the
-index or its file has moved, `skill_read` and `skill_mark_used` check the
-directory for it. After changing files outside `skill_manage`, use
+`skill_list`, `skill_read`, and `skill_mark_used` check the directory on each
+call. A newly added definition that sorts first takes effect immediately,
+including for supporting files. After changing files outside `skill_manage`, use
 `POST /api/skills/reload` to refresh the prompt index on the next run.
 
 ## Example

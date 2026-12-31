@@ -55,7 +55,7 @@ func LoadSkillsFromDirs(dirs []string) (*SkillIndex, error) {
 	index := NewSkillIndex()
 
 	for _, dir := range dirs {
-		if err := index.scanDirectory(dir, true); err != nil {
+		if err := index.scanDirectory(dir, "", true); err != nil {
 			return nil, fmt.Errorf("scan directory %q: %w", dir, err)
 		}
 	}
@@ -63,9 +63,9 @@ func LoadSkillsFromDirs(dirs []string) (*SkillIndex, error) {
 	return index, nil
 }
 
-// Tool lookups outside the runtime use the same discovery order without
-// repeating the diagnostics emitted when the runtime builds its index.
-func (idx *SkillIndex) scanDirectory(dir string, warn bool) error {
+// An empty onlyName builds the full index. Named lookups stop at the first
+// valid match in the same lexical order used for the catalog.
+func (idx *SkillIndex) scanDirectory(dir, onlyName string, warn bool) error {
 	return filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
@@ -96,6 +96,9 @@ func (idx *SkillIndex) scanDirectory(dir string, warn bool) error {
 			return nil
 		}
 
+		if onlyName != "" && skill.Name != onlyName {
+			return nil
+		}
 		if _, exists := idx.skills[skill.Name]; exists {
 			if warn {
 				logging.Warnf("agent", "skill_loader", "duplicate skill name %q in %q, keeping first", skill.Name, path)
@@ -107,6 +110,9 @@ func (idx *SkillIndex) scanDirectory(dir string, warn bool) error {
 			logging.Warnf("agent", "skill_loader", "skill %q in %q has a %d-character description (recommended maximum %d)", skill.Name, path, n, recommendedSkillDescriptionRunes)
 		}
 		idx.skills[skill.Name] = skill
+		if onlyName != "" {
+			return filepath.SkipAll
+		}
 		return nil
 	})
 }

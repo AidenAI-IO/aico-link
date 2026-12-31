@@ -486,21 +486,17 @@ func (s *ToolSet) RegisterMemoryTools(configDir, memoryDir string, longTermStore
 }
 
 func (s *ToolSet) RegisterSkillTools(skillsDir, manifestPath string, onModify ...func()) {
-	s.registerSkillTools(skillsDir, manifestPath, nil, nil, onModify...)
+	s.registerSkillTools(skillsDir, manifestPath, nil, onModify...)
 }
 
 func (s *ToolSet) RegisterSkillToolsWithDeviceType(skillsDir, manifestPath string, deviceTypeFn func() string, onModify ...func()) {
-	s.registerSkillTools(skillsDir, manifestPath, deviceTypeFn, nil, onModify...)
+	s.registerSkillTools(skillsDir, manifestPath, deviceTypeFn, onModify...)
 }
 
-func (s *ToolSet) registerSkillTools(skillsDir, manifestPath string, deviceTypeFn func() string, lookup skillLookup, onModify ...func()) {
+func (s *ToolSet) registerSkillTools(skillsDir, manifestPath string, deviceTypeFn func() string, onModify ...func()) {
 	usagePath := usagePathForManifest(manifestPath)
 	listTool := NewSkillListTool(skillsDir, usagePath)
 	readTool := NewSkillReadTool(skillsDir, usagePath)
-	markUsedTool := NewSkillMarkUsedTool(skillsDir, usagePath)
-	if lookup != nil {
-		readTool.lookup, markUsedTool.lookup = lookup, lookup
-	}
 	listTool.SetDeviceTypeFunc(deviceTypeFn)
 	readTool.SetDeviceTypeFunc(deviceTypeFn)
 	s.tools["skill_list"] = listTool
@@ -510,7 +506,7 @@ func (s *ToolSet) registerSkillTools(skillsDir, manifestPath string, deviceTypeF
 		manageTool.SetHTTPClient(s.skillInstallClient)
 	}
 	s.tools["skill_manage"] = manageTool
-	s.tools["skill_mark_used"] = markUsedTool
+	s.tools["skill_mark_used"] = NewSkillMarkUsedTool(skillsDir, usagePath)
 }
 
 // SetDecisionConfigFn installs the live [model_settings.decision] source for
