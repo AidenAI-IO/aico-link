@@ -566,7 +566,7 @@ parse_failure_limit = 3
 
 | Field                        | Default | Description                                                                                                 |
 | ---------------------------- | ------- | ----------------------------------------------------------------------------------------------------------- |
-| `enabled`                    | `true`  | Enable loop notices and policy checks for execution budgets and parse failures                                                       |
+| `enabled`                    | `true`  | Enable loop notices, [Worker loop review](worker-loop-review.md), execution budget checks and parse failure checks. |
 | `max_seconds`                | `0`     | Time budget per instruction. At `0`, direct runs have no time limit and Workers without a task timeout default to 600 seconds. |
 | `device_no_effect_limit`     | `4`     | Stop after this many foreground Device CLI shells send UI input without a visible change. The Agent warns halfway through the limit. |
 | `repeat_action_limit`        | `3`     | Repeated calls required for the final warning together with `same_result_limit`. |
