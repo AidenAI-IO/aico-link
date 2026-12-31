@@ -1,0 +1,337 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TinyASR Debug</title>
+<style>
+  :root{color-scheme:dark;--bg:#121413;--surface:#1b1e1c;--line:#373d38;--text:#f4f2e9;--muted:#afb9b0;--mint:#bce8c9;--accent:#fdbc9f;--radius:20px}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font:1rem/1.55 system-ui,sans-serif}
+  main{width:min(100% - 2rem,66rem);margin:auto;padding:clamp(1.25rem,3vw,3rem) 0 2rem}
+  header{margin-bottom:1.25rem}
+  .eyebrow,.cap,.clock,dt,th,td:first-child{font-family:ui-monospace,SFMono-Regular,Consolas,monospace}
+  .eyebrow,.cap{font-size:.75rem;letter-spacing:.12em;text-transform:uppercase;color:var(--mint);margin:0}
+  h1,h2,p{margin:0}
+  h1{font-size:clamp(2.2rem,5vw,3.6rem);line-height:1.05;letter-spacing:-.06em;margin:.35rem 0 .7rem}
+  h2{font-size:1.3rem;letter-spacing:-.025em}
+  .muted{color:var(--muted)}
+  .panel{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:clamp(1rem,3vw,1.65rem);min-width:0}
+  .capture{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:1.35rem;margin-bottom:.85rem}
+  .status{display:flex;align-items:center;gap:.55rem;font-weight:700;margin:.4rem 0 .25rem}
+  .status::before{content:"";width:.58rem;height:.58rem;border-radius:50%;background:var(--mint);flex:none}
+  .status[data-state="speaking"]::before,.status[data-state="waiting_silence"]::before,.status[data-state="error"]::before{background:var(--accent)}
+  .clock{text-align:right;font-size:clamp(1.65rem,5vw,2.65rem);line-height:1.1;font-variant-numeric:tabular-nums}
+  .limit{display:block;color:var(--muted);font-size:.73rem;margin-top:.45rem}
+  .controls{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:.55rem}
+  .settings{grid-column:1/-1;display:flex;align-items:center;flex-wrap:wrap;gap:1rem 2rem}
+  .settings label{display:flex;align-items:center;gap:.65rem;color:var(--muted);font-size:.9rem}
+  select{font:inherit;color:var(--text);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:.5rem}
+  input{accent-color:var(--mint);width:clamp(5rem,20vw,14rem)}
+  output{color:var(--mint);font-variant-numeric:tabular-nums;min-width:4rem}
+  .settings:has(:disabled){opacity:.7}
+  button{font:inherit;font-weight:700;min-height:2.75rem;display:inline-flex;align-items:center;gap:.45rem;padding:.55rem .95rem;border-radius:10px;border:1px solid var(--line);background:transparent;color:var(--text);cursor:pointer}
+  button.primary{background:var(--mint);color:#142218;border-color:var(--mint)}
+  button:not(:disabled):hover{border-color:var(--text);filter:brightness(1.12)}
+  button:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+  button:disabled{opacity:.42;cursor:default}
+  button svg{width:1rem;height:1rem;fill:currentColor}
+  .output{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:.85rem}
+  .answer,.segment summary{font-size:clamp(1.15rem,3vw,1.5rem);line-height:1.65;white-space:pre-wrap;overflow-wrap:anywhere}
+  .answer{min-height:4rem;padding:.75rem 0;color:var(--mint)}
+  #segments{max-height:22rem;overflow:auto;margin-top:.5rem}
+  .segment{padding:.65rem 0}
+  .segment summary{font-weight:500}
+  .segment small{display:block;font: .79rem/1.6 ui-monospace,monospace;color:var(--muted)}
+  .segment p{margin-top:.5rem;color:var(--muted);font-size:.9rem;overflow-wrap:anywhere}
+  .answer.muted{font-size:1rem}
+  details{border-top:1px solid var(--line);padding-top:.75rem}
+  summary{cursor:pointer;font-weight:650}
+  .token-scroll{max-height:18rem;overflow:auto;margin-top:.5rem}
+  table{width:100%;border-collapse:collapse;text-align:left;font-size:.9rem}
+  th,td{padding:.4rem .5rem;border-bottom:1px solid var(--line)}
+  th,dt{color:var(--muted);font-size:.79rem;font-weight:400}
+  th:first-child,td:first-child{width:6rem;white-space:nowrap}
+  td:last-child{white-space:pre-wrap;overflow-wrap:anywhere}
+  dl{margin:.6rem 0 0}
+  dl div{display:grid;grid-template-columns:1fr auto;gap:.65rem;align-items:baseline;padding:.51rem 0;border-bottom:1px solid var(--line)}
+  dl div:last-child{border:0}
+  dd{margin:0;text-align:right;font-size:.88rem;font-variant-numeric:tabular-nums}
+  footer{color:var(--muted);font-size:.8rem;padding:.85rem .25rem}
+  @media(max-width:43rem){.output{grid-template-columns:1fr}}
+  @media(max-width:24rem){.capture{gap:.85rem}.clock{font-size:1.25rem}.limit{font-size:.65rem}}
+</style>
+<main>
+  <header>
+    <p class="eyebrow">AICO LINK / RV1106</p>
+    <h1>TinyASR Debug</h1>
+    <p class="muted">Live transcription from the board microphone · 640 ms chunks</p>
+  </header>
+  <section class="panel capture" aria-label="Recording controls">
+    <div>
+      <p class="cap">01 / Board microphone</p>
+      <div id="status" class="status" role="status">Ready to record</div>
+      <p id="message" class="muted">Pauses start new sentences. Press Stop to close the microphone.</p>
+    </div>
+    <div class="clock"><span id="time">0.0 s</span><span id="limit" class="limit">UNTIL STOPPED</span></div>
+    <div class="settings">
+      <label>Mode
+        <select id="mode">
+          <option value="continuous" selected>Continuous dictation</option>
+          <option value="single">Single turn</option>
+        </select>
+      </label>
+      <label>Silence
+        <input type="range" id="silence" min="250" max="2000" step="50" value="550">
+        <output id="threshold" for="silence">550 ms</output>
+      </label>
+    </div>
+    <div class="controls">
+      <button id="record" class="primary" type="button">
+        <svg aria-hidden="true" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/></svg> Record
+      </button>
+      <button id="stop" type="button" disabled>Stop</button>
+      <button id="cancel" type="button" disabled>Cancel</button>
+    </div>
+  </section>
+  <div class="output">
+    <section class="panel" aria-labelledby="answer-title">
+      <p class="cap">02 / Recognition</p>
+      <h2 id="answer-title">Live transcript</h2>
+      <div id="segments" aria-label="Completed sentences"></div>
+      <p id="answer" class="answer muted" dir="auto" aria-live="polite">Words will appear as you speak.</p>
+      <details id="tokens" hidden>
+        <summary id="token-title">Token timestamps</summary>
+        <p class="muted">Model emission times include final padding. ▁ marks a word boundary.</p>
+        <div class="token-scroll" tabindex="0" role="region" aria-label="Token timestamps">
+          <table><thead><tr><th scope="col">Time (ms)</th><th scope="col">Piece</th></tr></thead><tbody id="token-rows"></tbody></table>
+        </div>
+      </details>
+    </section>
+    <section class="panel" aria-labelledby="details-title">
+      <p class="cap">03 / Diagnostics</p>
+      <h2 id="details-title">Latest sentence</h2>
+      <dl>
+        <div><dt>Voice activity</dt><dd>Silero / RKNN</dd></div>
+        <div><dt>Sentence boundary</dt><dd id="reason">—</dd></div>
+        <div><dt>ASR backend</dt><dd id="backend">—</dd></div>
+        <div><dt>Audio to ASR</dt><dd id="audio_s">—</dd></div>
+        <div><dt>Worker startup</dt><dd id="load_s">—</dd></div>
+        <div><dt>Frontend backend</dt><dd id="frontend">—</dd></div>
+        <div><dt>Audio frontend</dt><dd id="frontend_ms">—</dd></div>
+        <div><dt>Encoder layers</dt><dd id="layers_ms">—</dd></div>
+        <div><dt>Of which CPU layers</dt><dd id="cpu_layers_ms">—</dd></div>
+        <div><dt>Token projection</dt><dd id="joiner">—</dd></div>
+        <div><dt>Decode</dt><dd id="decode_s">—</dd></div>
+        <div><dt>Request time</dt><dd id="wall_ms">—</dd></div>
+        <div><dt>Real-time factor</dt><dd id="rtf">—</dd></div>
+        <div><dt>Worker peak RSS</dt><dd id="peak_kib">—</dd></div>
+        <div><dt>Model CMA</dt><dd id="cma_kib">—</dd></div>
+      </dl>
+    </section>
+  </div>
+  <footer>Loopback only · No browser microphone · Audio is not saved</footer>
+</main>
+<script>
+  const $ = id => document.getElementById(id);
+  const headers = {"X-TinyASR-Debug": "1"};
+  const phases = {
+    starting: ["Starting VAD", "Preparing RKNN before the microphone opens."],
+    listening: ["Listening", "Board microphone is on. Speak now."],
+    speaking: ["Speech detected", "Keep speaking, then pause to finish this sentence."],
+    waiting_silence: ["Waiting for silence", "Pause briefly or keep speaking."],
+    finishing: ["Recording ended", "Collecting the final audio from the board."],
+    decoding: ["Finishing transcript", "The microphone is off. TinyASR is decoding the final words."],
+    done: ["Run complete", "Press Record to try another utterance."],
+    no_speech: ["No speech detected", "Try again and speak clearly near the board."],
+    canceled: ["Canceled", "This attempt was discarded."],
+    error: ["Could not complete the run", "Check the board services and retry."]
+  };
+  const reasons = {silence:"VAD silence", split:"24 s segment", manual:"Manual stop", limit:"12 s limit", stream_end:"Audio service ended", error:"Capture error"};
+  const formats = {
+    backend: value => value.toUpperCase(),
+    frontend: value => value.toUpperCase(),
+    joiner: value => value,
+    audio_s: value => `${value.toFixed(3)} s`,
+    load_s: value => value ? `${value.toFixed(3)} s` : "Already loaded",
+    frontend_ms: value => `${value} ms`,
+    layers_ms: value => `${value} ms`,
+    cpu_layers_ms: value => `${value} ms`,
+    cma_kib: value => `${(value / 1024).toFixed(1)} MiB`,
+    decode_s: value => `${value.toFixed(3)} s`,
+    wall_ms: value => `${(value / 1000).toFixed(3)} s`,
+    rtf: value => `${value.toFixed(3)}×`,
+    peak_kib: value => `${(value / 1024).toFixed(1)} MiB`
+  };
+  const capturing = state => ["listening", "speaking", "waiting_silence"].includes(state);
+  let id = "", state = "idle", busy = false, action = "", started = null, decoding = null;
+  let request = null;
+  window.addEventListener("pagehide", () => request?.abort());
+  const continuous = () => $("mode").value === "continuous";
+  function settings() {
+    $("limit").textContent = continuous() ? "UNTIL STOPPED" : "12 s LIMIT";
+    $("threshold").textContent = `${$("silence").value} ms`;
+    $("message").textContent = continuous() ?
+      "Pauses start new sentences. Press Stop to close the microphone." :
+      "Recording ends after a pause or 12 seconds.";
+  }
+  $("mode").addEventListener("change", settings);
+  $("silence").addEventListener("input", settings);
+  settings();
+
+  function buttons() {
+    $("mode").disabled = $("silence").disabled = busy;
+    $("record").disabled = busy;
+    $("stop").disabled = !id || !capturing(state) || Boolean(action);
+    $("cancel").disabled = !id || !busy || action === "cancel";
+  }
+
+  function show(stateName, title, message) {
+    $("status").dataset.state = stateName;
+    $("status").textContent = title;
+    $("message").textContent = message;
+  }
+
+  function update(e) {
+    // Recognition can lag capture. A sentence event must not reset the
+    // clock or interfere with Stop while the next sentence is being spoken.
+    if (e.state === "partial" || e.state === "segment") {
+      if (action === "cancel") return;
+      $("reason").textContent = reasons[e.reason] ?? "In progress";
+      displayResult(e.result, true);
+      if (e.state === "segment") appendSentence(e);
+      return;
+    }
+    state = e.state;
+    if (e.id) id = e.id;
+    if (capturing(state) && started === null) started = performance.now();
+    if (!capturing(state)) started = null;
+    if (state === "finishing" && action === "stop") action = "";
+    if (state === "decoding") decoding = performance.now();
+    if (e.reason && !continuous()) $("reason").textContent = reasons[e.reason] ?? "—";
+    if (e.recorded_ms !== undefined) $("time").textContent = `${(e.recorded_ms / 1000).toFixed(1)} s`;
+    const [title, message] = phases[state];
+    if (!action || !["starting", "listening", "speaking", "waiting_silence", "finishing", "decoding"].includes(state))
+      show(state, title, e.message || (continuous() && capturing(state) ?
+        "Board mic is on. Pause to split sentences, or press Stop to finish." : message));
+    if (e.result) displayResult(e.result, false);
+    if (state === "done" && continuous()) $("answer-title").textContent = "Final transcript";
+    if (["no_speech", "canceled"].includes(state)) clearResult();
+    if (state === "error") $("answer").textContent = "";
+    buttons();
+  }
+
+  function appendSentence(e) {
+    const r = e.result, list = $("segments");
+    const follow = list.scrollHeight - list.clientHeight - list.scrollTop < 24;
+    const item = document.createElement("details");
+    item.className = "segment";
+    const summary = document.createElement("summary");
+    summary.textContent = r.transcript.trim() || "Empty transcript";
+    const info = document.createElement("small");
+    const metric = key => r[key] == null ? "—" : formats[key](r[key]);
+    info.textContent = `#${list.childElementCount + 1} · ${reasons[e.reason]} · ${metric("audio_s")} audio · ${metric("decode_s")} decode · RTF ${metric("rtf")}`;
+    summary.append(info);
+    const timings = document.createElement("p");
+    timings.textContent = Object.keys(formats).filter(k => r[k] != null)
+      .map(k => `${$(k).previousElementSibling.textContent}: ${metric(k)}`).join(" · ");
+    const pieces = document.createElement("p");
+    pieces.textContent = (r.tokens ?? []).map(t => `${t.ms} ms ${t.text}`).join(" · ");
+    item.append(summary, timings, pieces);
+    list.append(item);
+    if (follow) list.scrollTop = list.scrollHeight;
+    $("answer").textContent = "";
+  }
+
+  function displayResult(result, partial) {
+    $("answer-title").textContent = partial ? "Live transcript" : "Final transcript";
+    $("answer").textContent = result.transcript.trim() ? result.transcript :
+      partial ? "Listening for words…" : "TinyASR returned an empty transcript.";
+    $("answer").classList.toggle("muted", !result.transcript.trim());
+    for (const [key, format] of Object.entries(formats)) {
+      if (result[key] != null) $(key).textContent = format(result[key]);
+    }
+    if (result.contexts) $("backend").textContent += result.cpu_layers ?
+      ` · ${result.contexts} NPU + ${result.cpu_layers} CPU` : ` · ${result.contexts} layers`;
+    $("token-rows").replaceChildren();
+    $("tokens").hidden = !result.tokens?.length;
+    if (!result.tokens?.length) return;
+    $("token-title").textContent = `Token timestamps (${result.tokens.length})`;
+    for (const token of result.tokens) {
+      const row = $("token-rows").insertRow();
+      row.insertCell().textContent = token.ms;
+      row.insertCell().textContent = token.text;
+    }
+    $("tokens").hidden = false;
+  }
+
+  function clearResult() {
+    $("segments").replaceChildren();
+    $("answer-title").textContent = "Live transcript";
+    $("answer").classList.add("muted");
+    $("answer").textContent = "Words will appear as you speak.";
+    $("tokens").hidden = true;
+    $("tokens").open = false;
+    $("token-rows").replaceChildren();
+    for (const key of ["reason", ...Object.keys(formats)]) $(key).textContent = "—";
+  }
+
+  $("record").addEventListener("click", async () => {
+    if (busy) return;
+    busy = true;
+    request = new AbortController();
+    clearResult();
+    $("time").textContent = "0.0 s";
+    update({state:"starting"});
+    try {
+      const options = new URLSearchParams({mode:$("mode").value, silence_ms:$("silence").value});
+      const response = await fetch(`/api/record?${options}`, {method:"POST", headers, signal:request.signal});
+      if (!response.ok) throw new Error((await response.text()).trim());
+      const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+      let pending = "";
+      for (;;) {
+        const {value, done} = await reader.read();
+        if (done) break;
+        const lines = (pending + value).split("\n");
+        pending = lines.pop();
+        for (const line of lines) if (line) update(JSON.parse(line));
+      }
+      if (!["done", "no_speech", "canceled", "error"].includes(state))
+        throw new Error("The recording connection closed before the run finished. Retry.");
+    } catch (err) {
+      update(err.name === "AbortError" ? {state:"canceled"} : {state:"error", message:err.message});
+    } finally {
+      request.abort();
+      request = null;
+      id = action = "";
+      busy = false;
+      decoding = null;
+      buttons();
+    }
+  });
+
+  async function control(requested) {
+    const current = id;
+    action = requested;
+    buttons();
+    show(state, requested === "stop" ? "Stopping recording" : "Canceling", "Waiting for the board to finish cleanup.");
+    try {
+      const response = await fetch(`/api/record/${current}/${requested}`, {method:"POST", headers});
+      if (!response.ok && response.status !== 404) throw new Error("Control request failed. Try again.");
+    } catch {
+      if (id === current && action === requested) {
+        action = "";
+        show(state, phases[state][0], "Control request failed. Try again.");
+        buttons();
+      }
+    }
+  }
+  $("stop").addEventListener("click", () => control("stop"));
+  $("cancel").addEventListener("click", () => control("cancel"));
+  setInterval(() => {
+    const now = performance.now();
+    if (started !== null) $("time").textContent = `${((now - started) / 1000).toFixed(1)} s`;
+    if (state === "decoding" && !action && decoding !== null && now - decoding > 5000)
+      $("message").textContent = `Still decoding (${Math.floor((now - decoding) / 1000)} s). You can cancel or wait up to 60 s.`;
+  }, 200);
+</script>
+</html>
