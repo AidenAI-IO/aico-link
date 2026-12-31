@@ -846,6 +846,38 @@ describe('live React views', () => {
     expect(patches.some((patch) => 'voice_model' in patch)).toBe(!!test.switches);
     expect(config.voice_model.provider).toBe(test.switches ? 'openai' : 'demo');
   });
+  it.each(['name=local', 'type=tinyasr'])(
+    'prevents activating a missing TinyASR bundle from %s',
+    async (query) => {
+      const value = model(async (path) => {
+        if (path === '/api/config/schema')
+          return {
+            sections: [
+              {
+                name: 'stt_providers',
+                fields: [{ key: 'type', enum: [{ value: 'openai-whisper' }] }],
+              },
+            ],
+          };
+        return {
+          config: {
+            agent: { input_mode: 'stt' },
+            stt: { provider: 'cloud' },
+            stt_providers: { cloud: { type: 'openai-whisper' }, local: { type: 'tinyasr' } },
+          },
+          config_valid: true,
+        };
+      });
+      window.history.replaceState({}, '', `/voice/providers/edit?kind=stt&${query}`);
+      mount(value, <App model={value} />);
+      await act(flush);
+      expect(screen.getByText(/TinyASR 辅助程序或模型缺失/)).toBeTruthy();
+      expect(screen.queryByRole('button', { name: /保存|设为当前提供商/ })).toBeNull();
+      if (query === 'name=local') {
+        expect(screen.getByRole('button', { name: '删除配置' })).toBeTruthy();
+      }
+    },
+  );
   it('uses the system proxy by default and restores focus when dismissing the join sheet', async () => {
     const value = model();
     value.publishWiFi(wifi('Home'));

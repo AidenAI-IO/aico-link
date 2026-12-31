@@ -950,12 +950,6 @@ func newRuntimeWithDeps(cfg Config, models model.Model, memories *MemoryManager,
 	skillManager.SetDeviceTypeFunc(rt.deviceTypeFromState)
 	rt.tools.SetRuntimeDeviceTypeFn(rt.deviceTypeFromState)
 	rt.tools.SetDecisionConfigFn(rt.decisionConfig)
-	rt.tools.SetUIGroundingFunc(rt.uiGroundingEnabled)
-	if rt.tools != nil && cfg.UIGroundingEnabledOrDefault() {
-		// Load the detector now so the first grounded screenshot does not wait
-		// for it. Only the daemon's runtime has a tool set with real tools.
-		setUIGroundingResident(true)
-	}
 	rt.sessionManager = newMemoryManagerSessionManager(memories)
 	rt.initRunGate()
 	return rt
@@ -1829,7 +1823,7 @@ func (r *Runtime) stateHook(manager *contextmanager.ContextManager, memoryDocsUp
 		var grounding *screenshotGrounding
 		var recalled string
 		// A preplanned input has its own freshness check and post-action
-		// observation. Do not run a second grounding pass before dispatch.
+		// observation, so skip the extra screenshot before dispatch.
 		if !message.Preplanned {
 			turn := r.startTurnDecision(manager, message.Content)
 			if !messageHasImageAttachment(message) {
@@ -1948,11 +1942,6 @@ func messageHasImageAttachment(message messages.Message) bool {
 	return false
 }
 
-// uiGroundingEnabled reads the live ui_grounding_enabled setting.
-func (r *Runtime) uiGroundingEnabled() bool {
-	return r.ConfigSnapshot().UIGroundingEnabledOrDefault()
-}
-
 // A steer runs between tool calls and can reuse the current Classic lease.
 // Before the first device command, borrow permission only for the capture.
 // GUI Workers already own their device for the execution segment.
@@ -1976,8 +1965,8 @@ func readDeviceScreenshot(ctx context.Context, tool langtools.Tool, ground bool)
 	return tool.Call(ctx, "{}")
 }
 
-// captureStateScreenshot captures the screenshot attached to a user turn and,
-// when UI Grounding is on, its grounding result for the state message text.
+// captureStateScreenshot captures the plain screenshot attached to a user
+// turn. The shipped Agent never grounds screenshots.
 //
 // keep, when set, is asked after the capture and before the screenshot is
 // stored; returning false discards it.
@@ -1993,7 +1982,7 @@ func (r *Runtime) captureStateScreenshot(manager *contextmanager.ContextManager,
 
 	r.waitReference.Store(nil)
 	var sample progressSample
-	output, err := r.readStateScreenshot(withProgressSample(context.Background(), &sample, nil), screenshotTool, tools.UIGroundingEnabled())
+	output, err := r.readStateScreenshot(withProgressSample(context.Background(), &sample, nil), screenshotTool, false)
 	if err != nil {
 		if r.logger != nil {
 			r.logger.Debug("[state] screenshot unavailable: %v", err)
@@ -3614,7 +3603,6 @@ func (r *Runtime) Close() error {
 	defer removeShellScreenshotExports()
 	r.StopSpeakerModels()
 	r.StopConfigReloads()
-	setUIGroundingResident(false)
 	if r.phoneBridge != nil {
 		r.phoneBridge.Close()
 	}

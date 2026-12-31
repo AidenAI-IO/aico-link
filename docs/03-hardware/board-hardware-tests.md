@@ -143,7 +143,7 @@ enumerated while sending no video; see
 | usb | `/dev/hidg0..2`; gadget bound to a UDC; host configured; `usb0` address |
 | storage | `/userdata` writable; 32 MiB written and read back intact; write >= 5 MB/s and read >= 10 MB/s (warnings); no MMC I/O errors |
 | TF card | SD card detected by `/sys/block/mmcblk*/device/type`; 4 MiB write/read-back on its mount point |
-| npu | NPU, RGA and MPP device nodes; `rknn_vad --self-test` and `ui_grounding_helper --self-test` (warnings, since the Agent's resident helper can hold CMA) |
+| npu | NPU, RGA and MPP device nodes; `rknn_vad --self-test` (warning because resident TinyASR can hold CMA). The optional UI detector check is skipped on standard firmware. |
 | rtc | `/dev/rtc0` ticking and within 5 s of the system clock. Power-off retention needs `board_rtc_test.sh` from a host |
 
 `--only` and `--skip` take comma-separated groups. `--ble-pair` adds a bonded device, and

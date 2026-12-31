@@ -299,22 +299,6 @@ export function ConversationPage(props: PageProps) {
           />
         ))}
       </Group>
-      <Group
-        footnote={msg(
-          'conversation.ui_grounding_help',
-          '帮助 Aico 更准确地点击屏幕上的按钮和输入框。',
-        )}
-      >
-        <Row label={msg('conversation.ui_grounding', '自动标注可点击元素')}>
-          <ConfigToggle
-            saver={saver}
-            name="agent"
-            fieldKey="ui_grounding_enabled"
-            value={values.ui_grounding_enabled !== false}
-            label={msg('conversation.ui_grounding', '自动标注可点击元素')}
-          />
-        </Row>
-      </Group>
       <Group>
         <Row
           label={msg('conversation.tools', '工具设置')}

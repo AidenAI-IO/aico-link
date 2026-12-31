@@ -18,8 +18,6 @@ export interface ScreenshotMeta {
   original_screen_height_pixels?: number;
   capture_backend?: string;
   adb_device?: { name?: string; serial?: string; state?: string };
-  grounding?: { elements: unknown[]; error?: string };
-  confidence?: number;
 }
 export interface ScreenshotResult extends ScreenshotMeta {
   data: string;

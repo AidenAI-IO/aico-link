@@ -9,7 +9,7 @@ readonly PACKAGE_VERSION=${VERSION}-${REVISION}
 readonly PACKAGE_NAME=aico-business
 readonly BINARIES=(
   agent device-cli audio_service audio_service_cli ble_service mcu_service ltvox ekho frame_service
-  frame_service_cli rknn_vad smart_turn_helper ui_grounding_helper speaker_verify_fbank speaker_verify_rknn speaker_verify_tail ota abctl aico-environment ttyd tailscale tailscaled
+  frame_service_cli rknn_vad smart_turn_helper speaker_verify_fbank speaker_verify_rknn speaker_verify_tail ota abctl aico-environment ttyd tailscale tailscaled
 )
 rm -rf "${PKG_ROOT}" "${OUTPUT_DIR}/${PACKAGE_NAME}_"*.deb
 install -d -m 0755 "${PKG_ROOT}/DEBIAN" "${PKG_ROOT}/usr/lib/aico" "${PKG_ROOT}/usr/share/aico/config-web" "${PKG_ROOT}/usr/share/aico/skills" "${PKG_ROOT}/usr/share/aico/audio" "${PKG_ROOT}/usr/lib/aico/models" "${PKG_ROOT}/usr/share/doc/${PACKAGE_NAME}"
@@ -38,8 +38,16 @@ install -m 0644 "${REPO_ROOT}/scripts/generate_agent_files_report.py" \
   "${PKG_ROOT}/usr/share/aico/agent-tools/"
 install -m 0755 "${REPO_ROOT}/scripts/view_agent_files.sh" "${PKG_ROOT}/usr/share/aico/agent-tools/"
 rsync -aH --chown=0:0 "${REPO_ROOT}/assets/business/audio/" "${PKG_ROOT}/usr/share/aico/audio/"
-(cd "${REPO_ROOT}/assets/business/models/ui-detr" && sha256sum --check SHA256SUMS)
 rsync -aH --chown=0:0 "${REPO_ROOT}/assets/business/models/" "${PKG_ROOT}/usr/lib/aico/models/"
+# The Classic worker resolves its private Mini Runtime and models relative to
+# its executable. Stage only the pinned deployment files, not a build tree.
+readonly TINYASR_DIR=${REPO_ROOT}/assets/business/tinyasr
+awk '{print $2}' "${TINYASR_DIR}/SHA256SUMS" |
+    rsync -aH --chown=0:0 --files-from=- "${TINYASR_DIR}/" "${PKG_ROOT}/usr/lib/aico/"
+(cd "${PKG_ROOT}/usr/lib/aico" && sha256sum --strict --check "${TINYASR_DIR}/SHA256SUMS")
+(cd "${APPS_DIR}" && sha256sum --strict --check metadata/tinyasr-files.sha256)
+install -m 0644 "${APPS_DIR}/share/tinyasr/zh.tzf" "${PKG_ROOT}/usr/lib/aico/models/zh.tzf"
+install -m 0644 "${TINYASR_DIR}/README.md" "${PKG_ROOT}/usr/share/doc/${PACKAGE_NAME}/tinyasr.md"
 # Vendor libraries are supplied by the platform rootfs through ld.so.conf.d.
 cat >"${PKG_ROOT}/DEBIAN/control" <<CTL
 Package: ${PACKAGE_NAME}
@@ -53,7 +61,7 @@ Depends: libc6, libgcc-s1, libstdc++6, libsndfile1, libflite1, libsonic0, libmpg
 Homepage: https://aico.link
 Description: Aico Link firmware and Aico AI Agent runtime
  Aico AI Agent, Aico Link hardware services, configuration web assets, bundled skills
- and runtime models, with offline LtVox and Ekho speech synthesis.
+ and runtime models, with offline TinyASR recognition and LtVox and Ekho speech synthesis.
 CTL
 bash "${REPO_ROOT}/scripts/debian-package/write-maintainer-scripts.sh" "${PKG_ROOT}/DEBIAN"
 python3 "${REPO_ROOT}/scripts/release/contract.py" package \
@@ -62,6 +70,7 @@ find "${PKG_ROOT}" -type d -exec chmod 0755 {} +
 find "${PKG_ROOT}" -type f ! -path '*/DEBIAN/*' -exec chmod 0644 {} +
 for binary in "${BINARIES[@]}"; do chmod 0755 "${PKG_ROOT}/usr/lib/aico/${binary}"; done
 chmod 0755 "${PKG_ROOT}/usr/share/aico/agent-tools/view_agent_files.sh"
+chmod 0755 "${PKG_ROOT}/usr/lib/aico/tinyasr_helper"
 python3 "${REPO_ROOT}/scripts/debian-package/system_config.py" stage "${PKG_ROOT}"
 dpkg-deb --build --root-owner-group "${PKG_ROOT}" "${OUTPUT_DIR}/${PACKAGE_NAME}_${PACKAGE_VERSION}_armhf.deb"
 dpkg-deb --info "${OUTPUT_DIR}/${PACKAGE_NAME}_${PACKAGE_VERSION}_armhf.deb" >"${OUTPUT_DIR}/${PACKAGE_NAME}.deb.info"

@@ -60,7 +60,7 @@ func writeCoordinateDebugTapError(w http.ResponseWriter, statusCode int, message
 	})
 }
 
-func (s *Server) readCoordinateDebugRequest(w http.ResponseWriter, r *http.Request, req interface{ validConfidence() bool }) bool {
+func (s *Server) readCoordinateDebugRequest(w http.ResponseWriter, r *http.Request, req any) bool {
 	if r.Method != http.MethodPost {
 		writeCoordinateDebugTapError(w, http.StatusMethodNotAllowed, "Method not allowed")
 		return false
@@ -83,10 +83,6 @@ func (s *Server) readCoordinateDebugRequest(w http.ResponseWriter, r *http.Reque
 	}
 	if err := decoder.Decode(&struct{}{}); err != io.EOF {
 		writeCoordinateDebugTapError(w, http.StatusBadRequest, "invalid JSON request")
-		return false
-	}
-	if !req.validConfidence() {
-		writeCoordinateDebugTapError(w, http.StatusBadRequest, "confidence must be in range 0–1")
 		return false
 	}
 	return true
@@ -163,16 +159,14 @@ func (s *Server) handleCoordinateDebugTap(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// Override the live setting only for this action, before touch markers
-	// are drawn. An uncropped preview needs its own full-frame capture below.
+	// Debug actions always stay plain, even if an optional development
+	// harness installed a post-action grounding hook.
 	if action, ok := tool.(*postActionScreenshotTool); ok {
 		local := *action
-		local.SetUIGroundingFunc(func() bool {
-			return req.Grounding && req.CropBlackBars && mappingState.Width > 0 && mappingState.Height > 0
-		})
+		local.SetUIGroundingFunc(nil)
 		tool = &local
 	}
-	toolCtx, _ := WithToolError(req.groundingContext(r.Context()))
+	toolCtx, _ := WithToolError(r.Context())
 	output, err := tool.Call(toolCtx, string(toolInput))
 	if err != nil {
 		http.Error(w, fmt.Sprintf(`{"ok":false,"error":%q}`, err.Error()), http.StatusInternalServerError)
@@ -201,7 +195,6 @@ func (s *Server) handleCoordinateDebugTap(w http.ResponseWriter, r *http.Request
 			StableWaitMs:                    actionResult.StableWaitMs,
 			LastDiff:                        actionResult.LastDiff,
 		}
-		screenshotPayload.Confidence = req.previewConfidence()
 	} else {
 		screenshotResult, err := s.captureCoordinateDebugScreenshot(r.Context(), req.coordinateDebugScreenshotOptions)
 		if err != nil {
@@ -222,11 +215,6 @@ func (s *Server) handleCoordinateDebugTap(w http.ResponseWriter, r *http.Request
 		}
 	}
 
-	// Automatic post-action marking silently skips unsupported devices and
-	// direction checks. An explicit preview should explain a plain image.
-	if req.Grounding && screenshotPayload.Grounding == nil {
-		screenshotPayload.Grounding = newScreenshotGrounding(nil, fmt.Errorf("grounding unavailable for this action"))
-	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(coordinateDebugTapResponse{
 		OK:         true,

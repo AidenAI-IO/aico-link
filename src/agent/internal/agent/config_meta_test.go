@@ -322,17 +322,19 @@ func TestConfigMeta_SpecialRendererFieldsRemainAddressable(t *testing.T) {
 	}
 }
 
-// TestConfigMeta_OmitsCustomInstruction pins the removal of the
-// custom_instruction control. The built-in Agent instruction is not user
-// configurable, so the form must offer only prompt; a leftover
-// metadata entry would render a dead control that config-update rejects.
-func TestConfigMeta_OmitsCustomInstruction(t *testing.T) {
+// TestConfigMeta_OmitsRemovedControls pins the removed controls. The built-in
+// Agent instruction is not user configurable and UI grounding is disabled, so
+// the form must not render dead controls that config-update rejects.
+func TestConfigMeta_OmitsRemovedControls(t *testing.T) {
 	idx := fieldIndex(t)
 	if _, ok := idx["agent.custom_instruction"]; ok {
 		t.Error("agent.custom_instruction must not be exposed in metadata")
 	}
 	if _, ok := idx["agent.additional_prompt"]; ok {
 		t.Error("agent.additional_prompt must not be exposed after the prompt rename")
+	}
+	if _, ok := idx["agent.ui_grounding_enabled"]; ok {
+		t.Error("agent.ui_grounding_enabled must not be exposed in metadata")
 	}
 	if _, ok := idx["agent.prompt"]; !ok {
 		t.Error("agent.prompt metadata is missing")

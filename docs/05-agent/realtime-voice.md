@@ -173,8 +173,8 @@ actions and multi-step goals also require a delegation.
 During a spoken tap or long press, the client can start one plain read-only
 screenshot while captions arrive. App launches, navigation and ordinary
 conversation skip this capture. A new utterance, a conflicting clause or a
-canceled conversation discards the preview before any UI Grounding runs. Only
-a matching visual delegation within six seconds grounds and sends the preview
+canceled conversation discards the preview. Only
+a matching visual delegation within six seconds sends the preview
 to the helper. The Worker still checks a fresh frame before input.
 
 The first matching request owns the action. A later native delegation for
@@ -251,11 +251,9 @@ routing. Known negations, alternatives, repeated inputs and sensitive actions
 such as submitting a payment are excluded from direct input.
 
 For a tap or long press, the router can send a **phone screenshot to the helper**
-even when the voice provider receives no video. The screenshot includes
-numbered boxes when
-[UI Grounding](ui-grounding.md) is available and enabled. The helper selects
-the visible target by its actual box ID or by a point in the 0–1000 coordinate
-range. A list position does not identify a box. If capture is unavailable or
+even when the voice provider receives no video. Board firmware sends a plain
+screenshot without [UI Grounding](ui-grounding.md) boxes. The helper selects
+the visible target by a point in the 0–1000 coordinate range. If capture is unavailable or
 the helper rejects the image, routing continues with text within the same
 timeout. Missing or invalid operations leave the full task with the Worker.
 

@@ -4,54 +4,45 @@ sidebar_position: 19
 
 # UI Grounding
 
-The Agent can mark the interface components it detects on the screen, so the
-model can pick a target by number and tap a measured center instead of
-estimating pixels by eye.
+UI grounding is disabled in the standard firmware. The Agent never requests
+annotations from Frame Service or the grounding helper, and every screenshot
+it sends to the model is plain. The helper, detector implementation, Frame
+Service protocol support and Agent helper code remain available for optional
+development builds that inject a detector directly.
 
 ## Setting
 
-`[conversation_settings.agent].ui_grounding_enabled` (default `true`) controls
-every screenshot the Agent takes by itself for the model. Config Web shows it
-as the "Mark tappable elements automatically" (自动标注可点击元素) switch on the
-Conversation & tools page. The Agent reads it
-live, so a change applies to the next screenshot without a restart.
+The former `[conversation_settings.agent].ui_grounding_enabled` setting no
+longer exists. Older configurations that still contain the key load without
+error, and both saved `true` and saved `false` are ignored. Config Web no
+longer shows the "Mark tappable elements automatically" (自动标注可点击元素)
+switch, and Config Web updates reject the field as unknown.
 
-| Screenshot | Setting on | Setting off |
-| --- | --- | --- |
-| Attached to each user message | Grounded | Plain |
-| After `touch_gesture`, `keyboard_tap`, `quick_action`, `mouse_move`, `mouse_scroll`, `enter_text`, `open_app`, `open_url` | Grounded | Plain |
-| `screenshot` tool | Only with `{"grounding": true}` | Only with `{"grounding": true}` |
-| `wait_for_stable_screen` | Plain | Plain |
+The shipped Agent behaves the same regardless of any saved value:
 
-The `screenshot` tool is a plain capture tool: it grounds only when the model
-passes `grounding: true`, whatever the setting.
+| Screenshot | Annotations |
+| --- | --- |
+| Attached to each user message | Plain |
+| After `touch_gesture`, `keyboard_tap`, `quick_action`, `mouse_move`, `mouse_scroll`, `enter_text`, `open_app`, `open_url` | Plain |
+| `screenshot` tool | Plain |
+| `wait_for_stable_screen` | Plain |
 
-To inspect detection results without changing the Agent setting, open
-**Debug → Coordinate** (`/debug#coordinate`), select **Grounding (numbered boxes)**,
-and capture the device screen. The preview shows the numbered boxes and reports
-their count. Auto-refresh and post-action screenshots use the same checkbox.
-If detection fails, the preview shows the plain screenshot and the error.
-Uploaded images stay in the browser and are not sent to the detector.
+The `screenshot` tool takes no `grounding` argument and its description says
+the screenshot is always plain. An older model input that still includes
+`{"grounding": true}` is accepted as a no-op and still returns a plain image.
 
-With grounding on, enter a **Confidence threshold** from `0` to `1`. Press
-Enter to capture, or let the next refresh or action use it. Higher values
-keep fewer boxes. Clear the field to use the Agent default (`0.9`). The
-preview reports the count and threshold for the displayed capture.
-The optional `confidence` number on `POST /api/debug/coordinate/screenshot`
-and `POST /api/debug/coordinate/tap` applies only to that request. An explicit
-value uses the JPEG path so the shared detector keeps its normal settings.
-For direct comparisons, enter both values explicitly, including `0.9`.
+**Debug → Coordinate** (`/debug#coordinate`) captures and uploads plain
+screenshots for coordinate inspection only. It has no grounding toggle or
+confidence field, and uploaded images stay in the browser.
 
-Post-action `screen_changed` comparisons and detail crops use the original
-image. Only the model-facing observation uses the marked image. Touch
-markers are added afterward, so the detector never sees them.
-On a device without the detector, the screenshots the Agent takes
-by itself stay plain and carry no grounding or error; only an explicit
-`screenshot` request reports that grounding is unavailable.
+Post-action `screen_changed` comparisons, detail crops and stability probes
+always use the plain capture. Touch markers are drawn on top of the plain
+image.
 
 ## Observation
 
-For a grounded screenshot:
+In optional development builds that inject a detector, a grounded screenshot
+uses the flow below; the shipped Agent never takes this path:
 
 1. The Agent requests `latest_frame` with `format: "jpeg"` and `grounding: true`.
    On supported NV12 DMA frames, RGA crops, scales and converts the same
@@ -105,9 +96,8 @@ baseline comparisons and stability probes do not request grounding.
 
 If detection fails, the plain screenshot is returned and `grounding.error`
 gives the reason, with an empty element list; the state message says grounding
-failed, so the observation is never lost. For an explicit request on a host or
-benchmark container without the helper and model, the error says grounding is
-unavailable.
+failed, so the observation is never lost. This error path only applies to
+development builds with an injected detector.
 
 ## Detector
 
@@ -115,8 +105,8 @@ The detector is the UI-DETR V6 student: a single-class YOLOv5 model with 960×96
 input, quantized to INT8 for the RV1106 NPU. It finds "interface components"
 only. It does not read text or classify controls, and it can miss a control or
 box one control several times, so the model still chooses the target by reading
-the image. The model, anchors, and provenance are in
-[`assets/business/models/ui-detr/`](../../assets/business/models/ui-detr/README.md).
+the image. The standard firmware no longer ships this detector. Development
+measurements require separately supplied model weights and matching anchors.
 
 Both paths center the resized content in a 960×960 tensor padded with 114.
 RGA samples NV12 before JPEG compression, so scores and detections may
@@ -130,18 +120,17 @@ Some controls may go unmarked.
 
 ## Helper process
 
-`/usr/lib/aico/ui_grounding_helper` loads the model with the private RKNN Mini
-Runtime 2.5.0 in `/usr/lib/aico/models/ui-detr/`, because the model was compiled
-with Toolkit2 2.5.0. The static 2.3.2 runtime used by the audio helpers is not
-involved.
+The optional `ui_grounding_helper` needs RKNN Mini Runtime 2.5.0 because the
+model was compiled with Toolkit2 2.5.0. The example below assumes a separate
+development installation under `/usr/lib/aico/models/ui-detr/`. Stop TinyASR
+before loading the detector; the board cannot keep both models resident.
 
-While the UI Grounding setting is on, the model stays resident: the Agent
-loads the helper when it starts or when the setting is turned on, ahead of the
-first request, and keeps it with no idle exit. A protocol error or failed
-inference stops the helper, and the Agent loads it again in the background.
-Turning the setting off stops the helper and releases its roughly 40 MB of
-CMA. With the setting off, an explicit `screenshot` grounding request starts
-the helper on demand, and it exits after two minutes without a request.
+The shipped Agent never starts this helper. Optional development harnesses
+that call it directly can still keep it resident with `SetResident(true)`
+(ahead of the first request and with no idle exit), and release its roughly
+40 MB of CMA with `SetResident(false)`. An on-demand helper exits after two
+minutes without a request. A protocol error or failed inference stops the
+helper; a resident helper is reloaded in the background.
 
 ### Model load and memory compaction
 
@@ -166,10 +155,10 @@ Protocol (stdin binary, little-endian; stdout text lines):
 | `'Q'` | exit |
 | any failure | `ERR <message>` |
 
-On Linux the packaged Agent enables `AICO_GROUNDING_SHARE=1`. `SHARED`
+On Linux a development harness can enable `AICO_GROUNDING_SHARE=1`. `SHARED`
 indicates that the same helper also accepts Frame Service requests over
 the abstract Unix socket `aico.ui-grounding.v1`. Both endpoints verify
-the peer UID. The Agent still manages model residency and shutdown.
+the peer UID. The harness manages model residency and shutdown.
 Only this socket accepts `R`: the helper acknowledges with `R` before
 Frame Service sends the original crop width, height and byte length as
 three little-endian uint32 values, then packed RGB888 without padding.
@@ -189,10 +178,9 @@ The self-test runs one blank page through the NPU and prints the `OK` response.
 
 ## Cost
 
-Source measurements on an RV1106G3 show a steady-state median of 666 ms and a
-P95 of 816 ms per screenshot, excluding initialization (median 233 ms) and image
-decoding. With the setting on, every user message and every input, text-entry
-and launch action pays this once. Turn the setting off to save that time; the
-model can still ask for grounding with the `screenshot` tool. The system
-prompt's role rules tell the model to tap a
-numbered element's center, unchanged, when one box covers the target.
+Source measurements on an RV1106G3 with the optional development detector show
+a steady-state median of 666 ms and a P95 of 816 ms per screenshot, excluding
+initialization (median 233 ms) and image decoding. The standard firmware never
+pays this cost because no screenshot is grounded. The system prompt's role
+rules and tool descriptions no longer mention numbered boxes or element
+centers.

@@ -265,6 +265,7 @@ func withDisplayDefaults(metadata ConfigMetadata) ConfigMetadata {
 func ConfigMeta() ConfigMetadata {
 	defaults := DefaultConfig()
 	tencentSTTProviderNames := sttProviderNamesForCanonical(tencentASRProvider)
+	sttTypes := sttProviderTypes()
 	metadata := ConfigMetadata{
 		Sections: []SectionMeta{
 			{
@@ -488,7 +489,7 @@ func ConfigMeta() ConfigMetadata {
 				Fields: []FieldMeta{
 					{Key: "provider", Label: "Speech-to-text provider", Widget: WidgetSelect,
 						Layout:  "wide",
-						Enum:    enumOptions(sttProviderTypes()...),
+						Enum:    enumOptions(sttTypes...),
 						Default: defaults.STT.Provider},
 					{Key: "language", Label: "Recognition language", Widget: WidgetSelect,
 						Enum:    []EnumOption{{Value: "zh", Label: "中文"}, {Value: "en", Label: "English"}},
@@ -501,7 +502,7 @@ func ConfigMeta() ConfigMetadata {
 				Name: "stt_providers",
 				Fields: []FieldMeta{
 					{Key: "type", Widget: WidgetSelect,
-						Enum: enumOptions(sttProviderTypes()...)},
+						Enum: enumOptions(sttTypes...)},
 					{Key: "api_key", Widget: WidgetText, Secret: true,
 						VisibleWhen: all(in("stt_providers.type", "openai-whisper", "openrouter", "qwen-asr", "google-cloud"))},
 					{Key: "model", Widget: WidgetSelect,
@@ -924,9 +925,6 @@ func ConfigMeta() ConfigMetadata {
 					{Key: "context_prune_threshold", Label: "Context prune threshold (fraction)", Widget: WidgetNumber,
 						Help:    "Fraction of the usable model input budget that triggers cleanup of stale state and older tool exchanges, including during one long-running tool loop, cleaning down to 6/7 of the trigger. Must be 0 or greater than 0 and less than 1; 0 uses 0.5. Capped at context_compaction_threshold so this cheap pass runs before the conversation summary.",
 						Default: defaults.ContextPruneThreshold, Placeholder: "0 = automatic (0.5)"},
-					{Key: "ui_grounding_enabled", Label: "Mark tappable elements automatically", Widget: WidgetBoolean,
-						Help:    "When on, the screenshots the Agent takes by itself (after input tools and with each user message) mark detected interface components with numbered boxes. The screenshot tool grounds only when its grounding argument is true.",
-						Default: defaults.UIGroundingEnabledOrDefault()},
 					{Key: "context_prune_state_limit", Label: "Screenshot state limit", Widget: WidgetNumber,
 						Help:    "Runs the same stale-state cleanup once the context holds more <state> messages with a screenshot than this, keeping the latest state of the current turn. 0 uses 6.",
 						Default: defaults.ContextPruneStateLimit, Placeholder: "0 = automatic (6)"},

@@ -299,21 +299,17 @@ type Config struct {
 	VoiceMaxTurns                  int     `toml:"voice_max_turns,omitempty"`
 	VoiceInterruptOnWakeup         *bool   `toml:"voice_interrupt_on_wakeup,omitempty"`
 	// Classic owner-only speaker gate (ERes2Net). Default off: no enrollment required.
-	VoiceSpeakerGateEnabled *bool   `toml:"voice_speaker_gate_enabled,omitempty"`
-	VoiceSpeakerThreshold   float64 `toml:"voice_speaker_threshold,omitempty"`
-	VoiceSpeakerToolsDir    string  `toml:"voice_speaker_tools_dir,omitempty"`
-	VoiceSpeakerModelDir    string  `toml:"voice_speaker_model_dir,omitempty"`
-	VoiceSpeakerStoreDir    string  `toml:"voice_speaker_store_dir,omitempty"`
-	VoiceSpeakerMaxProfiles int     `toml:"voice_speaker_max_profiles,omitempty"`
-	WakeupMode              *string `toml:"wakeup_mode,omitempty"`
-	KeepWakeup              bool    `toml:"keep_wakeup,omitempty"`        // prevent automatic deep sleep
-	SleepIdleMinutes        *int    `toml:"sleep_idle_minutes,omitempty"` // nil defaults to one minute
-	MCPEnabled              *bool   `toml:"mcp_enabled,omitempty"`        // Streamable HTTP /mcp; default true
-	// UIGroundingEnabled marks detected interface components on every
-	// screenshot the Agent takes for the model by itself: after input tools
-	// and with each user message. The screenshot tool grounds only when asked.
-	UIGroundingEnabled         *bool                   `toml:"ui_grounding_enabled,omitempty"` // default true
-	MCPShellEnabled            *bool                   `toml:"mcp_shell_enabled,omitempty"`    // expose shell via MCP; default false
+	VoiceSpeakerGateEnabled    *bool                   `toml:"voice_speaker_gate_enabled,omitempty"`
+	VoiceSpeakerThreshold      float64                 `toml:"voice_speaker_threshold,omitempty"`
+	VoiceSpeakerToolsDir       string                  `toml:"voice_speaker_tools_dir,omitempty"`
+	VoiceSpeakerModelDir       string                  `toml:"voice_speaker_model_dir,omitempty"`
+	VoiceSpeakerStoreDir       string                  `toml:"voice_speaker_store_dir,omitempty"`
+	VoiceSpeakerMaxProfiles    int                     `toml:"voice_speaker_max_profiles,omitempty"`
+	WakeupMode                 *string                 `toml:"wakeup_mode,omitempty"`
+	KeepWakeup                 bool                    `toml:"keep_wakeup,omitempty"`        // prevent automatic deep sleep
+	SleepIdleMinutes           *int                    `toml:"sleep_idle_minutes,omitempty"` // nil defaults to one minute
+	MCPEnabled                 *bool                   `toml:"mcp_enabled,omitempty"`        // Streamable HTTP /mcp; default true
+	MCPShellEnabled            *bool                   `toml:"mcp_shell_enabled,omitempty"`  // expose shell via MCP; default false
 	MCPConfigWebBaseURL        string                  `toml:"mcp_config_web_base_url,omitempty"`
 	VoiceStreamingTTSEnabled   *bool                   `toml:"voice_streaming_tts_enabled,omitempty"`
 	VoiceToolCallSpeech        *bool                   `toml:"voice_tool_call_speech,omitempty"`
@@ -1512,6 +1508,9 @@ func groupedConfigToRuntime(grouped map[string]interface{}) map[string]interface
 		}
 	}
 	mergeRootTable(grouped, result, []string{"conversation_settings", "agent"})
+	// ui_grounding_enabled was removed. Older configurations keep loading;
+	// the saved value is ignored and never reaches the runtime config.
+	delete(result, "ui_grounding_enabled")
 	moveTable([]string{"conversation_settings", "search"}, "search")
 	moveTable([]string{"conversation_settings", "termination_policy"}, "termination_policy")
 	moveTable([]string{"model_settings", "model"}, "model")
@@ -2413,15 +2412,6 @@ func (c Config) SleepIdleMinutesOrDefault() int {
 		return 1
 	}
 	return *c.SleepIdleMinutes
-}
-
-// UIGroundingEnabledOrDefault reports ui_grounding_enabled, which defaults to
-// true when the key is omitted.
-func (c Config) UIGroundingEnabledOrDefault() bool {
-	if c.UIGroundingEnabled != nil {
-		return *c.UIGroundingEnabled
-	}
-	return true
 }
 
 func (c Config) MCPEnabledOrDefault() bool {

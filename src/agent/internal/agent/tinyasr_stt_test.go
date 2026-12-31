@@ -3,11 +3,50 @@ package agent
 import (
 	"encoding/binary"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 )
+
+func writeTinyASRTestModel(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.Mkdir(filepath.Join(dir, "models"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "models", "zh.tzf"), []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTinyASRBundleAvailability(t *testing.T) {
+	if _, err := exec.LookPath("/usr/lib/aico/tinyasr_helper"); err == nil {
+		t.Skip("system TinyASR installation takes precedence over PATH")
+	}
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	check := func(want bool) {
+		t.Helper()
+		idx := fieldIndex(t)
+		for _, path := range []string{"stt.provider", "stt_providers.type"} {
+			if got := slices.Contains(enumOptionValues(idx[path].Enum), "tinyasr"); got != want {
+				t.Errorf("%s advertises TinyASR = %v, want %v", path, got, want)
+			}
+		}
+		if _, err := newTinyASRSTT("zh"); (err == nil) != want {
+			t.Errorf("TinyASR client error = %v, want available = %v", err, want)
+		}
+	}
+	check(false)
+	if err := os.WriteFile(filepath.Join(dir, "tinyasr_helper"), []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+	writeTinyASRTestModel(t, dir)
+	check(true)
+}
 
 func TestTinyASRTranscribesOnlyValidPCM(t *testing.T) {
 	dir := t.TempDir()

@@ -32,9 +32,8 @@ type screenshotResult struct {
 	ScreenshotRef  string                   `json:"screenshot_ref,omitempty"`
 	CaptureBackend string                   `json:"capture_backend,omitempty"`
 	ADBDevice      *adbDeviceInfo           `json:"adb_device,omitempty"`
-	// Grounding is set for a grounded screenshot: an explicit grounding
-	// request, or a post-action screenshot of a tool that waits for a stable
-	// screen. The model reads it in the state message carrying the image.
+	// Grounding is reserved for optional development harnesses with an
+	// explicitly injected grounder. The shipped Agent never sets it.
 	Grounding *screenshotGrounding `json:"grounding,omitempty"`
 }
 
@@ -320,8 +319,9 @@ type ScreenshotTool struct {
 	client       screenshotFrameClient
 	screen       *screen.ScreenState
 	deviceTypeFn func() string
-	// grounder detects interface components for grounding:true requests;
-	// nil when the detector is not installed.
+	// grounder detects interface components for optional development
+	// harnesses. The shipped Agent builds tools without one, so it never
+	// requests annotations or starts the grounding helper.
 	grounder uiGrounder
 }
 
@@ -378,9 +378,8 @@ func frameMetadataSourceActiveArea(meta *frameMetadata) (sourceWidth, sourceHeig
 
 func NewScreenshotTool(provider screenprovider.Provider, screen *screen.ScreenState) *ScreenshotTool {
 	return &ScreenshotTool{
-		client:   provider,
-		screen:   screen,
-		grounder: defaultUIGrounder(),
+		client: provider,
+		screen: screen,
 	}
 }
 
@@ -391,27 +390,23 @@ func (t *ScreenshotTool) ReturnsVisualObservation() bool { return true }
 func (t *ScreenshotTool) Description() string {
 	return `Capture a screenshot of the connected display. Input is optional: {} or "". ` +
 		`The tool result is ok, and the image arrives in a follow-up state message. ` +
-		`Set grounding to true to also mark detected interface components: the image then carries numbered boxes, and the state ` +
-		`message lists each element's id, center and box in touch_gesture coordinates. Without grounding the screenshot is plain, ` +
-		`whatever the UI Grounding setting. If grounding fails, the state message says why and the plain screenshot is still returned.`
+		`The screenshot is always plain.`
 }
 
 func (t *ScreenshotTool) ArgsSchema() map[string]any {
-	return objectArgsSchema(map[string]any{
-		"grounding": boolArgSchema("Also mark detected interface components with numbered boxes and list their centers in touch_gesture coordinates. Defaults to false."),
-	})
+	return objectArgsSchema(map[string]any{})
 }
 
 type screenshotArgs struct {
+	// Grounding is kept for optional development harnesses that inject a
+	// grounder directly. Shipped tools have no grounder, so the input is inert.
 	Grounding bool `json:"grounding"`
-	// autoGround grounds a screenshot the Agent takes by itself under the
-	// ui_grounding_enabled setting. Unlike Grounding, a device without the
-	// detector returns the plain screenshot without an error.
+	// autoGround is used by optional development callers. The shipped Agent
+	// passes false and has no grounder.
 	autoGround bool
 }
 
-// parseScreenshotArgs accepts an empty input, "" or a JSON object; grounding
-// defaults to false.
+// parseScreenshotArgs accepts an empty input, "" or a JSON object.
 func parseScreenshotArgs(input string) (screenshotArgs, error) {
 	var args screenshotArgs
 	input = strings.TrimSpace(input)
@@ -419,7 +414,7 @@ func parseScreenshotArgs(input string) (screenshotArgs, error) {
 		return args, nil
 	}
 	if err := json.Unmarshal([]byte(input), &args); err != nil {
-		return args, fmt.Errorf("screenshot input must be a JSON object such as {} or {\"grounding\":true}: %w", err)
+		return args, fmt.Errorf("screenshot input must be a JSON object such as {}: %w", err)
 	}
 	return args, nil
 }
@@ -433,9 +428,9 @@ func (t *ScreenshotTool) Call(ctx context.Context, input string) (string, error)
 }
 
 // CallWithoutStartupWait captures a screenshot without waiting for the frame
-// service to become ready, for the screenshot attached to a user turn. It
-// grounds only when ground is true: the caller passes the live
-// ui_grounding_enabled setting, never the model's own input.
+// service to become ready, for the screenshot attached to a user turn. The
+// shipped Agent passes false; ground is kept for optional development
+// harnesses with an explicitly injected grounder.
 func (t *ScreenshotTool) CallWithoutStartupWait(ctx context.Context, ground bool) (string, error) {
 	return t.call(ctx, screenshotArgs{autoGround: ground}, false)
 }
@@ -454,6 +449,9 @@ func (t *ScreenshotTool) captureJPEG(ctx context.Context, waitForReady, cropBlac
 	if err := ctx.Err(); err != nil {
 		return nil, nil, screenCaptureInfo{}, err
 	}
+	// One rule for every caller: without an injected detector, never ask
+	// Frame Service to annotate a frame or touch the grounding helper.
+	ground = ground && t.grounder != nil
 	if client, ok := t.client.(observationFrameClient); ok {
 		// Frame Service always marks at the resident helper's default. For
 		// overrides, request plain pixels and mark that JPEG over stdin.
@@ -494,7 +492,7 @@ func (t *ScreenshotTool) call(ctx context.Context, args screenshotArgs, waitForR
 	// Request JPEG format directly from frame_service (hardware-encoded)
 	cropBlack := t.cropBlack()
 	deferred, _ := ctx.Value(deferredGroundingKey{}).(*deferredGrounding)
-	wantGround := args.Grounding || (args.autoGround || deferred != nil) && t.grounder != nil
+	wantGround := t.grounder != nil && (args.Grounding || args.autoGround || deferred != nil)
 	progress, _ := ctx.Value(progressSampleKey{}).(*progressSample)
 	meta, jpegData, captureInfo, err := t.captureJPEG(ctx, waitForReady, cropBlack, wantGround, progress)
 	if err != nil {
