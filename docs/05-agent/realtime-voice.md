@@ -131,10 +131,12 @@ For replies without a chat request or provider response ID, the daemon assigns
 a local response ID so conversation history can group and save transcript
 deltas even without a final transcript. Chat completion fills in a missing
 reply only if the stream recorded no assistant segment for that request.
-If Gemini sends more transcript text after `turnComplete`, it updates the
-completed reply in history without starting another reply. Late text from an
-interrupted reply is dropped until new input or a model turn starts the next
-reply.
+If Gemini sends more transcript text after `turnComplete`, the Web history
+and the saved user context both update the same completed reply. The daemon
+groups late chunks into a session revision, preserving the reply's timestamp
+and usage. It saves pending text before the next turn or session shutdown.
+Late text from an interrupted reply is dropped until new input or a model
+turn starts the next reply.
 
 User final transcripts are appended to the realtime user context as soon as
 they arrive. Assistant text/transcripts are persisted only for a completed,
