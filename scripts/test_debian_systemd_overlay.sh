@@ -228,9 +228,6 @@ grep -q 'mkdir -p /userdata/agent/log' \
 grep -qx 'DHCP=yes' "${OVERLAY}/etc/systemd/network/20-wlan0.network"
 grep -qx 'IgnoreCarrierLoss=5min' "${OVERLAY}/etc/systemd/network/20-wlan0.network" \
     || fail "wlan0 must allow five minutes of carrier loss for roaming and deep sleep"
-roaming_settings=$(grep -Ev '^[[:space:]]*(#|$)' "${OVERLAY}/etc/aico/wifi-roaming.conf" || true)
-[ "${roaming_settings}" = 'bgscan="simple:30:-70:3600"' ] \
-    || fail "wifi-roaming.conf must hold exactly the signal-based background scan policy"
 grep -qx 'Address=192.168.42.1/24' "${OVERLAY}/etc/systemd/network/30-usb0.network"
 grep -qx 'ConfigureWithoutCarrier=yes' "${OVERLAY}/etc/systemd/network/30-usb0.network"
 grep -qx 'RequiredForOnline=no' "${OVERLAY}/etc/systemd/network/30-usb0.network"
@@ -247,8 +244,41 @@ grep -Fqx 'EnvironmentFile=-/run/aico/wpa_supplicant-config.env' \
     "${UNIT_DIR}/wpa_supplicant@wlan0.service.d/20-aico.conf"
 grep -Fqx 'Environment=AICO_WPA_SUPPLICANT_CONFIG=/userdata/debian/wifi/wpa_supplicant-wlan0.conf' \
     "${UNIT_DIR}/wpa_supplicant@wlan0.service.d/20-aico.conf"
-grep -Fqx 'ExecStart=/usr/sbin/wpa_supplicant -c ${AICO_WPA_SUPPLICANT_CONFIG} -I /etc/aico/wifi-roaming.conf -i %I' \
-    "${UNIT_DIR}/wpa_supplicant@wlan0.service.d/20-aico.conf"
+# Run the unit's policy preparation with both an empty and a populated
+# primary file. A late -I setting must never replace the user's own value.
+python3 - "${OVERLAY}" "${TEST_ROOT}" <<'PY'
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+
+overlay, root = map(Path, sys.argv[1:])
+unit = overlay / "etc/systemd/system/wpa_supplicant@wlan0.service.d/20-aico.conf"
+primary = root / "selected.conf"
+for line in unit.read_text().splitlines():
+    if line.startswith("ExecStartPre=") and "wifi-roaming" in line:
+        prepare = shlex.split(line.split("=", 1)[1])
+    if line.startswith("ExecStart=/"):
+        start = shlex.split(line.split("=", 1)[1])
+assert prepare[1] == start[start.index("-c") + 1] == "${AICO_WPA_SUPPLICANT_CONFIG}"
+assert prepare[3] == start[start.index("-I") + 1]
+runtime = root / Path(prepare[3]).name
+command = [overlay / prepare[0].lstrip("/"), primary, overlay / prepare[2].lstrip("/"), runtime]
+primary.write_text("")
+subprocess.run(command, check=True)
+defaults = runtime.read_text().splitlines()
+keys = [line.split("=", 1)[0] for line in defaults if line and not line.startswith("#")]
+assert keys and len(keys) == len(set(keys))
+profile = 'network={\n    ssid="private"\n    bgscan="simple:15:-65:600"\n}\n'
+primary.write_text("autoscan=periodic:8\n# bss_expiration_scan_count=2\n" + profile)
+subprocess.run(command, check=True)
+assert runtime.read_text().splitlines() == [line for line in defaults if not line.startswith("autoscan=")]
+primary.write_text(profile + 'bgscan="simple:30:-70:3600"\n')
+subprocess.run(command, check=True)
+assert runtime.read_text().splitlines() == [line for line in defaults if not line.startswith("bgscan=")]
+PY
+python3 "${REPO_ROOT}/scripts/test_wifi_roam_guard.py" \
+    || fail "Wi-Fi roaming guard behaviour regressed"
 grep -q -- '/usr/lib/aico/agent config-web' \
     "${UNIT_DIR}/aico-config-web.service"
 grep -q -- '--wifi-config-environment=/run/aico/wpa_supplicant-config.env' \

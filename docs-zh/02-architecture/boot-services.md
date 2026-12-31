@@ -243,24 +243,55 @@ sudo arping -c 3 -w 4 -I wlan0 <wifi-gateway>
 
 ### 漫游
 
-`wpa_supplicant@wlan0` 会在 `/userdata/debian/wifi/wpa_supplicant-wlan0.conf` 中已保存的网络之后，
-通过 `-I` 加载镜像自带的策略 `/etc/aico/wifi-roaming.conf`。该策略启用了 `bgscan="simple:30:-70:3600"`：
+每次启动 `wpa_supplicant@wlan0` 前，`aico-wifi-roaming` 会读取 `/etc/aico/wifi-roaming.conf`
+和当前选用的主配置（通常为 `/userdata/debian/wifi/wpa_supplicant-wlan0.conf`），仅将适用的策略行写入
+`/run/aico/wifi-roaming.conf`。supplicant 最后通过 `-I` 加载这个文件。
+主配置中明确指定的全局选项优先于对应默认值。网络配置块中的 `bgscan` 仅适用于该网络。
 
-- 低于 -70 dBm 时，supplicant 在连接状态下每 30 秒扫描一次，当同一 SSID 的另一个 AP 信号明显更强时切换过去。
-  连续 121 次短间隔扫描（约一小时持续弱信号）之后，`bgscan simple` 会退避到长间隔。
-  之后再出现低于阈值的事件仍会立即触发一次扫描，并且每次长间隔扫描都会恢复一次短间隔扫描的机会。
-- 在 -70 dBm 及以上时，每小时扫描一次。
-- AIC8800 驱动会报告信号阈值越界（`NL80211_CMD_NOTIFY_CQM`），因此扫描间隔会跟随实时信号变化。
+- `bgscan="simple:30:-70:3600"` 是原生后备策略。信号低于 -70 dBm 时，supplicant 每 30 秒扫描一次，
+  否则每小时扫描一次。连续 121 次短间隔扫描后会退避，直到再次收到低信号事件或完成长间隔扫描。
+  AIC8800 驱动通过 `NL80211_CMD_NOTIFY_CQM` 报告信号越过阈值的事件。
+  下文的候选检查默认启用，会在符合条件的连接上临时调低这个阈值。
+- 可选的管理帧保护（PMF）保持 supplicant 默认值（关闭）。AP 若仍保留着受保护的旧关联，
+  会以状态码 30 拒绝返回的设备。在双 AP mesh 网络上，`pmf=1` 时 14 次漫游有 5 次因此多花约 1.5 秒，
+  关闭时 14 次均未出现。未启用 PMF 时，wpa_supplicant 2.10 在支持多频段操作（MBO）的网络上
+  可能忽略 802.11v 的 BSS 切换请求。主配置中的 `pmf` 或 `ieee80211w` 设置仍然有效。
+- `bss_expiration_scan_count=4` 表示在候选 AP 所在信道上连续四次扫描都没有发现该 AP 后才将其移除。
+  原有的缓存时限仍然生效。断开后的首次扫描可利用缓存的同一网络的信道。
+- `autoscan=exponential:2:5` 让设备断开且找不到匹配网络时，按 2 秒、4 秒、随后每 5 秒的间隔请求重扫。
+  间隔不包含扫描和关联本身的时间。设备仍可选择其他已保存的网络。
 
-网络失败或超出范围时，仍会照常重新连接到剩余已保存网络中最好的那个。该文件会覆盖用户配置中写入的全局 `bgscan`；
-如需更改策略，请编辑该文件并重启 `wpa_supplicant@wlan0`。该文件缺失时 `wpa_supplicant` 不会启动。
+如需保存特定环境下的扫描阈值，请编辑 `/etc/aico/wifi-roaming.conf`，
+再于维护时段重启 `wpa_supplicant@wlan0`。重启会中断 Wi-Fi。策略文件缺失时服务无法启动。
 
-2026-10-29，一块开发板在双 AP mesh 网络（5 GHz，信道 64）上以 -30 dBm 的测试阈值运行该策略。
+2026-10-29，一块开发板在双 AP mesh 网络（5 GHz，信道 64）上以 -30 dBm 的测试阈值运行 `bgscan simple`。
 被移到较弱的 AP（-38 到 -46 dBm）后，它收到了 CQM 低信号事件，进行了扫描，并在无需用户操作的情况下回到了 -21 dBm 的 AP。
 
 AIC8800 固件无法做到无缝切换。一次手动的 `wpa_cli roam` 用时约 0.7 秒，100 次网关 ping 中丢失了两次。
 其他切换报告了本地断开（`reason=0`），有时随后出现 `ASSOC-REJECT status_code=1`，并在载波丢失 0.5 到 14 秒后于
 较强的 AP 上恢复。
+
+载波丢失还会清除动态邻居表项。如果 Linux 恰好在切换期间解析网关地址，首次探测可能无法到达 AP，
+排队的数据需要等到下一次重试。新 AP 的受控端口通过授权后，AIC8800 客户端驱动会为关联时已有数据排队、
+地址仍未解析的邻居额外发起一次 ARP 或 IPv6 邻居请求，最多处理八个邻居。内核保留原有的重试定时器和探测次数限制。
+这一机制适用于没有 802.11r 的 WPA2-PSK 网络，无法缩短无线关联本身的耗时，也无法避免弱信号下的丢包。
+
+在 Linux 5.10 上，驱动扫描特定 BSSID 时保留请求指定的信道和 SSID。
+由于 D80 芯片固件直接按单播地址过滤时可能漏掉目标，BSSID 匹配由主机驱动完成。
+驱动分别上报 AP 时间戳和本地接收时间。提交扫描失败后会清除忙碌状态，允许后续扫描。
+每次扫描前，驱动会用实时信号刷新当前 AP 的条目。cfg80211 不会淘汰该条目，而弱信号下扫描经常漏掉当前 AP。
+否则旧的信号值可能一直排在所有候选之前，使设备停留在已不可用的连接上。
+芯片固件发出连接丢失通知时，驱动会将其作为 CQM 信标丢失事件上报，并按每次关联分别计数。
+计数为零也不能保证数据链路可用。
+
+如需检查恢复效果，请在漫游期间分别在不同终端运行以下命令。
+比较载波丢失前最后一次网关回复与恢复后首次回复的时间。内核日志会记录驱动额外请求的探测次数。
+
+```bash
+sudo ping -I wlan0 -D -O -i 0.05 -c 400 <wifi-gateway>
+sudo journalctl -kf -o short-precise -g 'neighbour probes after association|directed scan:|firmware reported connection loss|scan submission failed|scan aborted by firmware'
+ip -ts monitor neigh dev wlan0
+```
 
 `20-wlan0.network` 设置了 `IgnoreCarrierLoss=5min`，使 systemd-networkd 在同一网络内漫游或短时间深睡时
 可以保留有效的 DHCP 租约。五分钟从 `wlan0` 丢失载波时开始计算，包含深睡时间。
@@ -272,9 +303,54 @@ AIC8800 固件无法做到无缝切换。一次手动的 `wpa_cli roam` 用时�
 ```bash
 sudo wpa_cli -i wlan0 log_level DEBUG
 sudo grep -E 'RSSI (low|high)|bgscan simple|within-ESS|Trying to associate' \
+  /var/log/wpa_supplicant/wlan0.log
+sudo wpa_cli -i wlan0 status | grep -E '^(freq|pmf|mgmt_group_cipher|wpa_state)='
+sudo grep -E 'WNM: BSS Transition|MBO: Disable|No suitable network|Setting scan request' \
     /var/log/wpa_supplicant/wlan0.log
 sudo wpa_cli -i wlan0 log_level INFO
 ```
+
+#### 候选 AP 检查
+
+`wpa_supplicant@wlan0` 自动启动 `aico-wifi-roam-guard.service`。
+原生选网可能因预估吞吐量较高而选择另一频段上信号较弱的 AP。
+在符合条件的连接上，服务会将原生阈值调到 -86 dBm，每两秒查询一次链路。
+它会跳过固定 BSSID 或指定了 `scan_freq`、`freq_list`、`bgscan` 的网络。
+在主配置中明确指定全局 `bgscan`，或在 `/etc/aico/wifi-roaming.conf` 中改用其他后台扫描策略，
+即可停用候选检查。
+
+间隔 400 毫秒的两次信号读数都不高于 -75 dBm 时，服务会发起一次不自动选网的扫描。
+它会记住当前网络的信道，在信号持续较弱时定期扫描所有信道。
+连续找不到更好的 AP 时会降低扫描频率。如果信号骤降 6 dB，可以提前扫描。扫描会占用无线信道时间。
+
+服务仅在近期发现同一 SSID 下的候选 AP、信号至少为 -75 dBm 且比当前连接的实时信号强至少 8 dB 时，
+才请求在候选信道上重扫。如果当前频段内符合条件的 AP 与最强候选相差不超过 3 dB，则优先选择当前频段。
+漫游后 15 秒内，如果要切回刚离开的 AP，会在约两秒后再扫描确认一次。
+实时信号已降至 -86 dBm 或以下，或网关已无响应时，会跳过这次复核。supplicant 保留最终选择权，负责认证、AP 引导和断线重连。
+其他扫描仍可能触发切换。
+
+对于符合条件的 IPv4 连接，服务会先确认 Wi-Fi 网关能响应 ICMP 或 ARP。
+确认后，仅当信号降至 -80 dBm 或以下才再次探测，约每两秒一次。
+每次漫游后也会探测，直到确认新 AP 能传输数据，与信号强弱无关。如果两种探测都超时，服务会再次核对路由、
+IP 地址、AP、网络配置和信号，确认仍然异常才请求 supplicant 重新关联。
+请求前会先把当前 AP 加入 supplicant 的临时忽略列表，至少持续十秒，避免扫描后再次选中它。
+没有其他可用 AP 时，supplicant 会清空该列表。
+每分钟最多请求一次，且下次请求前必须重新收到网关响应。没有已验证的网关时，
+常规扫描和重连仍然有效。如果 supplicant 断开后四秒内没有任何扫描，
+服务会请求一次普通扫描，此后每十秒重试。服务不会重置网卡或修改已保存的网络。
+
+```bash
+sudo systemctl status aico-wifi-roam-guard
+sudo journalctl -fu aico-wifi-roam-guard
+sudo /usr/lib/aico/aico-wifi-roam-guard --observe
+```
+
+最后一条命令仅探测已知信道，不请求切换。日志中的 `accepted=True` 表示 supplicant 已接受复扫请求。
+实际切换结果请查看连接事件。分别测量网关、局域网客户端和上游连接的回包间隔。
+网关可达时，局域网连接仍可能停顿。
+
+执行 `sudo systemctl stop aico-wifi-roam-guard` 可暂停候选检查，停止钩子会请求恢复原生后备策略。
+服务会在 supplicant 重启时重新启动，也可通过 `sudo systemctl start aico-wifi-roam-guard` 启动。
 
 ### DNS 缓存
 

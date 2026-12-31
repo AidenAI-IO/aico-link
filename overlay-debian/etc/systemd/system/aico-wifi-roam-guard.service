@@ -1,0 +1,11 @@
+[Unit]
+Description=Aico Wi-Fi roaming candidate checks
+After=wpa_supplicant@wlan0.service
+PartOf=wpa_supplicant@wlan0.service
+
+[Service]
+ExecStart=/usr/lib/aico/aico-wifi-roam-guard
+ExecStopPost=-/usr/lib/aico/aico-wifi-roam-guard --restore
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes

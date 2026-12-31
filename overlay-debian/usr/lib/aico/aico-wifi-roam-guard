@@ -1,0 +1,375 @@
+#!/usr/bin/python3 -S
+"""Check candidates before asking wpa_supplicant to reselect a Wi-Fi AP."""
+
+import socket
+import subprocess
+import sys
+import time
+
+
+POLICY = "/run/aico/wifi-roaming.conf"
+NATIVE = b'"simple:30:-70:3600"'
+EMERGENCY = b'"simple:30:-86:3600"'
+# At or below this level a silent gateway means the link is unusable.
+FRAGILE = -80
+
+
+def worthwhile(current, candidate):
+    # Do not trade a usable link for a weaker AP with a higher PHY rate.
+    return -100 <= current <= -68 and max(-75, current + 8) <= candidate < 0
+
+
+def request(ctrl, command):
+    ctrl.send(command)
+    ctrl.settimeout(3)
+    return ctrl.recv(65536).rstrip(b"\n")
+
+
+def fields(reply):
+    return dict(line.split(b"=", 1) for line in reply.splitlines() if b"=" in line)
+
+
+def set_scanning(ctrl, policy):
+    if request(ctrl, b"SET bgscan " + policy) != b"OK":
+        raise RuntimeError("supplicant rejected background scan policy")
+
+
+def signal(ctrl):
+    return int(fields(request(ctrl, b"SIGNAL_POLL")).get(b"RSSI", 0))
+
+
+def same_network(ctrl, status):
+    for line in request(ctrl, b"SCAN_RESULTS").splitlines()[1:]:
+        parts = line.split(b"\t", 4)
+        if len(parts) != 5 or parts[4] != status[b"ssid"]:
+            continue
+        address, freq, level, flags, _ = parts
+        if b"[ESS]" in flags and freq.isdigit() and level.lstrip(b"-").isdigit():
+            yield address, freq, int(level)
+
+
+def survey(ctrl, frequencies):
+    # A separate event socket avoids mixing replies with scan notifications.
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as events:
+        events.bind("")
+        events.connect(ctrl.getpeername())
+        if request(events, b"ATTACH") != b"OK":
+            return False
+        try:
+            cmd = b"SCAN TYPE=ONLY use_id=1"
+            if frequencies:
+                cmd += b" freq=" + b",".join(sorted(frequencies))
+            scan_id = request(ctrl, cmd)
+            if not scan_id.isdigit():
+                return False
+            deadline = time.monotonic() + 6
+            while (remaining := deadline - time.monotonic()) > 0:
+                events.settimeout(remaining)
+                event = events.recv(4096).strip()
+                if event.endswith(b"CTRL-EVENT-SCAN-RESULTS id=" + scan_id):
+                    return True
+                if b"CTRL-EVENT-DISCONNECTED" in event or b"CTRL-EVENT-CONNECTED" in event:
+                    return False
+        except TimeoutError:
+            return False
+        finally:
+            request(events, b"DETACH")
+    return False
+
+
+def connection(ctrl, previous=None, status=None):
+    if status is None:
+        status = fields(request(ctrl, b"STATUS"))
+    if status.get(b"wpa_state") != b"COMPLETED" or not all(
+        status.get(k) for k in (b"ssid", b"bssid", b"id", b"freq")
+    ):
+        return
+    network = status[b"id"]
+    if previous == (network, status[b"bssid"], status[b"ssid"]):
+        return status
+    for key in (b"bssid", b"bgscan", b"scan_freq", b"freq_list"):
+        if request(ctrl, b"GET_NETWORK " + network + b" " + key) != b"FAIL":
+            return
+    return status
+
+
+def gateway():
+    route = subprocess.run(["ip", "-4", "route", "show", "default", "dev", "wlan0"],
+                           capture_output=True, timeout=2, check=True).stdout.split()
+    if route[:2] == [b"default", b"via"] and len(route) >= 3:
+        return route[2]
+
+
+PING = ["ping", "-q", "-c", "1", "-W", "1"]
+ARPING = ["arping", "-q", "-f", "-c", "2", "-w", "2"]
+
+
+def reachable(host, probes=(PING, ARPING)):
+    # ICMP can be filtered. Accept an ARP reply too, and treat tool failures
+    # as unknown rather than evidence of a broken link.
+    for command in probes:
+        rc = subprocess.run(command + ["-I", "wlan0", host], timeout=4,
+                            stdout=subprocess.DEVNULL).returncode
+        if rc == 0:
+            return True
+        if rc != 1:
+            return None
+    return False
+
+
+class GatewayCheck:
+    """Bound recovery when the radio still claims to be associated."""
+
+    def __init__(self):
+        self.verified = None
+        self.next_check = 0
+        self.next_recovery = 0
+        self.unproven = False
+
+    def roamed(self):
+        # A new AP can accept the association at a strong signal and still
+        # pass no data. Probe it at any level until the gateway answers.
+        self.unproven = True
+        self.next_check = 0
+
+    def responds(self):
+        # One quick probe. An unknown result counts as a working link.
+        if not self.verified:
+            return True
+        try:
+            return reachable(self.verified[1], (PING,)) is not False
+        except (OSError, subprocess.SubprocessError):
+            return True
+
+    def check(self, ctrl, status, level):
+        now = time.monotonic()
+        if not status or not status.get(b"ip_address") or now < self.next_check:
+            return False
+        profile = (status[b"id"], status[b"ssid"], status[b"ip_address"])
+        known = self.verified and self.verified[0] == profile
+        limit = -1 if self.unproven else FRAGILE
+        if known and level > limit:
+            return False
+        self.next_check = now + (2 if known else 30)
+        try:
+            host = gateway()
+            if not host:
+                return False
+            ok = reachable(host)
+            if ok:
+                self.verified = (profile, host)
+                self.next_check = now + 2
+                self.unproven = False
+                return False
+            if (ok is None or level > limit or now < self.next_recovery
+                    or self.verified != (profile, host) or gateway() != host):
+                return False
+        except (OSError, subprocess.SubprocessError):
+            return False
+
+        # The AP may have changed while ping and ARP were outstanding.
+        current = connection(ctrl)
+        if not current or any(current.get(k) != status.get(k)
+                              for k in (b"id", b"ssid", b"bssid", b"ip_address")):
+            return False
+        rssi = signal(ctrl)
+        if not -100 <= rssi <= limit:
+            return False
+        self.verified = None
+        self.next_recovery = time.monotonic() + 60
+        # A scan can still rank the dead AP first. Skip it for ten seconds.
+        # The supplicant drops this hint when no other AP is available.
+        request(ctrl, b"BSSID_IGNORE " + status[b"bssid"])
+        result = request(ctrl, b"REASSOCIATE")
+        print(f"gateway unreachable rssi={rssi} reassociate={result == b'OK'}", flush=True)
+        return result == b"OK"
+
+
+class ReconnectWatch:
+    """Resume a reconnect that a scan-only request has displaced.
+
+    The supplicant has one scan timer. A scan-only request sent just as the
+    link drops takes the slot of the reconnect scan, and its results never
+    select a network. A plain scan restores normal selection. It does not
+    undo an explicit DISCONNECT.
+    """
+
+    def __init__(self):
+        self.due = None
+
+    def poll(self, ctrl, status):
+        now = time.monotonic()
+        if status.get(b"wpa_state") != b"DISCONNECTED":
+            self.due = None
+        elif self.due is None:
+            self.due = now + 4
+        elif now >= self.due:
+            self.due = now + 10
+            result = request(ctrl, b"SCAN")
+            print(f"reconnect stalled, scan accepted={result == b'OK'}", flush=True)
+
+
+def evaluate(ctrl, status, frequencies, previous_ap=None, responds=lambda: True,
+             observe=False):
+    if not survey(ctrl, frequencies):
+        return
+    now = connection(ctrl)
+    if not now or any(now[k] != status[k] for k in (b"id", b"bssid", b"ssid")):
+        return
+    # Judge the current AP by its live signal only. A scan often misses it,
+    # and its old entry never expires while it is associated.
+    current = signal(ctrl)
+    if not -100 <= current < 0:
+        return
+    candidates = []
+    for address, freq, level in same_network(ctrl, status):
+        if address == status[b"bssid"] or not worthwhile(current, level):
+            continue
+        details = fields(request(ctrl, b"BSS " + address))
+        if int(details.get(b"age", 999)) <= 2:
+            candidates.append((level, freq, address))
+    if not candidates:
+        return "hold"
+    # Avoid changing bands for a marginal gain. Some bridges take much
+    # longer to resume LAN forwarding after a band change than a roam.
+    strongest = max(candidates)[0]
+    same_band = [ap for ap in candidates if ap[0] >= strongest - 3
+                 and (int(ap[1]) < 3000) == (int(status[b"freq"]) < 3000)]
+    level, freq, address = max(same_band or candidates)
+    if observe:
+        return "hold"
+    if address == previous_ap and current > -86 and responds():
+        print(f"confirm return rssi={current} candidate={level}", flush=True)
+        return "confirm"
+    # Recheck through normal supplicant selection, including security,
+    # configured network constraints and the temporary BSSID ignore list.
+    result = request(ctrl, b"SCAN bssid=" + address + b" freq=" + freq)
+    print(f"rescan rssi={current} candidate={level} freq={int(freq)} "
+          f"same_band={bool(same_band)} "
+          f"accepted={result == b'OK'}", flush=True)
+    return "rescan" if result == b"OK" else None
+
+
+def monitor(ctrl):
+    # The stock scan interval is already running. Lower its threshold only
+    # after the control socket works and a suitable profile is connected.
+    active = None
+    health = GatewayCheck()
+    reconnect = ReconnectWatch()
+    previous_ap = None
+    channels = set()
+    return_until = confirmed_until = 0
+    next_full = next_scan = recheck = 0
+    last_scan_level = -100
+    holds = 0
+    while True:
+        now = time.monotonic()
+        status = fields(request(ctrl, b"STATUS"))
+        reconnect.poll(ctrl, status)
+        # Do not reset bgscan in the middle of a handshake. Recheck the
+        # profile on completion, including overrides on a different network.
+        if active and status.get(b"wpa_state") in (
+            b"AUTHENTICATING", b"ASSOCIATING", b"ASSOCIATED",
+            b"4WAY_HANDSHAKE", b"GROUP_HANDSHAKE",
+        ):
+            recheck = 0
+            time.sleep(0.5)
+            continue
+        status = connection(ctrl, active if now < recheck else None, status)
+        level = signal(ctrl) if status else 0
+        if not -100 <= level < 0:
+            status = None
+        key = (status[b"id"], status[b"bssid"], status[b"ssid"]) if status else None
+        if key != active or now >= recheck:
+            recheck = now + 30
+        if key != active:
+            if bool(active) != bool(key):
+                set_scanning(ctrl, EMERGENCY if key else NATIVE)
+            if key and active and key[0] == active[0] and key[2] == active[2]:
+                previous_ap = active[1]
+                return_until = now + 15
+                health.roamed()
+            else:
+                channels.clear()
+                previous_ap = None
+            confirmed_until = 0
+            active = key
+            holds = next_scan = 0
+            next_full = now + 10
+            if not active:
+                health.verified = None
+            if active:
+                # Cache channel hints before the BSS entries age out. Signal
+                # and eligibility always come from a fresh survey.
+                channels.update(freq for _, freq, _ in same_network(ctrl, status))
+        if health.check(ctrl, status, level):
+            time.sleep(2)
+            continue
+        if not active or level > -75:
+            confirmed_until = 0
+            if -70 <= level < 0:
+                holds = 0
+                next_scan = min(next_scan, now + 4)
+                next_full = now + 10
+            time.sleep(2)
+            continue
+        # Back off scans, not link monitoring. Allow a fresh survey on a
+        # sharp drop even when the previous candidate list was empty.
+        if now < next_scan and level > last_scan_level - 6:
+            time.sleep(2)
+            continue
+        time.sleep(0.4)
+        if not -100 <= signal(ctrl) <= -75:
+            continue
+
+        # Discover different channels even when the most recent scan only
+        # contains the current AP. Back off on a stationary weak link.
+        full = time.monotonic() >= next_full
+        # A brief fade in a doorway can make the AP we just left look good
+        # for one scan. Require two surveys apart unless the link is critical
+        # or already stopped passing data.
+        check_return = previous_ap if confirmed_until < now < return_until else None
+        action = evaluate(ctrl, status, None if full else channels, check_return,
+                          health.responds)
+        confirmed_until = 0
+        if full and action:
+            next_full = time.monotonic() + 60
+            channels.update(freq for _, freq, _ in same_network(ctrl, status))
+        if action == "confirm":
+            confirmed_until = time.monotonic() + 4
+            next_scan = 0
+            time.sleep(2)
+            continue
+        last_scan_level = level
+        if action == "hold":
+            if holds == 0 or full:
+                print(f"hold rssi={level} full_scan={full}", flush=True)
+            holds += 1
+        else:
+            holds = 0
+        next_scan = time.monotonic() + (30 if holds >= 4 else 12)
+        time.sleep(2)
+
+
+def main():
+    # An explicit global override in the primary file omits this key from
+    # the rendered policy. A site-specific policy also opts out.
+    with open(POLICY, "rb") as policy:
+        if fields(policy.read()).get(b"bgscan") != NATIVE:
+            return
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as ctrl:
+        ctrl.bind("")
+        ctrl.connect("/run/wpa_supplicant/wlan0")
+        if sys.argv[1:] == ["--restore"]:
+            set_scanning(ctrl, NATIVE)
+        elif sys.argv[1:] == ["--observe"]:
+            status = connection(ctrl)
+            if status:
+                channels = {freq for _, freq, _ in same_network(ctrl, status)}
+                print(evaluate(ctrl, status, channels, observe=True))
+        else:
+            monitor(ctrl)
+
+
+if __name__ == "__main__":
+    main()

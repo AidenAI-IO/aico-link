@@ -1,0 +1,22 @@
+#!/bin/sh
+# Prepare the supplemental policy without copying network data into /run.
+# wpa_supplicant reads -I last, so omit defaults already set by the user.
+set -eu
+umask 077
+primary=$1
+policy=$2
+output=$3
+awk -F= '
+    FILENAME == ARGV[1] {
+        if (/^[[:space:]]*(network|cred|blob-base64-[^=]+)[[:space:]]*=[[:space:]]*\{/) block = 1
+        if (/^[[:space:]]*\}/) block = 0
+        if (block) next
+        key = $1
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", key)
+        if (key ~ /^(autoscan|bss_expiration_scan_count|bgscan)$/)
+            configured[key] = 1
+        next
+    }
+    !($1 in configured) { print }
+' "${primary}" "${policy}" >"${output}.new"
+mv -f "${output}.new" "${output}"
