@@ -2287,6 +2287,78 @@ func TestRunVoiceTurnSignalWaitsForSpeakingGoroutine(t *testing.T) {
 	}
 }
 
+type batchedCaptureDialog struct {
+	*fakeAudioDialog
+	batches []int
+}
+
+func (d *batchedCaptureDialog) VADBatchFrames() int { return 2 }
+
+func (d *batchedCaptureDialog) ProcessVADBatch(samples []int16) ([]int16, error) {
+	frame := d.VADFrameSamples()
+	d.batches = append(d.batches, len(samples)/frame)
+	for len(samples) >= frame {
+		if out, err := d.ProcessVADFrame(samples[:frame]); err != nil || out != nil {
+			return out, err
+		}
+		samples = samples[frame:]
+	}
+	return nil, nil
+}
+
+func TestCaptureUtteranceScoresPendingFrameBeforeReport(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		gap     *agent.AudioChunkResult
+		dueRead int
+		silent  bool
+	}{
+		{"speech in current read", nil, 1, false},
+		{"speech before nil read", nil, 2, false},
+		{"speech before empty read", &agent.AudioChunkResult{}, 2, false},
+		{"quiet frame yields", nil, 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newClassicReportFixture(t, staticTaskRunner{result: "session outcome"})
+			f.create(t, "work")
+			scores := []float64{0, 0, .9, .9, 0, 0, 0}
+			if tc.silent {
+				scores[2] = 0
+			}
+			d := &batchedCaptureDialog{fakeAudioDialog: &fakeAudioDialog{vad: newTestAudioVAD(t, scores)}}
+			frame := d.VADFrameSamples()
+			// A normal pair, then a complete frame that cannot yet form a pair.
+			d.chunks = []*agent.AudioChunkResult{{PCM: pcm16BytesFromSamples(constantSamples(3*frame, 1)...)}}
+			if tc.dueRead == 2 {
+				d.chunks = append(d.chunks, tc.gap)
+			}
+			d.chunks = append(d.chunks, &agent.AudioChunkResult{PCM: pcm16BytesFromSamples(constantSamples(4*frame, 2)...)})
+			reports := newClassicSessionReports(f.c, d, f.r, nil, nil)
+			reports.dueCheck = time.Now().Add(time.Hour)
+			reads := 0
+			d.onRead = func(*fakeAudioDialog, *agent.AudioChunkResult) {
+				reads++
+				if reads == tc.dueRead {
+					reports.dueCheck = time.Time{}
+				}
+			}
+			got, outcome := captureUtteranceWithTimeout(d, nil, nil, time.Second, reports)
+			if tc.silent {
+				if outcome != captureReportDue || len(d.frames) != 3 || reads != 1 {
+					t.Fatalf("quiet yield: outcome=%v frames=%d reads=%d", outcome, len(d.frames), reads)
+				}
+				return
+			}
+			if outcome != captureComplete || len(got) != 5*frame || got[0] != 1 || got[frame] != 2 {
+				t.Fatalf("lost speech before report: outcome=%v samples=%d batches=%v", outcome, len(got), d.batches)
+			}
+			if !slices.Equal(d.batches, []int{2, 1, 2, 2}) {
+				t.Fatalf("batches=%v, want pairs except when yielding", d.batches)
+			}
+		})
+	}
+}
+
 func TestCaptureUtteranceTimeoutDiscardsSilenceWhenVADNeverDetectedSpeech(t *testing.T) {
 	vad := newTestAudioVAD(t, []float64{0.1, 0.1, 0.1, 0.1})
 	dialog := &fakeAudioDialog{
