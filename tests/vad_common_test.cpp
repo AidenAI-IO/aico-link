@@ -2,6 +2,7 @@
 
 #include "vad_common.h"
 
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
@@ -77,6 +78,46 @@ std::string write_combined_weights(uint32_t version) {
 
 }  // namespace
 
+TEST_CASE("Silero FFT matches the windowed DFT across frame boundaries and reset") {
+    using namespace aico_vad;
+    STFTFeatureExtractor extractor;
+    int16_t pcm[kFrameSamples];
+    float features[kSTFTBins * kFeatureFrames];
+    double input[kSileroContextSamples + kFrameSamples + kSTFTSize / 4] = {};
+    uint32_t seed = 17;
+    for (int pass = 0; pass < 3; ++pass) {
+        if (pass == 2) {
+            extractor.reset();
+            std::fill_n(input, kSileroContextSamples, 0.0);
+        }
+        for (int i = 0; i < kFrameSamples; ++i) {
+            seed = 1664525u * seed + 1013904223u;
+            pcm[i] = pass == 0 ? static_cast<int>(seed >> 16) - 32768 : 0;
+            input[kSileroContextSamples + i] = pcm[i] / 32768.0;
+        }
+        const int end = kSileroContextSamples + kFrameSamples;
+        for (int i = 0; i < kSTFTSize / 4; ++i) input[end + i] = input[end - 2 - i];
+        extractor.compute(pcm, features);
+        for (int bin = 0; bin < kSTFTBins; ++bin) {
+            for (int frame = 0; frame < kFeatureFrames; ++frame) {
+                double re = 0, im = 0;
+                for (int i = 0; i < kSTFTSize; ++i) {
+                    const double phase = 2.0 * std::acos(-1.0) * i / kSTFTSize;
+                    const double x = input[frame * kSTFTHop + i] * (0.5 - 0.5 * std::cos(phase));
+                    re += x * std::cos(phase * bin);
+                    im -= x * std::sin(phase * bin);
+                }
+                CAPTURE(pass);
+                CAPTURE(bin);
+                CAPTURE(frame);
+                CHECK(std::abs(features[bin * kFeatureFrames + frame] - std::hypot(re, im)) < 1e-5);
+            }
+        }
+        extractor.update_context(pcm);
+        std::copy_n(input + kFrameSamples, kSileroContextSamples, input);
+    }
+}
+
 TEST_CASE("SileroWeights accepts current SVLW version 2 combined weights") {
     const std::string path = write_combined_weights(2);
 
@@ -117,4 +158,28 @@ TEST_CASE("SileroLSTMDecoder uses PyTorch LSTMCell gate order") {
     const float probability = decoder.infer(encoder_out.data());
 
     CHECK(probability > 0.5f);
+}
+
+TEST_CASE("Silero decoder advances on repeated features and invalidates cached input") {
+    using namespace aico_vad;
+    RecurrentWeights weights;
+    weights.lstm_W[2 * kHidden * kHidden] = 1.0f;
+    weights.lstm_R[2 * kHidden * kHidden] = 1.0f;
+    weights.dec_weight[0] = 1.0f;
+    SileroLSTMDecoder decoder;
+    std::string err;
+    REQUIRE(decoder.init(&weights, &err));
+    float input[kHidden] = {};
+    input[0] = 1;
+    const float first = decoder.infer(input);
+    CHECK(first > 0.5f);
+    CHECK(decoder.infer(input) > first);
+    decoder.reset();
+    CHECK(decoder.infer(input) == first);
+    input[0] = -1;
+    CHECK(decoder.infer(input) == 0.5f);
+
+    weights.lstm_W[2 * kHidden * kHidden] = -1.0f;
+    REQUIRE(decoder.init(&weights, &err));
+    CHECK(decoder.infer(input) == first);
 }

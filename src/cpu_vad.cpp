@@ -1,5 +1,5 @@
 #include "aico_log.h"
-#include "vad_common.h"
+#include "silero_cpu.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -8,6 +8,8 @@
 #include <vector>
 
 namespace {
+
+using aico_vad::SileroCPUVAD;
 
 constexpr const char* kDefaultWeightsPath = "/usr/lib/aico/models/silero_vad_6_2_lstm_decoder_weights.bin";
 
@@ -85,46 +87,6 @@ Args parse_args(int argc, char** argv) {
     }
     return args;
 }
-
-class SileroCPUVAD {
-public:
-    bool init(const std::string& weights_path, std::string* err) {
-        if (!weights_.load(weights_path, true, err)) {
-            return false;
-        }
-        if (!encoder_.init(&weights_, err)) {
-            return false;
-        }
-        if (!decoder_.init(&weights_.recurrent, err)) {
-            return false;
-        }
-        reset();
-        return true;
-    }
-
-    void reset() {
-        feature_extractor_.reset();
-        decoder_.reset();
-    }
-
-    bool infer(const int16_t* pcm, float* probability, std::string* err) {
-        feature_extractor_.compute(pcm, features_);
-        if (!encoder_.run(features_, encoder_out_, err)) {
-            return false;
-        }
-        *probability = decoder_.infer(encoder_out_);
-        feature_extractor_.update_context(pcm);
-        return true;
-    }
-
-private:
-    aico_vad::SileroWeights weights_;
-    aico_vad::STFTFeatureExtractor feature_extractor_;
-    aico_vad::SileroConvEncoder encoder_;
-    aico_vad::SileroLSTMDecoder decoder_;
-    float features_[aico_vad::kSTFTBins * aico_vad::kFeatureFrames];
-    float encoder_out_[aico_vad::kHidden];
-};
 
 bool run_benchmark(SileroCPUVAD* vad, const Args& args, std::string* err) {
     std::vector<std::vector<int16_t> > frames = aico_vad::make_benchmark_frames();

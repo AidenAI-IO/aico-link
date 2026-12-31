@@ -1,10 +1,4 @@
-#include "aico_log.h"
-#if defined(AICO_RKNN_FULL_RUNTIME)
-#include <rknn_api.h>
-#else
-#include "rknn_api_minimal.h"
-#endif
-#include "vad_common.h"
+#include "silero_rknn.h"
 
 #include <algorithm>
 #include <chrono>
@@ -28,56 +22,18 @@ namespace {
 
 constexpr int kSampleRate = 16000;
 constexpr int kFrameSamples = 512;
-constexpr int kSTFTSize = 256;
-constexpr int kSTFTHop = 128;
-constexpr int kSTFTBins = 129;
+using aico_vad::kSTFTSize;
+using aico_vad::kSTFTHop;
+using aico_vad::kSTFTBins;
 constexpr int kSileroContextSamples = 64;
 constexpr int kStateFloats = 2 * 1 * 128;
 constexpr int kMinInputFloats = kFrameSamples;
 constexpr uint32_t kMissingTensorIndex = 0xffffffffu;
 
-struct SplitStageTotals {
-    double stft_ms = 0.0;
-    double quant_ms = 0.0;
-    double rknn_ms = 0.0;
-    double dequant_ms = 0.0;
-    double decoder_ms = 0.0;
-    double context_ms = 0.0;
-    int frames = 0;
-
-    void reset() {
-        stft_ms = 0.0;
-        quant_ms = 0.0;
-        rknn_ms = 0.0;
-        dequant_ms = 0.0;
-        decoder_ms = 0.0;
-        context_ms = 0.0;
-        frames = 0;
-    }
-};
-
-double elapsed_ms(std::chrono::steady_clock::time_point start,
-                  std::chrono::steady_clock::time_point end) {
-    return std::chrono::duration_cast<std::chrono::duration<double, std::milli> >(end - start).count();
-}
-
-const char* tensor_type_name(rknn_tensor_type type) {
-    switch (type) {
-    case RKNN_TENSOR_FLOAT32: return "FP32";
-    case RKNN_TENSOR_FLOAT16: return "FP16";
-    case RKNN_TENSOR_INT8: return "INT8";
-    case RKNN_TENSOR_UINT8: return "UINT8";
-    case RKNN_TENSOR_INT16: return "INT16";
-    case RKNN_TENSOR_UINT16: return "UINT16";
-    case RKNN_TENSOR_INT32: return "INT32";
-    case RKNN_TENSOR_UINT32: return "UINT32";
-    case RKNN_TENSOR_INT64: return "INT64";
-    case RKNN_TENSOR_BOOL: return "BOOL";
-    case RKNN_TENSOR_INT4: return "INT4";
-    case RKNN_TENSOR_BFLOAT16: return "BF16";
-    default: return "UNKNOWN";
-    }
-}
+using aico_vad::SplitSileroVAD;
+using aico_vad::tensor_type_bytes;
+using aico_vad::tensor_storage_bytes;
+using aico_vad::tensor_type_name;
 
 const char* tensor_format_name(rknn_tensor_format format) {
     switch (format) {
@@ -107,39 +63,6 @@ std::string dims_string(const rknn_tensor_attr& attr) {
     }
     out << "]";
     return out.str();
-}
-
-uint32_t tensor_type_bytes(rknn_tensor_type type) {
-    switch (type) {
-    case RKNN_TENSOR_FLOAT32:
-    case RKNN_TENSOR_INT32:
-    case RKNN_TENSOR_UINT32:
-        return 4;
-    case RKNN_TENSOR_FLOAT16:
-    case RKNN_TENSOR_BFLOAT16:
-    case RKNN_TENSOR_INT16:
-    case RKNN_TENSOR_UINT16:
-        return 2;
-    case RKNN_TENSOR_INT8:
-    case RKNN_TENSOR_UINT8:
-    case RKNN_TENSOR_BOOL:
-        return 1;
-    case RKNN_TENSOR_INT64:
-        return 8;
-    default:
-        return 0;
-    }
-}
-
-uint32_t tensor_storage_bytes(const rknn_tensor_attr& attr) {
-    if (attr.size_with_stride > 0) {
-        return attr.size_with_stride;
-    }
-    if (attr.size > 0) {
-        return attr.size;
-    }
-    const uint32_t bytes_per_elem = tensor_type_bytes(attr.type);
-    return bytes_per_elem == 0 ? 0 : attr.n_elems * bytes_per_elem;
 }
 
 template <typename T>
@@ -367,6 +290,10 @@ public:
                          input_attrs_[input_index_].n_elems >= kSTFTBins * 3;
         if (feature_input_) {
             feature_frames_ = input_attrs_[input_index_].n_elems / kSTFTBins;
+            if (feature_frames_ > aico_vad::kFeatureFrames) {
+                *err = "too many STFT windows for one Silero frame";
+                return false;
+            }
             const uint32_t context_samples = feature_frames_ >= 4 ? kSileroContextSamples : 0;
             context_.assign(context_samples, 0.0f);
         }
@@ -389,9 +316,6 @@ public:
         } else {
             state_.assign(input_attrs_[state_input_index_].n_elems, 0.0f);
         }
-        if (feature_input_) {
-            prepare_stft_basis();
-        }
         if (!setup_io_mems(err)) {
             return false;
         }
@@ -410,6 +334,7 @@ public:
         std::fill(context_.begin(), context_.end(), 0.0f);
     }
 
+    void reset_for_benchmark() { reset(); }
     void set_profile_stages(bool) {}
     void reset_stage_totals() {}
     void print_stage_totals(const std::string&, int) const {}
@@ -822,23 +747,9 @@ private:
         }
     }
 
-    void prepare_stft_basis() {
-        stft_real_.assign(kSTFTBins * kSTFTSize, 0.0f);
-        stft_imag_.assign(kSTFTBins * kSTFTSize, 0.0f);
-        const float pi = 3.14159265358979323846f;
-        for (int freq = 0; freq < kSTFTBins; ++freq) {
-            for (int n = 0; n < kSTFTSize; ++n) {
-                const float window = 0.5f - 0.5f * std::cos((2.0f * pi * n) / kSTFTSize);
-                const float angle = (2.0f * pi * freq * n) / kSTFTSize;
-                stft_real_[freq * kSTFTSize + n] = window * std::cos(angle);
-                stft_imag_[freq * kSTFTSize + n] = window * -std::sin(angle);
-            }
-        }
-    }
-
     void compute_stft_features(const int16_t* pcm) {
         const int audio_samples = kFrameSamples + static_cast<int>(context_.size());
-        std::vector<float> padded(audio_samples + kSTFTSize / 4, 0.0f);
+        float padded[kFrameSamples + kSileroContextSamples + kSTFTSize / 4];
         int write_index = 0;
         for (uint32_t i = 0; i < context_.size(); ++i) {
             padded[write_index++] = context_[i];
@@ -851,19 +762,7 @@ private:
         }
 
         for (uint32_t frame = 0; frame < feature_frames_; ++frame) {
-            const int offset = frame * kSTFTHop;
-            for (int freq = 0; freq < kSTFTBins; ++freq) {
-                float real = 0.0f;
-                float imag = 0.0f;
-                const float* real_basis = &stft_real_[freq * kSTFTSize];
-                const float* imag_basis = &stft_imag_[freq * kSTFTSize];
-                for (int n = 0; n < kSTFTSize; ++n) {
-                    const float sample = padded[offset + n];
-                    real += sample * real_basis[n];
-                    imag += sample * imag_basis[n];
-                }
-                input_[freq * feature_frames_ + frame] = std::sqrt(real * real + imag * imag);
-            }
+            spectrum_.magnitude(padded + frame * kSTFTHop, input_.data() + frame, feature_frames_);
         }
     }
 
@@ -924,244 +823,7 @@ private:
     std::vector<uint8_t> h_bytes_;
     std::vector<uint8_t> c_bytes_;
     std::vector<uint8_t> sr_bytes_;
-    std::vector<float> stft_real_;
-    std::vector<float> stft_imag_;
-};
-
-class SplitSileroVAD {
-public:
-    ~SplitSileroVAD() {
-        release_encoder();
-    }
-
-    bool init(const std::string& encoder_path, const std::string& weights_path, std::string* err) {
-        encoder_path_ = encoder_path;
-        if (!weights_.load(weights_path, false, err)) return false;
-        if (!decoder_.init(&weights_.recurrent, err)) return false;
-        if (!init_encoder(err)) return false;
-        reset_cpu_state();
-        return true;
-    }
-
-    void reset() {
-        reset_cpu_state();
-    }
-
-    // Workaround: soft CPU reset alone leaves the same rknn ctx wedged on the
-    // next encoder rknn_run (enter with no leave). Rebuild encoder in-process;
-    // do not restart the helper process.
-    bool reset_runtime(std::string* err) {
-        const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
-        reset_cpu_state();
-        release_encoder();
-        if (!init_encoder(err)) {
-            return false;
-        }
-        const double reinit_ms = elapsed_ms(start, std::chrono::steady_clock::now());
-        AICO_LOG_INFO("protocol", "encoder_reinit_ok",
-                       "ctx=%llu reinit_ms=%.3f",
-                       static_cast<unsigned long long>(encoder_ctx_), reinit_ms);
-        return true;
-    }
-
-    void set_profile_stages(bool enabled) {
-        profile_stages_ = enabled;
-    }
-
-    void reset_stage_totals() {
-        stage_totals_.reset();
-    }
-
-    void print_stage_totals(const std::string& label, int frames) const {
-        if (!profile_stages_ || stage_totals_.frames == 0) {
-            return;
-        }
-        const double denom = static_cast<double>(stage_totals_.frames);
-        std::cout << std::fixed << std::setprecision(3)
-                  << "STAGES backend=" << label
-                  << " frames=" << frames
-                  << " measured_frames=" << stage_totals_.frames
-                  << " stft_ms=" << stage_totals_.stft_ms
-                  << " quant_ms=" << stage_totals_.quant_ms
-                  << " rknn_ms=" << stage_totals_.rknn_ms
-                  << " dequant_ms=" << stage_totals_.dequant_ms
-                  << " decoder_ms=" << stage_totals_.decoder_ms
-                  << " context_ms=" << stage_totals_.context_ms
-                  << " avg_stft_ms=" << (stage_totals_.stft_ms / denom)
-                  << " avg_quant_ms=" << (stage_totals_.quant_ms / denom)
-                  << " avg_rknn_ms=" << (stage_totals_.rknn_ms / denom)
-                  << " avg_dequant_ms=" << (stage_totals_.dequant_ms / denom)
-                  << " avg_decoder_ms=" << (stage_totals_.decoder_ms / denom)
-                  << " avg_context_ms=" << (stage_totals_.context_ms / denom)
-                  << std::endl;
-    }
-
-    bool infer(const int16_t* pcm, float* probability, std::string* err) {
-        SplitStageTotals* totals = profile_stages_ ? &stage_totals_ : nullptr;
-        std::chrono::steady_clock::time_point start;
-        if (totals) start = std::chrono::steady_clock::now();
-        feature_extractor_.compute(pcm, features_);
-        if (totals) {
-            const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
-            totals->stft_ms += elapsed_ms(start, now);
-            start = now;
-        }
-        if (!run_encoder(err, totals)) return false;
-        if (totals) start = std::chrono::steady_clock::now();
-        *probability = decoder_.infer(encoder_out_);
-        if (totals) {
-            const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
-            totals->decoder_ms += elapsed_ms(start, now);
-            start = now;
-        }
-        feature_extractor_.update_context(pcm);
-        if (totals) {
-            const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
-            totals->context_ms += elapsed_ms(start, now);
-            totals->frames++;
-        }
-        return true;
-    }
-
-private:
-    void reset_cpu_state() {
-        feature_extractor_.reset();
-        decoder_.reset();
-    }
-
-    void release_encoder() {
-        if (encoder_ctx_ == 0) {
-            input_mem_ = nullptr;
-            output_mem_ = nullptr;
-            return;
-        }
-        if (input_mem_) {
-            rknn_destroy_mem(encoder_ctx_, input_mem_);
-            input_mem_ = nullptr;
-        }
-        if (output_mem_) {
-            rknn_destroy_mem(encoder_ctx_, output_mem_);
-            output_mem_ = nullptr;
-        }
-        rknn_destroy(encoder_ctx_);
-        encoder_ctx_ = 0;
-    }
-
-    bool init_encoder(std::string* err) {
-        if (encoder_path_.empty()) {
-            *err = "encoder model path is empty";
-            return false;
-        }
-        int ret = rknn_init(&encoder_ctx_, const_cast<char*>(encoder_path_.c_str()), 0, 0, nullptr);
-        if (ret != RKNN_SUCC) {
-            encoder_ctx_ = 0;
-            *err = "encoder rknn_init failed: " + std::to_string(ret);
-            return false;
-        }
-        rknn_input_output_num io_num;
-        std::memset(&io_num, 0, sizeof(io_num));
-        rknn_query(encoder_ctx_, RKNN_QUERY_IN_OUT_NUM, &io_num, sizeof(io_num));
-        if (io_num.n_input < 1 || io_num.n_output < 1) {
-            release_encoder();
-            *err = "encoder model must have at least 1 input and 1 output";
-            return false;
-        }
-        std::memset(&input_attr_, 0, sizeof(input_attr_));
-        input_attr_.index = 0;
-        rknn_query(encoder_ctx_, RKNN_QUERY_NATIVE_INPUT_ATTR, &input_attr_, sizeof(input_attr_));
-        std::memset(&output_attr_, 0, sizeof(output_attr_));
-        output_attr_.index = 0;
-        rknn_query(encoder_ctx_, RKNN_QUERY_OUTPUT_ATTR, &output_attr_, sizeof(output_attr_));
-
-        AICO_LOG_DEBUG("split_encoder", "input_tensor_discovered",
-                        "elements=%u type=%s scale=%g zero_point=%d", input_attr_.n_elems,
-                        tensor_type_name(input_attr_.type), input_attr_.scale, input_attr_.zp);
-        AICO_LOG_DEBUG("split_encoder", "output_tensor_discovered",
-                        "elements=%u type=%s scale=%g zero_point=%d", output_attr_.n_elems,
-                        tensor_type_name(output_attr_.type), output_attr_.scale, output_attr_.zp);
-
-        input_attr_.pass_through = 1;
-        uint32_t in_bytes = tensor_storage_bytes(input_attr_);
-        input_mem_ = rknn_create_mem(encoder_ctx_, in_bytes);
-        if (!input_mem_ || !input_mem_->virt_addr) {
-            release_encoder();
-            *err = "encoder input mem alloc failed";
-            return false;
-        }
-        ret = rknn_set_io_mem(encoder_ctx_, input_mem_, &input_attr_);
-        if (ret != RKNN_SUCC) {
-            release_encoder();
-            *err = "encoder set input mem failed: " + std::to_string(ret);
-            return false;
-        }
-        uint32_t out_bytes = tensor_storage_bytes(output_attr_);
-        output_mem_ = rknn_create_mem(encoder_ctx_, out_bytes);
-        if (!output_mem_ || !output_mem_->virt_addr) {
-            release_encoder();
-            *err = "encoder output mem alloc failed";
-            return false;
-        }
-        ret = rknn_set_io_mem(encoder_ctx_, output_mem_, &output_attr_);
-        if (ret != RKNN_SUCC) {
-            release_encoder();
-            *err = "encoder set output mem failed: " + std::to_string(ret);
-            return false;
-        }
-        return true;
-    }
-
-    bool run_encoder(std::string* err, SplitStageTotals* totals) {
-        std::chrono::steady_clock::time_point start;
-        if (totals) start = std::chrono::steady_clock::now();
-        uint8_t* dst = static_cast<uint8_t*>(input_mem_->virt_addr);
-        for (int i = 0; i < aico_vad::kSTFTBins * aico_vad::kFeatureFrames; ++i) {
-            int32_t q = static_cast<int32_t>(
-                std::nearbyint(features_[i] / input_attr_.scale + input_attr_.zp));
-            if (q < -128) q = -128;
-            if (q > 127) q = 127;
-            dst[i] = static_cast<uint8_t>(static_cast<int8_t>(q));
-        }
-        if (totals) {
-            const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
-            totals->quant_ms += elapsed_ms(start, now);
-            start = now;
-        }
-        int ret = rknn_run(encoder_ctx_, nullptr);
-        if (ret != RKNN_SUCC) {
-            *err = "encoder rknn_run failed: " + std::to_string(ret);
-            return false;
-        }
-        if (totals) {
-            const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
-            totals->rknn_ms += elapsed_ms(start, now);
-            start = now;
-        }
-        const uint8_t* src = static_cast<const uint8_t*>(output_mem_->virt_addr);
-        for (int i = 0; i < aico_vad::kHidden; ++i) {
-            int8_t raw = static_cast<int8_t>(src[i]);
-            encoder_out_[i] = (static_cast<float>(raw) - output_attr_.zp) * output_attr_.scale;
-        }
-        if (totals) {
-            const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
-            totals->dequant_ms += elapsed_ms(start, now);
-        }
-        return true;
-    }
-
-    std::string encoder_path_;
-    rknn_context encoder_ctx_ = 0;
-    rknn_tensor_attr input_attr_;
-    rknn_tensor_attr output_attr_;
-    rknn_tensor_mem* input_mem_ = nullptr;
-    rknn_tensor_mem* output_mem_ = nullptr;
-
-    aico_vad::SileroWeights weights_;
-    aico_vad::STFTFeatureExtractor feature_extractor_;
-    aico_vad::SileroLSTMDecoder decoder_;
-    float features_[aico_vad::kSTFTBins * aico_vad::kFeatureFrames];
-    float encoder_out_[aico_vad::kHidden];
-    bool profile_stages_ = false;
-    SplitStageTotals stage_totals_;
+    aico_vad::SileroSpectrum spectrum_;
 };
 
 struct Args {
@@ -1222,7 +884,7 @@ bool run_benchmark(Vad* vad, const Args& args, const std::string& label, std::st
             return false;
         }
     }
-    vad->reset();
+    vad->reset_for_benchmark();
     vad->reset_stage_totals();
 
     const aico_vad::CPUUsage cpu_start = aico_vad::current_cpu_usage();
@@ -1280,20 +942,15 @@ int main(int argc, char** argv) {
             return 0;
         }
         std::cout << "READY" << std::endl;
-        bool encoder_used = false;
         while (true) {
             char command = 0;
             if (!read_exact(std::cin, &command, 1)) return 0;
             if (command == 'Q') return 0;
             if (command == 'R') {
-                // Initialization and the previous reset already leave a
-                // clean encoder until it has processed an audio frame.
-                if (encoder_used && !vad.reset_runtime(&err)) {
+                if (!vad.reset_stream(&err)) {
                     protocol_error(err);
-                    // Encoder was released; further F frames would null-deref.
                     return 1;
                 }
-                encoder_used = false;
                 std::cout << "OK" << std::endl;
                 continue;
             }
@@ -1301,7 +958,6 @@ int main(int argc, char** argv) {
             if (!read_exact(std::cin, reinterpret_cast<char*>(frame.data()), frame.size() * sizeof(int16_t)))
                 return 0;
             float probability = 0.0f;
-            encoder_used = true;
             if (!vad.infer(frame.data(), &probability, &err)) {
                 protocol_error(err);
                 continue;
