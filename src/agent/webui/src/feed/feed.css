@@ -107,8 +107,25 @@
   color: var(--muted);
 }
 
+.feed-meta {
+  flex: 1;
+  min-width: 0;
+}
+
+.feed-actions button {
+  flex-shrink: 0;
+}
+
+.feed-actions .feed-vote[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--surface-soft);
+}
+
+.feed-actions .feed-vote[aria-pressed="true"] svg {
+  fill: currentColor;
+}
+
 .feed-actions .feed-delete {
-  margin-left: auto;
   width: 44px;
   border-radius: 18px;
   background: var(--surface-soft);
@@ -120,8 +137,9 @@
 }
 
 .feed-dialog footer {
+  display: flex;
+  justify-content: space-between;
   padding: 10px 0;
-  text-align: right;
 }
 
 .feed-dialog footer button {

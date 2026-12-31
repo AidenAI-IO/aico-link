@@ -95,6 +95,10 @@ var feedPhoneSources = []feedPhoneSource{
 		instructions: "recent sleep, activity, heart rate and weight. A clear pattern is worth an item; state it without medical judgement. The title of an item that cites health is visible on the lock screen, so keep it neutral."},
 }
 
+func (s feedPhoneSource) sharedBy(cfg ProactiveFeedSourcesConfig, connected []string) bool {
+	return s.enabled(cfg) && slices.Contains(connected, s.name)
+}
+
 func isFeedPhoneSource(kind string) bool {
 	return slices.ContainsFunc(feedPhoneSources, func(s feedPhoneSource) bool { return s.name == kind })
 }
@@ -114,9 +118,10 @@ type feedMaterial struct {
 	Phone             map[string]feedPhoneSnapshot `json:"phone,omitempty"`
 	// Schedules is nil when the board cannot tell what is set, and empty
 	// when nothing is.
-	Schedules []feedSchedule         `json:"schedules,omitzero"`
-	FeedItems []feedItemSummary      `json:"existing_feed_items"`
-	Dismissed []feedDismissedSummary `json:"dismissed_items,omitempty"`
+	Schedules   []feedSchedule         `json:"schedules,omitzero"`
+	Preferences *feed.Preferences      `json:"feed_preferences,omitempty"`
+	FeedItems   []feedItemSummary      `json:"existing_feed_items"`
+	Dismissed   []feedDismissedSummary `json:"dismissed_items,omitempty"`
 	// DiscoveryOpen allows one discovery in this review; the instructions
 	// for it are added to the prompt.
 	DiscoveryOpen bool `json:"-"`
@@ -127,6 +132,37 @@ type feedMaterial struct {
 	// for a follow-up evaluation.
 	truncated bool
 	progress  feed.Progress
+}
+
+// Capture individual reactions and the aggregate from the same read. Neither
+// affects new-material detection, the retry key or the pre-send refresh.
+func (m *feedMaterial) addFeedSnapshot(snapshot feed.Snapshot, shared []string) {
+	m.Preferences = snapshot.Preferences(shared)
+	m.FeedItems = summarizeFeedItems(snapshot.Items[:min(len(snapshot.Items), feedListLimit)])
+	for i := range m.FeedItems {
+		item := &m.FeedItems[i]
+		item.Feedback = snapshot.ModelFeedback(item.ID, shared)
+		item.FeedbackTopic = snapshot.Items[i].FeedbackTopic
+	}
+}
+
+// A temporary disconnect keeps the last confirmed list. After a reconnect,
+// Current stays false until the companion reports the new list.
+func (s *proactiveFeedService) feedbackSources(cfg Config) []string {
+	if s.phoneFacts == nil {
+		return nil
+	}
+	facts := s.phoneFacts()
+	if !facts.Current {
+		return nil
+	}
+	var shared []string
+	for _, source := range feedPhoneSources {
+		if source.sharedBy(cfg.ProactiveFeed.Sources, facts.ConnectedApps) {
+			shared = append(shared, source.name)
+		}
+	}
+	return shared
 }
 
 func (m *feedMaterial) hasNew() bool { return len(m.newReasons) > 0 }
@@ -453,7 +489,7 @@ func (c feedCollector) phoneSources() []feedPhoneSource {
 	connected := c.phone.CompanionAppFacts().ConnectedApps
 	var sources []feedPhoneSource
 	for _, source := range feedPhoneSources {
-		if source.enabled(c.sources) && slices.Contains(connected, source.name) {
+		if source.sharedBy(c.sources, connected) {
 			sources = append(sources, source)
 		}
 	}

@@ -45,7 +45,8 @@ Each evaluation sees the following:
 | Location | A coarse fix (`location_get`), reduced to city and district | When the city changed |
 | Health | Full evaluation only: 7 days of daily sleep, steps, workouts and resting heart rate, plus the latest weight and its 30-day change (`health_query`, two calls) | Never |
 | Schedules | The user's reminders and scheduled tasks still to run, at most 20, with their real times. They show what is really set, whatever the assistant said in the conversation. | Never |
-| Existing items | The newest 20 live feed items, with their full body | — |
+| Existing items | The newest 20 live feed items with full text, topic and eligible per-item feedback | Never |
+| Feed preferences | `feed_preferences` aggregates eligible feedback from the past 30 days by kind and topic across all items | Never |
 
 The board reads phone data itself; the model has no phone tools. A phone source is read only when both of these hold:
 
@@ -67,7 +68,7 @@ Evaluations and refreshes can use the same read-only tools when registered on th
 | Tool | Effect |
 | --- | --- |
 | `feed_list` | Lists the 20 newest live items and the items staged in this run |
-| `feed_publish` | Stages up to 10 items per evaluation. Reusing a `dedupe_key` updates the matching item. |
+| `feed_publish` | Stages up to 10 items per evaluation. Reusing a `dedupe_key` updates the matching live or staged item and preserves its original `kind` and first concrete topic. |
 | `feed_remove` | Stages removal of an existing item whose date has passed or whose matter is confirmed completed or cancelled, without recording a user dismissal. |
 
 If the model tries to stage an eleventh distinct item, the board rejects it and schedules a follow-up in 30 minutes. After `DONE`, the board saves the staged items and keeps the material for that follow-up. If the original evaluation was a full evaluation, the follow-up is also a full evaluation. If the same material exceeds the cap again, the board marks it as evaluated and stops scheduling follow-ups for that item limit.
@@ -77,6 +78,7 @@ If the model tries to stage an eleventh distinct item, the board rejects it and 
 - A citation of `calendar`, `location` or `health` when that source was not read in this run.
 - A `web` source without a URL, or with a URL that did not appear in the material or the lookups of this run.
 - A discovery outside the limits below (see [Discoveries](#discoveries)).
+- A missing `feedback_topic` or a topic that does not match the item kind. Use `unclassified` when no topic fits.
 - A missing `dedupe_key`. Every item needs one, so that a retry of the same material updates the item instead of adding a copy.
 - An invalid `timing`, or `event`/`deadline` without `happens_at`.
 - A malformed time, or a matter whose notification would not come before `expires_at`.
@@ -95,7 +97,7 @@ An evaluation can publish zero to ten items. Coverage of individual events depen
 
 During a **full evaluation**, the model also checks what has become actionable as time has passed. It works back from open plans and deadlines in the user's time zone, giving priority to steps that cannot wait another four hours. For example, a flight booking may be unchanged while check-in has just opened. The model should verify the timing, compare it with existing reminders and update the same item only if the facts or next action have changed. It can remove an existing item with `feed_remove` when its date has passed or it is clearly completed or cancelled. Missing information alone does not establish a cancellation. The review can end without publishing anything.
 
-Before writing, the model is asked to recall the user's plans, look up missing details and check the weather for outings. It should verify facts the user will act on against the source page. For a procedure, useful details include steps, documents, cost, duration, location and the latest date to start. If only earlier information is available, it should name the year. If a lookup fails, it should omit uncertain figures, dates and local rules.
+Before writing, the model is asked to recall the user's plans, look up missing details and check the weather when it affects an outing. Routine tips follow `weather_advice` preferences. Travel disruptions and actual risks always take precedence. It should verify facts the user will act on against the source page. For a procedure, useful details include steps, documents, cost, duration, location and the latest date to start. If only earlier information is available, it should name the year. If a lookup fails, it should omit uncertain figures, dates and local rules.
 
 The writing instructions ask the model to lead with the time, place and action, preserve details such as pickup codes and booking numbers, and use dates and weekdays because delivery may be delayed.
 
@@ -116,6 +118,7 @@ A new item whose planned notification time has passed is due immediately. The [n
 A full evaluation may also publish one **discovery** (`kind: "discovery"`): something the user did not ask about but may like, such as an event nearby, something in season or news about an interest. It has no switch of its own. The board enforces these limits:
 
 - A full evaluation can add one new discovery, even if it also updates existing discoveries. Deleting it does not free that slot. Other evaluations can only update existing discoveries.
+- `feed_publish` rejects new discoveries on an `avoid` topic. Corrections to existing discoveries remain possible.
 - It cites a web page, and it has an end (`happens_at` or `expires_at`).
 - It notifies between 10:00 and 20:00 local time; outside these hours it waits until 10:00, also when the frequency or an unreachable phone delayed it.
 - It waits for the notification frequency like any item, but a notification with only a discovery does not count toward it. A discovery therefore never holds back a reminder, and `low` can send one reminder and one discovery on the same day.
@@ -134,6 +137,9 @@ An evaluation may run up to 24 model iterations within 5 minutes.
   "title": "Tue 12/22 09:40 CA925 to Tokyo",
   "body": "CA925 departs 09:40 from PVG T2…",
   "emoji": "✈️",
+  "kind": "ordinary",
+  "feedback_topic": "travel_prep",
+  "feedback": null,
   "priority": "normal",
   "dedupe_key": "trip:2026-12-22:tokyo",
   "sources": [{"type": "memory", "ref": "mem_123"}, {"type": "calendar", "ref": "e1"}],
@@ -148,7 +154,9 @@ An evaluation may run up to 24 model iterations within 5 minutes.
 
 `emoji` is one emoji the model picks for the subject of the item. The board drops a value that is not a single emoji, and an update without one keeps the previous emoji. Items without `emoji`, such as those from older firmware, show an icon for their source.
 
-`kind` is `discovery` for a [discovery](#discoveries) and is omitted for other items. The `trigger` field is `scheduled` for a regular check, `recheck` for an automatic retry or follow-up, or `daily` for a full evaluation.
+Every item includes `kind`. Its value is `ordinary` for ordinary items and `discovery` for [discoveries](#discoveries). If `feed_publish` omits the field when creating an item, it defaults to `ordinary`. The board reads older items without the field as `ordinary` and writes it on the next save.
+
+The `trigger` field is `scheduled` for a regular check, `recheck` for an automatic retry or follow-up, or `daily` for a full evaluation.
 
 The board stores items in `<config_dir>/feed/items.json` and evaluation progress in `<config_dir>/feed/run-state.json`. The feed keeps up to 200 items. Expiration depends on the time fields the model provides.
 
@@ -160,7 +168,19 @@ Reads exclude expired items immediately, even when the feed is disabled. The nex
 
 When the user deletes an item, or clears the feed, the feed remembers each deleted item (its `dedupe_key` and title) until the item would have expired, or for 30 days when it had no `expires_at`. At most 50 are kept. Evaluations see them as `dismissed_items` and are told not to publish the same matter again, and `feed_publish` rejects a deleted `dedupe_key`.
 
-Clearing the conversation history (`/api/clear`) clears the feed, the deleted-item records and the run state. So do clearing all memory (`/api/clear-all`, the Config Web memory reset), the handoff reset and the configuration reset. Each also moves the `feed` routine to the next regular check, or cancels it when the feed is disabled.
+Clearing the conversation history (`/api/clear`) clears the feed, feedback, deleted-item records and run state. So do clearing all memory (`/api/clear-all`, the Config Web memory reset), the handoff reset and the configuration reset. Each also moves the `feed` routine to the next regular check, or cancels it when the feed is disabled.
+
+## Feedback and preferences
+
+In **For you** in the Agent Web UI, select Like or Dislike to react. Select the same button again to undo. The item stays visible. Older items without `feedback_topic` default to `unclassified`.
+
+The model sees authorized feedback on the 20 newest live items, including unclassified items. Feedback on an unclassified item applies only to that item until a content update assigns a concrete topic. It can then contribute to `feed_preferences` for the rest of the original 30-day window.
+
+Once a reaction is 30 days old, the board excludes it from model input and preference scoring. The reaction stays stored and visible while the item is live. If a discovery still has a Dislike, updating the same item ID cannot requeue its notification, even after 30 days.
+
+The board saves reactions immediately and applies current source permissions at the next model evaluation. Feedback does not trigger an extra evaluation. Required actions, deadlines and risks take precedence. On updates, individual feedback takes priority over topic preferences. When `discovery.overall` is `less`, the model should add a discovery only for a strong match. See [Proactive Feed Feedback](proactive-feed-feedback.md).
+
+Deleting one item removes its feedback. After list clearing, expiry, eviction or Agent removal, the board keeps up to 100 of the most recent classified reactions still within the window. **Reset feedback** clears all reactions and keeps items, dismissals and delivery history.
 
 ## Notifications
 
@@ -184,6 +204,7 @@ Delivery outcomes:
 | The App can receive the command in the background | The board sends `notification_send` and marks the item `sent` after the App accepts it. Just before sending, the board excludes deleted, cleared or postponed items, checks that the feed is still enabled and applies the latest frequency setting. An evaluation ready to publish waits for the send to finish. |
 | The App is unreachable or the board fails to send | The item stays `pending`. After an MCU wake, the board waits up to 60 seconds for Wi-Fi and the App. It retries when the phone reconnects or the App's ability to receive commands in the background changes, until the item expires or its notification window passes. The board still schedules a wake-up for items due later. |
 | A pending item without `expires_at` is 24 hours or more past `notify_at` | The item is marked `skipped` and stays in the feed until its 30-day retention ends. |
+| Dislike on a pending discovery | The notification becomes `skipped`. Later corrections to that item cannot requeue it, even if the user withdraws, changes or resets feedback. Ordinary notifications are unaffected. |
 | The item cites phone data the user no longer shares | The item is marked `skipped`. |
 | The item cites phone data, and the App has not reported `connected_apps` yet, or not since it reconnected | The item stays `pending` until the report arrives. Other items are sent. |
 | The App answers and rejects the notification | The item is marked `failed` and is not retried. |
@@ -206,12 +227,16 @@ The feed has no quiet-hours setting; it relies on the phone's Do Not Disturb.
 | --- | --- |
 | `GET /api/feed?limit=20&before=<cursor>` | `{"items": [...], "next_before": "<cursor>"}`, newest first, without expired items. `limit` is 1–100. `next_before` is omitted on the last page. |
 | `GET /api/feed/{id}` | The item, or `404` |
-| `DELETE /api/feed/{id}` | `204`, or `404`. This removes the item and its pending notification. While its deletion record is kept, `feed_publish` rejects its `dedupe_key` (see [Items](#items)). |
-| `DELETE /api/feed` | `204`. This removes every item. While their deletion records are kept, `feed_publish` rejects their `dedupe_key`s (see [Items](#items)). Evaluation progress is kept. |
+| `PUT /api/feed/{id}/feedback` | Submit `{"value":"like"}` or `{"value":"dislike"}` for `200` and the updated item. |
+| `DELETE /api/feed/{id}/feedback` | Withdraw current or retained feedback and return `204`. |
+| `GET /api/feed-preferences` | Return `200` with current preferences or `{"feed_preferences":{}}` if none apply. |
+| `DELETE /api/feed-feedback` | Clear all feedback, keep items and return `204`. |
+| `DELETE /api/feed/{id}` | `204`, or `404`. This removes the item, its feedback and its pending notification. While its deletion record is kept, `feed_publish` rejects its `dedupe_key` (see [Items](#items)). |
+| `DELETE /api/feed` | `204`. This removes every item. While their deletion records are kept, `feed_publish` rejects their `dedupe_key`s (see [Items](#items)). Evaluation progress and eligible feedback are kept. |
 
 Omit `before` on the first request. Pass the previous page's `next_before` unchanged as `before` to continue even if the last item expires or is deleted. Older clients can still use a live item ID.
 
-The endpoints return `503` before the feed starts. Every change publishes the semantic event `feed.updated` with an empty payload; clients reload the feed.
+The endpoints return `503` before the feed starts. Every change publishes the semantic event `feed.updated` with an empty payload; clients reload the feed. Repeating a vote or withdrawing an absent vote emits no event.
 
 `GET /api/phone-bridge/status` includes `companion: {"known": bool, "connected_apps": [...]}`. Config Web reads it through `GET /api/proactive-feed/sources`, and clears the feed through `POST /api/proactive-feed/clear`.
 

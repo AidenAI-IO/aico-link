@@ -201,3 +201,52 @@ it("confirms deletion, retains items on failure and handles empty DELETE respons
     "/api/feed",
   ]);
 });
+
+it("sets, changes, withdraws and resets feedback without removing the item", async () => {
+  let feedback: string | null = null;
+  const writes: string[] = [];
+  vi.spyOn(window, "confirm").mockReturnValue(true);
+  vi.stubGlobal("fetch", async (url: string, options?: RequestInit) => {
+    if (!options?.method) return json({ items: [{ ...show, feedback }] });
+    writes.push(options.method + " " + url);
+    if (options.method === "PUT") {
+      feedback = JSON.parse(String(options.body)).value;
+      return json({ ...show, feedback });
+    }
+    feedback = null;
+    return new Response(null, { status: 204 });
+  });
+  render(
+    <Provider>
+      <FeedButton />
+    </Provider>,
+  );
+  fireEvent.click(button("For you"));
+  await screen.findByText(show.title);
+  const like = button("Like " + show.title);
+  const dislike = button("Dislike " + show.title);
+  for (const [control, value] of [
+    [like, "like"],
+    [dislike, "dislike"],
+    [dislike, null],
+    [like, "like"],
+    [button("Reset feedback"), null],
+  ] as const) {
+    fireEvent.click(control);
+    await waitFor(() => {
+      expect(feedback).toBe(value);
+      expect(like.getAttribute("aria-pressed")).toBe(String(value === "like"));
+      expect(dislike.getAttribute("aria-pressed")).toBe(
+        String(value === "dislike"),
+      );
+      expect(button("Reset feedback").hasAttribute("disabled")).toBe(false);
+    });
+  }
+  expect(writes).toEqual([
+    "PUT /api/feed/show/feedback",
+    "PUT /api/feed/show/feedback",
+    "DELETE /api/feed/show/feedback",
+    "PUT /api/feed/show/feedback",
+    "DELETE /api/feed-feedback",
+  ]);
+});

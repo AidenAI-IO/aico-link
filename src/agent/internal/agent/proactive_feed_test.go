@@ -924,9 +924,9 @@ func TestProactiveFeedWaitsForPhoneBeforeReadingIt(t *testing.T) {
 	h := newFeedHarness(t)
 	h.notifier.available = false
 	h.service.phoneWanted = func(Config, bool) bool { return true }
-	h.service.phoneReported = func() bool {
+	h.service.phoneFacts = func() CompanionFacts {
 		h.cfg.ProactiveFeed.Sources.Calendar = boolPtr(false)
-		return true
+		return CompanionFacts{Current: true}
 	}
 	h.service.routePoll = time.Millisecond
 	go func() {
@@ -1367,10 +1367,15 @@ func TestProactiveFeedValidatesDiscoveriesOutsideThePrompt(t *testing.T) {
 	h := newFeedHarness(t)
 	item := stagedFeedItem("Exhibition")
 	item.Kind = feed.KindDiscovery
+	item.FeedbackTopic = "exhibitions"
 	item.Sources = []feed.Source{{Type: feed.SourceWeb, Ref: "https://example.com/show"}}
 	end := h.clock.now().Add(24 * time.Hour)
 	item.ExpiresAt = &end
-	if _, err := h.store.Publish(item); err != nil {
+	saved, err := h.store.Publish(item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = h.service.SetFeedback(saved.ID, feed.Like); err != nil {
 		t.Fatal(err)
 	}
 	for range feedListLimit {
@@ -1383,7 +1388,10 @@ func TestProactiveFeedValidatesDiscoveriesOutsideThePrompt(t *testing.T) {
 		if slices.ContainsFunc(work.material.FeedItems, func(i feedItemSummary) bool { return i.DedupeKey == item.DedupeKey }) {
 			t.Fatal("old discovery unexpectedly included in prompt")
 		}
-		work.publish(feedAgentAction{Title: item.Title, Body: item.Body, DedupeKey: item.DedupeKey, Sources: []feedSourceArg{{Type: feed.SourceMemory}}})
+		if p := work.material.Preferences; p == nil || p.Discovery == nil || !slices.Equal(p.Discovery.Prefer, []string{"exhibitions"}) {
+			t.Fatalf("dropped feedback outside prompt: %+v", p)
+		}
+		work.publish(feedAgentAction{FeedbackTopic: "exhibitions", Title: item.Title, Body: item.Body, DedupeKey: item.DedupeKey, Sources: []feedSourceArg{{Type: feed.SourceMemory}}})
 		if len(work.staged) != 0 {
 			t.Fatal("old discovery lost its required web citation and end time")
 		}
@@ -1778,5 +1786,90 @@ func TestProactiveFeedAppliesRemovalsBeforePublishingAtCapacity(t *testing.T) {
 	}
 	if _, ok := h.store.Get(removeID); ok {
 		t.Fatal("removed item still present")
+	}
+}
+
+func TestProactiveFeedFeedbackDuringDiscoveryDelivery(t *testing.T) {
+	for _, first := range []string{"feedback", "dispatch"} {
+		t.Run(first, func(t *testing.T) {
+			h := newFeedHarness(t)
+			it := stagedFeedItem("Festival")
+			it.Kind, it.FeedbackTopic = feed.KindDiscovery, "live_music"
+			it.RefreshBeforeNotify = first == "feedback"
+			saved, err := h.store.Publish(it)
+			if err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			dislike := func() { _, err := h.service.SetFeedback(saved.ID, feed.Dislike); done <- err }
+			h.service.refresh = func(_ context.Context, it feed.Item, _ map[string]feedPhoneSnapshot, _ time.Time, _ *time.Location) (feed.Item, bool, error) {
+				dislike()
+				return it, false, nil
+			}
+			if first == "dispatch" {
+				h.notifier.onSend = func() { go dislike() }
+			}
+			h.service.deliver(context.Background(), h.cfg)
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("feedback did not complete")
+			}
+			got, _ := h.store.Get(saved.ID)
+			if first == "feedback" && (len(h.notifier.sent) != 0 || got.Notification.Status != feed.NotifySkipped) {
+				t.Fatalf("sent disliked discovery: %+v", got)
+			}
+			if first == "dispatch" && (len(h.notifier.sent) != 1 || got.Notification.Status != feed.NotifySent) {
+				t.Fatalf("lost completed delivery: %+v", got)
+			}
+		})
+	}
+}
+
+func TestProactiveFeedFeedbackVisibility(t *testing.T) {
+	h := newFeedHarness(t)
+	it := stagedFeedItem("Calendar")
+	it.FeedbackTopic = "schedule_assist"
+	it.Sources = []feed.Source{{Type: feed.SourceCalendar}}
+	saved, err := h.store.Publish(it)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = h.service.SetFeedback(saved.ID, feed.Like); err != nil {
+		t.Fatal(err)
+	}
+	facts := CompanionFacts{Known: true, Current: true, ConnectedApps: []string{"calendar"}}
+	h.service.phoneFacts = func() CompanionFacts { return facts }
+	h.saveState(feed.RunState{LastTickAt: h.clock.now().Add(-5 * time.Hour), LastFullEvalAt: h.clock.now().Add(-time.Hour)})
+	h.material = func() *feedMaterial { return &feedMaterial{} }
+	h.service.evaluateOnce(context.Background())
+	if h.evals != 0 {
+		t.Fatal("feedback alone caused an evaluation")
+	}
+	h.material = func() *feedMaterial { return &feedMaterial{newReasons: []string{"conversation"}} }
+	for _, tc := range []struct{ current, enabled, connected, visible bool }{
+		{true, true, true, true}, {false, true, true, false}, {true, false, true, false}, {true, true, false, false}, {true, true, true, true},
+	} {
+		facts.Current = tc.current
+		facts.ConnectedApps = nil
+		if tc.connected {
+			facts.ConnectedApps = []string{"calendar"}
+		}
+		h.cfg.ProactiveFeed.Sources.Calendar = boolPtr(tc.enabled)
+		h.clock.add(feed.TickInterval)
+		h.evaluate = func(_ context.Context, work *feedAgentRun) error {
+			m := work.material
+			if len(m.FeedItems) != 1 || (m.FeedItems[0].Feedback == feed.Like) != tc.visible || (m.Preferences != nil) != tc.visible {
+				t.Fatalf("permissions %+v: items=%+v preferences=%+v", tc, m.FeedItems, m.Preferences)
+			}
+			return nil
+		}
+		h.service.evaluateOnce(context.Background())
+	}
+	if h.evals != 5 {
+		t.Fatalf("evaluations = %d", h.evals)
 	}
 }
