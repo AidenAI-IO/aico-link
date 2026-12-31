@@ -177,8 +177,11 @@ tool-call pairs) and replaces the middle with one LLM summary message. See
 
 If the model returns a blank summary, the Agent retries the summary request
 up to twice with a shorter response instruction and more output space when
-available. If all three replies are blank and the request still fits the
-usable input budget, the Agent keeps the current history and skips further
+available. Retries shorten large historical tool arguments and results in
+the summary prompt only. Tool errors, results that must remain complete, and
+existing placeholders are preserved. The original messages remain available
+for archiving. If the summary is still blank and the request fits the usable
+input budget, the Agent keeps the current history and skips further
 threshold summaries for the rest of that run. These retries never replay GUI
 actions. The hard input limit and provider overflow checks still apply.
 

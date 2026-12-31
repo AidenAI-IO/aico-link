@@ -1827,6 +1827,72 @@ func TestSummaryRetryRespectsModelLimits(t *testing.T) {
 	}
 }
 
+func TestSummaryRetryShortensOnlyHistoricalToolPayloads(t *testing.T) {
+	args := "start-args " + strings.Repeat("payload ", 900) + " end-args"
+	output := strings.Repeat("long result ", 500)
+	placeholder := strings.Repeat("already pruned ", 50)
+	toolError := strings.Repeat("error detail ", 50)
+	required := strings.Repeat("instructions ", 50)
+	history := []messages.Message{
+		{Role: messages.MessageRoleSystem, Content: "system"},
+		{Role: messages.MessageRoleUser, Content: "old request"},
+		{Role: messages.MessageRoleToolCall, ToolCalls: []messages.ToolCall{
+			{ID: "old_call", Name: "edit_file", Arguments: args},
+			{ID: "other_call", Name: "read_file", Arguments: "small argument"},
+			{ID: "failed", Name: "shell"},
+			{ID: "skill", Name: "load_skill"},
+		}},
+		{Role: messages.MessageRoleToolResult, ToolResults: []messages.ToolResult{
+			{ToolCallID: "old_call", Name: "edit_file", Content: output, Meta: &messages.ToolResultMeta{Summary: "updated report"}},
+			{ToolCallID: "other_call", Name: "read_file", Content: placeholder, Meta: &messages.ToolResultMeta{Reason: "historical_prune"}},
+			{ToolCallID: "failed", Name: "shell", Content: toolError, Meta: &messages.ToolResultMeta{IsError: true}},
+			{ToolCallID: "skill", Name: "load_skill", Content: required, Meta: &messages.ToolResultMeta{RequiresComplete: true}},
+		}},
+		{Role: messages.MessageRoleAssistant, Content: "completed earlier task"},
+		{Role: messages.MessageRoleUser, Content: "current request"},
+		{Role: messages.MessageRoleAssistant, Content: "current answer"},
+	}
+	manager, err := contextmanager.NewContextManagerFromMessageList(t.TempDir(), history)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := manager.CloneMessageList()
+	// The first prompt's measured usage would cap both retries if reused after trimming.
+	helper := &scriptedModel{responses: []*llms.ContentResponse{
+		contentResponseWithInfo("", map[string]any{"prompt_tokens": 4000}),
+		contentResponse(" "), contentResponse("summary"),
+	}}
+	c := compactor.NewCompactor(compactor.DefaultProtectRule, &testModelResolver{model: helper, spec: model.ModelSpec{ContextWindow: 5000}})
+	var chunk pendingSessionChunk
+	_, changed, err := c.Compact(t.Context(), manager, &chunk)
+	if err != nil || !changed || len(helper.messages) != 3 {
+		t.Fatalf("calls=%d changed=%t err=%v", len(helper.messages), changed, err)
+	}
+	first := helper.messages[0]
+	if !runtimeModelCallContains(first, args) || !runtimeModelCallContains(first, output) {
+		t.Fatal("initial summary lost historical tool data")
+	}
+	for i, retry := range helper.messages[1:] {
+		if tokencounter.EstimateLLMMessageListTokens(retry) >= tokencounter.EstimateLLMMessageListTokens(first) || helper.maxTokens[i+1] <= 1000 {
+			t.Fatalf("retry %d did not recover input space, limits=%v", i+1, helper.maxTokens)
+		}
+		if runtimeModelCallContains(retry, args) || runtimeModelCallContains(retry, output) || runtimeModelCallContains(retry, "current request") {
+			t.Fatal("retry included full payloads or the current turn")
+		}
+		for _, want := range []string{
+			"old_call", "edit_file", "start-args", "end-args", "updated report", "small argument",
+			placeholder, toolError, required,
+		} {
+			if !runtimeModelCallContains(retry, want) {
+				t.Fatalf("retry lost %q", want)
+			}
+		}
+	}
+	if !reflect.DeepEqual(chunk.messages, original[2:4]) || !reflect.DeepEqual(manager.CloneMessageList(), original) {
+		t.Fatal("retry changed archived messages or the source session")
+	}
+}
+
 func TestEmptySummaryDefersOnlyThresholdCompaction(t *testing.T) {
 	manager := summaryTestContext(t)
 	before := manager.GetSessionID()

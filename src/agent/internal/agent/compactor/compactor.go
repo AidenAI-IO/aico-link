@@ -631,7 +631,7 @@ func historicalToolResultPlaceholder(result messages.ToolResult, call messages.T
 	if summary == "" {
 		summary = compactHistoricalSummary(result.Content)
 	} else {
-		summary = truncateRunes(summary, 512)
+		summary = truncateRunes(summary, historicalSummaryRunes)
 	}
 
 	reference := historicalToolResultReference{
@@ -647,15 +647,16 @@ func historicalToolResultPlaceholder(result messages.ToolResult, call messages.T
 	return string(data), summary
 }
 
+const historicalSummaryRunes = 512
+
 func compactHistoricalSummary(content string) string {
-	const maxRunes = 512
 	runes := []rune(strings.TrimSpace(content))
-	if len(runes) <= maxRunes {
+	if len(runes) <= historicalSummaryRunes {
 		return string(runes)
 	}
-	head := maxRunes / 2
-	tail := maxRunes - head
-	return fmt.Sprintf("%s\n... %d chars omitted ...\n%s", string(runes[:head]), len(runes)-maxRunes, string(runes[len(runes)-tail:]))
+	head := historicalSummaryRunes / 2
+	tail := historicalSummaryRunes - head
+	return fmt.Sprintf("%s\n... %d chars omitted ...\n%s", string(runes[:head]), len(runes)-historicalSummaryRunes, string(runes[len(runes)-tail:]))
 }
 
 func truncateRunes(value string, maxRunes int) string {
@@ -666,28 +667,59 @@ func truncateRunes(value string, maxRunes int) string {
 	return string(runes[:maxRunes])
 }
 
-func (c *Compactor) generateSummary(ctx context.Context, messageList []messages.Message) (string, error) {
+// Only shorten the text sent to the summary model. The same messages are
+// needed intact for chunk storage on success and continued execution on failure.
+func (c *Compactor) summaryTranscript(messageList []messages.Message, retry bool) string {
 	var transcript strings.Builder
 	for _, msg := range messageList {
 		label := c.transcriptLabel(msg)
 		switch msg.Role {
 		case messages.MessageRoleToolCall:
 			for _, call := range msg.ToolCalls {
-				fmt.Fprintf(&transcript, "[%s] tool_call_id: %s\n tool_call_name: %s\n tool_call_arguments: %s\n", label, call.ID, call.Name, call.Arguments)
+				args := call.Arguments
+				if retry && utf8.RuneCountInString(args) > historicalSummaryRunes {
+					args = shorterToolText(args, compactHistoricalSummary(args))
+				}
+				fmt.Fprintf(&transcript, "[%s] tool_call_id: %s\n tool_call_name: %s\n tool_call_arguments: %s\n", label, call.ID, call.Name, args)
 			}
 		case messages.MessageRoleToolResult:
 			for _, result := range msg.ToolResults {
-				fmt.Fprintf(&transcript, "[%s] tool_call_id: %s\n tool_call_name: %s\n tool_call_result: %s\n", label, result.ToolCallID, result.Name, result.Content)
+				content := result.Content
+				if retry {
+					content = summaryRetryToolResult(result)
+				}
+				fmt.Fprintf(&transcript, "[%s] tool_call_id: %s\n tool_call_name: %s\n tool_call_result: %s\n", label, result.ToolCallID, result.Name, content)
 			}
 		default:
 			fmt.Fprintf(&transcript, "[%s] %s\n", label, msg.Content)
 		}
 	}
-	if transcript.Len() == 0 {
-		return "", nil
-	}
+	return transcript.String()
+}
 
-	prompt := `
+func summaryRetryToolResult(result messages.ToolResult) string {
+	if meta := result.Meta; meta != nil {
+		if meta.IsError || meta.RequiresComplete ||
+			meta.Reason == historicalToolResultPruneReason || meta.Reason == currentTurnToolExchangePruneReason {
+			return result.Content
+		}
+	}
+	if utf8.RuneCountInString(result.Content) <= historicalSummaryRunes {
+		return result.Content
+	}
+	preview, _ := historicalToolResultPlaceholder(result, messages.ToolCall{})
+	return shorterToolText(result.Content, preview)
+}
+
+func shorterToolText(original, preview string) string {
+	if tokencounter.EstimateTextTokens(preview) < tokencounter.EstimateTextTokens(original) {
+		return preview
+	}
+	return original
+}
+
+func (c *Compactor) summaryPromptPrefix() string {
+	return `
 Please summarize the conversation in a concised summary. Template:
 ## Goal
 [What the user is trying to accomplish]
@@ -716,13 +748,18 @@ The summary is written at ` + c.now().Format(time.RFC3339) + `. Message labels s
 
 And here are the conversation details:
 
-` + transcript.String()
-	return c.requestSummary(ctx, prompt)
+`
 }
 
 // Reasoning can consume the entire output allowance before any visible text.
 // Retry only the summary, never the turn that may already have used tools.
-func (c *Compactor) requestSummary(ctx context.Context, prompt string) (string, error) {
+func (c *Compactor) generateSummary(ctx context.Context, messageList []messages.Message) (string, error) {
+	transcript := c.summaryTranscript(messageList, false)
+	if transcript == "" {
+		return "", nil
+	}
+	prefix := c.summaryPromptPrefix()
+	prompt := prefix + transcript
 	spec := c.Model.Spec()
 	var inputTokens int
 	for attempt, limit := range []int{800, 1600, 3200} {
@@ -734,10 +771,14 @@ func (c *Compactor) requestSummary(ctx context.Context, prompt string) (string, 
 		}
 		if attempt == 1 {
 			const hint = "\n\nReturn the summary directly. Keep each section brief and omit empty sections."
-			prompt += hint
-			if inputTokens > 0 {
+			retry := c.summaryTranscript(messageList, true)
+			if retry != transcript {
+				// The first response measured a different prompt. Re-estimate below.
+				inputTokens = 0
+			} else if inputTokens > 0 {
 				inputTokens += tokencounter.EstimateTextTokens(hint)
 			}
+			prompt = prefix + retry + hint
 		}
 		if attempt > 0 && spec.ContextWindow > 0 {
 			// Cap retries against the summary model's own window.
