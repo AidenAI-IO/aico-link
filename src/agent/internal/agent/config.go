@@ -909,6 +909,7 @@ type AgentConfig struct {
 	Timezone     string
 	Worker       bool
 	PreloadSkill string
+	Headless     bool
 }
 
 // MemoryConfig is used internally by the memory manager.

@@ -67,6 +67,9 @@ Prefer describing what you see before clicking.
 GUI Worker 的默认系统提示词包含已安装的 `device-cli` Skill 的完整指令，可直接操作设备，
 无需先调用 `skill_read`。其他 Skill 按需加载。已归档或与当前设备不兼容的 Skill 不会被预加载。
 
+Headless 基准测试的系统提示词会略去设备命令参考和 `device-cli` Skill。
+此模式仍可使用 `read_image` 读取本地图片，也可以运行 Shell 会话。
+
 `device-cli` 已包含原 `deeplink` 中的应用启动和 URL 打开说明。软件包不再内置
 `deeplink` 和 `device-operator`。升级后，启动同步仅在旧版 `SKILL.md` 仍与上次安装的
 内置版本一致时移除相应文件，保留本地修改。

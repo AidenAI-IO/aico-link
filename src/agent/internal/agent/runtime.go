@@ -2429,6 +2429,7 @@ func (r *Runtime) availableTools() []langtools.Tool {
 	if r == nil || r.toolSnapshot() == nil {
 		return nil
 	}
+	cfg := r.ConfigSnapshot()
 	tools := NewToolSpecs(r.toolSnapshot().All()).AgentToolsForPlatform(r.devicePlatformFromState())
 	filtered := tools[:0]
 	for _, tool := range tools {
@@ -2441,7 +2442,7 @@ func (r *Runtime) availableTools() []langtools.Tool {
 		if !builtInToolSpecMetadata[tool.Name()].UIOperation {
 			if shell, ok := tool.(*ShellTool); ok {
 				copy := *shell
-				copy.deviceCLI = true
+				copy.deviceCLI = !cfg.headlessBenchmark()
 				tool = &copy
 			}
 			filtered = append(filtered, tool)
@@ -2453,7 +2454,7 @@ func (r *Runtime) availableTools() []langtools.Tool {
 			tools = append(tools, tool)
 		}
 	}
-	return benchmarkHeadlessTools(r.ConfigSnapshot(), benchmarkMockTools(r.ConfigSnapshot(), r.filterPhoneBridgeAgentTools(tools)))
+	return benchmarkHeadlessTools(cfg, benchmarkMockTools(cfg, r.filterPhoneBridgeAgentTools(tools)))
 }
 
 // AvailableTools returns the runtime-filtered tools exposed to the
@@ -2845,14 +2846,20 @@ func (r *Runtime) buildExecutionProfile(skills *SkillManager, availableTools []l
 	// Scheduled and benchmark runs also have a Worker execution folder,
 	// but only GUI tasks need the full device-cli skill on every run.
 	worker := guiWorker || r.executionFolder != ""
-	rules := deviceCLIRoleRules()
+	headless := cfg.headlessBenchmark()
+	var rules []string
 	var preloadSkill string
-	if guiWorker {
-		preloadSkill = "device-cli"
+	if headless {
+		rules = []string{"No target device or companion app is connected. Use only the available tools and local files.", userInterventionRule}
 	} else {
-		rules = append(rules, "The device-cli skill holds further detail, such as split drags, clipboard routes, exit status and output formats. Read it with skill_read when a task needs that detail; the aico skill is not a substitute.")
+		rules = deviceCLIRoleRules()
+		if guiWorker {
+			preloadSkill = "device-cli"
+		} else {
+			rules = append(rules, "The device-cli skill holds further detail, such as split drags, clipboard routes, exit status and output formats. Read it with skill_read when a task needs that detail; the aico skill is not a substitute.")
+		}
 	}
-	if !worker && r.userController != nil {
+	if !headless && !worker && r.userController != nil {
 		rules = append(rules, "Handle ordinary requests yourself with the available tools, including device operations and routine lookups. Use create_agent_task only for work that should continue independently of this turn, such as an explicitly requested background task or a long-running independent lookup. For device-free lookups, and for work that needs only calendar, contacts, location or health data connected in the Aico App (state app_connected_apps), use kind=background. Updating an existing contact needs kind=gui. If background work reports that the App cannot be reached, create a kind=gui task for only the unfinished part. Name what was already created or deleted so it is not repeated, and if the result leaves a create in doubt, have the task check for it first. Do not delegate simply because a request needs tools or several steps. If a device command returns device_busy, tell the user the device is in use; do not retry in a loop, start duplicate work, or use another route to bypass the busy result. Do not duplicate work already underway; use the task coordination tools to check, update or cancel delegated work. Acceptance or progress is not completion. Report only what the final result confirms, including anything the user still needs to do.")
 	}
 	if cfg.supportsConact() {
@@ -2866,6 +2873,7 @@ func (r *Runtime) buildExecutionProfile(skills *SkillManager, availableTools []l
 			Timezone:     cfg.TimezoneOrDefault(),
 			Worker:       worker,
 			PreloadSkill: preloadSkill,
+			Headless:     headless,
 		},
 		skills,
 		availableTools,

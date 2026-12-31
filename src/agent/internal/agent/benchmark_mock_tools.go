@@ -135,10 +135,14 @@ func isBenchmarkDiscoveryCall(tool, input string) bool {
 	return json.Unmarshal([]byte(input), &args) == nil && (args.List || args.Action == "list")
 }
 
+func (cfg Config) headlessBenchmark() bool {
+	return cfg.Benchmark.Headless && cfg.Benchmark.Token != ""
+}
+
 // benchmarkHeadlessTools keeps unavailable hardware services out of memory/shell
 // evaluations. This is explicit container configuration, never inferred on devices.
 func benchmarkHeadlessTools(cfg Config, tools []langtools.Tool) []langtools.Tool {
-	if !cfg.Benchmark.Headless || cfg.Benchmark.Token == "" {
+	if !cfg.headlessBenchmark() {
 		return tools
 	}
 	result := make([]langtools.Tool, 0, len(tools))

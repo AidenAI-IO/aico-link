@@ -179,13 +179,13 @@ func (r ResolvedSkills) CatalogSummary() string {
 }
 
 func (m *SkillManager) CatalogSummary() string {
-	summary, _ := m.promptSkills("")
+	summary, _ := m.promptSkills("", false)
 	return summary
 }
 
 // Select preloaded instructions and discovery entries from the same snapshot.
 // A preloaded skill is not a discovery entry and does not consume a catalog slot.
-func (m *SkillManager) promptSkills(preload string) (summary, instructions string) {
+func (m *SkillManager) promptSkills(preload string, headless bool) (summary, instructions string) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	if m.index == nil || len(m.index.skills) == 0 {
@@ -201,6 +201,9 @@ func (m *SkillManager) promptSkills(preload string) (summary, instructions strin
 	lines := make([]string, 0, min(maxSkillCatalogEntries, len(names)))
 	hidden := 0
 	for _, name := range names {
+		if headless && name == "device-cli" {
+			continue
+		}
 		if normalizeSkillUsageState(usage[name].State) == SkillUsageStateArchived {
 			continue
 		}

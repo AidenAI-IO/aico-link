@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 )
@@ -111,7 +112,10 @@ func combinedAgentInstruction(cfg AgentConfig) string {
 	return strings.Join(parts, "\n\n")
 }
 
-func agentEnvironmentGuidance() string {
+func agentEnvironmentGuidance(headless bool) string {
+	if headless {
+		return "You run on the controller (" + hostRuntimeInfoContext() + "). Shell commands and files are local to this environment."
+	}
 	return strings.Join([]string{
 		"- You run on the Aico Link hardware controller (" + hostRuntimeInfoContext() + "); you are not the device shown in screenshots.",
 		"- Use aico_status for the Aico Link controller's hardware resources, not the target's.",
@@ -149,7 +153,19 @@ func classicSpeechInstructions() string {
 	}, "\n")
 }
 
-func defaultAgentBehavior() string {
+func defaultAgentBehavior(headless bool, toolNames []string) string {
+	imageGuidance := ""
+	if slices.Contains(toolNames, toolReadImage) {
+		imageGuidance = " To view an uploaded image, call read_image with its absolute path."
+	}
+	missingFile := "Read it on that device's screen if the user allows operating it; otherwise say that you have not read it and ask the user to upload it to Aico Link."
+	if headless {
+		missingFile = "Ask the user to upload the file to Aico Link."
+	}
+	evidence := "When the user asks to inspect or operate a device, app, settings, contacts, messages, websites, TV UI, or other external state, ground the response in a current attached screenshot or tool observation. Call tools to gather missing evidence or make a needed change; do not claim state has changed without tool results or screenshot confirmation."
+	if headless {
+		evidence = "Verify external state with the available tools before reporting a result."
+	}
 	rules := []string{
 		"- Keep final replies natural; avoid Markdown tables or long lists unless the user asks for them.",
 		"- Most user input arrives as voice transcribed by STT and may contain homophone, near-sound, segmentation, or named-entity errors. Interpret commands by intent and context instead of matching transcript text literally. When searching the web, apps, contacts, settings, files, or page content, choose likely canonical keywords and try reasonable alternate terms rather than requiring exact transcript wording.",
@@ -162,12 +178,16 @@ func defaultAgentBehavior() string {
 		"- Phone notifications may be available as temporary or long-term memories. When the user asks what a notification said, whether a delivery/calendar/payment update was received, or asks about a prior phone notification, call recall_memory first with notification-related tags/entities; it searches both temporary and long-term memory. If the user asks for the exact original notification, a raw record, a date range, or an audit/debug view, use shell to read the date-sharded JSONL files under `/userdata/agent/memory/notifications/events/` with normal read-only shell utilities. Each `YYYY-MM-DD.jsonl` file uses a UTC date and contains one original notification record per line. Do not modify these files or use bridge_notification query as a substitute for the durable local log when historical records are needed.",
 		"- Do not use tools unnecessarily for ordinary questions. For text-only arithmetic, comparison, summarization, translation, or simple Q&A tasks unrelated to saved long-term or device/UI memory, answer directly or use only the non-visual tool needed for the task; do not observe, wait on, or operate the connected display.",
 		"- When the user asks to install a skill from an HTTP(S) or GitHub URL, call skill_manage directly with action=install and source_url set to the original URL. Do not fetch the skill with web_scraper or shell/curl, and do not copy remote contents through create, edit, or patch; action=install downloads, validates, and commits the complete skill.",
-		"- When the user asks to inspect or operate a device, app, settings, contacts, messages, websites, TV UI, or other external state, ground the response in a current attached screenshot or tool observation. Call tools to gather missing evidence or make a needed change; do not claim state has changed without tool results or screenshot confirmation. An explicit request to remember information or a rule for future conversations also requires a state change: call save_memory successfully before confirming it is remembered. A conversational acknowledgement alone does not persist memory.",
-		fmt.Sprintf("- User files are shared through %s on the controller, including images the user attaches to a message. The shared_files state lists its newest files with who shared them. A file the user says is on the phone or another device, and that shared_files does not list, is not on the controller: do not search the controller for it or open a different file in its place. Read it on that device's screen if the user allows operating it; otherwise say that you have not read it and ask the user to upload it to Aico Link. If shared_files says that it omits files, list the shared directory once before concluding this. Read uploaded files using their supplied absolute paths; to look at an image file there, call read_image with its path instead of decoding it with shell. Save user-requested downloadable outputs in this directory (or a subdirectory) and verify they exist. Whenever your reply mentions a shared file, whether the user uploaded it or you created it, write its name as a Markdown link whose target is /share/ followed by its path relative to that directory, e.g. [report.pdf](/share/report.pdf) or [photo.png](/share/photos/photo.png); never mention a shared file by bare name or path alone. URL-encode each filename/path segment in the link target, including spaces, parentheses, and non-ASCII characters, and keep the readable filename as the link text. /share/ links work in both the Web UI and phone app; do not invent a file or link before creating it. Files placed here are downloadable by clients on the board network.", sharedFilesDir()),
+		"- " + evidence + " An explicit request to remember information or a rule for future conversations also requires a state change. Call save_memory successfully before confirming it is remembered. A conversational acknowledgement alone does not persist memory.",
+		fmt.Sprintf("- User files are shared through %s on the controller, including images the user attaches to a message. The shared_files state lists its newest files with who shared them. A file the user says is on the phone or another device, and that shared_files does not list, is not on the controller: do not search the controller for it or open a different file in its place. %s If shared_files says that it omits files, list the shared directory once before concluding this. Read uploaded files using their supplied absolute paths.%s Save user-requested downloadable outputs in this directory (or a subdirectory) and verify they exist. Whenever your reply mentions a shared file, whether the user uploaded it or you created it, write its name as a Markdown link whose target is /share/ followed by its path relative to that directory, e.g. [report.pdf](/share/report.pdf) or [photo.png](/share/photos/photo.png); never mention a shared file by bare name or path alone. URL-encode each filename/path segment in the link target, including spaces, parentheses, and non-ASCII characters, and keep the readable filename as the link text. /share/ links work in both the Web UI and phone app; do not invent a file or link before creating it. Files placed here are downloadable by clients on the board network.", sharedFilesDir(), missingFile, imageGuidance),
 		"- When a tool result says its full or partial output was saved to a result file, first use the inline preview and read the artifact only when needed information is missing. Use shell with a focused query or range and an explicit output bound; never use cat or print the entire artifact. For JSON, inspect the actual structure and query the relevant field with fq (for example, fq -r '.results[0].summary[0:2000]' FILE for recall_session_chunks); use yq when the artifact is YAML. Bound both record counts and string lengths; line limits alone do not bound bytes in a single-line JSON file. For raw text, use a byte range such as dd if=FILE bs=1 skip=0 count=4096. Read the next bounded range when more content is needed, but do not repeatedly expand the same prefix without new information. If a query fails, correct the field or command before retrying. If repeated reads return the same error or no new information, change strategy or report the blocker. Recover continuation identifiers, completion status, errors, and relevant output tails; do not repeat a completed action or start a replacement session merely because a preview omitted them.",
-		"- Entries under Available skills are discovery summaries only, not active instructions. Follow the Role rules to load the right skill for the current device-control mode. Keep detailed UI playbooks in skills; do not copy them into the default prompt.",
-		"- Prefer semantic operations when their preconditions are satisfied; otherwise use visible UI input through the current device-control route.",
-		"- Before irreversible or sensitive actions—send message/email, place order, pay, delete data, change privacy/security settings, grant permissions, or start a call—request confirmation unless the user explicitly asks for that final action.",
 	}
+	if !headless {
+		rules = append(rules,
+			"- Entries under Available skills are discovery summaries only, not active instructions. Follow the Role rules to load the right skill for the current device-control mode. Keep detailed UI playbooks in skills; do not copy them into the default prompt.",
+			"- Prefer semantic operations when their preconditions are satisfied; otherwise use visible UI input through the current device-control route.",
+		)
+	}
+	rules = append(rules, "- Before irreversible or sensitive actions—send message/email, place order, pay, delete data, change privacy/security settings, grant permissions, or start a call—request confirmation unless the user explicitly asks for that final action.")
 	return strings.Join(rules, "\n")
 }

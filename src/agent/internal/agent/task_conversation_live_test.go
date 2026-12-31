@@ -99,7 +99,7 @@ func TestTaskConversationMemoryLive(t *testing.T) {
 					ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 					defer cancel()
 					folder := t.TempDir()
-					initial := append([]messages.Message{{Role: messages.MessageRoleSystem, Content: "You are Aico.\n" + defaultAgentBehavior()}}, tc.history...)
+					initial := append([]messages.Message{{Role: messages.MessageRoleSystem, Content: "You are Aico.\n" + defaultAgentBehavior(false, nil)}}, tc.history...)
 					manager, err := contextmanager.NewContextManagerFromMessageList(folder, initial)
 					if err != nil {
 						t.Fatal(err)

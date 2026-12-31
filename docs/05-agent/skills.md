@@ -75,6 +75,10 @@ installed `device-cli` skill. The Worker can operate the device without first
 calling `skill_read`. Other skills load on demand. Archived or incompatible
 skills are not preloaded.
 
+Headless benchmarks omit the device command reference and the `device-cli`
+skill from the system prompt. They can still read local images with
+`read_image` and run shell sessions.
+
 `device-cli` includes the app launch and URL instructions previously provided
 by `deeplink`. The package no longer includes `deeplink` or `device-operator`.
 On upgrade, startup sync removes each old `SKILL.md` only if it still matches
