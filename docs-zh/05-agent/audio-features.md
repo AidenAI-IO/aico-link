@@ -44,7 +44,7 @@ Silero 进程进行 VAD。从 TinyASR 成功切换到云端识别后，Agent 会
 32 毫秒音频帧，打断检测仍逐帧进行。将 Smart Turn 的两个路径都留空，即可按
 `silence_ms`（默认 550 毫秒）静音断句。自定义 VAD 可执行文件仍使用独立 VAD 和
 整句 ASR。语音进程在会话之间保持常驻；在 CMA 为 100 MiB 的板上启用常驻
-RKNN 前，请先停止调试服务并关闭 UI Grounding。
+RKNN 前，请先关闭 UI Grounding。
 
 Classic（`stt`）会预加载选定的 Silero VAD 后端。设置
 `turn_detection_model_path` 或 `turn_detection_helper_path` 任一项时，Smart Turn

@@ -68,7 +68,7 @@ func (d *AudioDialog) ProcessVADBatch(samples []int16) ([]int16, error) {
 		}
 		samples = samples[sileroVADFrameSamples:]
 	}
-	if speech := d.vad.ConfirmedSpeech(); len(speech) >= classicFirstSamples {
+	if speech := d.vad.confirmedSpeech(); len(speech) >= classicFirstSamples {
 		return nil, s.advanceASR(speech)
 	}
 	return nil, nil

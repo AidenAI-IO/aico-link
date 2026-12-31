@@ -45,8 +45,8 @@ but returns only final text after speaker admission. Listening batches two
 32 ms frames; barge-in still checks every frame. Keep both Smart Turn paths
 empty for `silence_ms` endpointing (default 550 ms). A custom VAD executable
 keeps the separate VAD and one-shot ASR path. The worker stays loaded between
-sessions; stop the debugger and disable UI Grounding before using resident
-RKNN on the 100 MiB CMA board.
+sessions; disable UI Grounding before using resident RKNN on the 100 MiB
+CMA board.
 
 Classic (`stt`) preloads the selected Silero VAD backend. Smart Turn preloads
 after VAD if either `turn_detection_model_path` or `turn_detection_helper_path`

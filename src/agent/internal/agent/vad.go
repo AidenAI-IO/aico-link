@@ -381,9 +381,9 @@ func (v *AudioVAD) Speaking() bool {
 	return v.speaking
 }
 
-// ConfirmedSpeech is the current utterance after the minimum speech gate.
+// confirmedSpeech is the current utterance after the minimum speech gate.
 // This read-only view is valid only until the next Process, Flush or Reset.
-func (v *AudioVAD) ConfirmedSpeech() []int16 {
+func (v *AudioVAD) confirmedSpeech() []int16 {
 	if v.speechFrames < v.minSpeechFrames {
 		return nil
 	}

@@ -13,8 +13,8 @@ stops talking. This does not make the LLM offline.
 
 The separate `aico-tinyasr` repository owns
 the recognizer, protocol, benchmark and conversion tools. Its Classic build
-embeds [aico-vad](https://github.com/AidenAI-IO/aico-vad). The Go provider,
-session lifecycle and board debugger remain here. Selecting cloud STT uses
+embeds [aico-vad](https://github.com/AidenAI-IO/aico-vad). The Go provider
+and session lifecycle remain here. Selecting cloud STT uses
 standalone Silero instead of loading TinyASR.
 
 The default helper build runs on CPU. The optional RV1106 build
@@ -101,7 +101,7 @@ grep -E '^(MemAvailable|CmaAllocated|CmaTotal):' /proc/meminfo
 ./tinyasr_helper --benchmark < weather.pcm
 ```
 
-Before running Go tests or building the debugger directly, generate the
+Before running Go tests, generate the
 [embedded Agent web assets](../docs/01-getting-started/build.md) from
 the firmware root with `bash scripts/build-agent-webui.sh`.
 
@@ -142,8 +142,8 @@ AICO_TEST_TINYASR=rknn AICO_TEST_TINYASR_PACED=1 agent.test -test.v -test.run '^
 In a separate RV1106 Classic capture-loop A/B, a mock `audio_service` sent
 32 ms packets over a Unix socket: 256 quiet frames, then the weather fixture
 and trailing silence, twice per build. Both paths ended at 66,048 samples
-and returned the same words (punctuation varied). UI Grounding, Smart Turn,
-audio archiving and the debugger were off. The control used optimized
+and returned the same words (punctuation varied). UI Grounding, Smart Turn
+and audio archiving were off. The control used optimized
 standalone Silero, the previous socket and VAD IPC, and one-shot RKNN ASR.
 The combined worker used all 15 NPU encoder layers.
 
@@ -175,88 +175,9 @@ With the hybrid helper on `PATH` instead, the same
 measurements include Silero, the silence endpoint and transcription of
 66,048 samples. Neither measures live microphone latency.
 
-## Board microphone debugger
-
-This separate, temporary web service uses the board's `audio_service` socket,
-the existing RKNN Silero helper, and `tinyasr_helper --serve` beside the debug
-binary. Both the debugger and Classic keep the encoder, frontend and token
-projection resident. Do not run them together. Turn off UI Grounding before starting it, and
-avoid requesting explicit screenshot grounding during the test. The browser
-does not need microphone permission. The resident worker
-shares temporary NPU buffers across synchronous calls; it does not unload
-weights on pauses. Copy `benchmark.py` from `aico-tinyasr` and run
-`python3 benchmark.py --memory weather.pcm` on the board with the
-debugger stopped to compare worker RSS, swap and system CMA.
-Cross-build in the Go build environment:
-
-```sh
-cd src/agent
-GOOS=linux GOARCH=arm GOARM=7 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" \
-  -o ../../output/tinyasr/rknn/tinyasr-debug ./cmd/tinyasr-debug
-```
-
-Copy the hybrid bundle to a private directory on the board. From that
-directory, as the unprivileged board user with access to the audio socket:
-
-```sh
-systemd-run --user --collect --unit=tinyasr-debug --working-directory="$PWD" \
-  --property=LimitCORE=0 "$PWD/tinyasr-debug"
-```
-
-For the lower-CMA experiment, add `--setenv=TINYASR_CPU_LAYERS=4` before
-the executable. Restart the unit without that option for the faster all-NPU
-encoder. The **ASR backend** row should report `11 NPU + 4 CPU` in mixed
-mode. **Encoder layers** includes the time shown in **Of which CPU layers**.
-
-To test a new RKNN Silero executable without replacing the Agent's installed
-helper, add `--setenv=TINYASR_VAD_HELPER="$PWD/rknn_vad"` before the executable.
-The board integration test below also accepts `TINYASR_VAD_HELPER`. Leave it
-unset to use `/usr/lib/aico/rknn_vad`. Both use the installed encoder and weights.
-
-From the testing computer, keep an SSH forward open. Do not expose the
-microphone service to the LAN:
-
-```sh
-ssh -N -L 127.0.0.1:8877:127.0.0.1:8877 aico@<board-ip>
-```
-
-Open `http://127.0.0.1:8877/`. Before recording, select the silence threshold
-(250–2,000 ms, default 550 ms, rounded up to a 32 ms Silero frame) and mode:
-
-- **Continuous dictation** (page default): pauses finalize individual sentences
-  without closing the board microphone. Uninterrupted speech is split every
-  24 seconds to bound the model's history. Expand a sentence for its metrics
-  and token times. **Stop** finishes the last sentence and closes the mic.
-- **Single turn**: the first silence endpoint or 12 seconds ends the recording.
-
-Press **Record**, wait for **Listening** and speak near the board. **Cancel**
-discards the session. Closing the page also stops capture. The debugger sends
-the first 800 ms for recognition, then one 640 ms chunk at a time. Live
-transcript, tokens and timing are cumulative within each sentence. A short
-utterance may only produce a final result. Session history lives only on the
-page and is cleared by a new recording. Check that **Frontend backend** is
-`RKNN`; a legacy bundle without `models/frontend.rknn` runs this part on CPU.
-**Token projection** reports the joiner's backend and how many decisions
-were rechecked on the CPU because the two leading scores were close. A
-bundle without `models/joiner.rknn` uses the CPU for every decision.
-Live partial text is specific to the debugger; Classic decodes incrementally
-but publishes only the admitted final transcript. Token times are model emission
-times, not word boundaries. To end the session, run
-`systemctl --user stop tinyasr-debug` on the board and close the tunnel.
-The transient unit is not enabled at boot. The UI Grounding setting persists
-independently; turn it back on after stopping the debugger if desired.
-
-For a two-sentence regression check without opening the microphone, cross-build
-`go test -c` for `./cmd/tinyasr-debug` as `debug.test` using the ARM flags
-above. Stop the debugger first so that its resident model releases CMA. On
-the board, place `debug.test` beside `tinyasr_helper` and `weather.pcm`, then
-run `AICO_TEST_TINYASR=rknn ./debug.test -test.v -test.run '^TestBoardContinuous$'`.
-This feeds two copies of the fixture with a four-second pause through one
-mock audio session, the installed Silero VAD and the real resident decoder.
-
 ## Try in the Agent
 
-Stop the debugger and disable UI Grounding before loading the RKNN worker
+Disable UI Grounding before loading the RKNN worker
 on a 100 MiB CMA board. This configuration does not automatically unload
 other NPU models. Use an Agent built from this revision. Place `tinyasr_helper` in `/usr/lib/aico/`
 or on the Agent's trusted `PATH`, with the entire `models/` directory **relative to the binary**
