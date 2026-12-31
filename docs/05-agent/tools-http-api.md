@@ -182,7 +182,10 @@ curl -X POST http://127.0.0.1:8080/api/tools/weather \
 `aico_status` takes no arguments. It reports the Aico Link controller's hardware resources, not those of the connected phone or computer. It uses the same readings as the Web UI's **Hardware resources** panel: battery level, voltage and charge state, Wi-Fi addresses and RX/TX rates in bytes per second, CPU and NPU utilization, memory, CMA and disk usage. Each call samples CPU and Wi-Fi counters twice, about 250 ms apart. Unavailable readings are `null`; other readings remain available.
 
 A successful `screenshot` output typically includes `width`, `height`, `format`, `size`, and base64 JPEG `data`.
-`screenshot` accepts an optional `{"grounding":true}`; without it the screenshot is plain whatever the UI Grounding setting. When `ui_grounding_enabled` is on (the default), the post-action screenshots of `touch_gesture`, `keyboard_tap`, `quick_action`, `mouse_move`, `mouse_scroll`, `enter_text`, `open_app` and `open_url` are grounded the same way. The Agent then runs the UI-DETR component detector on the screenshot (see [UI grounding](ui-grounding.md)), draws numbered Set-of-Mark boxes on the returned image, and adds a `grounding` object, `{"elements":[{"id":1,"center":[x,y],"box":[x1,y1,x2,y2]},...]}` in normalized 0-1000 coordinates, the units `touch_gesture` takes, at most 50 elements, highest detector score first. `action_output` stays `ok`. Low-score, duplicate and screen-sized boxes are left out, so some controls may not be marked. If detection fails, the plain screenshot is returned and `grounding.error` gives the reason; on a device without the detector it says grounding is unavailable.
+Board firmware returns plain screenshots, including after actions. It ignores
+`ui_grounding_enabled` and does not ship the [UI Grounding](ui-grounding.md)
+detector. Legacy `{"grounding":true}` requests also return a plain screenshot,
+without a `grounding` field.
 If the display rotates before a coordinate action can be sent, the tool returns
 `is_error: true` with `tool_error.details.action_dispatched: false`. The `output`
 still carries the fresh screenshot so callers can choose new coordinates.

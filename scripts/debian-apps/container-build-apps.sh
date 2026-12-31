@@ -48,6 +48,7 @@ mkdir -p "${BUILD_DIR}" "${DIST_DIR}/bin" "${DIST_DIR}/lib" \
 
 bash "${REPO_ROOT}/scripts/debian-apps/container-build-ltvox.sh"
 bash "${REPO_ROOT}/scripts/debian-apps/container-build-ekho.sh"
+bash "${REPO_ROOT}/scripts/debian-apps/container-install-tinyasr.sh" "${DIST_DIR}"
 bash "${REPO_ROOT}/scripts/debian-apps/container-install-tailscale.sh" "${DIST_DIR}"
 
 ttyd_download=${BUILD_DIR}/${TTYD_ASSET}

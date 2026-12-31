@@ -39,12 +39,12 @@ Silero 进程进行 VAD。从 TinyASR 成功切换到云端识别后，Agent 会
 语音进程并释放模型内存。
 
 使用默认 Silero 可执行文件路径时，Classic `tinyasr` 会预加载**一个**
-[单独安装的语音进程](../../tinyasr/README.md)，同时运行 VAD 和简体中文识别。
+[固件内置的语音进程](../../tinyasr/README.md)，同时运行 VAD 和简体中文识别。
 确认语音后即开始增量识别，通过声纹准入后才返回最终文本。监听时每次处理两个
 32 毫秒音频帧，打断检测仍逐帧进行。将 Smart Turn 的两个路径都留空，即可按
 `silence_ms`（默认 550 毫秒）静音断句。自定义 VAD 可执行文件仍使用独立 VAD 和
-整句 ASR。语音进程在会话之间保持常驻；在 CMA 为 100 MiB 的板上启用常驻
-RKNN 前，请先关闭 UI Grounding。
+整句 ASR。语音进程在会话之间保持常驻。由于板端 100 MiB 的 CMA 内存池
+无法容纳两个模型同时常驻，固件不再包含 UI-DETR。
 
 Classic（`stt`）会预加载 Silero RKNN 编码器。设置
 `turn_detection_model_path` 或 `turn_detection_helper_path` 任一项时，Smart Turn

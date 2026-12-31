@@ -39,8 +39,9 @@ type ToolSet struct {
 	// RegisterPhoneBridge on any copy reaches enter_text's clipboard route.
 	enterTextBridge    *textInputBridge
 	skillInstallClient *http.Client
-	// uiGrounding reports the live ui_grounding_enabled setting to every
-	// post-action screenshot tool, including ones registered later.
+	// uiGrounding is an optional development hook for post-action screenshot
+	// tests. The shipped Agent never installs it, so it stays nil and every
+	// shipped post-action screenshot is plain.
 	uiGrounding func() bool
 }
 
@@ -344,10 +345,9 @@ func (s *ToolSet) RegisterEnterTextTool(models model.Model, deviceTypeFn func() 
 	s.applyUIGrounding()
 }
 
-// SetUIGroundingFunc installs the live ui_grounding_enabled setting. Every
-// screenshot the Agent takes by itself for the model (after input, bridge and
-// launch tools) is grounded while it reports true; the screenshot tool
-// follows only its own grounding argument.
+// SetUIGroundingFunc installs an optional development hook for post-action
+// screenshot tests. The shipped Agent never calls it; every screenshot it
+// takes for the model is plain.
 func (s *ToolSet) SetUIGroundingFunc(enabled func() bool) {
 	if s == nil {
 		return
@@ -356,13 +356,15 @@ func (s *ToolSet) SetUIGroundingFunc(enabled func() bool) {
 	s.applyUIGrounding()
 }
 
-// UIGroundingEnabled reports the live setting; false when none is installed.
+// UIGroundingEnabled reports the optional development hook; false when none is
+// installed, which is always the case in the shipped Agent.
 func (s *ToolSet) UIGroundingEnabled() bool {
 	return s != nil && s.uiGrounding != nil && s.uiGrounding()
 }
 
-// applyUIGrounding hands the live setting to every registered post-action
-// screenshot tool. Callers that register such a tool later call it again.
+// applyUIGrounding hands the optional development hook to every registered
+// post-action screenshot tool. Callers that register such a tool later call
+// it again.
 func (s *ToolSet) applyUIGrounding() {
 	if s == nil {
 		return

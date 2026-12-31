@@ -29,8 +29,7 @@ func TestWorkerStateHookUsesOnlyItsOwnConversation(t *testing.T) {
 		screen:       &screen.ScreenState{},
 		deviceTypeFn: func() string { return "macos" },
 	}
-	disabled := false
-	runtime := NewRuntimeWithDeps(Config{UIGroundingEnabled: &disabled}, nil, nil, &ToolSet{tools: map[string]langtools.Tool{"screenshot": screenshot}}, NewSkillIndex())
+	runtime := NewRuntimeWithDeps(Config{InputMode: "realtime"}, nil, nil, &ToolSet{tools: map[string]langtools.Tool{"screenshot": screenshot}}, NewSkillIndex())
 	shared, err := contextmanager.NewContextManagerFromMessageList(t.TempDir(), nil)
 	if err != nil {
 		t.Fatal(err)

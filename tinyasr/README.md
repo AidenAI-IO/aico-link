@@ -1,13 +1,12 @@
 # TinyASR integration for Aico Link
 
-TinyASR is an opt-in Classic provider. The standard firmware does not
-bundle `tinyasr_helper` or the recognition models. If you already have a
-compatible bundle, skip to [installation](#try-in-the-agent). Otherwise the
-build instructions require separate access to the helper sources.
+TinyASR is a bundled, opt-in Classic provider. The `aico-business` package
+installs the RV1106 worker, private RKNN runtime and Simplified Chinese models
+together. [Select it in the Agent](#try-in-the-agent) without downloading
+anything on the board. Updating firmware does not switch your STT provider.
 
-Install the matching Agent and `tinyasr_helper` together. When the default
-VAD executable path is selected, Classic preloads one worker for both the
-firmware Silero and single-pass Simplified Chinese ASR. The worker stays
+With the default VAD executable path, Classic preloads one worker for both
+Silero and single-pass Simplified Chinese ASR. The worker stays
 resident until the dialog is closed or replaced, not just until the user
 stops talking. This does not make the LLM offline.
 
@@ -49,6 +48,11 @@ the resident worker owns the model.
 
 ## Build and verify
 
+Normal firmware builds use the [pinned deployment inputs](../assets/business/tinyasr/README.md)
+and fetch the verified Chinese runtime pack during the Debian apps stage.
+They do not require the private helper sources, Rust or RKNN Toolkit2.
+The following steps are for rebuilding the deployment inputs.
+
 From the firmware repository root, with Python 3.10+, curl, ffmpeg, Rust 1.95 and a
 C++11 compiler, point to the two separate checkouts. `--vad-dir` is required
 for the Agent's combined worker. Keep `--output` to reuse firmware-local
@@ -80,12 +84,25 @@ firmware checkout's `output/tinyasr/probe`. Then from the firmware root:
 rustup target add armv7-unknown-linux-gnueabihf
 python3 "$ASR/build.py" --rknn --vad-dir "$VAD" --output output/tinyasr \
   --rknn-include third_party/rknpu2/v2.5.0/include \
-  --rknn-runtime assets/business/models/ui-detr
+  --rknn-runtime assets/business/tinyasr
 ```
 
 The compiler may warn about `+neon`; the upstream ARMv7 assembly needs it.
-Deploy the `output/tinyasr/rknn/` bundle. For the file test, also copy
-`output/tinyasr/weather.pcm` to the board alongside `tinyasr_helper`; the
+Check `arm-linux-gnueabihf-readelf -d output/tinyasr/rknn/tinyasr_helper`
+for `RUNPATH` set to `$ORIGIN`. When refreshing the pinned inputs, replace
+the helper, license and RKNN graphs together in `assets/business/tinyasr/`
+and regenerate `SHA256SUMS` there with:
+
+```sh
+sha256sum tinyasr_helper librknnmrt.so LICENSE.tinyasr models/*.rknn models/layers/*.rknn > SHA256SUMS
+```
+
+Keep the model revision and archive digest in
+`scripts/debian-apps/container-install-tinyasr.sh` in sync with `build.py`.
+For a development deployment, copy `assets/business/tinyasr/librknnmrt.so`
+beside `output/tinyasr/rknn/tinyasr_helper` and deploy that directory.
+For the file test, also copy `output/tinyasr/weather.pcm` to the board
+alongside `tinyasr_helper`; the
 fixture is not part of the bundle. Keep the unpacked model on disk rather
 than tmpfs on memory-constrained devices. Run the file test before enabling
 the provider. Check `MemAvailable` and the helper's
@@ -113,7 +130,7 @@ GOOS=linux GOARCH=arm GOARM=7 CGO_ENABLED=0 go test -c -ldflags="-s -w" \
 Copy the test bundle to a temporary directory on eMMC. Within that directory
 also copy `tests/config_web_live/fixtures/stt_weather_zh.wav` at the same
 relative path as in the repo. Use the RKNN build and the board's installed
-Silero model files. Stop other TinyASR workers and disable UI Grounding first:
+Silero model files. Stop other TinyASR workers first:
 
 ```sh
 export PATH="$PWD:$PATH"
@@ -160,13 +177,12 @@ measurements include Silero, the silence endpoint and transcription of
 
 ## Try in the Agent
 
-Disable UI Grounding before loading the RKNN worker
-on a 100 MiB CMA board. This configuration does not automatically unload
-other NPU models. Use an Agent built from this revision. Place `tinyasr_helper` in `/usr/lib/aico/`
-or on the Agent's trusted `PATH`, with the entire `models/` directory **relative to the binary**
-and `LICENSE.tinyasr` alongside it. Do not set a user-supplied command or model
-path in the configuration. Update the following sections in place, retaining
-the configured TTS provider and the other settings:
+In Config Web, choose **Voice → Classic → Speech to text → TinyASR**
+and select Chinese. Keep the configured TTS provider. The firmware omits
+UI-DETR to leave space for the worker in the board's 100 MiB CMA pool;
+old `ui_grounding_enabled` values have no effect.
+
+For manual configuration, update the following sections in place:
 
 ```toml
 [voice_settings.mode]

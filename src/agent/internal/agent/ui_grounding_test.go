@@ -303,8 +303,8 @@ func TestGroundingNativeAndLocalRenderUseSameCapture(t *testing.T) {
 		confidence float64
 		want       int
 	}{{1, 0}, {0, 2}, {0.75, 1}} {
-		opts := coordinateDebugScreenshotOptions{Grounding: true, Confidence: &tc.confidence}
-		raw, err := tool.Call(opts.groundingContext(context.Background()), `{"grounding":true}`)
+		ctx := context.WithValue(context.Background(), groundingConfidenceKey{}, float32(tc.confidence))
+		raw, err := tool.Call(ctx, `{"grounding":true}`)
 		var result screenshotResult
 		if err != nil || json.Unmarshal([]byte(raw), &result) != nil || result.Grounding == nil ||
 			result.Grounding.Error != "" || len(result.Grounding.Elements) != tc.want || client.requests != 0 {
@@ -506,10 +506,10 @@ func followupText(message llms.MessageContent) string {
 	return text.String()
 }
 
-// Every post-action screenshot (stable-wait and fixed-delay tools alike)
-// follows the live UI Grounding setting, and grounding goes into the state
-// message while the tool result keeps its own output.
-func TestPostActionScreenshotFollowsUIGroundingSetting(t *testing.T) {
+// Optional development hook: every post-action screenshot (stable-wait and
+// fixed-delay tools alike) follows the injected hook, and grounding goes into
+// the state message while the tool result keeps its own output.
+func TestPostActionScreenshotFollowsUIGroundingHook(t *testing.T) {
 	const width, height = 60, 120
 	jpegData, err := encodeJPEG(bytes.Repeat([]byte{240, 240, 240}, width*height), width, height, screenshotJPEGQuality)
 	if err != nil {
@@ -578,24 +578,20 @@ func TestPostActionScreenshotFollowsUIGroundingSetting(t *testing.T) {
 	}
 }
 
-// The screenshot attached to a user turn follows the live UI Grounding
-// setting, and its element list goes into the state message text in the
-// coordinates touch_gesture takes for the current model.
-func TestStateHookGroundsUserTurnScreenshotWhenEnabled(t *testing.T) {
+// The shipped runtime never grounds the screenshot attached to a user turn,
+// even if a development harness injects a detector.
+func TestStateHookUserTurnScreenshotStaysPlain(t *testing.T) {
 	const width, height = 60, 120
 	jpegData, err := encodeJPEG(bytes.Repeat([]byte{240, 240, 240}, width*height), width, height, screenshotJPEGQuality)
 	if err != nil {
 		t.Fatalf("encodeJPEG() error = %v", err)
 	}
 	for _, tc := range []struct {
-		name       string
-		enabled    bool
-		provider   string
-		wantCenter string // "" means no grounding
+		name     string
+		provider string
 	}{
-		{name: "on, normalized model", enabled: true, provider: "openai", wantCenter: `"center":[508.5,252.1]`},
-		{name: "on, Anthropic", enabled: true, provider: "anthropic", wantCenter: `"center":[508.5,252.1]`},
-		{name: "off", enabled: false, provider: "openai"},
+		{name: "normalized model", provider: "openai"},
+		{name: "Anthropic", provider: "anthropic"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			grounder := &fakeUIGrounder{boxes: []uiElementBox{{X1: 10, Y1: 20, X2: 50, Y2: 40, Score: 0.9}}}
@@ -609,9 +605,7 @@ func TestStateHookGroundsUserTurnScreenshotWhenEnabled(t *testing.T) {
 				deviceTypeFn: func() string { return "macos" },
 			}
 			tools := &ToolSet{tools: map[string]langtools.Tool{"screenshot": screenshot}}
-			enabled := tc.enabled
-			// The runtime installs the live ui_grounding_enabled setting.
-			runtime := NewRuntimeWithDeps(Config{InputMode: "realtime", UIGroundingEnabled: &enabled}, nil, nil, tools, NewSkillIndex())
+			runtime := NewRuntimeWithDeps(Config{InputMode: "realtime"}, nil, nil, tools, NewSkillIndex())
 			runtime.models = NewModelManager(ModelConfig{Provider: tc.provider, Model: "test-model"}, ProxyConfig{})
 			manager, err := contextmanager.NewContextManagerFromMessageList(t.TempDir(), nil)
 			if err != nil {
@@ -626,14 +620,8 @@ func TestStateHookGroundsUserTurnScreenshotWhenEnabled(t *testing.T) {
 			if state.Role != messages.MessageRoleState || len(state.Attachments) != 1 {
 				t.Fatalf("state message = %#v, want one screenshot attachment", state)
 			}
-			if tc.wantCenter == "" {
-				if strings.Contains(state.Content, "UI grounding") || grounder.width != 0 {
-					t.Fatalf("state content %q, detector ran = %v; want no grounding", state.Content, grounder.width != 0)
-				}
-				return
-			}
-			if !strings.Contains(state.Content, "UI grounding:") || !strings.Contains(state.Content, tc.wantCenter) {
-				t.Fatalf("state content %q, want grounding with %s", state.Content, tc.wantCenter)
+			if strings.Contains(state.Content, "UI grounding") || grounder.width != 0 {
+				t.Fatalf("state content %q, detector ran = %v; want plain screenshot", state.Content, grounder.width != 0)
 			}
 		})
 	}

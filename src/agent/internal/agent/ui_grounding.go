@@ -79,7 +79,8 @@ type helperUIGrounder struct {
 	// stateMu guards resident and starting, never held across blocking work.
 	stateMu sync.Mutex
 	// resident keeps the helper loaded with no idle exit, and loads it ahead
-	// of the first request. It follows the ui_grounding_enabled setting.
+	// of the first request. Optional development harnesses set it;
+	// the shipped Agent never starts the helper.
 	resident bool
 	// starting is the helper being started, so SetResident(false) can kill a
 	// load in progress instead of waiting for it.
@@ -99,9 +100,10 @@ type uiGroundingResidency interface {
 	SetResident(resident bool)
 }
 
-// setUIGroundingResident keeps the packaged detector loaded while UI
-// Grounding is on and releases it when the setting is turned off. It does
-// nothing on a device without the detector.
+// setUIGroundingResident keeps the packaged detector loaded for optional
+// development harnesses and releases it when they turn residency off. The
+// shipped Agent never calls it. It does nothing on a device without the
+// detector.
 func setUIGroundingResident(resident bool) {
 	if grounder, ok := defaultUIGrounder().(uiGroundingResidency); ok {
 		grounder.SetResident(resident)

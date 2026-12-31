@@ -638,9 +638,6 @@ export const messages: Record<string, Record<string, string>> = {
       'How long Aico waits before deep sleep when Keep wakeup is off.',
     'config.fields.agent.mcp_enabled.label': 'MCP',
     'config.fields.agent.mcp_enabled.help': 'When on, Agent tools can be used over MCP.',
-    'config.fields.agent.ui_grounding_enabled.label': 'Mark tappable elements automatically',
-    'config.fields.agent.ui_grounding_enabled.help':
-      'Helps Aico tap buttons and fields on screen more accurately.',
     'config.fields.agent.locale.label': 'Locale',
     'config.fields.agent.timezone.label': 'Time zone',
     'config.fields.agent.timezone.help':
@@ -1312,6 +1309,8 @@ export const messages: Record<string, Record<string, string>> = {
     'voice.type_tencent_asr': 'Tencent Cloud ASR',
     'voice.tts': 'Text to speech (TTS)',
     'voice.use_provider': 'Use this provider',
+    'voice.tinyasr_unavailable':
+      'The TinyASR helper or model is missing. Update the board firmware and reload this page, or select another speech-to-text provider.',
     'voice.speaker_caption': 'Voiceprint',
     'voice.speaker_gate': 'Voiceprint verification',
     'voice.speaker_gate_help':
@@ -1468,8 +1467,6 @@ export const messages: Record<string, Record<string, string>> = {
       'Summarize older chat at this threshold. 0 = Auto (0.8).',
     'conversation.fraction_invalid': 'Enter 0 or a decimal between 0 and 1',
     'conversation.tools': 'Tool Settings',
-    'conversation.ui_grounding': 'Auto-Label Tappable Elements',
-    'conversation.ui_grounding_help': 'Helps Aico click buttons and fields more accurately.',
     'conversation.reset': 'Reset Current Chat',
     'conversation.reset_confirm':
       'Reset the current conversation? This clears its history, feed items, reactions and pending feed notifications. Saved memories are kept.',
@@ -2080,8 +2077,6 @@ export const messages: Record<string, Record<string, string>> = {
       '关闭保持唤醒后，设备连续空闲多久会自动进入深度休眠。',
     'config.fields.agent.mcp_enabled.label': 'MCP',
     'config.fields.agent.mcp_enabled.help': '开启后可通过 MCP 调用 Agent 工具。',
-    'config.fields.agent.ui_grounding_enabled.label': '自动标注可点击元素',
-    'config.fields.agent.ui_grounding_enabled.help': '帮助 Aico 更准确地点击屏幕上的按钮和输入框。',
     'config.fields.agent.prompt.label': '提示词',
     'config.fields.agent.prompt.help':
       '追加在 Agent 内置指令之后，适合填写设备、项目或环境专用要求。',
@@ -2715,6 +2710,8 @@ export const messages: Record<string, Record<string, string>> = {
     'voice.type_tencent_asr': '腾讯云 ASR',
     'voice.tts': '文字转语音（TTS）',
     'voice.use_provider': '设为当前提供商',
+    'voice.tinyasr_unavailable':
+      'TinyASR 辅助程序或模型缺失。请更新板子固件后刷新页面，或选择其他语音识别提供商。',
     'voice.speaker_caption': '声纹',
     'voice.speaker_gate': '声纹校验',
     'voice.speaker_gate_help': '开启后，Classic 只接受已录入声纹的说话。建议先录入再打开。',
@@ -2860,8 +2857,6 @@ export const messages: Record<string, Record<string, string>> = {
       '上下文占用达到该比例时总结较早的对话，0 表示自动（0.8）',
     'conversation.fraction_invalid': '请输入 0，或 0 到 1 之间的小数',
     'conversation.tools': '工具设置',
-    'conversation.ui_grounding': '自动标注可点击元素',
-    'conversation.ui_grounding_help': '帮助 Aico 更准确地点击屏幕上的按钮和输入框。',
     'conversation.reset': '重置当前对话',
     'conversation.reset_confirm':
       '确定重置当前对话吗？对话历史、主动动态、动态反馈及待发通知将被清空。已保存的记忆会保留。',

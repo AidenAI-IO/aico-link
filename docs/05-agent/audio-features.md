@@ -39,14 +39,14 @@ record and its weights are installed. A successful switch from TinyASR to
 cloud STT stops the combined worker and releases its model memory.
 
 With the default Silero executables, Classic `tinyasr` preloads **one**
-[separately installed worker](../../tinyasr/README.md) for both VAD and
+[bundled worker](../../tinyasr/README.md) for both VAD and
 Simplified Chinese recognition. It decodes confirmed speech as it arrives,
 but returns only final text after speaker admission. Listening batches two
 32 ms frames; barge-in still checks every frame. Keep both Smart Turn paths
 empty for `silence_ms` endpointing (default 550 ms). A custom VAD executable
 keeps the separate VAD and one-shot ASR path. The worker stays loaded between
-sessions; disable UI Grounding before using resident RKNN on the 100 MiB
-CMA board.
+sessions. The firmware omits UI-DETR because both models cannot stay
+resident together in the board's 100 MiB CMA pool.
 
 Classic (`stt`) preloads the Silero RKNN encoder. Smart Turn preloads
 after VAD if either `turn_detection_model_path` or `turn_detection_helper_path`

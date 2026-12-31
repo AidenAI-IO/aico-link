@@ -1298,6 +1298,44 @@ provider = "fake"
 	}
 }
 
+// TestLoadRuntimeConfigIgnoresUIGroundingSetting covers the removed
+// ui_grounding_enabled setting: older files keep loading whether they saved
+// true or false, and the value is discarded at the config boundary.
+func TestLoadRuntimeConfigIgnoresUIGroundingSetting(t *testing.T) {
+	for _, value := range []string{"true", "false"} {
+		t.Run(value, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "agent.toml")
+			if err := os.WriteFile(path, []byte(`
+[conversation_settings.agent]
+ui_grounding_enabled = `+value+`
+max_iterations = 12
+
+[model_settings.model]
+provider = "fake"
+`), 0o644); err != nil {
+				t.Fatalf("write config: %v", err)
+			}
+
+			cfg, err := LoadRuntimeConfig(path)
+			if err != nil {
+				t.Fatalf("LoadRuntimeConfig() error = %v", err)
+			}
+			if cfg.MaxIterations != 12 {
+				t.Fatalf("MaxIterations = %d, want 12 from the same section", cfg.MaxIterations)
+			}
+
+			strictCfg, err := LoadConfig(path)
+			if err != nil {
+				t.Fatalf("LoadConfig() error = %v", err)
+			}
+			if strictCfg.MaxIterations != 12 {
+				t.Fatalf("strict MaxIterations = %d, want 12 from the same section", strictCfg.MaxIterations)
+			}
+		})
+	}
+}
+
 // TestLoadRuntimeConfigIgnoresLegacyCustomInstruction covers the removed
 // custom_instruction setting: an existing file that still carries the key must
 // keep loading, but the value can no longer override the built-in instruction.

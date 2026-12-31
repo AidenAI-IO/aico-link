@@ -8,6 +8,6 @@ https://github.com/airockchip/rknn-toolkit2/tree/2c723177a94fac65cbc036d722907dd
 Copyright (c) 2026 Rockchip Electronics Co., Ltd. All rights reserved.
 The header retains its upstream copyright notice and terms.
 
-`ui_grounding_helper` uses this header. Its matching private runtime, provenance
-and checksums are in `assets/business/models/ui-detr/`. Existing RKNN 2.3.2
+`tinyasr_helper` uses this header. Its matching private runtime, provenance
+and checksums are in `assets/business/tinyasr/`. Existing RKNN 2.3.2
 consumers are unchanged.

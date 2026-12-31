@@ -250,7 +250,6 @@ func DefaultConfig() Config {
 		VoiceSpeakerStoreDir:       defaultSpeakerStoreDir,
 		VoiceSpeakerMaxProfiles:    defaultSpeakerMaxProfiles,
 		MCPEnabled:                 defaultBoolPtr(true),
-		UIGroundingEnabled:         defaultBoolPtr(true),
 		MCPShellEnabled:            defaultBoolPtr(false),
 		VoiceStreamingTTSEnabled:   defaultBoolPtr(true),
 		VoiceToolCallSpeech:        defaultBoolPtr(true),

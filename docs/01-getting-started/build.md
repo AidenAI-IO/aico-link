@@ -87,6 +87,11 @@ The app bundle includes [LtVox](../../scripts/debian-apps/ltvox/README.md)
 with embedded U16 voices. After building the Docker image, run
 `scripts/debian-apps/build-apps.sh ltvox` to rebuild just the default Classic TTS engine.
 
+The apps stage downloads and verifies the pinned TinyASR `zh.tzf.gz` from
+Hugging Face, caching it in `.cache/debian-apps/tinyasr/`. Packaging combines
+the unpacked decoder with the [RV1106 worker and graphs](../../assets/business/tinyasr/README.md).
+The board needs no model download.
+
 The application stage also builds the pinned Ekho 9.0 source with the American
 English Flite SLT female-voice patch and stages Mandarin data for `aico-business`.
 To rebuild only Ekho, run `scripts/debian-apps/build-apps.sh builder` followed by
