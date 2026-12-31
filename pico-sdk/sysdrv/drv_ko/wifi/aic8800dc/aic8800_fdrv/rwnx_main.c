@@ -14,6 +14,8 @@
 #include <linux/pci.h>
 #include <linux/inetdevice.h>
 #include <net/cfg80211.h>
+#include <net/arp.h>
+#include <net/ndisc.h>
 #include <net/ip.h>
 #include <linux/etherdevice.h>
 #include <linux/netdevice.h>
@@ -2225,6 +2227,58 @@ static void rwnx_cfgp2p_stop_p2p_device(struct wiphy *wiphy,
 	return;
 }
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
+/*
+ * cfg80211 never expires the entry of the associated AP, and a scan often
+ * misses that AP on a weak link. Its last good level then outranks every
+ * other AP and blocks roaming. mac80211 updates the entry on each beacon.
+ * This firmware keeps beacons to itself, so refresh the entry before a scan.
+ * A frame received during the scan still replaces this value.
+ */
+static void rwnx_refresh_connected_bss(struct rwnx_hw *rwnx_hw,
+				       struct rwnx_vif *vif)
+{
+	struct cfg80211_inform_bss data = {
+		.scan_width = NL80211_BSS_CHAN_WIDTH_20,
+	};
+	struct mm_get_sta_info_cfm cfm = {};
+	const struct cfg80211_bss_ies *ies;
+	struct cfg80211_bss *bss, *updated = NULL;
+	struct rwnx_sta *ap = vif->sta.ap;
+
+	if (vif->wdev.iftype != NL80211_IFTYPE_STATION || !ap ||
+	    atomic_read(&vif->drv_conn_state) != RWNX_DRV_STATUS_CONNECTED)
+		return;
+	if (rwnx_send_get_sta_info_req(rwnx_hw, ap->sta_idx, &cfm) ||
+	    (s8)cfm.rssi >= 0)
+		return;
+
+	bss = cfg80211_get_bss(rwnx_hw->wiphy, NULL, ap->mac_addr,
+			       vif->sta.ssid, vif->sta.ssid_len,
+			       IEEE80211_BSS_TYPE_ESS, IEEE80211_PRIVACY_ANY);
+	if (!bss)
+		return;
+
+	data.chan = bss->channel;
+	data.signal = (s8)cfm.rssi * 100;
+	data.boottime_ns = ktime_get_boottime_ns();
+	rcu_read_lock();
+	ies = rcu_dereference(bss->ies);
+	if (ies)
+		updated = cfg80211_inform_bss_data(rwnx_hw->wiphy, &data,
+						   CFG80211_BSS_FTYPE_UNKNOWN,
+						   bss->bssid, ies->tsf,
+						   bss->capability,
+						   bss->beacon_interval,
+						   ies->data, ies->len,
+						   GFP_ATOMIC);
+	rcu_read_unlock();
+	if (updated)
+		cfg80211_put_bss(rwnx_hw->wiphy, updated);
+	cfg80211_put_bss(rwnx_hw->wiphy, bss);
+}
+#endif
+
 /**
  * @scan: Request to do a scan. If returning zero, the scan request is given
  *	the driver, and will be valid until passed to cfg80211_scan_done().
@@ -2270,12 +2324,21 @@ static int rwnx_cfg80211_scan(struct wiphy *wiphy,
 		return -EBUSY;
 	}
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
+	rwnx_refresh_connected_bss(rwnx_hw, rwnx_vif);
+#endif
 	rwnx_hw->scan_request = request;
 	error = rwnx_send_scanu_req(rwnx_hw, rwnx_vif, request);
-	if (error)
-		return error;
-
-	return 0;
+	if (error) {
+		/* cfg80211 owns a rejected request. There will be no scan-done
+		 * notification to clear the driver's busy flag in this case.
+		 */
+		rwnx_hw->scan_request = NULL;
+		scanning = 0;
+		if (net_ratelimit())
+			netdev_warn(rwnx_vif->ndev, "scan submission failed: %d\n", error);
+	}
+	return error;
 }
 
 bool key_flag = false;
@@ -2776,16 +2839,18 @@ rwnx_cfg80211_sched_scan_start(struct wiphy *wiphy, struct net_device *dev,
 		}
 	}
 
-	rwnx_hw->is_sched_scan = true;
-
 	if (scanning) {
 		AICWFDBG(LOGERROR, "%s scanning, about it", __func__);
 		kfree(scan_request);
 		return -EBUSY;
-	} else {
-		ret = rwnx_cfg80211_scan(wiphy, scan_request);
 	}
 
+	rwnx_hw->is_sched_scan = true;
+	ret = rwnx_cfg80211_scan(wiphy, scan_request);
+	if (ret) {
+		rwnx_hw->is_sched_scan = false;
+		kfree(scan_request);
+	}
 	return ret;
 }
 #endif //CONFIG_SCHED_SCAN
@@ -3256,6 +3321,69 @@ void apm_probe_sta_work_process(struct work_struct *work)
 #endif
 	rwnx_vif->sta_probe.probe_id++;
 }
+
+struct rwnx_neigh_retry {
+	struct net_device *dev;
+	unsigned long associated_at;
+	/* Bound extra work on the association path, even on a busy LAN. */
+	struct neighbour *pending[8];
+	unsigned int count;
+};
+
+/*
+ * A reassociation drops carrier. Linux evicts the old neighbours and a
+ * probe sent during that gap never reaches the AP. Only collect unresolved
+ * entries with queued traffic from before the new association. Transmitting
+ * under the table lock held by neigh_for_each could re-enter the table.
+ */
+static void rwnx_collect_pending_neigh(struct neighbour *n, void *data)
+{
+	struct rwnx_neigh_retry *retry = data;
+
+	if (n->dev != retry->dev || retry->count == ARRAY_SIZE(retry->pending))
+		return;
+
+	read_lock(&n->lock);
+	if (!n->dead && n->nud_state == NUD_INCOMPLETE && n->ops->solicit &&
+	    !skb_queue_empty(&n->arp_queue) &&
+	    time_before_eq(n->updated, retry->associated_at))
+		retry->pending[retry->count++] = neigh_clone(n);
+	read_unlock(&n->lock);
+}
+
+static void rwnx_retry_link_neighbours(struct rwnx_vif *vif)
+{
+	struct rwnx_neigh_retry retry = {
+		.dev = vif->ndev,
+		/* Only the first port authorization after association qualifies. */
+		.associated_at = xchg(&vif->sta.associated_at, 0UL),
+	};
+	unsigned int i, probes = 0;
+
+	if (!retry.associated_at || !netif_carrier_ok(vif->ndev))
+		return;
+	neigh_for_each(&arp_tbl, rwnx_collect_pending_neigh, &retry);
+#if IS_BUILTIN(CONFIG_IPV6)
+	neigh_for_each(&nd_tbl, rwnx_collect_pending_neigh, &retry);
+#endif
+
+	/* Use the protocol's normal source address selection. Keep the
+	 * original retry timer and probe budget intact if this probe is lost.
+	 */
+	for (i = 0; i < retry.count; i++) {
+		struct neighbour *n = retry.pending[i];
+
+		if (READ_ONCE(n->nud_state) == NUD_INCOMPLETE) {
+			n->ops->solicit(n, NULL);
+			probes++;
+		}
+		neigh_release(n);
+	}
+	if (probes)
+		netdev_info(vif->ndev, "neighbour probes after association: %u\n",
+			    probes);
+}
+
 /**
  * @change_station: Modify a given station. Note that flags changes are not much
  *	validated in cfg80211, in particular the auth/assoc/authorized flags
@@ -3390,12 +3518,15 @@ static int rwnx_cfg80211_change_station(struct wiphy *wiphy,
 		}
 	}
 
-	if (params->sta_flags_mask & BIT(NL80211_STA_FLAG_AUTHORIZED))
-		rwnx_send_me_set_control_port_req(
-			rwnx_hw,
-			(params->sta_flags_set &
-			 BIT(NL80211_STA_FLAG_AUTHORIZED)) != 0,
-			sta->sta_idx);
+	if (params->sta_flags_mask & BIT(NL80211_STA_FLAG_AUTHORIZED)) {
+		bool opened = params->sta_flags_set & BIT(NL80211_STA_FLAG_AUTHORIZED);
+		int ret;
+
+		ret = rwnx_send_me_set_control_port_req(rwnx_hw, opened, sta->sta_idx);
+		if (!ret && opened && vif->wdev.iftype == NL80211_IFTYPE_STATION &&
+		    sta == vif->sta.ap)
+			rwnx_retry_link_neighbours(vif);
+	}
 
 	if (RWNX_VIF_TYPE(vif) == NL80211_IFTYPE_MESH_POINT) {
 		if (params->sta_modify_mask & STATION_PARAM_APPLY_PLINK_STATE) {
@@ -4670,10 +4801,17 @@ static int rwnx_fill_station_info(struct rwnx_sta *sta, struct rwnx_vif *vif,
 	struct rwnx_sta_stats *stats = &sta->stats;
 	struct rx_vector_1 *rx_vect1 = &stats->last_rx.rx_vect1;
 	union rwnx_rate_ctrl_info *rate_info;
-	struct mm_get_sta_info_cfm cfm;
+	struct mm_get_sta_info_cfm cfm = {};
+	int ret;
 
-	rwnx_send_get_sta_info_req(vif->rwnx_hw, sta->sta_idx, &cfm);
+	ret = rwnx_send_get_sta_info_req(vif->rwnx_hw, sta->sta_idx, &cfm);
+	if (ret)
+		return ret;
 	sinfo->tx_failed = cfm.txfailed;
+	if (vif->wdev.iftype == NL80211_IFTYPE_STATION && vif->sta.ap == sta) {
+		sinfo->beacon_loss_count = READ_ONCE(vif->sta.beacon_losses);
+		sinfo->filled |= BIT_ULL(NL80211_STA_INFO_BEACON_LOSS);
+	}
 	rate_info = (union rwnx_rate_ctrl_info *)&cfm.rate_info;
 
 	AICWFDBG(
@@ -4966,9 +5104,8 @@ static int rwnx_cfg80211_dump_station(struct wiphy *wiphy,
 #endif
 #endif
 
-	if (sta) {
-		rwnx_fill_station_info(sta, rwnx_vif, sinfo);
-	}
+	if (sta)
+		return rwnx_fill_station_info(sta, rwnx_vif, sinfo);
 
 	return 0;
 }

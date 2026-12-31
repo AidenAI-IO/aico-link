@@ -337,6 +337,8 @@ struct rwnx_vif {
 			u8 bssid[ETH_ALEN];
 			u32 conn_owner_nlportid;
 			bool is_roam;
+			unsigned long associated_at; /* jiffies at association */
+			u32 beacon_losses;
 			//connected network info end
 		} sta;
 		struct {
@@ -634,6 +636,8 @@ struct rwnx_hw {
 #endif
 	struct rwnx_survey_info survey[SCAN_CHANNEL_MAX];
 	struct cfg80211_scan_request *scan_request;
+	u8 scan_target[ETH_ALEN]; /* directed station scan, or broadcast */
+	bool scan_target_seen;
 #ifdef CONFIG_SCHED_SCAN
 	struct cfg80211_sched_scan_request *sched_scan_req;
 #endif

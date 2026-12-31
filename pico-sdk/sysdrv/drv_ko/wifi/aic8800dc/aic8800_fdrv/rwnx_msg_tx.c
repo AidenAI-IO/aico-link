@@ -3735,6 +3735,19 @@ u8_l vendor_extension_data[]={
 			(u8)min_t(int, SCAN_CHANNEL_MAX, param->n_channels);
 		req->ssid_cnt = (u8)min_t(int, SCAN_SSID_MAX, param->n_ssids);
 		req->bssid = mac_addr_bcst;
+		eth_broadcast_addr(rwnx_hw->scan_target);
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
+		/* D80 often misses a strong AP with a unicast firmware filter.
+		 * Preserve the requested channel/SSID and match the BSSID on RX.
+		 */
+		if (rwnx_vif->wdev.iftype == NL80211_IFTYPE_STATION &&
+#ifdef CONFIG_SCHED_SCAN
+		    !rwnx_hw->is_sched_scan &&
+#endif
+		    is_valid_ether_addr(param->bssid))
+			ether_addr_copy(rwnx_hw->scan_target, param->bssid);
+#endif
+		rwnx_hw->scan_target_seen = false;
 		req->no_cck = param->no_cck;
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 8, 0)
 		if (param->duration_mandatory)
@@ -3772,7 +3785,8 @@ u8_l vendor_extension_data[]={
 						goto error;
 
 					if (add_if_cfm.status != 0) {
-						return -EIO;
+						err = -EIO;
+						goto error;
 					}
 
 					/* Save the index retrieved from LMAC */
@@ -3809,8 +3823,10 @@ u8_l vendor_extension_data[]={
 		ie_req = rwnx_msg_zalloc(SCANU_VENDOR_IE_REQ, TASK_SCANU,
 					 DRV_TASK_ID,
 					 sizeof(struct scanu_vendor_ie_req));
-		if (!ie_req)
-			return -ENOMEM;
+		if (!ie_req) {
+			err = -ENOMEM;
+			goto error;
+		}
 
 		ie_req->add_ie_len = param->ie_len;
 		ie_req->vif_idx = rwnx_vif->vif_index;
@@ -3853,11 +3869,9 @@ u8_l vendor_extension_data[]={
 		return rwnx_send_msg(rwnx_hw, req, 1, SCANU_START_CFM_ADDTIONAL,
 				     NULL);
 	error:
-		if (req != NULL)
-			rwnx_msg_free(rwnx_hw, req);
-		if (ie_req != NULL)
-			rwnx_msg_free(rwnx_hw, ie_req);
-		return -ENOMEM;
+		/* rwnx_send_msg takes ownership of the IE message even on error. */
+		rwnx_msg_free(rwnx_hw, req);
+		return err;
 	}
 
 	int rwnx_send_scanu_cancel_req(struct rwnx_hw * rwnx_hw,
