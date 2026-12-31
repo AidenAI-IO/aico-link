@@ -238,15 +238,6 @@ func (r *Runtime) runWorker(ctx context.Context, req RunRequest) (result RunResu
 	input := req.Input
 	systemPrompt := task.SystemPrompt
 	if visible {
-		// Only the delegated background creator ends on a one-off save.
-		// GUI and due Workers run in their own execution sessions.
-		for i, tool := range tools {
-			if schedule, ok := tool.(*ScheduleTool); ok {
-				local := *schedule
-				local.backgroundWorker = true
-				tools[i] = &local
-			}
-		}
 		systemPrompt += "\n\n" + workerReportInstructions(task.AllowCommentary)
 		systemPrompt, tools = withFinishTool(ctx, systemPrompt, tools)
 	}
@@ -262,6 +253,7 @@ func (r *Runtime) runWorker(ctx context.Context, req RunRequest) (result RunResu
 	loop := AgentLoop{
 		Model:             tracked,
 		Profile:           RoleProfile{SystemPrompt: systemPrompt, Tools: tools, Worker: visible},
+		singleSchedule:    visible && task.Kind == agenttask.KindBackground && task.SingleSchedule && task.Resume == nil,
 		MaxIterations:     effectiveWorkerMaxIterations(task.MaxIterations, cfg.MaxIterations),
 		TerminationPolicy: NewTerminationPolicy(effectiveWorkerTerminationPolicy(cfg.TerminationPolicy, task.Timeout)),
 		contextManager:    cm,

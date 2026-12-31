@@ -123,6 +123,7 @@ const (
 
 type AgentLoop struct {
 	firstStep      *agenttask.DeviceStep
+	singleSchedule bool
 	deferredRecall func() string
 	// onTakeover runs before a run hands over to the user.
 	onTakeover func()
@@ -866,8 +867,17 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 
 	// A confirmed first step or schedule save can finish without asking the
 	// model to act again. Both still honor a last-minute goal change.
-	answer := scheduleCreationAnswer(&toolExecution)
-	if singleInput {
+	var answer string
+	var receipt *agenttask.ScheduleReceipt
+	if l.singleSchedule {
+		tool, ok := toolExecution.Call.Spec.Tool.(*ScheduleTool)
+		if !ok || unexecuted > 0 {
+			// Other work, including a skipped sibling call, needs another turn.
+			l.singleSchedule = false
+		} else if receipt = scheduleCreationReceipt(&toolExecution); receipt != nil {
+			answer = tool.confirmation(receipt)
+		}
+	} else if singleInput {
 		locale := ""
 		if rt, ok := ctx.Value(deviceCLIRuntimeKey{}).(*Runtime); ok && rt != nil {
 			locale = rt.ConfigSnapshot().LocaleOrDefault()
@@ -882,7 +892,9 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 		if l.Recorder != nil {
 			l.Recorder.RecordDefaultFinish(answer)
 		}
-		if singleInput {
+		if receipt != nil {
+			agenttask.RecordScheduleReceipt(ctx, *receipt)
+		} else {
 			logging.Infof("agent", "realtime", "delegation_step verified=deterministic")
 		}
 		answer, err = l.finishRun(ctx, answer)
@@ -1223,6 +1235,7 @@ func (l *AgentLoop) persistSteer(ctx context.Context, executor *executor.LLMExec
 	// event all carry the same text. Whitespace-only input would otherwise reach
 	// the model as an empty message while being recorded as the placeholder.
 	l.verifyOnly = false
+	l.singleSchedule = false
 	steer.Content = steerHumanMessageContent(steer)
 	if l.loopReview != nil {
 		l.loopReview.resetGoal(steer.Content)

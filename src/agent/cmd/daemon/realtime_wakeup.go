@@ -4489,7 +4489,7 @@ func formatRealtimeTaskProgress(manager *agenttask.Manager, task agenttask.Task)
 // marks updates sent before that did not reach the user in full.
 func formatRealtimeTaskUpdates(manager *agenttask.Manager, tasks []agenttask.Task, unheard map[string]realtimeRetelling) string {
 	var output strings.Builder
-	output.WriteString("Private work-status update for the assistant. Present these outcomes naturally as your own work; never mention agents, background execution, queues, orchestration, tools, or task IDs. For a schedule creation confirmation, confirm only the setup status. Leave the future work and its answer for the due update. If the result says the user must act, explain what remains and what to do on the device. The work has stopped; do not claim success or automatic continuation:\n")
+	output.WriteString("Private work-status update for the assistant. Present these outcomes naturally as your own work; never mention agents, background execution, queues, orchestration, tools, or task IDs. If the result says the user must act, explain what remains and what to do on the device. The work has stopped; do not claim success or automatic continuation:\n")
 	for _, task := range tasks {
 		output.WriteString("- " + formatRealtimeTaskLine(manager, task))
 		switch unheard[task.ID] {
@@ -4696,6 +4696,10 @@ var decideRealtimeInterruptedResult = func(ctx context.Context, runtime *agent.R
 
 // formatRealtimeTaskLine renders one task as a work update states it.
 func formatRealtimeTaskLine(manager *agenttask.Manager, task agenttask.Task) string {
+	if receipt := task.ScheduleReceipt; receipt != nil {
+		return fmt.Sprintf("task_id=%s schedule_created=true run_at=%s timer_confirmed=%t result=%q (confirm setup only, leave the future answer for the due update)",
+			task.ID, receipt.RunAt.Format(time.RFC3339), receipt.TimerConfirmed, task.Result)
+	}
 	line := fmt.Sprintf("task_id=%s status=%s task=%q", task.ID, task.Status, limitRealtimeTaskField(task.Prompt, 300))
 	if task.Result != "" {
 		line += fmt.Sprintf(" result=%q", limitRealtimeTaskField(task.Result, 2000))

@@ -8,13 +8,16 @@ The daemon installs the tool in every input mode. Realtime delegates schedule
 management to a background Worker. Setting a schedule does not require the
 phone, even when the future task will use it.
 
-When a delegated background Worker saves a one-off task, it immediately
-confirms creation without waiting for the timer or reporting the future
-result. An unconfirmed wakeup is reported in that confirmation. Only the
-due Worker executes the scheduled instruction and reports its result.
-For a request with additional immediate work, such as setting a second
-timer, the creating Worker can set `more_work: true` on the first create
-to continue. This option is local to delegated background Workers.
+When the user only wants to schedule a single occurrence, the Realtime
+helper can mark the delegation with `scope: "single_schedule"`. The background
+Worker finishes as soon as it saves the schedule. The setup receipt tells
+Realtime when the task is due and whether the MCU confirmed the timer.
+It omits the future instruction. The due Worker reports the result.
+
+The normal Worker loop handles requests with multiple reminders, other
+immediate work, or unclear scope. A goal change or an unexecuted tool call
+also keeps the Worker running. A rejected save can be corrected. The scope
+belongs to the delegation and does not change the `schedule` tool interface.
 
 ## Tool interface
 

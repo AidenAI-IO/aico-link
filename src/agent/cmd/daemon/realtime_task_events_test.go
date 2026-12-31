@@ -49,6 +49,75 @@ func TestLiveNotificationsAndTaskDelivery(t *testing.T) {
 	}
 }
 
+func TestRealtimeScheduleDelegation(t *testing.T) {
+	for _, tc := range []struct {
+		name, scope                   string
+		partial, revised, wantReceipt bool
+	}{
+		{"one-off", "single_schedule", false, false, true},
+		{"unspecified", "", false, false, false},
+		{"uncertain", "other", false, false, false},
+		{"partial caption", "single_schedule", true, false, false},
+		{"queued goal changed", "single_schedule", false, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			const goal = "In 30 seconds reply QA1895AC and the product of 674 and 3."
+			model := delegationTestModel{answer: func(string) string {
+				return `{"actions":[{"action":"create","kind":"background","task":"` + goal + `","scope":"` + tc.scope + `"}]}`
+			}}
+			cfg := agent.DefaultConfig()
+			cfg.ConfigDir = t.TempDir()
+			rt := agent.NewRuntimeWithDeps(cfg, model, nil, agent.NewBuiltinToolSetFromConfig(cfg, agent.ProxyConfig{}), agent.NewSkillIndex())
+			defer rt.Close()
+			tasks := agenttask.NewManager(fnTaskRunner(func(ctx context.Context, task agenttask.Task, _ string) (string, error) {
+				if task.SingleSchedule {
+					agenttask.RecordScheduleReceipt(ctx, agenttask.ScheduleReceipt{RunAt: time.Now().Add(30 * time.Second), TimerConfirmed: true})
+					return "Reminder set.", nil
+				}
+				return "Ordinary result.", nil
+			}))
+			defer tasks.Close()
+			tasks.Suspend()
+			d := newRealtimeDelegations(&delegationTestSession{}, realtimeVoiceToolExecutor{runtime: rt, tasks: tasks})
+			event := realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated, Delegation: &realtimevoice.Delegation{ID: "new", Objective: goal, CallerText: goal, CallerPartial: tc.partial}}
+			actions, err := rt.DecideRealtimeDelegation(ctx, event, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			task, err := d.dispatch(ctx, event, &delegationResult{actions: actions})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.revised {
+				if _, err := tasks.Update(task.ID, goal+" Also check today's weather."); err != nil {
+					t.Fatal(err)
+				}
+			}
+			q, err := eventqueue.Open("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := tasks.SetDeliveryQueue(q); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tasks.Wait(ctx, task.ID); err != nil {
+				t.Fatal(err)
+			}
+			batch := newRealtimeTaskEvents(tasks)
+			updates := batch.pending()
+			if len(updates) != 1 || (updates[0].ScheduleReceipt != nil) != tc.wantReceipt {
+				t.Fatalf("updates=%+v", updates)
+			}
+			message := formatRealtimeTaskUpdates(tasks, updates, nil)
+			if !strings.Contains(message, updates[0].Result) || strings.Contains(message, "QA1895AC") == tc.wantReceipt || strings.Contains(message, "product of 674") == tc.wantReceipt {
+				t.Fatalf("unexpected task update %s", message)
+			}
+		})
+	}
+}
+
 func TestRealtimeFunctionDelegation(t *testing.T) {
 	tasks := agenttask.NewManager(staticTaskRunner{})
 	tasks.Suspend() // Hold the goal in the queue across all three calls.

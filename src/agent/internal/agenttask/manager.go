@@ -96,6 +96,21 @@ func normalizeKind(kind Kind) (Kind, error) {
 	}
 }
 
+// ScheduleReceipt is produced only when saving one schedule completes the goal.
+// Keep it with the terminal result so a replay can omit the future instruction.
+type ScheduleReceipt struct {
+	RunAt          time.Time `json:"run_at"`
+	TimerConfirmed bool      `json:"timer_confirmed"`
+}
+
+type scheduleReceiptKey struct{}
+
+func RecordScheduleReceipt(ctx context.Context, receipt ScheduleReceipt) {
+	if dest, ok := ctx.Value(scheduleReceiptKey{}).(*ScheduleReceipt); ok {
+		*dest = receipt
+	}
+}
+
 type Task struct {
 	Request
 	ID       string `json:"id"`
@@ -106,7 +121,8 @@ type Task struct {
 	// AnnounceProgress distinguishes a spoken milestone from quiet context.
 	AnnounceProgress bool `json:"-"`
 	// Takeover is set when the run completed by handing over to the user.
-	Takeover *Takeover `json:"takeover,omitempty"`
+	Takeover        *Takeover        `json:"takeover,omitempty"`
+	ScheduleReceipt *ScheduleReceipt `json:"schedule_receipt,omitempty"`
 	// Err keeps the runner's error so in-process producers can classify a
 	// failure. Error is its text for observers.
 	Err          error      `json:"-"`
@@ -475,6 +491,7 @@ type DeviceStep struct {
 // SystemPrompt and Tools are the agent definition. Prompt is the task description.
 type Request struct {
 	FirstStep       *DeviceStep   `json:"-"`
+	SingleSchedule  bool          `json:"-"` // The entire goal is one one-off schedule creation.
 	Kind            Kind          `json:"kind,omitempty"`
 	Material        string        `json:"-"`
 	MaxIterations   int           `json:"-"`
@@ -1489,6 +1506,7 @@ func (m *Manager) runTask(taskID string) {
 		task := item.task
 		// Consume the proposed input on this run only, even on restart.
 		item.task.FirstStep = nil
+		item.task.SingleSchedule = false
 		prompt := task.Prompt
 		if alreadyStarted {
 			prompt = formatUpdatedTaskPrompt("", task.Prompt)
@@ -1525,6 +1543,10 @@ func (m *Manager) runTask(taskID string) {
 		runCtx = context.WithValue(runCtx, takeoverRecorderContextKey{}, func(declared Takeover) {
 			takeover = &declared
 		})
+		var receipt ScheduleReceipt
+		if task.SingleSchedule {
+			runCtx = context.WithValue(runCtx, scheduleReceiptKey{}, &receipt)
+		}
 		result, err := runner.Run(runCtx, task, prompt)
 		cancel()
 
@@ -1567,6 +1589,9 @@ func (m *Manager) runTask(taskID string) {
 			item.previews = previews.snapshot()
 		}
 		item.task.Takeover = takeover
+		if !receipt.RunAt.IsZero() {
+			item.task.ScheduleReceipt = &receipt
+		}
 		m.finishLocked(item, StatusCompleted, limitText(result, maxResultRunes), "")
 		m.mu.Unlock()
 		return
@@ -1697,6 +1722,7 @@ func (m *Manager) acknowledgeSteer(taskID string, message SteerMessage) {
 func (m *Manager) updateGoalLocked(item *entry, prompt, addition string) {
 	item.task.Prompt = prompt
 	item.task.FirstStep = nil
+	item.task.SingleSchedule = false
 	if resume := item.task.Resume; resume != nil && item.task.StartedAt == nil {
 		// The first run reads the answer instead of the goal. Only an
 		// explicit replacement supersedes the user's reply.

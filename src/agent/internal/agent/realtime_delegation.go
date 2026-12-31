@@ -23,6 +23,7 @@ type DelegationAction struct {
 	Action      string                `json:"action"`
 	TaskID      string                `json:"task_id"`
 	Task        string                `json:"task"`
+	Scope       string                `json:"scope,omitempty"`
 	Kind        string                `json:"kind"`
 	// Continues names the waiting task a create carries on.
 	Continues string `json:"continues"`
@@ -160,7 +161,8 @@ func (r *Runtime) DecideRealtimeDelegationWithPreview(ctx context.Context, event
 	prompt := rules + `To end the current voice conversation with Aico (e.g. “结束对话”), return {"actions":[{"action":"end_conversation"}]} alone. Judge the user's intent, not the assistant's reply. Do not use it for a pause, an interruption, a task cancellation, a quoted conversation or a phone call.
 For task work, list all explicit cancellations first, then at most one create or update:
 ` + r.delegationKindRule(ctx) + `
-- Managing Aico timers, reminders and schedules is "background" work. Pass the requested timing and action to the Worker. Tell it to use schedule with an explicit kind on create: "background" for reminders and device-free work, "gui" for future phone operations. The schedule's task should describe only what to do when due. For creation, stop at confirmation. Only the due task may execute or report the scheduled work. Setting an alarm in the phone's Clock app is itself "gui" work.
+- Managing Aico timers, reminders and schedules is "background" work. Pass the requested timing and action to the Worker. Tell it to use schedule with an explicit kind on create: "background" for reminders and device-free work, "gui" for future phone operations. The schedule's task should describe only what to do when due. Preserve every requested reminder and all immediate work. Only the due task may execute or report the scheduled work. Setting an alarm in the phone's Clock app is itself "gui" work.
+- Include "scope":"single_schedule" on a background create only when the entire request is to schedule a single occurrence and confirm it. Example for "in 30 seconds calculate 12 times 7, just confirm now": {"actions":[{"action":"create","kind":"background","scope":"single_schedule","task":"Use schedule to create one background task in 30 seconds to calculate 12 times 7 and report the result once. Stop after confirming setup."}]}. Omit scope for multiple reminders, repeating schedules, other work to do now, revisions, or any uncertainty.
 - Default volume requests to Aico's own speaker. Talking to Aico is not a phone call. For Aico playback, tell the Worker to use audio_volume and report the current or verified new volume without touching the phone. If the user or context clearly targets phone, app or call volume, use "gui" instead.
 - For an additional GUI goal, return create with kind "gui" and only the added goal. The client appends it to the current GUI task if one exists, otherwise starts a new task. Preserve explicit timing and order. Do not restate existing work. For example, while cleaning up alarms, "这些做完之后打开B站" means {"actions":[{"action":"create","kind":"gui","task":"完成前面的操作后打开哔哩哔哩App；看到应用界面后即完成，无需继续浏览。"}]}.
 - Background tasks run independently. A leading "然后" or "then" alone does not make a phone request depend on a background result. Never ask the GUI Worker to repeat an existing lookup or its prerequisites. Include a dependency only when the caller explicitly requests it.
