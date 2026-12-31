@@ -1,5 +1,12 @@
 # Aico agent daemon image used by benchmark workers.
 
+FROM --platform=$BUILDPLATFORM node:22.23.2-bookworm-slim@sha256:48e4b67d85f87bd551df43704e24d252f56cc5f8e9718841aace50f19948f0f9 AS agent-webui-builder
+WORKDIR /build/webui
+COPY src/agent/webui/package.json src/agent/webui/package-lock.json ./
+RUN npm ci --ignore-scripts --no-audit --no-fund
+COPY src/agent/webui/ ./
+RUN npm run build
+
 FROM golang:1.23-bullseye AS agent-daemon-builder
 
 # Benchmark builds never use an HTTP proxy; the build must reach Docker Hub /
@@ -12,6 +19,7 @@ COPY src/agent/go.mod src/agent/go.sum ./
 RUN go mod download
 
 COPY src/agent/ ./
+COPY --from=agent-webui-builder /build/internal/agent/web_ui/assets/ ./internal/agent/web_ui/assets/
 RUN CGO_ENABLED=0 GOOS=linux go build -o daemon ./cmd/daemon && \
     CGO_ENABLED=0 GOOS=linux go build -o device-cli ./cmd/device-cli && \
     CGO_ENABLED=0 GOOS=linux go build -o benchmark-mcu ./cmd/benchmark-mcu
@@ -21,7 +29,10 @@ RUN CGO_ENABLED=0 GOOS=linux go build -o daemon ./cmd/daemon && \
 # read $AICO_SCREENSHOT_PPM work the same here as on the board.
 FROM python:3.13-slim AS agent-daemon-runtime
 
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && rm -rf /var/lib/apt/lists/*
+# Match the controller's PDF tools and fonts (scripts/debian-system/packages.list).
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates curl poppler-utils poppler-data fonts-wqy-microhei && \
+    rm -rf /var/lib/apt/lists/*
 
 COPY --from=agent-daemon-builder /build/daemon /usr/local/bin/daemon
 COPY --from=agent-daemon-builder /build/device-cli /usr/local/bin/device-cli
@@ -31,7 +42,7 @@ COPY benchmark/docker/agent-daemon-entrypoint.sh /usr/local/bin/agent-daemon-ent
 RUN ln -sf /usr/local/bin/python3 /usr/bin/python3
 RUN chmod +x /usr/local/bin/agent-daemon-entrypoint
 RUN useradd --system --create-home --uid 10001 agent && \
-    mkdir -p /app && chown -R agent:agent /app
+    mkdir -p /app /share && chown -R agent:agent /app /share
 
 WORKDIR /app
 EXPOSE 8080

@@ -22,6 +22,10 @@ type leveledEmergencyStorageCleaner struct {
 
 func (c leveledStorageCleaner) MinimumLevel() StorageLevel { return c.minimumLevel }
 
+func (c leveledStorageCleaner) needsCleanup(ctx context.Context) (bool, error) {
+	return storageCleanupNeeded(ctx, c.StorageCleaner)
+}
+
 func (c leveledStorageCleaner) ForceClean(ctx context.Context) (uint64, error) {
 	if cleaner, ok := c.StorageCleaner.(forceStorageCleaner); ok {
 		return cleaner.ForceClean(ctx)

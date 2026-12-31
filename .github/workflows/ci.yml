@@ -177,6 +177,8 @@ jobs:
         with:
           go-version-file: src/agent/go.mod
           cache-dependency-path: src/agent/go.sum
+      - name: Build embedded Agent Web UI
+        run: bash scripts/build-agent-webui.sh
       - name: Build the Agent daemon
         working-directory: src/agent
         run: CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/daemon" ./cmd/daemon

@@ -417,7 +417,7 @@ Common fields:
 | --- | --- |
 | `prompt_prefix` | Prefix for every task prompt; constrains device type, tool usage, etc. |
 | `global_reset` | Suite-level reset configuration |
-| `setup` | One task-level pre-step or an ordered array of pre-steps; supports `agent_prompt`, `environment_tools`, benchmark-token-protected `seed_memory`, `seed_episode`, `seed_notification`, and generic `assert_memory` checks |
+| `setup` | One task-level pre-step or an ordered array of pre-steps; supports `agent_prompt`, `environment_tools`, benchmark-token-protected `seed_memory`, `seed_episode`, `seed_notification`, generic `assert_memory` checks, and `shared_files`, which uploads `files` (paths relative to the suite) through `/api/files` as a user would |
 | `environment_bridge_types` | Optional bridge allowlist, such as `["mobilegym"]`; other bridges and runs without a bridge skip the task before setup |
 | `app_ids` | Optional MobileGym app IDs to preload during environment setup; omitted tasks skip eager app data loading |
 | `foreground_app_id` | Optional exact MobileGym app ID to open after reset; independent of the `app_ids` preload list. Setup fails if it cannot be opened |
@@ -646,12 +646,14 @@ no recalled result's content may contain, case-insensitively, which checks a
 forgotten or replaced value when entries have no stable ids.
 
 ```bash
-cd benchmark
-uv run python -m runner run \
-  --suite suites/notification_memory_v1.json \
-  --auto-agent-setup \
-  --agent-config /path/to/agent.toml \
-  --run-id notification-memory-v1
+(
+  cd benchmark &&
+  uv run python -m runner run \
+    --suite suites/notification_memory_v1.json \
+    --auto-agent-setup \
+    --agent-config /path/to/agent.toml \
+    --run-id notification-memory-v1
+)
 ```
 
 This command enables the configured LLM judge for effect checks: whether the
@@ -665,8 +667,11 @@ than an Agent shell task. A judge API key is required for the effect run.
 For a lower-level performance snapshot, run the deterministic Go benchmarks:
 
 ```bash
-cd src/agent
-go test ./internal/agent -run '^$' -bench 'BenchmarkNotification' -benchmem
+(
+  bash scripts/build-agent-webui.sh &&
+  cd src/agent &&
+  go test ./internal/agent -run '^$' -bench 'BenchmarkNotification' -benchmem
+)
 ```
 
 ## 2. WebUI guide
@@ -1455,6 +1460,7 @@ were called or which environment executed the task:
 | UI operation | `mobilegym_basic`, `mobilegym_scroll_regression`, `mobilegym_scroll_sweep`, `phone_control_v1`, `adb_android_basic`, `adb_android_text_editing`, `adb_android_builtin_apps`, `vphone_ios_basic`, `app_workflow_v1`, `quick_action_v1` | Complete interface and application tasks |
 | Device integration | `aico_app_connection_capabilities_v1`, `aico_app_phone_bridge_data_policy_v1`, `aico_app_notes_entry_policy_v1` | Device interfaces, connection behavior, and routing policies |
 | Shell utilities | `shell_utility_v1`, `python_v1` | Time, timezone, deterministic shell calculations, and Python package handling |
+| Document reading | `pdf_v1` | Find, extract, compare, and cite content in shared PDFs |
 
 For focused workflow checks, select a task with `--task-id`.
 

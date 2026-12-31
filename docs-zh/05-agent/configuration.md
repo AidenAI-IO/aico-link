@@ -471,7 +471,7 @@ parse_failure_limit = 3
 
 | 字段 | 默认值 | 说明 |
 | --- | --- | --- |
-| `enabled` | `true` | 启用循环提示以及执行预算和解析失败检查 |
+| `enabled` | `true` | 启用循环提示、[Worker 循环复核](worker-loop-review.md)、执行预算检查和解析失败检查。 |
 | `max_seconds` | `0` | 每条指令的耗时上限。设为 `0` 时，直接对话不限时，未指定任务超时的 Worker 默认限时 600 秒。 |
 | `device_no_effect_limit` | `4` | 前台 Device CLI 调用连续发出界面操作但画面无变化时，达到此次数即停止。达到一半时提醒模型。 |
 | `repeat_action_limit` | `3` | 与 `same_result_limit` 共同触发最终警告的重复调用次数。 |

@@ -307,7 +307,15 @@ func appendLinkedFilesSection(content, skillsDir, name string) string {
 	}
 	var b strings.Builder
 	b.WriteString(strings.TrimRight(content, "\n"))
-	b.WriteString("\n\n---\nLinked files available via skill_read {\"name\":\"")
+	b.WriteString("\n\n---\n")
+	// The location differs between the board and benchmark containers, so
+	// skills that run their scripts from shell cannot hard-code it.
+	if dir, err := filepath.Abs(filepath.Join(skillsDir, name)); err == nil {
+		b.WriteString("Skill directory: ")
+		b.WriteString(dir)
+		b.WriteByte('\n')
+	}
+	b.WriteString("Linked files available via skill_read {\"name\":\"")
 	b.WriteString(name)
 	b.WriteString("\",\"file_path\":...}:\n")
 	for _, file := range files {

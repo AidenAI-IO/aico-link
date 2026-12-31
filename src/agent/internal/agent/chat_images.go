@@ -63,10 +63,16 @@ func saveChatImage(name, mimeType string, data []byte) (sharedFile, error) {
 	}
 
 	sum := sha256.Sum256(data)
-	suffix := "-" + hex.EncodeToString(sum[:6]) + filepath.Ext(name)
-	if rel := reuseChatImage(root, suffix, data); rel != "" {
-		return userSharedFile(root, rel)
+	digest := "-" + hex.EncodeToString(sum[:6])
+	// Avoid rewriting a known image. A concurrent sender can still publish
+	// while we write the temporary file, so check again before linking it.
+	sharedUploadsMu.Lock()
+	item, err := reuseChatImageLocked(root, readSharedUploads(root), digest, sum, int64(len(data)))
+	sharedUploadsMu.Unlock()
+	if err != nil || item.Path != "" {
+		return item, err
 	}
+	suffix := digest + filepath.Ext(name)
 	stem := strings.TrimSuffix(name, filepath.Ext(name))
 	if limit := 240 - len(suffix); len(stem) > limit {
 		stem = stem[:limit]
@@ -91,7 +97,19 @@ func saveChatImage(name, mimeType string, data []byte) (sharedFile, error) {
 	if err != nil {
 		return sharedFile{}, err
 	}
-	published, err := publishChatImage(root, temp, stem, suffix)
+	if sharedPublishHook != nil {
+		sharedPublishHook()
+	}
+	sharedUploadsMu.Lock()
+	defer sharedUploadsMu.Unlock()
+	uploads, err := loadSharedUploads(root)
+	if err != nil {
+		return sharedFile{}, err
+	}
+	if item, err := reuseChatImageLocked(root, uploads, digest, sum, int64(len(data))); err != nil || item.Path != "" {
+		return item, err
+	}
+	published, err := publishChatImageLocked(root, uploads, temp, stem, suffix)
 	if err != nil {
 		return sharedFile{}, err
 	}
@@ -100,13 +118,7 @@ func saveChatImage(name, mimeType string, data []byte) (sharedFile, error) {
 
 // Record the destination before linking: even if interrupted, no visible
 // image can escape retention. Never reserve a path occupied by another file.
-func publishChatImage(root *os.Root, temp, stem, suffix string) (string, error) {
-	sharedUploadsMu.Lock()
-	defer sharedUploadsMu.Unlock()
-	uploads, err := loadSharedUploads(root)
-	if err != nil {
-		return "", err
-	}
+func publishChatImageLocked(root *os.Root, uploads map[string]bool, temp, stem, suffix string) (string, error) {
 	for attempt := 0; attempt < 9; attempt++ {
 		rel := path.Join(chatImagesDir, stem+suffix)
 		if _, err := root.Lstat(rel); err == nil {
@@ -139,34 +151,30 @@ func userSharedFile(root *os.Root, rel string) (sharedFile, error) {
 	return item, nil
 }
 
-// reuseChatImage returns the stored image with this content, or "". It holds
-// the upload lock, so cleanup cannot delete the image it has just renewed.
-func reuseChatImage(root *os.Root, suffix string, data []byte) string {
-	sharedUploadsMu.Lock()
-	defer sharedUploadsMu.Unlock()
-	images, err := listChatImagesLocked(root)
-	if err != nil {
-		return ""
-	}
-	for _, image := range images {
-		if !strings.HasSuffix(image.rel, suffix) || image.size != int64(len(data)) {
+// Match the digest before the extension, including names saved by older builds.
+// The short name alone cannot identify edited files or distinguish collisions.
+func reuseChatImageLocked(root *os.Root, uploads map[string]bool, digest string, sum [sha256.Size]byte, size int64) (sharedFile, error) {
+	for rel := range uploads {
+		if path.Dir(rel) != chatImagesDir || !strings.HasSuffix(strings.TrimSuffix(rel, path.Ext(rel)), digest) {
 			continue
 		}
-		file, err := openSharedFile(root, image.rel)
+		file, err := openSharedFile(root, rel)
 		if err != nil {
 			continue
 		}
-		stored, err := io.ReadAll(io.LimitReader(file, image.size+1))
+		h := sha256.New()
+		n, err := io.Copy(h, io.LimitReader(file, size+1))
 		file.Close()
-		if err != nil || !bytes.Equal(stored, data) {
+		if err != nil || n != size || !bytes.Equal(h.Sum(nil), sum[:]) {
 			continue
 		}
 		now := time.Now()
-		if root.Chtimes(image.rel, now, now) == nil {
-			return image.rel
+		if err := root.Chtimes(rel, now, now); err != nil {
+			return sharedFile{}, err
 		}
+		return userSharedFile(root, rel)
 	}
-	return ""
+	return sharedFile{}, nil
 }
 
 type chatImage struct {
@@ -195,7 +203,10 @@ func listChatImagesLocked(root *os.Root) ([]chatImage, error) {
 	if err != nil {
 		return nil, err
 	}
-	uploads := readSharedUploads(root)
+	uploads, err := loadSharedUploads(root)
+	if err != nil {
+		return nil, err
+	}
 	var images []chatImage
 	for _, entry := range entries {
 		rel := path.Join(chatImagesDir, entry.Name())
@@ -228,45 +239,55 @@ func (c *ChatImageCleaner) Name() string  { return "chat_images" }
 func (c *ChatImageCleaner) Priority() int { return c.priority }
 
 func (c *ChatImageCleaner) EstimateReclaimable(ctx context.Context) (uint64, error) {
-	return c.run(ctx, false)
+	size, _, err := c.run(ctx, false)
+	return size, err
+}
+
+func (c *ChatImageCleaner) needsCleanup(ctx context.Context) (bool, error) {
+	_, needed, err := c.run(ctx, false)
+	return needed, err
 }
 
 func (c *ChatImageCleaner) Clean(ctx context.Context) (uint64, error) {
-	return c.run(ctx, true)
+	freed, _, err := c.run(ctx, true)
+	return freed, err
 }
 
-func (c *ChatImageCleaner) run(ctx context.Context, clean bool) (uint64, error) {
+func (c *ChatImageCleaner) run(ctx context.Context, clean bool) (uint64, bool, error) {
 	root, err := os.OpenRoot(sharedFilesDir())
 	if errors.Is(err, os.ErrNotExist) {
-		return 0, nil
+		return 0, false, nil
 	}
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	defer root.Close()
 	sharedUploadsMu.Lock()
 	defer sharedUploadsMu.Unlock()
 	images, err := listChatImagesLocked(root)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	slices.SortFunc(images, func(a, b chatImage) int {
 		return cmp.Or(b.modified.Compare(a.modified), cmp.Compare(a.rel, b.rel))
 	})
 	now := c.now()
+	clockReady := !now.Before(chatImageClockFloor)
 	cutoff := now.Add(-chatImageRetention)
 	var kept int64
 	var freed uint64
+	var needed bool
 	var failures []error
 	for _, image := range images {
 		if err := ctx.Err(); err != nil {
-			return freed, err
+			return freed, needed, err
 		}
-		reset := image.modified.Before(chatImageClockFloor) && now.After(chatImageClockFloor)
-		if reset || image.modified.After(cutoff) {
+		reset := clockReady && image.modified.Before(chatImageClockFloor)
+		if !clockReady || reset || image.modified.After(cutoff) {
 			// Count the whole eligible prefix, even when one image no longer fits.
 			kept += image.size
 			if kept <= c.maxBytes {
+				needed = needed || reset
 				if clean && reset {
 					if err := root.Chtimes(image.rel, now, now); err != nil {
 						failures = append(failures, err)
@@ -275,6 +296,7 @@ func (c *ChatImageCleaner) run(ctx context.Context, clean bool) (uint64, error) 
 				continue
 			}
 		}
+		needed = true
 		if clean {
 			if err := removeSharedEntry(root, image.rel); err != nil && !errors.Is(err, os.ErrNotExist) {
 				failures = append(failures, err)
@@ -284,5 +306,5 @@ func (c *ChatImageCleaner) run(ctx context.Context, clean bool) (uint64, error) 
 		}
 		freed += uint64(image.size)
 	}
-	return freed, errors.Join(failures...)
+	return freed, needed, errors.Join(failures...)
 }

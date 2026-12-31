@@ -50,10 +50,11 @@ suites:
     paths: [src/agent]
     workdir: src/agent
     command: |
+      bash ../../scripts/build-agent-webui.sh --native
       test -z "$(gofmt -l .)"
       go vet ./...
     quick: true
-    dependencies: [go]
+    dependencies: [go, node, npm]
     required: true
     timeout_seconds: 600
 
@@ -63,10 +64,12 @@ suites:
     paths: [src/agent]
     workdir: src/agent
     command: |
+      bash ../../scripts/build-agent-webui.sh --native
       go test -count=1 -timeout=10m ./...
       go test -tags ota_native,netgo,osusergo -count=1 -timeout=2m ./internal/ota ./cmd/ota
     quick: true
     quick_command: |
+      bash ../../scripts/build-agent-webui.sh --native
       go test -race -count=1 -timeout=2m ./internal/useragent
       go test -race -count=1 -timeout=2m -run '^TestUserAgent' ./internal/agent ./cmd/daemon
       go test -race -count=1 -timeout=2m ./internal/mcpclient
@@ -81,7 +84,7 @@ suites:
       go test -race -count=1 -timeout=2m -run '^TestTailscale' ./internal/configweb
       go test -race -count=1 -timeout=2m ./internal/usbuplink ./internal/wifiproxy
       go test -race -count=1 -timeout=2m -run '^Test(USBInternet|LocalAgent)' ./internal/configweb
-    dependencies: [go, gcc]
+    dependencies: [go, gcc, node, npm]
     required: true
     timeout_seconds: 900
 
@@ -108,6 +111,15 @@ suites:
     dependencies: [python3]
     required: true
     timeout_seconds: 30
+
+  - name: pdf-skill
+    class: deterministic
+    paths: [src/agent/config/skills/pdf, benchmark/suites/pdf/fixtures, tests/test_pdf_skill.py]
+    command: python3 tests/test_pdf_skill.py
+    quick: true
+    dependencies: [python3, pdfinfo, pdftotext, pdftoppm]
+    required: true
+    timeout_seconds: 120
 
   - name: benchmark-python
     ci_shard: benchmark
@@ -192,13 +204,14 @@ suites:
     class: deterministic
     paths: [src/agent/internal/mcu, src/agent/internal/usbgadget, src/agent/cmd/mcu_service, src/agent/cmd/daemon, src/agent/internal/agent/mcu_http.go, scripts/test_mcu_after_flash.py, tests/test_mcu_after_flash.py, overlay-debian/etc/systemd/system/aico-mcu-event.service]
     command: |
+      bash scripts/build-agent-webui.sh --native
       cd src/agent && go test -race -count=1 -timeout=2m ./internal/mcu ./internal/usbgadget ./cmd/mcu_service
       go test -count=1 -timeout=2m -run '^TestMCUHTTP' ./internal/agent
       go test -race -count=1 -timeout=2m -run '^Test(MCUWakeup|StartWakeupWatchers|RunWakeupMode|Signal.*WakeupEvent|RunVoiceSession|ProcessAudioUntilUtterance.*Wakeup|StartQuickCaptureGPIOWatcher)' ./cmd/daemon
       CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -o ../../output/mcu_service ./cmd/mcu_service
       cd ../.. && python3 tests/test_mcu_after_flash.py
     quick: true
-    dependencies: [go, python3, gcc]
+    dependencies: [go, python3, gcc, node, npm]
     required: true
     timeout_seconds: 300
 
@@ -354,7 +367,7 @@ suites:
     class: production
     paths: [CMakeLists.txt, cmake, src, scripts/production_smoke.sh]
     command: bash scripts/production_smoke.sh
-    dependencies: [bash, cmake, ninja, go, curl, sha256sum, arm-linux-gnueabihf-gcc, readelf]
+    dependencies: [bash, cmake, ninja, go, node, npm, curl, sha256sum, arm-linux-gnueabihf-gcc, readelf]
     required_inputs:
       - pico-sdk/project/build.sh
       - third_party/rknpu2/v2.3.2/lib/librknnmrt.a

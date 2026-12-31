@@ -420,7 +420,7 @@ type StorageCleaner interface {
 }
 ~~~
 
-Cleaners run in ascending Priority order. Non-force checks normally call EstimateReclaimable first and skip a cleaner when its estimate is zero. A cleaner may additionally implement EmergencyClean for behavior that is safe only when the effective level is Emergency.
+Cleaners run in ascending Priority order. Non-force checks normally skip cleaners whose read-only `EstimateReclaimable` returns zero. Cleaners that also maintain metadata can implement `needsCleanup` instead for this check. For example, `chat_images` starts the 30-day retention period for images saved before clock sync on the first cleanup check after sync, even when no bytes can be reclaimed. A cleaner may additionally implement EmergencyClean for behavior that is safe only when the effective level is Emergency.
 
 #### Default Stages
 
@@ -724,6 +724,7 @@ The current test suite covers:
 Common checks:
 
 ~~~bash
+bash scripts/build-agent-webui.sh
 cd src/agent
 go test ./internal/agent
 ~~~
