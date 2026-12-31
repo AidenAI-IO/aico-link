@@ -20,12 +20,10 @@ import (
 const (
 	sileroVADSampleRate       = 16000
 	sileroVADFrameSamples     = 512
-	defaultVADBackend         = "rknn"
 	defaultVADSpeechThreshold = 0.5
 	defaultVADModelPath       = "/usr/lib/aico/models/silero_vad_6_2_encoder_rv1106_w8a8_v1.rknn"
 	defaultVADWeightsPath     = "/usr/lib/aico/models/silero_vad_6_2_lstm_decoder_weights.bin"
 	defaultVADHelperPath      = "/usr/lib/aico/rknn_vad"
-	defaultCPUVADHelperPath   = "/usr/lib/aico/cpu_vad"
 	vadHelperReadinessTimeout = 30 * time.Second
 	vadHelperProtocolTimeout  = 5 * time.Second
 	vadHelperShutdownTimeout  = 2 * time.Second
@@ -35,7 +33,6 @@ type AudioVADConfig struct {
 	SampleRate      int
 	SilenceMs       int
 	MinSpeechMs     int
-	Backend         string
 	ModelPath       string
 	HelperPath      string
 	SpeechThreshold float64
@@ -91,33 +88,8 @@ func DefaultVADModelPath() string {
 	return defaultVADModelPath
 }
 
-func DefaultVADBackend() string {
-	return defaultVADBackend
-}
-
 func DefaultVADHelperPath() string {
 	return defaultVADHelperPath
-}
-
-func DefaultVADHelperPathForBackend(backend string) string {
-	switch strings.ToLower(strings.TrimSpace(backend)) {
-	case "cpu":
-		return defaultCPUVADHelperPath
-	default:
-		return defaultVADHelperPath
-	}
-}
-
-func ResolveVADHelperPath(backend, helperPath string) string {
-	backend = strings.ToLower(strings.TrimSpace(backend))
-	helperPath = strings.TrimSpace(helperPath)
-	if helperPath == "" {
-		return DefaultVADHelperPathForBackend(backend)
-	}
-	if helperPath == defaultVADHelperPath || helperPath == defaultCPUVADHelperPath {
-		return DefaultVADHelperPathForBackend(backend)
-	}
-	return helperPath
 }
 
 func DefaultVADSpeechThreshold() float64 {
@@ -125,16 +97,15 @@ func DefaultVADSpeechThreshold() float64 {
 }
 
 func NewAudioVAD(cfg AudioVADConfig) (*AudioVAD, error) {
-	backend, err := normalizeVADBackend(cfg.Backend)
-	if err != nil {
-		return nil, err
-	}
 	modelPath := strings.TrimSpace(cfg.ModelPath)
 	if modelPath == "" {
 		modelPath = defaultVADModelPath
 	}
-	helperPath := ResolveVADHelperPath(backend, cfg.HelperPath)
-	return newAudioVAD(cfg, newHelperVADScorer(backend, modelPath, helperPath))
+	helperPath := strings.TrimSpace(cfg.HelperPath)
+	if helperPath == "" {
+		helperPath = defaultVADHelperPath
+	}
+	return newAudioVAD(cfg, newHelperVADScorer(modelPath, helperPath))
 }
 
 func NewAudioVADWithScorer(cfg AudioVADConfig, scorer VADScorer) (*AudioVAD, error) {
@@ -216,19 +187,6 @@ func framesForDuration(durationMs, frameMs int) int {
 	return frames
 }
 
-func normalizeVADBackend(backend string) (string, error) {
-	backend = strings.ToLower(strings.TrimSpace(backend))
-	if backend == "" {
-		return defaultVADBackend, nil
-	}
-	switch backend {
-	case "rknn", "cpu":
-		return backend, nil
-	default:
-		return "", fmt.Errorf("invalid vad_backend: %s (expected rknn or cpu)", backend)
-	}
-}
-
 // FrameSamples returns the number of samples expected in each Silero VAD frame.
 func (v *AudioVAD) FrameSamples() int {
 	return v.frameSamples
@@ -259,6 +217,11 @@ func (v *AudioVAD) Process(samples []int16) ([]int16, error) {
 		v.lastErr = err
 		return nil, err
 	}
+	return v.processScore(samples, probability)
+}
+
+// Keep a single endpointing policy for individual and batched scores.
+func (v *AudioVAD) processScore(samples []int16, probability float64) ([]int16, error) {
 	v.lastErr = nil
 	v.lastProbability = probability
 	isSpeech := probability > v.threshold
@@ -376,6 +339,15 @@ func (v *AudioVAD) Speaking() bool {
 	return v.speaking
 }
 
+// confirmedSpeech is the current utterance after the minimum speech gate.
+// This read-only view is valid only until the next Process, Flush or Reset.
+func (v *AudioVAD) confirmedSpeech() []int16 {
+	if v.speechFrames < v.minSpeechFrames {
+		return nil
+	}
+	return v.speechBuf[:len(v.speechBuf):len(v.speechBuf)]
+}
+
 // LastFrameSpeech reports whether the most recently scored frame was above the
 // speech threshold. Unlike Speaking(), this is not latched across silence.
 func (v *AudioVAD) LastFrameSpeech() bool {
@@ -383,10 +355,9 @@ func (v *AudioVAD) LastFrameSpeech() bool {
 }
 
 type helperVADScorer struct {
-	backend     string
-	modelPath   string
-	weightsPath string
-	helperPath  string
+	modelPath  string
+	helperPath string
+	classic    *classicASR
 
 	startMu     sync.Mutex
 	closed      bool
@@ -397,6 +368,7 @@ type helperVADScorer struct {
 	cmd     *exec.Cmd
 	stdin   io.WriteCloser
 	stdout  *bufio.Reader
+	outPipe *os.File
 	waitErr chan error
 	frame   []byte
 }
@@ -406,16 +378,18 @@ type helperReadResult struct {
 	err  error
 }
 
-func newHelperVADScorer(backend, modelPath, helperPath string) *helperVADScorer {
+func newHelperVADScorer(modelPath, helperPath string) *helperVADScorer {
 	return &helperVADScorer{
-		backend:     backend,
-		modelPath:   modelPath,
-		weightsPath: defaultVADWeightsPath,
-		helperPath:  helperPath,
+		modelPath:  modelPath,
+		helperPath: helperPath,
 	}
 }
 
 func (s *helperVADScorer) Score(samples []int16) (float64, error) {
+	if s.classic != nil {
+		scores, err := s.scoreBatch(samples)
+		return scores[0], err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -464,12 +438,26 @@ func (s *helperVADScorer) Reset() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if s.classic != nil {
+		s.classic.prefix = nil
+		if s.cmd == nil || s.clearExitedLocked() {
+			// Finish preloading before the microphone opens, not on its
+			// first frame. A missing model must abort StartRecording.
+			return s.ensureStarted()
+		}
+	}
 	if s.cmd == nil || s.clearExitedLocked() {
 		return nil
 	}
-	if _, err := s.stdin.Write([]byte{'R'}); err != nil {
+	var writeErr error
+	if s.classic != nil {
+		writeErr = s.classicWrite([]byte{'R'}, nil, vadHelperProtocolTimeout)
+	} else {
+		_, writeErr = s.stdin.Write([]byte{'R'})
+	}
+	if writeErr != nil {
 		s.stopAfterProtocolError()
-		return fmt.Errorf("write VAD helper reset: %w", err)
+		return fmt.Errorf("write VAD helper reset: %w", writeErr)
 	}
 	line, err := s.readLineWithTimeout("read VAD helper reset response")
 	if err != nil {
@@ -505,9 +493,9 @@ func (s *helperVADScorer) Close() error {
 }
 
 func (s *helperVADScorer) sameModel(other *helperVADScorer) bool {
-	return s != nil && other != nil && s.backend == other.backend &&
-		s.helperPath == other.helperPath && s.weightsPath == other.weightsPath &&
-		(s.backend == "cpu" || s.modelPath == other.modelPath)
+	return s != nil && other != nil &&
+		(s.classic == nil) == (other.classic == nil) &&
+		s.helperPath == other.helperPath && s.modelPath == other.modelPath
 }
 
 // hasExited checks reuse eligibility without waiting for an in-progress preload.
@@ -553,21 +541,31 @@ func (s *helperVADScorer) ensureStarted() error {
 	s.startMu.Unlock()
 
 	installed := false
+	reserved := false
 	defer func() {
 		s.startMu.Lock()
 		s.cancelStart = nil
 		s.startMu.Unlock()
 		if !installed {
 			cancel()
+			if reserved {
+				releaseTinyASR()
+			}
 		}
 	}()
 
-	args := []string{}
-	if s.backend != "cpu" {
-		args = append(args, "--model", s.modelPath)
-	}
-	if s.weightsPath != "" {
-		args = append(args, "--weights", s.weightsPath)
+	args := []string{"--model", s.modelPath, "--weights", defaultVADWeightsPath}
+	ready := "READY"
+	if s.classic != nil {
+		if err := reserveTinyASR(); err != nil {
+			return err
+		}
+		reserved = true
+		s.classic.prefix = nil
+		// A legacy --serve helper replies READY and is rejected before
+		// the first binary command rather than hanging in one-shot mode.
+		args = []string{"--classic", "rknn", s.modelPath, defaultVADWeightsPath, "--serve"}
+		ready = "CLASSIC 1"
 	}
 	cmd := exec.CommandContext(ctx, s.helperPath, args...)
 	stdin, err := cmd.StdinPipe()
@@ -589,7 +587,7 @@ func (s *helperVADScorer) ensureStarted() error {
 		return fmt.Errorf("start VAD helper %q: %w", s.helperPath, err)
 	}
 
-	go logVADHelperStderr(s.backend, stderrPipe)
+	go logVADHelperStderrTo(stderrPipe, os.Stderr)
 
 	reader := bufio.NewReader(stdoutPipe)
 	line, err := readHelperLine(ctx, cmd, reader, "wait for VAD helper readiness", vadHelperReadinessTimeout)
@@ -605,7 +603,7 @@ func (s *helperVADScorer) ensureStarted() error {
 		_ = terminateCommand(cmd)
 		return errors.New(strings.TrimPrefix(line, "ERR "))
 	}
-	if line != "READY" {
+	if line != ready {
 		_ = terminateCommand(cmd)
 		return fmt.Errorf("unexpected VAD helper readiness response %q", line)
 	}
@@ -613,6 +611,7 @@ func (s *helperVADScorer) ensureStarted() error {
 	s.cmd = cmd
 	s.stdin = stdin
 	s.stdout = reader
+	s.outPipe, _ = stdoutPipe.(*os.File)
 	waitErr := make(chan error, 1)
 	exited := make(chan struct{})
 	s.waitErr = waitErr
@@ -623,6 +622,9 @@ func (s *helperVADScorer) ensureStarted() error {
 	go func() {
 		err := cmd.Wait()
 		cancel()
+		if reserved {
+			releaseTinyASR()
+		}
 		close(exited)
 		waitErr <- err
 	}()
@@ -630,6 +632,11 @@ func (s *helperVADScorer) ensureStarted() error {
 }
 
 func (s *helperVADScorer) readLineWithTimeout(operation string) (string, error) {
+	// Pipes on Linux are pollable. Reuse the runtime's deadline instead of
+	// creating a goroutine, channel and timer on every 32 ms frame.
+	if s.outPipe != nil && s.outPipe.SetReadDeadline(time.Now().Add(vadHelperProtocolTimeout)) == nil {
+		return s.stdout.ReadString('\n')
+	}
 	return readHelperLineWithTimeout(s.cmd, s.stdout, operation, vadHelperProtocolTimeout)
 }
 
@@ -663,11 +670,7 @@ func readHelperLine(ctx context.Context, cmd *exec.Cmd, reader *bufio.Reader, op
 	}
 }
 
-func logVADHelperStderr(backend string, stderr io.Reader) {
-	logVADHelperStderrTo(backend, stderr, os.Stderr)
-}
-
-func logVADHelperStderrTo(backend string, stderr io.Reader, output io.Writer) {
+func logVADHelperStderrTo(stderr io.Reader, output io.Writer) {
 	scanner := bufio.NewScanner(stderr)
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -675,12 +678,12 @@ func logVADHelperStderrTo(backend string, stderr io.Reader, output io.Writer) {
 			_, _ = io.WriteString(output, line+"\n")
 			continue
 		}
-		record := logging.FormatEventAt(time.Now(), logging.Info, "agent", "vad_"+backend,
+		record := logging.FormatEventAt(time.Now(), logging.Info, "agent", "vad_rknn",
 			"helper_stderr", logging.Field{Key: "message", Value: line})
 		_, _ = io.WriteString(output, record+"\n")
 	}
 	if err := scanner.Err(); err != nil {
-		record := logging.FormatEventAt(time.Now(), logging.Error, "agent", "vad_"+backend,
+		record := logging.FormatEventAt(time.Now(), logging.Error, "agent", "vad_rknn",
 			"stderr_read_failed", logging.Field{Key: "error", Value: err})
 		_, _ = io.WriteString(output, record+"\n")
 	}
@@ -696,6 +699,9 @@ func (s *helperVADScorer) stopAfterProtocolError() {
 func (s *helperVADScorer) closeLocked() error {
 	if s.cmd == nil {
 		return nil
+	}
+	if in, ok := s.stdin.(*os.File); ok {
+		_ = in.SetWriteDeadline(time.Now().Add(vadHelperShutdownTimeout))
 	}
 	_, _ = s.stdin.Write([]byte{'Q'})
 	_ = s.stdin.Close()

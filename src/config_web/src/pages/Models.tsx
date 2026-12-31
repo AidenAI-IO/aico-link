@@ -72,6 +72,7 @@ export const providerLabel = (type: string) =>
       ollama: 'Ollama',
       gemini: 'Gemini',
       'openai-whisper': 'OpenAI Whisper',
+      tinyasr: 'TinyASR',
       ltvox: 'LtVox',
       ekho: 'Ekho',
       'google-cloud': 'Google Cloud',

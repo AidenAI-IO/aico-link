@@ -22,6 +22,7 @@ func TestContextAwareSTTAdaptersHonorCanceledContext(t *testing.T) {
 		{name: "google-cloud", client: google},
 		{name: "tencent", client: NewTencentASRSTT("", "", "", "", "", "")},
 		{name: "dashscope", client: NewDashScopeRealtimeSTT("", "", "", "")},
+		{name: "tinyasr", client: &tinyASRSTT{}},
 	}
 	for _, provider := range providers {
 		t.Run(provider.name, func(t *testing.T) {

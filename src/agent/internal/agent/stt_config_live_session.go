@@ -342,7 +342,8 @@ func (s *Server) handleSTTConfigTestStop(w http.ResponseWriter, r *http.Request)
 		mode = "streaming upload"
 	}
 
-	audioInput, err := PrepareAudioInput(
+	audioInput, err := PrepareAudioInputWithContext(
+		r.Context(),
 		TurnModalitySTT,
 		capture.sttClient,
 		pcm16MonoToWAV(capture.samples, capture.sampleRate),

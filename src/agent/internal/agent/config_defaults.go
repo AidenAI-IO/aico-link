@@ -233,7 +233,6 @@ func DefaultConfig() Config {
 		},
 		Locale:                     defaultLocale,
 		Instruction:                defaultInstruction,
-		VADBackend:                 defaultVADBackend,
 		VADModelPath:               defaultVADModelPath,
 		VADHelperPath:              defaultVADHelperPath,
 		VADSpeechThreshold:         defaultVADSpeechThreshold,

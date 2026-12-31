@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -237,21 +238,30 @@ func extractPCMFromWAV(wavData []byte) ([]byte, int, error) {
 		return nil, 0, fmt.Errorf("not a valid WAV file")
 	}
 
-	// Parse fmt chunk to validate format
-	fmtOffset := 12
-	for fmtOffset+8 <= len(wavData) {
-		chunkID := string(wavData[fmtOffset : fmtOffset+4])
-		chunkSize := int(wavData[fmtOffset+4]) | int(wavData[fmtOffset+5])<<8 | int(wavData[fmtOffset+6])<<16 | int(wavData[fmtOffset+7])<<24
-		if chunkID == "fmt " {
-			if fmtOffset+8+16 > len(wavData) {
+	var pcm []byte
+	var rate int
+	for rest := wavData[12:]; len(rest) >= 8; {
+		id := string(rest[:4])
+		size := binary.LittleEndian.Uint32(rest[4:])
+		rest = rest[8:]
+		// Validate before converting to int on 32-bit ARM.
+		if uint64(size) > uint64(len(rest)) {
+			return nil, 0, fmt.Errorf("invalid wav chunk")
+		}
+		chunk := rest[:size]
+		rest = rest[size:]
+		if size%2 != 0 && len(rest) != 0 {
+			rest = rest[1:]
+		}
+		switch id {
+		case "fmt ":
+			if len(chunk) < 16 {
 				return nil, 0, fmt.Errorf("WAV fmt chunk too short")
 			}
-			audioFormat := int(wavData[fmtOffset+8]) | int(wavData[fmtOffset+9])<<8
-			numChannels := int(wavData[fmtOffset+10]) | int(wavData[fmtOffset+11])<<8
-			sampleRate := int(wavData[fmtOffset+12]) | int(wavData[fmtOffset+13])<<8 | int(wavData[fmtOffset+14])<<16 | int(wavData[fmtOffset+15])<<24
-			bitsPerSample := int(wavData[fmtOffset+22]) | int(wavData[fmtOffset+23])<<8
-
-			// Validate format: must be PCM (format 1), mono (1 channel), 16-bit
+			audioFormat := binary.LittleEndian.Uint16(chunk)
+			numChannels := binary.LittleEndian.Uint16(chunk[2:])
+			rate = int(binary.LittleEndian.Uint32(chunk[4:]))
+			bitsPerSample := binary.LittleEndian.Uint16(chunk[14:])
 			if audioFormat != 1 {
 				return nil, 0, fmt.Errorf("WAV must be PCM format (got format %d)", audioFormat)
 			}
@@ -261,27 +271,14 @@ func extractPCMFromWAV(wavData []byte) ([]byte, int, error) {
 			if bitsPerSample != 16 {
 				return nil, 0, fmt.Errorf("WAV must be 16-bit (got %d bits)", bitsPerSample)
 			}
-
-			// Find "data" chunk
-			offset := 12
-			for offset+8 <= len(wavData) {
-				chunkID := string(wavData[offset : offset+4])
-				chunkSize := int(wavData[offset+4]) | int(wavData[offset+5])<<8 | int(wavData[offset+6])<<16 | int(wavData[offset+7])<<24
-				if chunkID == "data" {
-					dataStart := offset + 8
-					dataEnd := dataStart + chunkSize
-					if dataEnd > len(wavData) {
-						dataEnd = len(wavData)
-					}
-					return wavData[dataStart:dataEnd], sampleRate, nil
-				}
-				offset += 8 + chunkSize
-			}
-			return nil, 0, fmt.Errorf("WAV data chunk not found")
+		case "data":
+			pcm = chunk
 		}
-		fmtOffset += 8 + chunkSize
+		if pcm != nil && rate > 0 {
+			return pcm, rate, nil
+		}
 	}
-	return nil, 0, fmt.Errorf("WAV fmt chunk not found")
+	return nil, 0, fmt.Errorf("WAV missing format or data")
 }
 
 // --- DashScope protocol message types ---

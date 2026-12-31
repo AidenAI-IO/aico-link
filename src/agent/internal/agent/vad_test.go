@@ -13,7 +13,7 @@ import (
 func TestLogVADHelperStderrPreservesStructuredLines(t *testing.T) {
 	structured := "2026-08-05T06:22:03Z [ERROR][rknn_vad][inference] run_failed error=timeout"
 	var output bytes.Buffer
-	logVADHelperStderrTo("rknn", strings.NewReader(structured+"\nraw diagnostic\n"), &output)
+	logVADHelperStderrTo(strings.NewReader(structured+"\nraw diagnostic\n"), &output)
 
 	lines := strings.Split(strings.TrimSpace(output.String()), "\n")
 	if len(lines) != 2 {
@@ -86,22 +86,7 @@ func TestAudioVADRequiresSileroFrameShape(t *testing.T) {
 	}
 }
 
-func TestNewAudioVADSelectsHelperFromBackend(t *testing.T) {
-	vad, err := NewAudioVAD(AudioVADConfig{Backend: "cpu", HelperPath: defaultVADHelperPath})
-	if err != nil {
-		t.Fatalf("NewAudioVAD(cpu) error = %v", err)
-	}
-	scorer, ok := vad.scorer.(*helperVADScorer)
-	if !ok {
-		t.Fatalf("scorer type = %T, want *helperVADScorer", vad.scorer)
-	}
-	if scorer.backend != "cpu" {
-		t.Fatalf("backend = %q, want cpu", scorer.backend)
-	}
-	if scorer.helperPath != defaultCPUVADHelperPath {
-		t.Fatalf("helperPath = %q, want %q", scorer.helperPath, defaultCPUVADHelperPath)
-	}
-
+func TestNewAudioVADDefaultsToRKNN(t *testing.T) {
 	defaultVAD, err := NewAudioVAD(AudioVADConfig{})
 	if err != nil {
 		t.Fatalf("NewAudioVAD(default) error = %v", err)
@@ -110,8 +95,8 @@ func TestNewAudioVADSelectsHelperFromBackend(t *testing.T) {
 	if !ok {
 		t.Fatalf("default scorer type = %T, want *helperVADScorer", defaultVAD.scorer)
 	}
-	if defaultScorer.backend != "rknn" {
-		t.Fatalf("default backend = %q, want rknn", defaultScorer.backend)
+	if defaultScorer.modelPath != defaultVADModelPath {
+		t.Fatalf("default modelPath = %q, want %q", defaultScorer.modelPath, defaultVADModelPath)
 	}
 	if defaultScorer.helperPath != defaultVADHelperPath {
 		t.Fatalf("default helperPath = %q, want %q", defaultScorer.helperPath, defaultVADHelperPath)
@@ -148,7 +133,7 @@ func TestHelperVADScorerStopsAfterMalformedScoreResponse(t *testing.T) {
 		t.Fatalf("write helper script: %v", err)
 	}
 
-	scorer := newHelperVADScorer("cpu", "", helperPath)
+	scorer := newHelperVADScorer(defaultVADModelPath, helperPath)
 	if _, err := scorer.Score(make([]int16, sileroVADFrameSamples)); err == nil || !strings.Contains(err.Error(), "unexpected VAD helper response") {
 		t.Fatalf("Score() error = %v, want unexpected response", err)
 	}

@@ -271,7 +271,6 @@ func NewAudioDialogWithConfig(runtime *Runtime, cfg Config) (*AudioDialog, error
 		SampleRate:        cfg.Audio.SampleRateOrDefault(),
 		SilenceMs:         silenceMs,
 		MinSpeechMs:       minSpeechMs,
-		Backend:           cfg.VADBackend,
 		ModelPath:         cfg.VADModelPath,
 		HelperPath:        cfg.VADHelperPath,
 		SpeechThreshold:   cfg.VADSpeechThreshold,
@@ -287,6 +286,15 @@ func NewAudioDialogWithConfig(runtime *Runtime, cfg Config) (*AudioDialog, error
 			_ = turnDetector.Close()
 		}
 		return nil, err
+	}
+	if local, ok := sttClient.(*tinyASRSTT); ok {
+		// Explicit custom VAD executables own their own scoring semantics.
+		// Keep those on the separate VAD + one-shot transcription path.
+		scorer := vad.scorer.(*helperVADScorer)
+		if scorer.helperPath == defaultVADHelperPath {
+			scorer.helperPath = local.helper
+			scorer.classic = &classicASR{}
+		}
 	}
 
 	// Keep a warmer even when endpoints are initially empty: a model reload
@@ -353,7 +361,7 @@ func (d *AudioDialog) WarmInput() {
 	}()
 }
 
-// PrepareInputReplacement stages a new VAD when its backend or model changed
+// PrepareInputReplacement stages a new VAD when its helper or model changed
 // or the old helper exited. Otherwise the old dialog owns it until commit.
 func (d *AudioDialog) PrepareInputReplacement(previous *AudioDialog) (func(), error) {
 	if d == nil || d.vad == nil || previous == nil || previous == d || previous.vad == nil {
@@ -367,6 +375,21 @@ func (d *AudioDialog) PrepareInputReplacement(previous *AudioDialog) (func(), er
 	reuseTurn := nextTurn != nil && oldTurn != nil &&
 		nextTurn.modelPath == oldTurn.modelPath && nextTurn.helperPath == oldTurn.helperPath
 	if !reuseScorer {
+		if d.classicScorer() != nil && previous.classicScorer() != nil {
+			// The voice loop has drained. Do not stage two resident models
+			// in CMA. Keep the old scorer restartable for reload rollback.
+			oldScorer.mu.Lock()
+			// A worker already reaped by Wait has released its slot.
+			// Only failures stopping a live worker block replacement.
+			var err error
+			if !oldScorer.clearExitedLocked() {
+				err = oldScorer.closeLocked()
+			}
+			oldScorer.mu.Unlock()
+			if err != nil {
+				return nil, fmt.Errorf("release previous Classic worker: %w", err)
+			}
+		}
 		if err := d.PrepareInput(); err != nil {
 			return nil, err
 		}
@@ -1061,6 +1084,8 @@ func (d *AudioDialog) clearRecordSTT(session *streamingSTTSession) bool {
 
 // ProcessVADFrame processes an audio frame through VAD.
 func (d *AudioDialog) ProcessVADFrame(samples []int16) ([]int16, error) {
+	// Monitoring needs only Silero. A confirmed interruption continues
+	// through ProcessVADBatch, including these samples in its first prefix.
 	return d.vad.Process(samples)
 }
 
@@ -1075,14 +1100,25 @@ func (d *AudioDialog) FinishPendingUtterance(pending []int16) []int16 {
 	frameSamples := d.VADFrameSamples()
 	consumed := 0
 	for consumed+frameSamples <= len(pending) {
-		if _, err := d.ProcessVADFrame(pending[consumed : consumed+frameSamples]); err != nil {
+		completed, err := d.ProcessVADFrame(pending[consumed : consumed+frameSamples])
+		if err != nil {
 			logging.Warnf("agent", "vad", "finish pending utterance failed: %v", err)
 			break
 		}
 		consumed += frameSamples
+		if len(completed) > 0 {
+			return append(completed, pending[consumed:]...)
+		}
 	}
 	tail := pending[consumed:]
-	utterance := d.FlushVAD()
+	var utterance []int16
+	if d.classicScorer() != nil {
+		// Manual stop: retain the decoder prefix through speaker admission.
+		// The next explicit ResetVAD discards it if the turn is rejected.
+		utterance = d.vad.finishUtterance()
+	} else {
+		utterance = d.FlushVAD()
+	}
 	if len(tail) == 0 {
 		return utterance
 	}
@@ -1390,6 +1426,13 @@ func (d *AudioDialog) PrepareTurnInput(utterance []int16) (TurnInput, error) {
 	tail := d.recordTail
 	d.recordTail = nil
 	d.recordMu.Unlock()
+	scorer := d.classicScorer()
+	if scorer != nil {
+		// The recorder can drain more PCM16 than fits after a capped
+		// utterance. Preserve the admitted speech and only trim the drain.
+		remaining := max(0, classicMaxSamples-len(utterance))
+		tail = tail[:min(len(tail), 2*remaining)]
+	}
 	if len(tail) > 0 {
 		utterance = append([]int16(nil), utterance...)
 		var pending byte
@@ -1398,10 +1441,6 @@ func (d *AudioDialog) PrepareTurnInput(utterance []int16) (TurnInput, error) {
 	}
 	duration := float64(len(utterance)) / float64(d.config.Audio.SampleRateOrDefault())
 	logging.Infof("agent", "utterance", "%.1fs of speech", duration)
-
-	// Convert to WAV
-	wavData := pcm16MonoToWAV(utterance, d.config.Audio.SampleRateOrDefault())
-	logging.Debugf("agent", "audio_dialog", "WAV size: %d bytes", len(wavData))
 
 	transcriptHint, sttTelemetry := d.consumeRecordingTranscriptAndTelemetry()
 	inputMode := d.config.InputModeOrDefault()
@@ -1412,6 +1451,26 @@ func (d *AudioDialog) PrepareTurnInput(utterance []int16) (TurnInput, error) {
 		sttTelemetry.audioDurationMS = int64(duration * 1000)
 	}
 	transcribeStart := time.Now()
+	var wavData []byte
+	if scorer == nil || (d.audioArchive != nil && d.audioArchive.config.Enabled) {
+		wavData = pcm16MonoToWAV(utterance, d.config.Audio.SampleRateOrDefault())
+	}
+	if scorer != nil {
+		text, err := scorer.finishASR(utterance)
+		if err != nil {
+			return TurnInput{}, fmt.Errorf("%w: %w", errSTTUnavailable, err)
+		}
+		if text == "" {
+			return TurnInput{}, fmt.Errorf("STT returned %w", errEmptyTranscript)
+		}
+		transcriptHint = text
+		if sttTelemetry != nil {
+			sttTelemetry.streamingSupported = true
+			sttTelemetry.streamingReady = true
+			sttTelemetry.usedStreamingTranscript = true
+			sttTelemetry.streamingFinalizeMS = time.Since(transcribeStart).Milliseconds()
+		}
+	}
 	audioInput, err := PrepareAudioInput(inputMode, d.sttClient, wavData, transcriptHint, "", nil)
 	transcribeDurationMs := time.Since(transcribeStart).Milliseconds()
 	if err != nil {

@@ -50,6 +50,12 @@ var sttProviderDefinitions = []sttProviderDefinition{
 			return NewGoogleCloudSTT(cfg.STT.APIKey, cfg.STT.BaseURL, language, cfg.STT.Model, httpClient)
 		},
 	},
+	{
+		providerType: "tinyasr",
+		build: func(_ Config, _ ProxyConfig, _ *http.Client, language string) (STTClient, error) {
+			return newTinyASRSTT(language)
+		},
+	},
 }
 
 func lookupSTTProviderDefinition(providerType string) (sttProviderDefinition, bool) {

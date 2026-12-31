@@ -465,7 +465,6 @@ type Agent struct {
 	ContextPruneStateLimit         int     `json:"context_prune_state_limit,omitempty"`
 	ContextCompactionThreshold     float64 `json:"context_compaction_threshold,omitempty"`
 	InputMode                      string  `json:"input_mode"`
-	VADBackend                     string  `json:"vad_backend"`
 	VADModelPath                   string  `json:"vad_model_path"`
 	VADHelperPath                  string  `json:"vad_helper_path"`
 	VADSpeechThreshold             float64 `json:"vad_speech_threshold"`
@@ -714,7 +713,6 @@ func (d Config) ToAgentConfig() agent.Config {
 		ContextPruneStateLimit:         d.Agent.ContextPruneStateLimit,
 		ContextCompactionThreshold:     d.Agent.ContextCompactionThreshold,
 		InputMode:                      d.Agent.InputMode,
-		VADBackend:                     d.Agent.VADBackend,
 		VADModelPath:                   d.Agent.VADModelPath,
 		VADHelperPath:                  d.Agent.VADHelperPath,
 		VADSpeechThreshold:             d.Agent.VADSpeechThreshold,
@@ -1137,7 +1135,6 @@ func FromAgentConfig(cfg agent.Config) Config {
 			ContextPruneStateLimit:         cfg.ContextPruneStateLimit,
 			ContextCompactionThreshold:     cfg.ContextCompactionThreshold,
 			InputMode:                      cfg.InputModeOrDefault(),
-			VADBackend:                     cfg.VADBackendOrDefault(),
 			VADModelPath:                   cfg.VADModelPath,
 			VADHelperPath:                  cfg.VADHelperPath,
 			VADSpeechThreshold:             cfg.VADSpeechThreshold,

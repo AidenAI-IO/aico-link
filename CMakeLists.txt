@@ -255,11 +255,7 @@ if(AICO_RKNN_COMPAT_SOURCES)
     target_compile_definitions(speaker_verify_rknn PRIVATE AICO_RKNN_GLIBC_COMPAT=1)
 endif()
 
-add_executable(cpu_vad src/cpu_vad.cpp src/aico_log.cpp)
-target_include_directories(cpu_vad PRIVATE ${CMAKE_SOURCE_DIR}/src)
-target_link_libraries(cpu_vad PRIVATE pthread m)
-
-foreach(_vad_target rknn_vad cpu_vad smart_turn_helper ui_grounding_helper speaker_verify_fbank speaker_verify_rknn speaker_verify_tail)
+foreach(_vad_target rknn_vad smart_turn_helper ui_grounding_helper speaker_verify_fbank speaker_verify_rknn speaker_verify_tail)
     target_compile_options(${_vad_target} PRIVATE -O3)
     if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm|ARM)")
         target_compile_options(${_vad_target} PRIVATE
@@ -295,7 +291,6 @@ if(AICO_ENABLE_LINK_MAPS)
             audio_service_cli
             audio_stream
             rknn_vad
-            cpu_vad
             smart_turn_helper
             ui_grounding_helper
             speaker_verify_fbank
