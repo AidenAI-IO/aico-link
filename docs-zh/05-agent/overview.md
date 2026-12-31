@@ -71,6 +71,7 @@ Web UI 会逐字显示流式输出的回答和推理文本，遇到大段突发�
 本地开发：
 
 ```bash
+bash scripts/build-agent-webui.sh
 cd src/agent
 go run ./cmd/daemon -dir ./config -addr :8080
 ```

@@ -723,6 +723,7 @@ The current test suite covers:
 Common checks:
 
 ~~~bash
+bash scripts/build-agent-webui.sh
 cd src/agent
 go test ./internal/agent
 ~~~

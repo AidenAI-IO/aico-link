@@ -98,6 +98,7 @@ readonly AGENT_BUILD_TIME=$(date -u -d "@${SOURCE_EPOCH}" +%Y%m%d-%H%M%S)
 readonly AGENT_BUILD_VERSION=${AGENT_BUILD_TIME}-${AGENT_COMMIT}
 readonly AGENT_LDFLAGS="-s -w -buildid= -X aico-agent/internal/agent.buildCommit=${AGENT_COMMIT} -X aico-agent/internal/agent.buildVersion=${AGENT_BUILD_VERSION}"
 
+HOME=/tmp bash "${REPO_ROOT}/scripts/build-agent-webui.sh" --native
 pushd "${REPO_ROOT}/src/agent" >/dev/null
 CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 \
     go build -mod=readonly -trimpath -buildvcs=false -ldflags "${AGENT_LDFLAGS}" \

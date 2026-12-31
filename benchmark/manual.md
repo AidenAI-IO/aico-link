@@ -646,12 +646,14 @@ no recalled result's content may contain, case-insensitively, which checks a
 forgotten or replaced value when entries have no stable ids.
 
 ```bash
-cd benchmark
-uv run python -m runner run \
-  --suite suites/notification_memory_v1.json \
-  --auto-agent-setup \
-  --agent-config /path/to/agent.toml \
-  --run-id notification-memory-v1
+(
+  cd benchmark &&
+  uv run python -m runner run \
+    --suite suites/notification_memory_v1.json \
+    --auto-agent-setup \
+    --agent-config /path/to/agent.toml \
+    --run-id notification-memory-v1
+)
 ```
 
 This command enables the configured LLM judge for effect checks: whether the
@@ -665,8 +667,11 @@ than an Agent shell task. A judge API key is required for the effect run.
 For a lower-level performance snapshot, run the deterministic Go benchmarks:
 
 ```bash
-cd src/agent
-go test ./internal/agent -run '^$' -bench 'BenchmarkNotification' -benchmem
+(
+  bash scripts/build-agent-webui.sh &&
+  cd src/agent &&
+  go test ./internal/agent -run '^$' -bench 'BenchmarkNotification' -benchmem
+)
 ```
 
 ## 2. WebUI guide

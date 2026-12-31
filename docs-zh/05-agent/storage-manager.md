@@ -603,6 +603,7 @@ StorageMonitor 提供一个 VoiceNotificationSink 接口，用于输出最终的
 常用检查：
 
 ~~~bash
+bash scripts/build-agent-webui.sh
 cd src/agent
 go test ./internal/agent
 ~~~
