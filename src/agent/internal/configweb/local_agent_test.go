@@ -130,7 +130,7 @@ func TestLocalAgentConfigRoundTrip(t *testing.T) {
 		if w.Code != 200 {
 			t.Fatalf("%s: %d %s", path, w.Code, w.Body)
 		}
-		for _, forbidden := range []string{"local-test-secret", "keyboard_layout", "tap_wakeup_enabled", "wifi_status", "system_env", `"storage"`} {
+		for _, forbidden := range []string{"local-test-secret", "keyboard_layout", "wakeup_mode", "wifi_status", "system_env", `"storage"`} {
 			if strings.Contains(w.Body.String(), forbidden) {
 				t.Fatalf("%s exposes %s", path, forbidden)
 			}

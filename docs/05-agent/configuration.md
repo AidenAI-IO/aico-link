@@ -394,8 +394,7 @@ min_speech_ms = 300
 # turn_detection_threshold = 0.5
 # turn_detection_analyze_silence_ms = 600
 # turn_detection_silence_fallback_ms = 3000
-tap_wakeup_enabled = true
-keyword_wakeup_enabled = true
+wakeup_mode = "both"
 voice_followup_enabled = true
 voice_followup_timeout_ms = 5000
 voice_first_turn_timeout_ms = 10000
@@ -507,7 +506,9 @@ outgrows a small device's memory long before the token trigger fires.
 ### Voice & VAD
 
 Unless noted otherwise, these fields apply to the `stt` input mode.
-`tap_wakeup_enabled` and `keyword_wakeup_enabled` also apply in `realtime`.
+`wakeup_mode` controls the MCU regardless of the Agent input mode. Legacy settings
+with one wake source enabled retain that source; legacy settings with both
+disabled fall back to `both` so the device remains wakeable.
 
 | Field                           | Default                                                     | Description                                                                                                                                                                            |
 | ------------------------------- | ----------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -521,8 +522,7 @@ Unless noted otherwise, these fields apply to the `stt` input mode.
 | `turn_detection_threshold`      | `0.5`                                                       | Smart Turn probability required to commit after short silence (used only when Smart Turn is enabled)                                                                                   |
 | `turn_detection_analyze_silence_ms` | `600`                                                   | Short silence before asking Smart Turn whether the turn is complete (used only when Smart Turn is enabled)                                                                             |
 | `turn_detection_silence_fallback_ms` | `3000`                                               | Force-commit after this much continuous silence even if Smart Turn is incomplete (used only when Smart Turn is enabled)                                                                |
-| `tap_wakeup_enabled`            | `true`                                                      | Double-tap the device button to wake Aico. |
-| `keyword_wakeup_enabled`        | `true`                                                      | Say the wake word to wake Aico (MCU ASR event). |
+| `wakeup_mode`                   | `"both"`                                                    | MCU wake sources: `both`, `double_tap`, or `keyword`. |
 | `voice_followup_enabled`        | `true`                                                      | Classic continuous voice session after wakeup (Realtime-like shell). Set `false` for one utterance per wakeup                                                                          |
 | `voice_followup_timeout_ms`     | `5000`                                                      | Window to wait for a user follow-up after the Agent replies                                                                                                                            |
 | `voice_first_turn_timeout_ms`   | `10000`                                                     | Window to wait for the first utterance after wakeup                                                                                                                                    |

@@ -129,7 +129,7 @@ STT、VAD、Agent 和 TTS 流水线不变，只有音频端点不同。由开发
 
 ## 唤醒触发
 
-双击设备按键即可打开 Classic 语音会话。在当前开发板上，MCU 会向 Agent 上报 `touch_key` 唤醒事件；MCU 的 ASR 唤醒事件也走同样的语音流程。此路径优先使用 MCU 事件服务。`tap_wakeup_enabled` 和 `keyword_wakeup_enabled` 分别控制双击唤醒和关键词唤醒，默认均为 `true`。在 Classic STT 模式下，唤醒会打开持续语音会话（`voice_followup_enabled` 默认为 `true`）；只有在需要旧版“每次唤醒只说一句”路径时才设为 `false`。唤醒后，麦克风在 `voice_followup_timeout_ms` 内保持开启以接收后续轮次；`voice_first_turn_timeout_ms` 控制第一轮的等待窗口，`voice_max_turns` 控制每个会话的最大轮数。Silero 会在思考和 TTS 播放期间检测插话语音，使近场说话可以强制停止输出；`voice_interrupt_on_wakeup` 仍控制再次唤醒是否取消当前轮次。在 Classic 监听期间，如果正在说话时按下按钮，会提前结束这句话；如果在空闲监听（尚未有语音）时按下按钮，会关闭会话并回到等待唤醒状态。当前监听中已经消化过的重复唤醒会被忽略。
+双击设备按键即可打开 Classic 语音会话。在当前开发板上，MCU 会向 Agent 上报 `touch_key` 唤醒事件；MCU 的 ASR 唤醒事件也走同样的语音流程。此路径优先使用 MCU 事件服务。`wakeup_mode` 在 MCU 上选择双击、关键词或两者都启用（默认）。在 Classic STT 模式下，唤醒会打开持续语音会话（`voice_followup_enabled` 默认为 `true`）；只有在需要旧版“每次唤醒只说一句”路径时才设为 `false`。唤醒后，麦克风在 `voice_followup_timeout_ms` 内保持开启以接收后续轮次；`voice_first_turn_timeout_ms` 控制第一轮的等待窗口，`voice_max_turns` 控制每个会话的最大轮数。Silero 会在思考和 TTS 播放期间检测插话语音，使近场说话可以强制停止输出；`voice_interrupt_on_wakeup` 仍控制再次唤醒是否取消当前轮次。在 Classic 监听期间，如果正在说话时按下按钮，会提前结束这句话；如果在空闲监听（尚未有语音）时按下按钮，会关闭会话并回到等待唤醒状态。当前监听中已经消化过的重复唤醒会被忽略。
 
 在 Aico Link SCH v1 上，唤醒依赖 MCU 服务：GPIO 33/32 用于驱动 RK628 电源/复位，因此 MCU socket 缺失时，守护进程也不会回退到 GPIO 唤醒。
 
@@ -153,8 +153,7 @@ min_speech_ms = 300
 # turn_detection_threshold = 0.5
 # turn_detection_analyze_silence_ms = 600
 # turn_detection_silence_fallback_ms = 3000
-tap_wakeup_enabled = true
-keyword_wakeup_enabled = true
+wakeup_mode = "both"
 voice_followup_enabled = true
 voice_followup_timeout_ms = 5000
 voice_first_turn_timeout_ms = 10000
@@ -378,7 +377,7 @@ voice_id = "zh_female_vv_uranus_bigtts"
 - Classic 需要 `vad_model_path` 指向的 Silero RKNN 编码器和解码器权重。未使用 TinyASR 合并进程时，独立的 `rknn_vad` 辅助程序必须可执行；
 - 启用 Classic Smart Turn 时，`smart_turn_helper` 必须可执行，并且至少设置 `turn_detection_model_path` 或 `turn_detection_helper_path` 之一；两者都留空则保持仅按静音判断端点的 Silero；
 - 云端 STT/TTS 需要外部 API key；LtVox 内置语音数据，Ekho 需要其可执行文件和语音数据；
-- 在 STT 模式下，双击设备按键即可启动持续语音会话。设置 `tap_wakeup_enabled = false` 只会忽略该按钮（Realtime 的 `/api/chat` 激活不受影响）。
+- 在 STT 模式下，双击设备按键即可启动持续语音会话。设置 `wakeup_mode = "keyword"` 可关闭双击唤醒（Realtime 的 `/api/chat` 激活不受影响）。
 
 可以直接在开发板上验证 VAD 和 Smart Turn helper：
 

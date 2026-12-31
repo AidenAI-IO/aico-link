@@ -6,6 +6,7 @@ import (
 	"aico-agent/internal/agent/mnk"
 	"aico-agent/internal/agent/realtimevoice"
 	"aico-agent/internal/agent/tts"
+	"aico-agent/internal/wakeup"
 )
 
 // This file is the single source of truth for config field metadata consumed
@@ -815,11 +816,10 @@ func ConfigMeta() ConfigMetadata {
 					{Key: "input_mode", Widget: WidgetSelect,
 						Enum:    enumOptions("realtime", "skydive", "stt"),
 						Default: defaultInputMode},
-					{Key: "tap_wakeup_enabled", Label: "Double-tap wakeup", Widget: WidgetBoolean,
-						Help:    "Double-tap the button to wake Aico.",
-						Default: defaults.TapWakeupEnabledOrDefault()},
-					{Key: "keyword_wakeup_enabled", Label: "Keyword wakeup", Widget: WidgetBoolean,
-						Help: "Say the wake word to wake Aico.", Default: defaults.KeywordWakeupEnabledOrDefault()},
+					{Key: "wakeup_mode", Label: "Wakeup method", Widget: WidgetSelect,
+						Help:    "Select which inputs the MCU can use to wake Aico.",
+						Enum:    enumOptions(wakeup.Both, wakeup.DoubleTap, wakeup.Keyword),
+						Default: defaults.WakeupModeOrDefault()},
 					{Key: "keep_wakeup", Label: "Keep wakeup", Widget: WidgetBoolean,
 						Help: "Prevent automatic deep sleep while Aico is idle.", Default: defaults.KeepWakeup},
 					{Key: "sleep_idle_minutes", Label: "Idle time (minutes)", Widget: WidgetNumber,

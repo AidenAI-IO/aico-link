@@ -98,8 +98,9 @@ GET /api/mcu/events?since=0&limit=50&wait_ms=25000
 在 STT（单轮和追问）模式以及实时模式下，Agent 直接通过本地 UDS 消费这个事件流。`source: "asr"` 且
 `source_code: 6`，或 `source: "touch_key"` 且 `source_code: 3` 的 `wakeup` 事件取代了之前的
 GPIO32/GPIO33 语音触发。它们进入现有的录音、输出打断和对话逻辑，沿用现有的 500 ms 防抖和待处理事件合并。
-`tap_wakeup_enabled` 和 `keyword_wakeup_enabled` 分别控制双击唤醒和关键词（ASR）唤醒，默认均为 `true`。
-关闭某一项后，Agent 仍会推进对应事件的游标，但不会激活语音。MCU 的休眠唤醒不受影响。定时器、插拔和未知事件只推进游标，
+MCU 服务从 Agent TOML 读取 `wakeup_mode`，通过 `SET_WAKEUP_MODE`（`0x10`）下发给 MCU。
+MCU 在发出唤醒信号或为 RV 上电之前忽略已禁用的语音唤醒输入。服务在请求挂起许可前会再次确认设置。
+旧版 MCU 固件仅支持 `both`；无法应用单一唤醒方式时，服务会拒绝挂起。定时器、插拔和未知事件只推进游标，
 不会激活语音。快速捕获所配置的 GPIO3 输入与此无关。文字模式不会启动该消费者。
 
 该消费者使用 `AICO_MCU_SERVICE_SOCKET`，或默认的服务 socket。它以 25 秒的等待时间进行长轮询，
@@ -125,9 +126,10 @@ tail -F /userdata/agent/log/agent.log
 在 Agent 回答期间重复测试，验证打断行为是否符合配置。
 
 要验证休眠唤醒，请先安装[所需的挂起固件](../01-getting-started/firmware.md#系统挂起)，
-保持自锁开关处于 ON，并启用 `tap_wakeup_enabled`。执行 `aico-power sleep`，等待 Linux 挂起。
-按一次触摸开关，等待一秒，确认 Linux 仍处于挂起状态。然后在 400 毫秒内按两次触摸开关，
-确认 Linux 恢复运行且 Agent 启动语音会话。
+保持自锁开关处于 ON，选择 `double_tap`，并在带专用唤醒线的开发板上执行 `aico-power deep-sleep`。
+说出唤醒词并单次按下触摸开关，确认 Linux 都没有恢复运行。然后在 400 毫秒内按两次，
+确认 Linux 恢复运行且 Agent 启动语音会话。切换至 `keyword` 后重复测试；此时双击不应唤醒 Linux，
+但唤醒词可以。对于不支持深度睡眠的开发板，请使用 `aico-power sleep`。
 
 定时器事件必须能通过 `/api/mcu/events` 看到，且不激活语音。重启 Agent 并重新加载其语音配置，验证已处理过的事件不会重复触发。
 烧录后验证脚本的 `--expect-source touch_key` 和 `--expect-source asr` 只检查事件转发；

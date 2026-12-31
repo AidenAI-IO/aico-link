@@ -23,6 +23,7 @@ func main() {
 		return
 	}
 	port := flag.String("port", "/dev/ttyS5", "MCU UART (115200 8N1)")
+	wakeupConfig := flag.String("wakeup-config", "/userdata/agent/agent.toml", "Agent TOML file holding the MCU wakeup mode")
 	socket := flag.String("socket", mcu.DefaultSocket, "application UDS socket")
 	flag.Parse()
 	if flag.NArg() == 1 && flag.Arg(0) == "poweroff" {
@@ -59,6 +60,7 @@ func main() {
 		log.Fatal(err)
 	}
 	service := mcu.NewService(shutdown)
+	service.UseWakeupConfig(*wakeupConfig)
 	defer service.Close()
 	server, err := mcu.Listen(*socket, service)
 	if err != nil {
@@ -74,6 +76,7 @@ func main() {
 			link := mcu.NewLink(uart)
 			service.Attach(link)
 			go service.MonitorUSBCharging(link)
+			go service.MonitorWakeupMode(link)
 			log.Printf("MCU UART connected: %s", *port)
 			err = link.Run(ctx)
 			service.Detach()

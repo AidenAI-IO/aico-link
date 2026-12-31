@@ -126,7 +126,7 @@ playback_backend = "local"
 	}
 }
 
-func TestLoadConfigReadsWakeupSettingsFromClassicRuntime(t *testing.T) {
+func TestLoadConfigMigratesDisabledWakeupSourcesToBoth(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "agent.toml")
 	const source = `
@@ -144,11 +144,8 @@ keyword_wakeup_enabled = false
 	if err != nil {
 		t.Fatalf("LoadConfig() error = %v", err)
 	}
-	if cfg.KeywordWakeupEnabledOrDefault() {
-		t.Fatal("keyword wakeup should be disabled by classic.runtime")
-	}
-	if cfg.TapWakeupEnabledOrDefault() {
-		t.Fatal("TapWakeupEnabledOrDefault() = true, want false from classic.runtime")
+	if got := cfg.WakeupModeOrDefault(); got != "both" {
+		t.Fatalf("wakeup mode = %q, want both for legacy both-disabled setting", got)
 	}
 }
 

@@ -132,10 +132,11 @@ stream directly over the local UDS. `wakeup` events with `source: "asr"` and
 `source_code: 6`, or `source: "touch_key"` and `source_code: 3`, replace the former
 GPIO32/GPIO33 voice trigger. They enter the existing recording, output
 interruption and conversation logic, with the existing 500 ms debounce and
-pending-event coalescing. `tap_wakeup_enabled` and `keyword_wakeup_enabled` control
-double-tap wakeup and keyword (ASR) wakeup, respectively. Both default to `true`.
-Disabled sources still advance the cursor without activating voice. Neither
-setting changes MCU wake from sleep. Timer,
+pending-event coalescing. The MCU service reads `wakeup_mode` from the Agent TOML
+and sends `SET_WAKEUP_MODE` (`0x10`) to the MCU. The MCU ignores disabled voice
+wake inputs before signaling or powering on the RV. The service confirms the mode
+again before requesting a suspend grant. Older MCU firmware can only use `both`;
+if it cannot apply a single-source selection, suspend is refused. Timer,
 plug and unknown events advance the cursor without activating voice. Quick
 Capture's configured GPIO3 input is independent. Text mode does not start this
 consumer.
@@ -175,11 +176,12 @@ the service event and the start of recording or a voice session. Repeat during
 an active answer to verify the configured interruption behavior.
 
 To test wake from sleep, install the [required suspend firmware](../01-getting-started/firmware.md#system-suspend),
-keep the maintained switch ON and enable `tap_wakeup_enabled`. Run
-`aico-power sleep` and wait for Linux to suspend. Press the touch switch once
-and wait one second. Linux should stay asleep. Then press the touch switch
-twice within 400 ms and confirm that Linux resumes and the Agent starts a
-voice session.
+keep the maintained switch ON, choose `double_tap`, and run `aico-power deep-sleep`
+on a board with the dedicated wake line. Say the wake word and press the touch
+switch once; Linux should stay asleep. Double-tap within 400 ms and confirm
+that Linux resumes and the Agent starts a voice session. Repeat in `keyword`
+mode with the opposite expectations: double-tap does not wake Linux, but the
+wake word does. On boards without deep-sleep support, use `aico-power sleep`.
 
 Timer events must remain visible through `/api/mcu/events` without
 activating voice. Restart the Agent and reload its voice configuration to verify

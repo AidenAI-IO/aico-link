@@ -56,31 +56,16 @@ export function BasicPage(props: PageProps) {
         />
       </Group>
       <Group>
-        {[
-          {
-            key: 'tap_wakeup_enabled',
-            label: msg('config.fields.agent.tap_wakeup_enabled.label', '双击唤醒'),
-            help: msg('config.fields.agent.tap_wakeup_enabled.help', '双击设备按键即可唤醒 Aico。'),
-          },
-          {
-            key: 'keyword_wakeup_enabled',
-            label: msg('config.fields.agent.keyword_wakeup_enabled.label', '关键词唤醒'),
-            help: msg(
-              'config.fields.agent.keyword_wakeup_enabled.help',
-              '说出唤醒词即可唤醒 Aico。',
-            ),
-          },
-        ].map(({ key, label, help }) => (
-          <Row key={key} label={label} description={help}>
-            <ConfigToggle
-              saver={saver}
-              name="agent"
-              fieldKey={key}
-              value={config.agent?.[key] !== false}
-              label={label}
-            />
-          </Row>
-        ))}
+        <ChoiceRow
+          label={msg('config.fields.agent.wakeup_mode.label', '唤醒方式')}
+          options={['both', 'double_tap', 'keyword'].map((value) => ({
+            value,
+            label: optionLabel('agent', 'wakeup_mode', { value }),
+          }))}
+          selected={String(config.agent?.wakeup_mode || 'both')}
+          action="open-wakeup-mode"
+          onSelect={(value) => saver.change('agent.wakeup_mode', { agent: { wakeup_mode: value } })}
+        />
       </Group>
     </div>
   );

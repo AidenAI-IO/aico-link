@@ -32,7 +32,7 @@ func TestMCUWakeupFiltersSourcesAndRetainsPaginationCursor(t *testing.T) {
 	s.now = func() time.Time { return now }
 	calls := 0
 	page := &mcu.EventPage{Generation: "g1", NextID: "8", LastID: "20", Events: []mcu.HardwareEvent{
-		{ID: "1", Type: "wakeup", Source: "touch_key", SourceCode: 3},
+		{ID: "1", Type: "wakeup", Source: "touch_key", SourceCode: 3, ReceivedAt: now.Format(time.RFC3339Nano)},
 		{ID: "2", Type: "wakeup", Source: "rtc_timer", SourceCode: 4},
 		{ID: "3", Type: "rk628_plugin_det_changed"},
 		{ID: "4", Type: "wakeup", Source: "unknown", SourceCode: 99},
@@ -43,49 +43,19 @@ func TestMCUWakeupFiltersSourcesAndRetainsPaginationCursor(t *testing.T) {
 	}}
 	consume := func() {
 		t.Helper()
-		if err := s.consume(context.Background(), page, func() { calls++ }, mcuWakeupSettings{keyword: true}); err != nil {
+		if err := s.consume(context.Background(), page, func() { calls++ }); err != nil {
 			t.Fatal(err)
 		}
 	}
 	consume()
 	consume() // A replay of the same IDs must not repeat an action.
-	if calls != 1 || s.cursor.ID != "8" {
-		t.Fatalf("calls=%d cursor=%+v; want one fresh ASR and next_id=8", calls, s.cursor)
+	if calls != 2 || s.cursor.ID != "8" {
+		t.Fatalf("calls=%d cursor=%+v; want one fresh ASR, one fresh touch and next_id=8", calls, s.cursor)
 	}
 	page = &mcu.EventPage{Generation: "g1", NextID: "9", LastID: "20", Events: []mcu.HardwareEvent{mcuASREvent("9", now)}}
 	consume()
-	if calls != 2 || s.cursor.ID != "9" {
+	if calls != 3 || s.cursor.ID != "9" {
 		t.Fatalf("later limited page was skipped: calls=%d cursor=%+v", calls, s.cursor)
-	}
-}
-
-func TestMCUWakeupSettingsFilterSourcesIndependently(t *testing.T) {
-	now := time.Now()
-	for _, tc := range []struct {
-		name     string
-		settings mcuWakeupSettings
-		want     string
-	}{
-		{"neither", mcuWakeupSettings{}, ""},
-		{"tap", mcuWakeupSettings{tap: true}, "1"},
-		{"keyword", mcuWakeupSettings{keyword: true}, "2"},
-		{"both", mcuWakeupSettings{tap: true, keyword: true}, "12"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			s := newMCUWakeupSource(nil, filepath.Join(t.TempDir(), "cursor.json"))
-			s.now = func() time.Time { return now }
-			page := &mcu.EventPage{Generation: "g1", NextID: "2", Events: []mcu.HardwareEvent{
-				{ID: "1", Type: "wakeup", Source: "touch_key", SourceCode: 3, ReceivedAt: now.Format(time.RFC3339Nano)},
-				mcuASREvent("2", now),
-			}}
-			var got string
-			if err := s.consume(context.Background(), page, func() { got += s.cursor.ID }, tc.settings); err != nil {
-				t.Fatal(err)
-			}
-			if got != tc.want || s.cursor.ID != "2" {
-				t.Fatalf("events=%q cursor=%s, want %q and cursor=2", got, s.cursor.ID, tc.want)
-			}
-		})
 	}
 }
 
@@ -119,7 +89,7 @@ func TestMCUWakeupReconnectResetAndCancellation(t *testing.T) {
 	})
 	s := newMCUWakeupSource(client, filepath.Join(t.TempDir(), "cursor.json"))
 	s.retry = time.Millisecond
-	w, _ := s.newWatcher(agent.Config{}, func() { events <- s.cursor.Generation + ":" + s.cursor.ID })
+	w, _ := s.newWatcher(func() { events <- s.cursor.Generation + ":" + s.cursor.ID })
 	if err := w.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -170,7 +140,7 @@ func TestMCUWakeupReloadAndAgentRestartDoNotReplay(t *testing.T) {
 			// A new source represents a new Agent process in the same boot.
 			source = newMCUWakeupSource(client, path)
 		}
-		watcher, _ := source.newWatcher(agent.Config{}, func() { calls++ })
+		watcher, _ := source.newWatcher(func() { calls++ })
 		if err := watcher.Start(); err != nil {
 			t.Fatal(err)
 		}
@@ -218,7 +188,7 @@ func TestMCUWakeupCheckpointFailureDoesNotTriggerVoice(t *testing.T) {
 	}
 	s := newMCUWakeupSource(nil, filepath.Join(blocker, "cursor"))
 	page := &mcu.EventPage{Generation: "g1", NextID: "1", Events: []mcu.HardwareEvent{mcuASREvent("1", time.Now())}}
-	if err := s.consume(context.Background(), page, func() { t.Error("uncheckpointed event triggered voice") }, mcuWakeupSettings{keyword: true}); err == nil {
+	if err := s.consume(context.Background(), page, func() { t.Error("uncheckpointed event triggered voice") }); err == nil {
 		t.Fatal("checkpoint error was ignored")
 	}
 	if s.cursor.ID != "0" {
@@ -243,7 +213,7 @@ func TestMCUWakeupStartsExistingVoiceRecording(t *testing.T) {
 	}
 	done := make(chan struct{})
 	go func() {
-		runWakeupMode(agent.Config{}, dialog, nil, signals, func(callback func()) (wakeupWatcher, error) { return source.newWatcher(agent.Config{}, callback) })
+		runWakeupMode(agent.Config{}, dialog, nil, signals, func(callback func()) (wakeupWatcher, error) { return source.newWatcher(callback) })
 		close(done)
 	}()
 	select {
@@ -309,7 +279,7 @@ func TestMCUWakeupRetainsBootTouchThroughSlowAgentStartup(t *testing.T) {
 			source.now = func() time.Time { return now }
 			source.retry = time.Millisecond
 			calls := 0
-			watcher, _ := source.newWatcher(agent.Config{}, func() { calls++ })
+			watcher, _ := source.newWatcher(func() { calls++ })
 			if err := watcher.Start(); err != nil {
 				t.Fatal(err)
 			}
@@ -327,7 +297,7 @@ func TestMCUWakeupRetainsBootTouchThroughSlowAgentStartup(t *testing.T) {
 			page := &mcu.EventPage{Generation: "g1", NextID: "3", LastID: "3", Events: []mcu.HardwareEvent{
 				{ID: "3", Type: "wakeup", Source: "touch_key", SourceCode: 3, ReceivedAt: now.Add(-53 * time.Second).Format(time.RFC3339Nano)},
 			}}
-			if err := source.consume(context.Background(), page, func() { t.Error("startup allowance leaked into runtime") }, mcuWakeupSettings{tap: true}); err != nil {
+			if err := source.consume(context.Background(), page, func() { t.Error("startup allowance leaked into runtime") }); err != nil {
 				t.Fatal(err)
 			}
 		})

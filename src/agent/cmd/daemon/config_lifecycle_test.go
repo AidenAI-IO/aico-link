@@ -372,6 +372,7 @@ func TestVoiceConfigCoversVoiceLoopFields(t *testing.T) {
 		"ForceSimpleLoop":            "process-only, set from CLI flags",
 		"SkillMergeModel":            "process-only injected model (interface)",
 		"LiveActivity":               "server-side manager is reconfigured in place",
+		"WakeupMode":                 "MCU service reads and applies the saved mode independently of the voice loop",
 		"KeepWakeup":                 "sleep controller checks the runtime snapshot before every suspend",
 		"SleepIdleMinutes":           "sleep controller reads the current interval on each idle check",
 		"MaxIterations":              "per-run value read from the runtime snapshot",
