@@ -8,6 +8,14 @@ The daemon installs the tool in every input mode. Realtime delegates schedule
 management to a background Worker. Setting a schedule does not require the
 phone, even when the future task will use it.
 
+When a delegated background Worker saves a one-off task, it immediately
+confirms creation without waiting for the timer or reporting the future
+result. An unconfirmed wakeup is reported in that confirmation. Only the
+due Worker executes the scheduled instruction and reports its result.
+For a request with additional immediate work, such as setting a second
+timer, the creating Worker can set `more_work: true` on the first create
+to continue. This option is local to delegated background Workers.
+
 ## Tool interface
 
 Use `action: "list"` before creating a task to check for existing work. The

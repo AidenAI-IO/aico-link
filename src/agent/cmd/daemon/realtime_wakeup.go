@@ -2899,7 +2899,11 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 			} else if err != nil {
 				requeueSpokenTaskUpdates(err, realtimeRequeueFailed)
 			} else if len(spokenTaskUpdates) > 0 {
-				logging.Infof("agent", "realtime", "Task update heard: tasks=%d playback_wait_ms=%d", len(spokenTaskUpdates), time.Since(taskDrainStarted).Milliseconds())
+				ids := make([]string, 0, len(spokenTaskUpdates))
+				for _, update := range spokenTaskUpdates {
+					ids = append(ids, update.ID)
+				}
+				logging.Infof("agent", "realtime", "Task update heard: tasks=%d playback_wait_ms=%d task_ids=%s", len(spokenTaskUpdates), time.Since(taskDrainStarted).Milliseconds(), strings.Join(ids, ","))
 				delivery.delivered(spokenTaskUpdates)
 				taskUpdatePolicy.forget(spokenTaskUpdates)
 				resetSpokenTaskUpdates()
@@ -4485,7 +4489,7 @@ func formatRealtimeTaskProgress(manager *agenttask.Manager, task agenttask.Task)
 // marks updates sent before that did not reach the user in full.
 func formatRealtimeTaskUpdates(manager *agenttask.Manager, tasks []agenttask.Task, unheard map[string]realtimeRetelling) string {
 	var output strings.Builder
-	output.WriteString("Private work-status update for the assistant. Present these outcomes naturally as your own work; never mention agents, background execution, queues, orchestration, tools, or task IDs. If the result says the user must act, explain what remains and what to do on the device. The work has stopped; do not claim success or automatic continuation:\n")
+	output.WriteString("Private work-status update for the assistant. Present these outcomes naturally as your own work; never mention agents, background execution, queues, orchestration, tools, or task IDs. For a schedule creation confirmation, confirm only the setup status. Leave the future work and its answer for the due update. If the result says the user must act, explain what remains and what to do on the device. The work has stopped; do not claim success or automatic continuation:\n")
 	for _, task := range tasks {
 		output.WriteString("- " + formatRealtimeTaskLine(manager, task))
 		switch unheard[task.ID] {

@@ -104,9 +104,10 @@ func scheduledOutcome(r routines.Routine, output string, runErr error) agenttask
 }
 
 type ScheduleTool struct {
-	manager *routines.Manager
-	runtime *Runtime
-	now     func() time.Time
+	manager          *routines.Manager
+	runtime          *Runtime
+	now              func() time.Time
+	backgroundWorker bool
 }
 
 func (t *ScheduleTool) Name() string { return "schedule" }
@@ -120,7 +121,7 @@ Use delay_s for up to 7 days (604800s) or run_at (RFC3339 with timezone) for any
 }
 
 func (t *ScheduleTool) ArgsSchema() map[string]any {
-	return objectArgsSchema(map[string]any{
+	fields := map[string]any{
 		"action":     stringArgSchema("Required: create, list, update, pause, resume, stop, or cancel."),
 		"id":         stringArgSchema("Routine ID for update, pause, resume, stop, or cancel."),
 		"kind":       stringEnumArgSchema("Required on create. background has no device access; gui requires exclusive device access. Omit on update to keep the current kind.", string(agenttask.KindBackground), string(agenttask.KindGUI)),
@@ -128,19 +129,26 @@ func (t *ScheduleTool) ArgsSchema() map[string]any {
 		"run_at":     stringArgSchema("First execution time in RFC3339 with timezone; use either run_at or delay_s."),
 		"delay_s":    minIntegerArgSchema("Seconds from now until first execution; use either delay_s or run_at. Maximum 604800.", 1),
 		"interval_s": minIntegerArgSchema("Repeat interval in seconds (1..604800), or 0/omitted for one execution.", 0),
-	}, "action")
+	}
+	if t.backgroundWorker {
+		fields["more_work"] = boolArgSchema("One-off create ends this task with a confirmation. Set true only for other work the user requested now, such as setting another timer. Never wait for or report the future result.")
+	}
+	return objectArgsSchema(fields, "action")
+}
+
+type scheduleArgs struct {
+	Action    string         `json:"action"`
+	ID        string         `json:"id"`
+	Kind      agenttask.Kind `json:"kind"`
+	Task      string         `json:"task"`
+	RunAt     string         `json:"run_at"`
+	DelayS    int64          `json:"delay_s"`
+	IntervalS int64          `json:"interval_s"`
+	MoreWork  *bool          `json:"more_work"`
 }
 
 func (t *ScheduleTool) Call(ctx context.Context, input string) (string, error) {
-	var args struct {
-		Action    string         `json:"action"`
-		ID        string         `json:"id"`
-		Kind      agenttask.Kind `json:"kind"`
-		Task      string         `json:"task"`
-		RunAt     string         `json:"run_at"`
-		DelayS    int64          `json:"delay_s"`
-		IntervalS int64          `json:"interval_s"`
-	}
+	var args scheduleArgs
 	decoder := json.NewDecoder(bytes.NewBufferString(input))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&args); err != nil {
@@ -148,6 +156,9 @@ func (t *ScheduleTool) Call(ctx context.Context, input string) (string, error) {
 	}
 	if err := decoder.Decode(new(any)); err != io.EOF {
 		return "", errors.New("expected one JSON object")
+	}
+	if args.MoreWork != nil && (!t.backgroundWorker || args.Action != "create" || args.IntervalS != 0) {
+		return "", errors.New("more_work applies only to one-off creation by a background Worker")
 	}
 	if t.manager == nil {
 		return "", errors.New("routines are unavailable")
@@ -201,4 +212,35 @@ func (t *ScheduleTool) Call(ctx context.Context, input string) (string, error) {
 	}
 	_, timerErr := t.manager.List()
 	return encodeToolJSON(map[string]any{"result": result, "timer_error": timerErr})
+}
+
+// A delegated creator must not wait for the occurrence or report its answer.
+// Use the actual save result, even when the timer could not be armed.
+func scheduleCreationAnswer(execution *ToolCallExecutionResult) string {
+	t, ok := execution.Call.Spec.Tool.(*ScheduleTool)
+	if !ok || !t.backgroundWorker || execution.Result.IsError() {
+		return ""
+	}
+	var args scheduleArgs
+	if json.Unmarshal([]byte(execution.Call.Input), &args) != nil || args.Action != "create" || args.IntervalS != 0 || (args.MoreWork != nil && *args.MoreWork) {
+		return ""
+	}
+	var saved struct {
+		Result     routines.Routine `json:"result"`
+		TimerError string           `json:"timer_error"`
+	}
+	if json.Unmarshal([]byte(execution.Result.Output), &saved) != nil || saved.Result.ID == "" {
+		return ""
+	}
+	zh := strings.HasPrefix(strings.ToLower(t.runtime.ConfigSnapshot().LocaleOrDefault()), "zh")
+	if saved.TimerError != "" {
+		if zh {
+			return "任务已保存，但尚未确认能否按时唤醒。"
+		}
+		return "Task saved, but I couldn't confirm the wakeup timer."
+	}
+	if zh {
+		return "已创建一次性定时任务。"
+	}
+	return "One-time task scheduled."
 }

@@ -864,23 +864,29 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 		return "", iterationRestartBudget, nil
 	}
 
+	// A confirmed first step or schedule save can finish without asking the
+	// model to act again. Both still honor a last-minute goal change.
+	answer := scheduleCreationAnswer(&toolExecution)
 	if singleInput {
 		locale := ""
 		if rt, ok := ctx.Value(deviceCLIRuntimeKey{}).(*Runtime); ok && rt != nil {
 			locale = rt.ConfigSnapshot().LocaleOrDefault()
 		}
-		if answer := deterministicFirstStepAnswer(&toolExecution, locale); answer != "" {
-			if resumed, err := l.resumeForFinalSteer(ctx, llmExecutor, policy); err != nil || resumed {
-				return "", iterationRestartBudget, err
-			}
-			l.modelCompleted = true
-			if l.Recorder != nil {
-				l.Recorder.RecordDefaultFinish(answer)
-			}
-			logging.Infof("agent", "realtime", "delegation_step verified=deterministic")
-			answer, err = l.finishRun(ctx, answer)
-			return answer, iterationDone, err
+		answer = deterministicFirstStepAnswer(&toolExecution, locale)
+	}
+	if answer != "" {
+		if resumed, err := l.resumeForFinalSteer(ctx, llmExecutor, policy); err != nil || resumed {
+			return "", iterationRestartBudget, err
 		}
+		l.modelCompleted = true
+		if l.Recorder != nil {
+			l.Recorder.RecordDefaultFinish(answer)
+		}
+		if singleInput {
+			logging.Infof("agent", "realtime", "delegation_step verified=deterministic")
+		}
+		answer, err = l.finishRun(ctx, answer)
+		return answer, iterationDone, err
 	}
 
 	if l.Profile.Worker && toolNameEqual(name, toolFinish) && !toolExecution.Result.IsError() {
