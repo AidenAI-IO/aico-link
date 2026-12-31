@@ -493,12 +493,14 @@ func (s *ToolSet) RegisterSkillToolsWithDeviceType(skillsDir, manifestPath strin
 	s.registerSkillTools(skillsDir, manifestPath, deviceTypeFn, nil, onModify...)
 }
 
-func (s *ToolSet) registerSkillTools(skillsDir, manifestPath string, deviceTypeFn func() string, index skillIndexSource, onModify ...func()) {
+func (s *ToolSet) registerSkillTools(skillsDir, manifestPath string, deviceTypeFn func() string, lookup skillLookup, onModify ...func()) {
 	usagePath := usagePathForManifest(manifestPath)
 	listTool := NewSkillListTool(skillsDir, usagePath)
 	readTool := NewSkillReadTool(skillsDir, usagePath)
 	markUsedTool := NewSkillMarkUsedTool(skillsDir, usagePath)
-	listTool.index, readTool.index, markUsedTool.index = index, index, index
+	if lookup != nil {
+		readTool.lookup, markUsedTool.lookup = lookup, lookup
+	}
 	listTool.SetDeviceTypeFunc(deviceTypeFn)
 	readTool.SetDeviceTypeFunc(deviceTypeFn)
 	s.tools["skill_list"] = listTool

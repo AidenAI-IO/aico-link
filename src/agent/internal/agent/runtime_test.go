@@ -4454,9 +4454,27 @@ func TestNewRuntimeLoadsBundledSkillsSeededOnFirstStartup(t *testing.T) {
 	if _, ok := runtime.skills.GetIndex().Get("alpha"); !ok {
 		t.Fatalf("expected runtime to load skill copied during startup sync")
 	}
+	// External file writes do not mark the runtime index dirty. Exercise each
+	// tool on a different new skill so a prior lookup cannot hide a stale index.
+	dir := filepath.Join(configDir, "skills")
+	read, _ := runtime.tools.Get("skill_read")
+	list, _ := runtime.tools.Get("skill_list")
+	mark, _ := runtime.tools.Get("skill_mark_used")
+	writeSKILL(t, dir, "group/quotes", testAgentCreatedSkill("quotes"))
+	if got, err := read.Call(t.Context(), "quotes"); err != nil || got != testAgentCreatedSkill("quotes") {
+		t.Errorf("read after external write = %q, %v", got, err)
+	}
+	writeSKILL(t, dir, "charts", testAgentCreatedSkill("charts"))
+	if got, err := list.Call(t.Context(), "{}"); err != nil || !strings.Contains(got, `"name":"charts"`) {
+		t.Errorf("list after external write = %q, %v", got, err)
+	}
+	writeSKILL(t, dir, "group/reports", testAgentCreatedSkill("reports"))
+	if _, err := mark.Call(t.Context(), "reports"); err != nil {
+		t.Errorf("mark used after external write: %v", err)
+	}
+
 	// A skill installed mid-turn must be usable before another run starts.
 	manage, _ := runtime.tools.Get("skill_manage")
-	read, _ := runtime.tools.Get("skill_read")
 	if _, err := manage.Call(t.Context(), jsonString(skillManageInput{Action: "create", Name: "beta", Content: testSkillB})); err != nil {
 		t.Fatal(err)
 	}

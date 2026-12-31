@@ -15,9 +15,9 @@ import (
 
 const maxSkillReadBytes = 64 * 1024
 
-// Registered tools share the runtime index. Standalone tools and skill
-// directories created after startup discover the same definitions on disk.
-type skillIndexSource func() (*SkillIndex, error)
+// Named lookups can reuse the runtime index. Listings always scan the
+// directory so they include skills written outside skill_manage.
+type skillLookup func(dir, name string) (*SkillDefinition, error)
 
 func skillsOnDisk(dir string) (*SkillIndex, error) {
 	index := NewSkillIndex()
@@ -27,15 +27,8 @@ func skillsOnDisk(dir string) (*SkillIndex, error) {
 	return index, nil
 }
 
-func (source skillIndexSource) load(dir string) (*SkillIndex, error) {
-	if source != nil {
-		return source()
-	}
-	return skillsOnDisk(dir)
-}
-
-func (source skillIndexSource) lookup(dir, name string) (*SkillDefinition, error) {
-	index, err := source.load(dir)
+func lookupSkillOnDisk(dir, name string) (*SkillDefinition, error) {
+	index, err := skillsOnDisk(dir)
 	if err != nil {
 		return nil, err
 	}
@@ -48,7 +41,6 @@ func (source skillIndexSource) lookup(dir, name string) (*SkillDefinition, error
 
 type SkillListTool struct {
 	skillsDir    string
-	index        skillIndexSource
 	usagePath    string
 	deviceTypeFn func() string
 }
@@ -88,7 +80,7 @@ func (t *SkillListTool) ArgsSchema() map[string]any {
 func (t *SkillListTool) Call(_ context.Context, input string) (string, error) {
 	req := parseSkillListInput(input)
 	query := strings.ToLower(req.Query)
-	index, err := t.index.load(t.skillsDir)
+	index, err := skillsOnDisk(t.skillsDir)
 	if err != nil {
 		return "", err
 	}
@@ -182,12 +174,12 @@ func (t *SkillListTool) deviceType() string {
 
 type SkillMarkUsedTool struct {
 	skillsDir string
-	index     skillIndexSource
+	lookup    skillLookup
 	usagePath string
 }
 
 func NewSkillMarkUsedTool(skillsDir, usagePath string) *SkillMarkUsedTool {
-	return &SkillMarkUsedTool{skillsDir: skillsDir, usagePath: usagePath}
+	return &SkillMarkUsedTool{skillsDir: skillsDir, lookup: lookupSkillOnDisk, usagePath: usagePath}
 }
 
 func (t *SkillMarkUsedTool) Name() string { return "skill_mark_used" }
@@ -218,7 +210,7 @@ func (t *SkillMarkUsedTool) Call(_ context.Context, input string) (string, error
 	if !isValidSkillName(name) {
 		return "", fmt.Errorf("invalid skill name %q", name)
 	}
-	if _, err := t.index.lookup(t.skillsDir, name); err != nil {
+	if _, err := t.lookup(t.skillsDir, name); err != nil {
 		return "", err
 	}
 	recordSkillUsed(t.usagePath, name)
@@ -227,13 +219,13 @@ func (t *SkillMarkUsedTool) Call(_ context.Context, input string) (string, error
 
 type SkillReadTool struct {
 	skillsDir    string
-	index        skillIndexSource
+	lookup       skillLookup
 	usagePath    string
 	deviceTypeFn func() string
 }
 
 func NewSkillReadTool(skillsDir string, usagePath ...string) *SkillReadTool {
-	tool := &SkillReadTool{skillsDir: skillsDir}
+	tool := &SkillReadTool{skillsDir: skillsDir, lookup: lookupSkillOnDisk}
 	if len(usagePath) > 0 {
 		tool.usagePath = usagePath[0]
 	}
@@ -278,7 +270,7 @@ func (t *SkillReadTool) Call(_ context.Context, input string) (string, error) {
 	if !isValidSkillName(name) {
 		return "", fmt.Errorf("invalid skill name %q", name)
 	}
-	skill, err := t.index.lookup(t.skillsDir, name)
+	skill, err := t.lookup(t.skillsDir, name)
 	if err != nil {
 		return "", err
 	}

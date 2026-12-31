@@ -28,6 +28,10 @@ configDir/skills/**/SKILL.md
 及其配套文件。多个 Skill 同名时，按目录字典序遍历，取最先发现的定义。
 需要通过 `skill_manage` 编辑的 Skill 请放在 `skills/<name>/SKILL.md`。
 
+`skill_list` 每次调用都会扫描目录。如果索引中没有指定名称，或原文件已移走，
+`skill_read` 和 `skill_mark_used` 会到目录中查找。通过 `skill_manage` 以外的方式
+修改文件后，可调用 `POST /api/skills/reload`，让 Agent 在下次运行时刷新提示词中的 Skill 索引。
+
 ## 示例
 
 ```markdown
