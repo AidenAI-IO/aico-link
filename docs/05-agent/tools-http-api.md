@@ -182,7 +182,8 @@ curl -X POST http://127.0.0.1:8080/api/tools/weather \
 `aico_status` takes no arguments. It reports the Aico Link controller's hardware resources, not those of the connected phone or computer. It uses the same readings as the Web UI's **Hardware resources** panel: battery level, voltage and charge state, Wi-Fi addresses and RX/TX rates in bytes per second, CPU and NPU utilization, memory, CMA and disk usage. Each call samples CPU and Wi-Fi counters twice, about 250 ms apart. Unavailable readings are `null`; other readings remain available.
 
 A successful `screenshot` output typically includes `width`, `height`, `format`, `size`, and base64 JPEG `data`.
-Board firmware returns plain screenshots, including after actions. It ignores
+Board firmware omits UI Grounding boxes from all screenshots. Post-action
+screenshots can still show tap markers. The firmware ignores
 `ui_grounding_enabled` and does not ship the [UI Grounding](ui-grounding.md)
 detector. Legacy `{"grounding":true}` requests also return a plain screenshot,
 without a `grounding` field.

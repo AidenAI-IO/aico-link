@@ -94,7 +94,10 @@ the helper, license and RKNN graphs together in `assets/business/tinyasr/`
 and regenerate `SHA256SUMS` there with:
 
 ```sh
-sha256sum tinyasr_helper librknnmrt.so LICENSE.tinyasr models/*.rknn models/layers/*.rknn > SHA256SUMS
+(
+  cd assets/business/tinyasr || exit 1
+  sha256sum tinyasr_helper librknnmrt.so LICENSE.tinyasr models/*.rknn models/layers/*.rknn > SHA256SUMS
+)
 ```
 
 Keep the model revision and archive digest in

@@ -76,8 +76,8 @@ NPU 缓冲区来自 CMA，CMA 有足够空间容纳它们，但内核还需要�
 | `'Q'` | 退出 |
 | 任何失败 | `ERR <message>` |
 
-Linux 上的打包版 Agent 启用 `AICO_GROUNDING_SHARE=1`。`SHARED` 表示同一辅助程序也通过抽象 Unix
-套接字 `aico.ui-grounding.v1` 接受 Frame Service 请求。双方均校验对端 UID。模型驻留和关闭仍由 Agent 管理。
+Linux 上的开发测试程序可以启用 `AICO_GROUNDING_SHARE=1`。`SHARED` 表示同一辅助程序也通过抽象 Unix
+套接字 `aico.ui-grounding.v1` 接受 Frame Service 请求。双方均校验对端 UID。模型驻留和关闭由开发测试程序管理。
 只有此套接字接受 `R`：辅助程序回复 `R` 确认后，Frame Service 依次发送原裁剪宽度、高度和数据字节数
 （三个小端 uint32），再发送不带填充的紧凑 RGB888。旧版辅助程序收到 `R` 后会关闭连接，
 Frame Service 在发送像素前改用 `J` 重新连接。只有标准输入接受 `C` 前缀。如果辅助程序未声明支持 `CONFIDENCE`，自定义阈值请求将返回原图和 grounding 错误。

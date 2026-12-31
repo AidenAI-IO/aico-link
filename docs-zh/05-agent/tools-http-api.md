@@ -154,7 +154,8 @@ curl -X POST http://127.0.0.1:8080/api/tools/weather \
 `aico_status` 无需参数，返回的是 Aico Link 控制器本身的硬件资源状态，而不是所连接手机或电脑的状态。它与 Web UI 的 **Hardware resources** 面板共用数据源，提供电池电量、电压和充电状态、Wi-Fi 地址和收发速率（字节/秒）、CPU 和 NPU 利用率，以及内存、CMA 和磁盘使用情况。每次调用会以约 250 毫秒的间隔对 CPU 和 Wi-Fi 计数器采样两次。无法获取的读数为 `null`，不影响其他读数。
 
 成功的 `screenshot` 输出通常包含 `width`、`height`、`format`、`size` 以及 base64 编码的 JPEG `data`。
-板端固件返回不带标注的截图，操作后截图也一样。固件忽略 `ui_grounding_enabled`，
+板端固件返回的截图均不带 UI Grounding 编号框。操作后截图仍可能显示点按标记。
+固件忽略 `ui_grounding_enabled`，
 不再包含 [UI Grounding](ui-grounding.md) 检测模型。旧版请求传入 `{"grounding":true}`
 时也会返回普通截图，不含 `grounding` 字段。
 

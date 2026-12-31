@@ -155,10 +155,10 @@ Protocol (stdin binary, little-endian; stdout text lines):
 | `'Q'` | exit |
 | any failure | `ERR <message>` |
 
-On Linux the packaged Agent enables `AICO_GROUNDING_SHARE=1`. `SHARED`
+On Linux a development harness can enable `AICO_GROUNDING_SHARE=1`. `SHARED`
 indicates that the same helper also accepts Frame Service requests over
 the abstract Unix socket `aico.ui-grounding.v1`. Both endpoints verify
-the peer UID. The Agent still manages model residency and shutdown.
+the peer UID. The harness manages model residency and shutdown.
 Only this socket accepts `R`: the helper acknowledges with `R` before
 Frame Service sends the original crop width, height and byte length as
 three little-endian uint32 values, then packed RGB888 without padding.
