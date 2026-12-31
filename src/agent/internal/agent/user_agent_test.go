@@ -935,7 +935,10 @@ func TestUserAgentScheduledWorkerPublishesEachOccurrence(t *testing.T) {
 }
 
 func TestUserAgentScheduledGUIWorkerOwnsDeviceFromStart(t *testing.T) {
-	cfg := withTestConfigDir(t, Config{InputMode: "realtime", Model: ModelConfig{Provider: "fake"}})
+	cfg := withTestConfigDir(t, Config{
+		InputMode: "realtime", Model: ModelConfig{Provider: "fake"},
+		ContextCompactionThreshold: 0.001, // Trigger a summary well below the hard input limit.
+	})
 	model := &interruptTestModel{}
 	shot := &stubTool{name: "screenshot"}
 	tools := &ToolSet{tools: map[string]langtools.Tool{"screenshot": shot}}
@@ -948,17 +951,34 @@ func TestUserAgentScheduledGUIWorkerOwnsDeviceFromStart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	for range 3 {
+		for _, role := range []messages.MessageRole{messages.MessageRoleUser, messages.MessageRoleAssistant} {
+			if err := user.AppendMessage(messages.Message{Role: role, Content: strings.Repeat("prior context ", 100)}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	routine := routines.Routine{ID: "display", Kind: agenttask.KindGUI, SessionID: user.GetSessionID(), Task: "Read the phone screen", RunAt: time.Now()}
-	model.generate = func(context.Context, []llms.MessageContent) (*llms.ContentResponse, error) {
+	summaries, turns := 0, 0
+	model.generate = func(_ context.Context, input []llms.MessageContent) (*llms.ContentResponse, error) {
 		if release, _, owner := r.devicePermission.tryAcquire("other"); release != nil || owner != routine.ID {
 			t.Fatalf("device owner before first model call = %q, want %q", owner, routine.ID)
+		}
+		if len(input) == 1 {
+			summaries++
+			return contentResponse(" "), nil
+		}
+		turns++
+		if !runtimeModelCallContains(input, "prior context") || !runtimeModelCallContains(input, routine.Task) {
+			t.Fatal("fallback lost the history or the scheduled instruction")
 		}
 		return contentResponse("Checked."), nil
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	if _, err := r.runRoutine(ctx, routine); err != nil {
-		t.Fatal(err)
+	output, err := r.runRoutine(ctx, routine)
+	if err != nil || output != "Checked." || summaries != 3 || turns != 1 {
+		t.Fatalf("output=%q err=%v summaries=%d turns=%d", output, err, summaries, turns)
 	}
 	if len(shot.inputs) != 1 || r.devicePermission.workerActive() {
 		t.Fatalf("captures=%d, device still held=%t", len(shot.inputs), r.devicePermission.workerActive())

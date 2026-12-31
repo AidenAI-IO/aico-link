@@ -133,16 +133,11 @@ func (b *runContextBudget) prepare(ctx context.Context, manager *contextmanager.
 		if b.runtime.logger != nil {
 			b.runtime.logger.Info("Compaction: token usage reached the threshold, summarizing conversation... tokenUsage: %d, trigger: %d, contextWindow: %d", tokenUsage, b.compactionTrigger, b.contextWindow)
 		}
-		newManager, compacted, compactErr := b.compactor.Compact(withTelemetryRole(ctx, telemetryRoleCompaction), manager, b.chunkWriter())
-		if b.recorder != nil {
-			b.recorder.RecordEvent(contextCompactionEvent(b.compactor.LastCompactionStats(), compacted, compactErr, "threshold"))
+		_, _, err := b.compact(ctx, manager, "threshold")
+		if tokenUsage <= b.usableInputBudget && b.deferEmptySummary(err) {
+			return nil
 		}
-		if compactErr != nil {
-			return compactErr
-		}
-		if compacted {
-			return manager.Activate(newManager)
-		}
+		return err
 	}
 	return nil
 }
@@ -237,11 +232,32 @@ func (b *runContextBudget) compact(ctx context.Context, manager *contextmanager.
 	return manager, true, nil
 }
 
+// Suppress further optional summaries for this run. The hard input guard and
+// provider overflow recovery still require a usable, smaller context.
+func (b *runContextBudget) deferEmptySummary(err error) bool {
+	if !errors.Is(err, compactor.ErrEmptySummary) {
+		return false
+	}
+	b.compactionEnabled = false
+	if b.runtime.logger != nil {
+		b.runtime.logger.Warn("Compaction: empty summary after retries, keeping history and skipping threshold summaries for this run")
+	}
+	return true
+}
+
 func (b *runContextBudget) compactAtThreshold(ctx context.Context, manager *contextmanager.ContextManager) (*contextmanager.ContextManager, bool, error) {
+	if !b.thresholdCompactionEnabled() {
+		return manager, false, nil
+	}
 	if b.runtime.logger != nil {
 		b.runtime.logger.Info("Compaction: context reached the threshold inside the agent loop; compacting before the next model call")
 	}
-	return b.compact(ctx, manager, "agent_loop_threshold")
+	// The loop has already checked the full request (including tool schemas) in guard.
+	current, changed, err := b.compact(ctx, manager, "agent_loop_threshold")
+	if b.deferEmptySummary(err) {
+		return manager, false, nil
+	}
+	return current, changed, err
 }
 
 func (b *runContextBudget) recoverOverflow(ctx context.Context, manager *contextmanager.ContextManager) (*contextmanager.ContextManager, bool, error) {

@@ -9,6 +9,7 @@ import (
 	"aico-agent/internal/logging"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -17,6 +18,9 @@ import (
 
 	"github.com/tmc/langchaingo/llms"
 )
+
+// ErrEmptySummary distinguishes exhausted blank replies from provider and storage errors.
+var ErrEmptySummary = errors.New("LLM returned an empty summary")
 
 // ChunkWriter handles writing conversation chunks during compaction.
 type ChunkWriter interface {
@@ -713,16 +717,60 @@ The summary is written at ` + c.now().Format(time.RFC3339) + `. Message labels s
 And here are the conversation details:
 
 ` + transcript.String()
-	// TODO: dynamic token budget for summary
-	result, err := llms.GenerateFromSinglePrompt(ctx, c.Model, prompt, llms.WithMaxTokens(800))
-	if err != nil {
-		return "", executor.MarkLLMCallError(err)
+	return c.requestSummary(ctx, prompt)
+}
+
+// Reasoning can consume the entire output allowance before any visible text.
+// Retry only the summary, never the turn that may already have used tools.
+func (c *Compactor) requestSummary(ctx context.Context, prompt string) (string, error) {
+	spec := c.Model.Spec()
+	var inputTokens int
+	for attempt, limit := range []int{800, 1600, 3200} {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		if spec.MaxOutput > 0 {
+			limit = min(limit, spec.MaxOutput)
+		}
+		if attempt == 1 {
+			const hint = "\n\nReturn the summary directly. Keep each section brief and omit empty sections."
+			prompt += hint
+			if inputTokens > 0 {
+				inputTokens += tokencounter.EstimateTextTokens(hint)
+			}
+		}
+		if attempt > 0 && spec.ContextWindow > 0 {
+			// Cap retries against the summary model's own window.
+			if inputTokens == 0 {
+				inputTokens = tokencounter.EstimateTextTokens(prompt)
+			}
+			limit = min(limit, spec.ContextWindow-inputTokens)
+			if limit <= 0 {
+				break
+			}
+		}
+		input := []llms.MessageContent{llms.TextParts(llms.ChatMessageTypeHuman, prompt)}
+		response, err := c.Model.GenerateContent(ctx, input, llms.WithMaxTokens(limit))
+		if err != nil {
+			return "", executor.MarkLLMCallError(err)
+		}
+		if response == nil || len(response.Choices) == 0 || response.Choices[0] == nil {
+			return "", executor.MarkLLMCallError(errors.New("empty response from model"))
+		}
+		choice := response.Choices[0]
+		if summary := strings.TrimSpace(choice.Content); summary != "" {
+			return summary, nil
+		}
+		logging.Warnf("agent", "compactor", "Empty summary: model=%q attempt=%d max_tokens=%d finish_reason=%q completion_tokens=%v reasoning_tokens=%v",
+			spec.Name, attempt+1, limit, choice.StopReason, choice.GenerationInfo["completion_tokens"], choice.GenerationInfo["reasoning_tokens"])
+		if usage := messages.UsageFromGenerationInfo(choice.GenerationInfo); usage != nil && usage.InputTokens > 0 {
+			inputTokens = usage.InputTokens
+		}
 	}
-	result = strings.TrimSpace(result)
-	if result == "" {
-		return "", executor.MarkLLMCallError(fmt.Errorf("LLM returned an empty summary"))
+	if err := ctx.Err(); err != nil {
+		return "", err
 	}
-	return result, nil
+	return "", executor.MarkLLMCallError(ErrEmptySummary)
 }
 
 // transcriptLabel names a message's role and, when known, the time it was

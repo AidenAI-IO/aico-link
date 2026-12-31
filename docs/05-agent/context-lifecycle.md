@@ -175,6 +175,13 @@ the last three messages (extended to cover the whole current turn and complete
 tool-call pairs) and replaces the middle with one LLM summary message. See
 [Configuration](configuration.md#grouped-runtime-fields) for the thresholds.
 
+If the model returns a blank summary, the Agent retries the summary request
+up to twice with a shorter response instruction and more output space when
+available. If all three replies are blank and the request still fits the
+usable input budget, the Agent keeps the current history and skips further
+threshold summaries for the rest of that run. These retries never replay GUI
+actions. The hard input limit and provider overflow checks still apply.
+
 The active context window comes from `ModelResolver.Spec()` when available.
 Unknown models fall back to `context_window` in `memory/extraction.yaml`.
 

@@ -1791,6 +1791,68 @@ func TestRunContextBudgetPruneDecisions(t *testing.T) {
 	}
 }
 
+func summaryTestContext(t *testing.T) *contextmanager.ContextManager {
+	t.Helper()
+	var history []messages.Message
+	for range 3 {
+		history = append(history, messages.Message{Role: messages.MessageRoleUser, Content: "question"},
+			messages.Message{Role: messages.MessageRoleAssistant, Content: "answer"})
+	}
+	manager, err := contextmanager.NewContextManagerFromMessageList(t.TempDir(), history)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return manager
+}
+
+func TestSummaryRetryRespectsModelLimits(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		spec     model.ModelSpec
+		maxRetry int
+	}{
+		{"output cap", model.ModelSpec{MaxOutput: 1000}, 1000},
+		{"window", model.ModelSpec{ContextWindow: 5000}, 1000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			helper := &scriptedModel{responses: []*llms.ContentResponse{
+				contentResponseWithInfo("", map[string]any{"prompt_tokens": 4000}), contentResponse("summary"),
+			}}
+			c := compactor.NewCompactor(compactor.DefaultProtectRule, &testModelResolver{model: helper, spec: tc.spec})
+			_, changed, err := c.Compact(t.Context(), summaryTestContext(t), nil)
+			if err != nil || !changed || len(helper.maxTokens) != 2 || helper.maxTokens[1] <= helper.maxTokens[0] || helper.maxTokens[1] > tc.maxRetry {
+				t.Fatalf("retry limits=%v changed=%t err=%v", helper.maxTokens, changed, err)
+			}
+		})
+	}
+}
+
+func TestEmptySummaryDefersOnlyThresholdCompaction(t *testing.T) {
+	manager := summaryTestContext(t)
+	before := manager.GetSessionID()
+	helper := &scriptedModel{} // Always returns empty content.
+	budget := newRunContextBudget(&Runtime{}, Config{}, compactor.NewCompactor(compactor.DefaultProtectRule, helper), nil, manager.TokenCount()+1, 100)
+	budget.ephemeral = true
+	for range 2 {
+		got, changed, err := budget.compactAtThreshold(t.Context(), manager)
+		if err != nil || changed || got != manager || manager.GetSessionID() != before {
+			t.Fatalf("threshold fallback changed=%t err=%v", changed, err)
+		}
+	}
+	if len(helper.messages) != 3 {
+		t.Fatalf("repeated threshold attempts, got %d calls", len(helper.messages))
+	}
+	if _, _, err := budget.recoverOverflow(t.Context(), manager); !errors.Is(err, compactor.ErrEmptySummary) {
+		t.Fatal("ignored provider context overflow after threshold fallback")
+	}
+	if err := manager.AppendMessage(messages.Message{Role: messages.MessageRoleUser, Content: "more than the remaining budget"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := budget.guard(t.Context(), manager, llms.CallOptions{}); !errors.Is(err, compactor.ErrEmptySummary) {
+		t.Fatal("allowed over-budget request after threshold fallback")
+	}
+}
+
 func TestRuntimeRunAttachesPendingSteerToNextToolCall(t *testing.T) {
 	model := &scriptedModel{
 		responses: roleToolResponses(
@@ -2655,7 +2717,9 @@ func TestRuntimeRunCompactsWithoutLogger(t *testing.T) {
 	cfg := ModelConfig{Provider: "fake", Model: "main", HelperModel: "helper", ContextWindow: 8192}
 	models := NewModelManager(cfg, ProxyConfig{})
 	main := &scriptedModel{responses: []*llms.ContentResponse{contentResponse("ok")}}
-	helper := &scriptedModel{responses: []*llms.ContentResponse{contentResponse("compacted summary")}}
+	helper := &scriptedModel{responses: []*llms.ContentResponse{
+		contentResponse(""), contentResponse("compacted summary"),
+	}}
 	models.model = main
 	configuredHelper(models).model = helper
 	runtime := NewRuntimeWithDeps(
@@ -2683,7 +2747,10 @@ func TestRuntimeRunCompactsWithoutLogger(t *testing.T) {
 	if result.Output != "ok" {
 		t.Fatalf("output = %q, want ok", result.Output)
 	}
-	if len(helper.messages) != 1 || len(main.messages) != 1 || !runtimeModelCallContains(main.messages[0], "compacted summary") {
+	if len(helper.messages) != 2 || helper.maxTokens[1] <= helper.maxTokens[0] {
+		t.Fatalf("expected a retry with more output space, got %v", helper.maxTokens)
+	}
+	if len(main.messages) != 1 || !runtimeModelCallContains(main.messages[0], "compacted summary") {
 		t.Fatal("expected a helper summary followed by a main-model agent turn using it")
 	}
 	if manager.GetSessionID() == beforeCompaction {
@@ -3088,9 +3155,10 @@ func TestRuntimeRunSummarizesBeforeRejectingHardInputBudget(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			llmModel := &scriptedModel{responses: []*llms.ContentResponse{
-				contentResponse(tc.summary), contentResponse("done after recovery"),
-			}}
+			llmModel := &scriptedModel{responses: []*llms.ContentResponse{contentResponse(tc.summary)}}
+			if tc.summary != "" {
+				llmModel.responses = append(llmModel.responses, contentResponse("done after recovery"))
+			}
 			runtime := NewRuntimeWithDeps(
 				Config{
 					ConfigDir: configDir, ContextPruneThreshold: 0.79, MaxIterations: 1,
@@ -3123,7 +3191,7 @@ func TestRuntimeRunSummarizesBeforeRejectingHardInputBudget(t *testing.T) {
 				if runtime.contextManager != manager || loaded.GetSessionID() != manager.GetSessionID() {
 					t.Fatal("failed budget preparation switched the active session")
 				}
-				if llmModel.callCount != 1 || len(llmModel.tools[0]) != 0 {
+				if llmModel.callCount != 1 || slices.ContainsFunc(llmModel.tools, func(tools []llms.Tool) bool { return len(tools) > 0 }) {
 					t.Fatal("failed budget preparation should only call the summary model")
 				}
 				if len(index.Chunks) != 0 {
