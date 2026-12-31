@@ -24,16 +24,29 @@ Go Agent 支持设备端语音交互，主要由 `internal/agent/audio_client.go
 | 组件 | 文件 | 说明 |
 | --- | --- | --- |
 | 音频客户端 | `audio_client.go` | 连接 `audio_service`，启动录音/播放会话，读写 PCM 数据块 |
-| VAD | `vad.go` + `/usr/lib/aico/rknn_vad` 或 `/usr/lib/aico/cpu_vad` | Silero VAD 语音活动检测；输入固定为 16 kHz、每帧 512 个采样/32 ms，`state` 由 helper 维护 |
+| VAD | `vad.go` + `/usr/lib/aico/rknn_vad` 或 TinyASR 合并进程 | Silero VAD 语音活动检测；输入固定为 16 kHz、每帧 512 个采样/32 ms，`state` 由 helper 维护 |
 | Smart Turn | `turn_detect.go` + `/usr/lib/aico/smart_turn_helper` | 可选启用的设备端轮次结束概率；仅在设置了 Classic `turn_detection_*` 路径时启用，否则 Silero 只按静音判断端点 |
-| STT | `stt.go`、各提供商的客户端 | OpenAI Whisper、OpenRouter、腾讯云 ASR、Qwen ASR 和 Google Cloud STT；`tencent` / `tencent_asr` 仍作为 `tencent-asr` 的兼容别名保留 |
+| STT | `stt.go`、各提供商的客户端 | OpenAI Whisper、OpenRouter、腾讯云 ASR、Qwen ASR、Google Cloud STT 和可选的本地 [TinyASR](../../tinyasr/README.md)；`tencent` / `tencent_asr` 仍作为 `tencent-asr` 的兼容别名保留 |
 | TTS | `tts/`、`tts_helpers.go` | 可插拔的 TTS 提供商，为已配置的播放后端输出 PCM；必要时自动重采样到目标播放采样率 |
 | 对话管理器 | `audio_dialog.go` | 编排持续开麦的会话录音、VAD（可选 Smart Turn）、STT 轮换、LLM/TTS 以及插话打断 |
 | 语音通知 | `voice_notification.go`、`tts_fallback.go` | 在 TTS 之前添加持久的回复末尾提醒或最终轮次失败的替代回复；最终 TTS 不可用时使用内置的本地 WAV 回退 |
 
 ## 板端模型生命周期
 
-Classic（`stt`）会预加载选定的 Silero VAD 后端。设置
+Classic 仅在**当前选中**的 STT 提供商类型为 `tinyasr` 时加载 TinyASR。
+选择云端识别时，即使保留了本地提供商配置并已安装权重，Agent 也只使用独立的
+Silero 进程进行 VAD。从 TinyASR 成功切换到云端识别后，Agent 会停止合并的
+语音进程并释放模型内存。
+
+使用默认 Silero 可执行文件路径时，Classic `tinyasr` 会预加载**一个**
+[单独安装的语音进程](../../tinyasr/README.md)，同时运行 VAD 和简体中文识别。
+确认语音后即开始增量识别，通过声纹准入后才返回最终文本。监听时每次处理两个
+32 毫秒音频帧，打断检测仍逐帧进行。将 Smart Turn 的两个路径都留空，即可按
+`silence_ms`（默认 550 毫秒）静音断句。自定义 VAD 可执行文件仍使用独立 VAD 和
+整句 ASR。语音进程在会话之间保持常驻；在 CMA 为 100 MiB 的板上启用常驻
+RKNN 前，请先关闭 UI Grounding。
+
+Classic（`stt`）会预加载 Silero RKNN 编码器。设置
 `turn_detection_model_path` 或 `turn_detection_helper_path` 任一项时，Smart Turn
 会在 VAD 之后预加载，另一项可以使用默认路径。切换到 Realtime 会释放两个 Classic
 辅助进程。只调整检测阈值或静音时长时，只要模型和可执行文件路径一致，就复用现有进程。
@@ -130,7 +143,6 @@ Classic STT 的 Agent 轮次与主模型共用 `max_response_tokens` 输出上�
 input_mode = "stt"
 
 [voice_settings.classic.runtime]
-vad_backend = "rknn"
 vad_model_path = "/usr/lib/aico/models/silero_vad_6_2_encoder_rv1106_w8a8_v1.rknn"
 vad_helper_path = "/usr/lib/aico/rknn_vad"
 vad_speech_threshold = 0.5
@@ -363,7 +375,7 @@ voice_id = "zh_female_vv_uranus_bigtts"
 - `audio.backend` 同时选择录音和播放后端。`auto` 在开发板上使用 `audio_service`，在桌面/PC Agent 模式下通过 ADB 输入后端或环境桥接使用本地后端；
 - 当 `audio.backend = "audio_service"` 时，`audio_service` 必须在运行；
 - 本地录音后端在 macOS 上使用 SoX `rec` 或 `ffmpeg`（AVFoundation），在 Linux 上使用 `pw-record`、`parec`、`arecord`、SoX `rec` 或 `ffmpeg`（PulseAudio）。播放在 macOS 上使用 `afplay`/`ffplay`，在 Linux 上使用 `pw-play`/`paplay`/`aplay`/`ffplay`，在 Windows 上使用 PowerShell。会选择第一个可用的命令。Windows 目前不支持本地录音；
-- `rknn_vad` / `cpu_vad` helper 必须可执行；当 `vad_backend="rknn"` 时，`vad_model_path` 指向转换后的 encoder RKNN；当 `vad_backend="cpu"` 时，helper 默认为 `/usr/lib/aico/cpu_vad`；
+- Classic 需要 `vad_model_path` 指向的 Silero RKNN 编码器和解码器权重。未使用 TinyASR 合并进程时，独立的 `rknn_vad` 辅助程序必须可执行；
 - 启用 Classic Smart Turn 时，`smart_turn_helper` 必须可执行，并且至少设置 `turn_detection_model_path` 或 `turn_detection_helper_path` 之一；两者都留空则保持仅按静音判断端点的 Silero；
 - 云端 STT/TTS 需要外部 API key；LtVox 内置语音数据，Ekho 需要其可执行文件和语音数据；
 - 在 STT 模式下，双击设备按键即可启动持续语音会话。设置 `tap_wakeup_enabled = false` 只会忽略该按钮（Realtime 的 `/api/chat` 激活不受影响）。
@@ -372,7 +384,6 @@ voice_id = "zh_female_vv_uranus_bigtts"
 
 ```bash
 /usr/lib/aico/rknn_vad --model /usr/lib/aico/models/silero_vad_6_2_encoder_rv1106_w8a8_v1.rknn --weights /usr/lib/aico/models/silero_vad_6_2_lstm_decoder_weights.bin --self-test
-/usr/lib/aico/cpu_vad --weights /usr/lib/aico/models/silero_vad_6_2_lstm_decoder_weights.bin --self-test
 /usr/lib/aico/smart_turn_helper --model /usr/lib/aico/models/smart-turn-v3.2-dyt-4s-rv1106-int8-mmse.rknn --self-test
 ```
 

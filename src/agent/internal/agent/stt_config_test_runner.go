@@ -67,7 +67,7 @@ func RunSTTTranscriptionTest(ctx context.Context, cfg Config, req STTTranscripti
 	if err != nil {
 		return STTTranscriptionTestResult{Provider: cfg.STT.Provider}, err
 	}
-	transcript, err := client.TranscribeWAV(req.WAVData)
+	transcript, err := TranscribeWAVWithContext(ctx, client, req.WAVData)
 	result := STTTranscriptionTestResult{
 		Provider:   cfg.STT.Provider,
 		Transcript: strings.TrimSpace(transcript),

@@ -1675,6 +1675,13 @@ func endListenOnWakeup(dialog audioDialogRunner, vadPending, captured []int16, s
 	return nil, captureComplete
 }
 
+// The local speech worker can score a pair of frames with one pipe
+// exchange. Other providers and all barge-in loops keep single-frame timing.
+type batchedVAD interface {
+	VADBatchFrames() int
+	ProcessVADBatch([]int16) ([]int16, error)
+}
+
 // With reports set, the listen also ends, returning no utterance, once a task
 // result is ready to be told and the user is not speaking.
 func captureUtteranceWithTimeout(dialog audioDialogRunner, sigChan chan os.Signal, events <-chan voiceEvent, listenTimeout time.Duration, reports *classicSessionReports) ([]int16, captureOutcome) {
@@ -1682,6 +1689,12 @@ func captureUtteranceWithTimeout(dialog audioDialogRunner, sigChan chan os.Signa
 	if frameSamples <= 0 {
 		logging.Errorf("agent", "listen", "invalid VAD frame size: %d", frameSamples)
 		return nil, captureFailed
+	}
+	process := dialog.ProcessVADFrame
+	batchSamples := frameSamples
+	if batch, ok := dialog.(batchedVAD); ok && batch.VADBatchFrames() > 1 {
+		batchSamples *= batch.VADBatchFrames()
+		process = batch.ProcessVADBatch
 	}
 
 	vadPending := make([]int16, 0, frameSamples*10)
@@ -1694,6 +1707,9 @@ func captureUtteranceWithTimeout(dialog audioDialogRunner, sigChan chan os.Signa
 	speechDetected := false
 	stopRequested := dialog.VoiceSession().StopRequested()
 
+	// Check controls before the first read and again before accepting each
+	// read's PCM. A nil or empty read can still leave a frame from last time.
+	var chunk *agent.AudioChunkResult
 	for {
 		select {
 		case <-sigChan:
@@ -1705,94 +1721,17 @@ func captureUtteranceWithTimeout(dialog audioDialogRunner, sigChan chan os.Signa
 			return nil, captureComplete
 		case <-reports.changedOrNil():
 			reports.refresh()
-			if !speechDetected && reports.due() {
-				if utterance, outcome, ok := yieldListenForWakeup(dialog, events, vadPending, captured, speechDetected); ok {
-					return utterance, outcome
-				}
-				return nil, captureReportDue
-			}
 		default:
 		}
 
-		if !speechDetected && reports.due() {
-			if utterance, outcome, ok := yieldListenForWakeup(dialog, events, vadPending, captured, speechDetected); ok {
-				return utterance, outcome
-			}
-			return nil, captureReportDue
-		}
-
-		if listenTimeout > 0 && time.Since(startedAt) >= listenTimeout {
-			logging.Infof("agent", "listen", "No complete utterance within %s", listenTimeout)
-			if len(captured) > 0 && (!hasVADState || speechDetected) {
-				// Prefer a VAD-flushed utterance over dumping the entire
-				// listen window into STT (15s blobs time out / hang the turn).
-				if utterance := dialog.FinishPendingUtterance(vadPending); len(utterance) > 0 {
-					logging.Infof("agent", "listen", "Flushing %d samples after VAD timeout", len(utterance))
-					return utterance, captureComplete
-				}
-				if len(captured) > maxCapturedFallbackSamples {
-					captured = captured[len(captured)-maxCapturedFallbackSamples:]
-				}
-				logging.Infof("agent", "listen", "Returning %d buffered samples after VAD timeout", len(captured))
-				return captured, captureComplete
-			}
-			if len(captured) > 0 {
-				logging.Infof("agent", "listen", "Discarding %d buffered samples without detected speech", len(captured))
-			}
-			return nil, captureComplete
-		}
-
-		chunk, err := dialog.ReadRecordChunk(200)
-		if err != nil {
-			logging.Errorf("agent", "listen", "read_record_chunk error: %v", err)
-			return nil, captureFailed
-		}
-
-		reportDue := false
-		select {
-		case <-sigChan:
-			return nil, captureShutdown
-		case <-events:
-			return endListenOnWakeup(dialog, vadPending, captured, speechDetected)
-		case <-stopRequested:
-			// End arrived while the read was waiting; this chunk must not
-			// complete an utterance and start a turn.
-			logging.Infof("agent", "listen", "voice session ended from the Web UI")
-			return nil, captureComplete
-		case <-reports.changedOrNil():
-			reports.refresh()
-			reportDue = reports.due()
-		default:
-		}
-
-		if chunk == nil {
-			if !speechDetected && (reportDue || reports.due()) {
-				if utterance, outcome, ok := yieldListenForWakeup(dialog, events, vadPending, captured, speechDetected); ok {
-					return utterance, outcome
-				}
-				return nil, captureReportDue
-			}
-			continue
-		}
-
-		if chunk.EndOfStream {
+		if chunk != nil && chunk.EndOfStream {
 			logging.Infof("agent", "listen", "record session closed by service")
 			return nil, captureFailed
 		}
 
-		if len(chunk.PCM) == 0 {
-			if !speechDetected && (reportDue || reports.due()) {
-				if utterance, outcome, ok := yieldListenForWakeup(dialog, events, vadPending, captured, speechDetected); ok {
-					return utterance, outcome
-				}
-				return nil, captureReportDue
-			}
-			continue
-		}
-
-		pendingStart := len(vadPending)
-		agent.AppendPCM16Samples(chunk.PCM, &vadPending, &hasPendingByte, &pendingByte)
-		if len(vadPending) > pendingStart {
+		if chunk != nil && len(chunk.PCM) > 0 {
+			pendingStart := len(vadPending)
+			agent.AppendPCM16Samples(chunk.PCM, &vadPending, &hasPendingByte, &pendingByte)
 			captured = append(captured, vadPending[pendingStart:]...)
 			// Without a listen timeout (a browser session) a quiet session
 			// would grow this fallback buffer without limit. Only the newest
@@ -1802,10 +1741,19 @@ func captureUtteranceWithTimeout(dialog audioDialogRunner, sigChan chan os.Signa
 			}
 		}
 
-		consumed := 0
-		for consumed+frameSamples <= len(vadPending) {
-			utterance, err := dialog.ProcessVADFrame(vadPending[consumed : consumed+frameSamples])
-			consumed += frameSamples
+		reportDue := !speechDetected && reports.due()
+		for len(vadPending) >= frameSamples {
+			n := batchSamples
+			if len(vadPending) < n {
+				if !reportDue {
+					break
+				}
+				// Before yielding, score complete frames even without a
+				// full batch: the last frame may be the onset of speech.
+				n = frameSamples
+			}
+			utterance, err := process(vadPending[:n])
+			vadPending = vadPending[n:]
 			if err != nil {
 				// Recover: Silero helper blips must not close the whole session.
 				logging.Errorf("agent", "vad", "RKNN processing failed, resetting VAD and continuing: %v", err)
@@ -1846,16 +1794,39 @@ func captureUtteranceWithTimeout(dialog audioDialogRunner, sigChan chan os.Signa
 			}
 		}
 
-		if consumed > 0 {
-			vadPending = vadPending[consumed:]
-		}
-		// A due report yields only after this chunk has been through VAD, so
-		// speech that starts in the chunk is not dropped.
-		if !speechDetected && (reportDue || reports.due()) {
+		if reportDue && !speechDetected {
 			if utterance, outcome, ok := yieldListenForWakeup(dialog, events, vadPending, captured, speechDetected); ok {
 				return utterance, outcome
 			}
 			return nil, captureReportDue
+		}
+
+		if listenTimeout > 0 && time.Since(startedAt) >= listenTimeout {
+			logging.Infof("agent", "listen", "No complete utterance within %s", listenTimeout)
+			if len(captured) > 0 && (!hasVADState || speechDetected) {
+				// Prefer a VAD-flushed utterance over dumping the entire
+				// listen window into STT (15s blobs time out / hang the turn).
+				if utterance := dialog.FinishPendingUtterance(vadPending); len(utterance) > 0 {
+					logging.Infof("agent", "listen", "Flushing %d samples after VAD timeout", len(utterance))
+					return utterance, captureComplete
+				}
+				if len(captured) > maxCapturedFallbackSamples {
+					captured = captured[len(captured)-maxCapturedFallbackSamples:]
+				}
+				logging.Infof("agent", "listen", "Returning %d buffered samples after VAD timeout", len(captured))
+				return captured, captureComplete
+			}
+			if len(captured) > 0 {
+				logging.Infof("agent", "listen", "Discarding %d buffered samples without detected speech", len(captured))
+			}
+			return nil, captureComplete
+		}
+
+		var err error
+		chunk, err = dialog.ReadRecordChunk(200)
+		if err != nil {
+			logging.Errorf("agent", "listen", "read_record_chunk error: %v", err)
+			return nil, captureFailed
 		}
 	}
 }

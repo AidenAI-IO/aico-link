@@ -74,7 +74,7 @@ func TestVoiceHelperCloseCancelsPendingPreload(t *testing.T) {
 			var closeHelper func() error
 			var tryInference func() error
 			if backend == "VAD" {
-				scorer := newHelperVADScorer("rknn", started, helper)
+				scorer := newHelperVADScorer(started, helper)
 				closeHelper = scorer.Close
 				tryInference = func() error { _, err := scorer.Score([]int16{1}); return err }
 				go func() { _ = scorer.warm() }()

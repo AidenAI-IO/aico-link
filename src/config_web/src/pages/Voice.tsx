@@ -106,6 +106,7 @@ function voiceLabel(
     'openai-whisper': 'OpenAI Whisper',
     'tencent-asr': msg('voice.type_tencent_asr', '腾讯云 ASR'),
     'qwen-asr': msg('voice.type_qwen_asr', '通义千问 ASR'),
+    tinyasr: 'TinyASR',
     ltvox: 'LtVox',
     ekho: 'Ekho',
     'google-cloud': 'Google Cloud',

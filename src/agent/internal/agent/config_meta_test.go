@@ -426,13 +426,6 @@ func TestConfigMeta_NonRegistryEnumsMatchValidation(t *testing.T) {
 		}
 	}
 
-	// vad_backend enum must match normalizeVADBackend's accepted set.
-	for _, b := range enumValues("agent.vad_backend") {
-		if _, err := normalizeVADBackend(b); err != nil {
-			t.Errorf("vad_backend enum value %q rejected by normalizeVADBackend: %v", b, err)
-		}
-	}
-
 	// telemetry.provider non-empty enum values must pass telemetry validation.
 	for _, p := range enumValues("telemetry.provider") {
 		if p == "" {
@@ -503,7 +496,6 @@ func TestConfigMeta_RuntimeDefaultsMatch(t *testing.T) {
 		{"agent.input_mode", defaultInputMode},
 		{"agent.locale", defaults.LocaleOrDefault()},
 		{"agent.timezone", defaults.TimezoneOrDefault()},
-		{"agent.vad_backend", defaults.VADBackend},
 		{"agent.vad_model_path", defaults.VADModelPath},
 		{"agent.vad_helper_path", defaults.VADHelperPath},
 		{"agent.vad_speech_threshold", defaults.VADSpeechThreshold},

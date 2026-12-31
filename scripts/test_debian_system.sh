@@ -429,7 +429,7 @@ grep -Fq 'bsp-artifacts.sha256' "${SYSTEM_DIR}/audit-bsp.sh"
 grep -Fq -- '--check' "${SYSTEM_DIR}/audit-bsp.sh"
 
 grep -Fq 'stage_platform' "${SYSTEM_DIR}/container-build-rootfs.sh"
-for binary in abctl agent aico-environment audio_service ble_service cpu_vad \
+for binary in abctl agent aico-environment audio_service ble_service \
     frame_service mcu_service ota rknn_vad smart_turn_helper ui_grounding_helper speaker_verify_fbank speaker_verify_rknn speaker_verify_tail ttyd; do
     if grep -Eq "/apps[^\n]*${binary}|usr/bin[^\n]*${binary}" \
         "${SYSTEM_DIR}/container-assemble-images.sh"; then

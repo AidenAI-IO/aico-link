@@ -280,8 +280,7 @@ type Config struct {
 	Timezone            string                        `toml:"timezone,omitempty"`
 	Instruction         string                        `toml:"-"` // Built-in runtime instruction; the legacy custom_instruction key is read but ignored (see applyRuntimeInstructionDefault).
 	Prompt              string                        `toml:"prompt,omitempty"`
-	InputMode           string                        `toml:"input_mode,omitempty"`  // "stt", "realtime" or "skydive"
-	VADBackend          string                        `toml:"vad_backend,omitempty"` // "rknn", "cpu"
+	InputMode           string                        `toml:"input_mode,omitempty"` // "stt", "realtime" or "skydive"
 	VADModelPath        string                        `toml:"vad_model_path,omitempty"`
 	VADHelperPath       string                        `toml:"vad_helper_path,omitempty"`
 	VADSpeechThreshold  float64                       `toml:"vad_speech_threshold,omitempty"`
@@ -1451,6 +1450,11 @@ func decodeStoredConfig(path string, cfg *Config, cleanup *[]configdoc.Operation
 		return toml.MetaData{}, fmt.Errorf("JSON format is deprecated, please use TOML format: %s", path)
 	}
 
+	// Older configurations could pin the retired built-in executable.
+	// Leave custom helper paths alone.
+	if strings.TrimSpace(cfg.VADHelperPath) == "/usr/lib/aico/cpu_vad" {
+		cfg.VADHelperPath = defaultVADHelperPath
+	}
 	if err := applyLegacyModelMaxTokens(path, metadata, cfg, runtimeMap); err != nil {
 		return toml.MetaData{}, err
 	}
@@ -1959,9 +1963,6 @@ func (c Config) Validate() error {
 		}
 	}
 
-	if _, err := normalizeVADBackend(c.VADBackend); err != nil {
-		return err
-	}
 	if c.VADSpeechThreshold != 0 && (c.VADSpeechThreshold < 0 || c.VADSpeechThreshold > 1) {
 		return fmt.Errorf("vad_speech_threshold must be in [0,1] when set, got %v", c.VADSpeechThreshold)
 	}
@@ -2325,14 +2326,6 @@ func (c Config) InputModeOrDefault() string {
 		return "stt"
 	}
 	return ""
-}
-
-func (c Config) VADBackendOrDefault() string {
-	backend, err := normalizeVADBackend(c.VADBackend)
-	if err != nil {
-		return defaultVADBackend
-	}
-	return backend
 }
 
 func (c Config) TurnDetectionThresholdOrDefault() float64 {
