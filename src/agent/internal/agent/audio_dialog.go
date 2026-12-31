@@ -379,7 +379,12 @@ func (d *AudioDialog) PrepareInputReplacement(previous *AudioDialog) (func(), er
 			// The voice loop has drained. Do not stage two resident models
 			// in CMA. Keep the old scorer restartable for reload rollback.
 			oldScorer.mu.Lock()
-			err := oldScorer.closeLocked()
+			// A worker already reaped by Wait has released its slot.
+			// Only failures stopping a live worker block replacement.
+			var err error
+			if !oldScorer.clearExitedLocked() {
+				err = oldScorer.closeLocked()
+			}
 			oldScorer.mu.Unlock()
 			if err != nil {
 				return nil, fmt.Errorf("release previous Classic worker: %w", err)
@@ -1421,6 +1426,13 @@ func (d *AudioDialog) PrepareTurnInput(utterance []int16) (TurnInput, error) {
 	tail := d.recordTail
 	d.recordTail = nil
 	d.recordMu.Unlock()
+	scorer := d.classicScorer()
+	if scorer != nil {
+		// The recorder can drain more PCM16 than fits after a capped
+		// utterance. Preserve the admitted speech and only trim the drain.
+		remaining := max(0, classicMaxSamples-len(utterance))
+		tail = tail[:min(len(tail), 2*remaining)]
+	}
 	if len(tail) > 0 {
 		utterance = append([]int16(nil), utterance...)
 		var pending byte
@@ -1439,7 +1451,6 @@ func (d *AudioDialog) PrepareTurnInput(utterance []int16) (TurnInput, error) {
 		sttTelemetry.audioDurationMS = int64(duration * 1000)
 	}
 	transcribeStart := time.Now()
-	scorer := d.classicScorer()
 	var wavData []byte
 	if scorer == nil || (d.audioArchive != nil && d.audioArchive.config.Enabled) {
 		wavData = pcm16MonoToWAV(utterance, d.config.Audio.SampleRateOrDefault())

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 // Use a real pair of pipes so deadlines, PCM framing and worker lifetime
@@ -167,22 +168,24 @@ provider = "speech"
 	}
 }
 
+func newClassicTestDialog(t *testing.T, path string) *AudioDialog {
+	t.Helper()
+	s := newHelperVADScorer(defaultVADModelPath, path)
+	s.classic = &classicASR{}
+	v, err := newAudioVAD(AudioVADConfig{MinSpeechMs: 64, SilenceMs: 32}, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := DefaultConfig()
+	cfg.InputMode = "stt"
+	d := &AudioDialog{config: cfg, vad: v, sttClient: &tinyASRSTT{helper: path}}
+	t.Cleanup(func() { _ = d.Close() })
+	return d
+}
+
 func TestClassicSpeechBoundaries(t *testing.T) {
 	path := writeClassicSpeechPeer(t)
-	newDialog := func() *AudioDialog {
-		s := newHelperVADScorer(defaultVADModelPath, path)
-		s.classic = &classicASR{}
-		v, err := newAudioVAD(AudioVADConfig{MinSpeechMs: 64, SilenceMs: 32}, s)
-		if err != nil {
-			t.Fatal(err)
-		}
-		cfg := DefaultConfig()
-		cfg.InputMode = "stt"
-		d := &AudioDialog{config: cfg, vad: v, sttClient: &tinyASRSTT{helper: path}}
-		t.Cleanup(func() { _ = d.Close() })
-		return d
-	}
-	d := newDialog()
+	d := newClassicTestDialog(t, path)
 	if err := d.PrepareInput(); err != nil {
 		t.Fatal(err)
 	}
@@ -239,10 +242,17 @@ func TestClassicSpeechBoundaries(t *testing.T) {
 	if len(long) < classicMaxSamples-2*sileroVADFrameSamples || len(long) > classicMaxSamples {
 		t.Fatalf("long utterance ended at %d samples", len(long))
 	}
-	if _, err := d.PrepareTurnInput(long); err != nil {
-		t.Fatalf("finish long utterance: %v", err)
+	// A stopped recorder can drain more samples than the worker can take.
+	prefix := len(d.classicScorer().classic.prefix)
+	d.recordTail = make([]byte, 2*(classicMaxSamples-len(long)+1))
+	binary.LittleEndian.PutUint16(d.recordTail[len(d.recordTail)-4:], 7)
+	binary.LittleEndian.PutUint16(d.recordTail[len(d.recordTail)-2:], 8)
+	turn, err = d.PrepareTurnInput(long)
+	want := fmt.Sprintf("%d:%d:6:7", prefix, classicMaxSamples-prefix)
+	if err != nil || turn.Transcript != want {
+		t.Fatalf("finish long utterance: %q, %v; want %q", turn.Transcript, err, want)
 	}
-	next := newDialog()
+	next := newClassicTestDialog(t, path)
 	commit, err := next.PrepareInputReplacement(d)
 	if err != nil {
 		t.Fatal(err)
@@ -265,12 +275,39 @@ func TestClassicSpeechBoundaries(t *testing.T) {
 	}
 	// Different model paths need a new worker, but a failed reload must
 	// leave the original scorer usable.
-	bad := newDialog()
+	bad := newClassicTestDialog(t, path)
 	bad.classicScorer().helperPath += ".missing"
 	if _, err := bad.PrepareInputReplacement(d); err == nil {
 		t.Fatal("missing replacement accepted")
 	}
 	if err := d.PrepareInput(); err != nil {
 		t.Fatalf("restart after rollback: %v", err)
+	}
+}
+
+func TestClassicSpeechReloadAfterWorkerExit(t *testing.T) {
+	path := writeClassicSpeechPeer(t)
+	d := newClassicTestDialog(t, path)
+	if err := d.PrepareInput(); err != nil {
+		t.Fatal(err)
+	}
+	// A worker that died between requests no longer owns the model slot.
+	old := d.classicScorer()
+	if _, err := old.stdin.Write([]byte{'X'}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-old.exited:
+	case <-time.After(3 * time.Second):
+		t.Fatal("previous worker did not exit")
+	}
+	replacement := newClassicTestDialog(t, path)
+	commit, err := replacement.PrepareInputReplacement(d)
+	if err != nil {
+		t.Fatalf("replace failed worker: %v", err)
+	}
+	commit()
+	if _, err := replacement.ProcessVADFrame(constantFrame(512, 1)); err != nil || !replacement.VADSpeaking() {
+		t.Fatalf("replacement did not score speech: %v", err)
 	}
 }
