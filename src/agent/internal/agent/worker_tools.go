@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"sort"
+	"time"
 
 	"aico-agent/internal/agenttask"
 )
@@ -24,6 +25,12 @@ type rejectionRecorder interface {
 	recordRejectedCall(tool string)
 }
 
+// toolCallRecorder is implemented by a working copy that keeps a trace of the
+// calls made on it, whatever their result.
+type toolCallRecorder interface {
+	recordToolCall(tool, input, output string, err error, started time.Time)
+}
+
 func (tools workerTools[S, A]) names() []string {
 	names := make([]string, 0, len(tools))
 	for name := range tools {
@@ -35,11 +42,16 @@ func (tools workerTools[S, A]) names() []string {
 
 func (tools workerTools[S, A]) bind(work *S) []agenttask.Tool {
 	recorder, _ := any(work).(rejectionRecorder)
+	tracer, _ := any(work).(toolCallRecorder)
 	var bound []agenttask.Tool
 	for _, name := range tools.names() {
 		op := tools[name]
 		tool := workerTool{name: name, description: op.description, schema: op.schema, recorder: recorder}
-		tool.call = func(ctx context.Context, input string) (string, error) {
+		tool.call = func(ctx context.Context, input string) (output string, err error) {
+			if tracer != nil {
+				started := time.Now()
+				defer func() { tracer.recordToolCall(name, input, output, err, started) }()
+			}
 			if unexecutedToolCalls(ctx) > 0 && recorder != nil {
 				recorder.recordRejectedCall("")
 			}

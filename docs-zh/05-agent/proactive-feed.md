@@ -181,6 +181,8 @@ sidebar_position: 20
 - 清空全部记忆（`/api/clear-all`，即 Config Web 的重置记忆）。
 - 交接重置与配置重置。
 
+这些操作还会丢弃 debug 页面上尚未开始的手动评估，并清空 debug 页面的运行记录。
+
 ## 反馈与偏好
 
 在 Agent Web UI 的 **For you** 中点击 Like 或 Dislike 即可反馈，再次点击同一按钮可撤销。条目保留在列表中。旧条目缺少 `feedback_topic` 时按 `unclassified` 读取。
@@ -250,6 +252,27 @@ sidebar_position: 20
 主动动态启动前，这些接口返回 `503`。每次变化都会发布语义事件 `feed.updated`（payload 为空），客户端应重新拉取列表。重复提交相同反馈或撤销空反馈不会触发事件。
 
 `GET /api/phone-bridge/status` 包含 `companion: {"known": bool, "connected_apps": [...]}`。Config Web 通过 `GET /api/proactive-feed/sources` 读取它，并通过 `POST /api/proactive-feed/clear` 清空动态。
+
+## 调试
+
+在 Agent Web UI 中打开 **Debug → Proactive Feed**（`/debug#feed`）。页面每 3 秒刷新一次，展示配置、下次评估时间及触发类型、当天剩余的发现配额、运行状态、通知频率允许的下次发送时间、手机状态、下一轮评估会拿到的 `feed_preferences`、带主题和反馈的有效动态，以及已删除的事项。反馈超出 30 天有效期，或依赖用户已停止共享的手机数据时，页面会将其标为 unused。未分类动态的反馈仍可随该条动态一起传给模型。
+
+**Run now** 立即开始一轮评估，**Run full review** 立即开始一轮完整评估。两者都是真实评估：即使没有新素材，或者素材因多次失败已被定时检查放弃，也会调用模型，像常规检查一样提交结果、推迟后续检查，并按通知规则推送。它们与定时评估共用每日发现配额，手动完整评估不会多出一条发现。手动完整评估如果触及条目上限或失败，其跟进或重试仍按完整评估进行，直到有一轮完成。条目的 `trigger` 照常为 `scheduled`、`recheck` 或 `daily`，只有页面的运行列表会把这轮标为手动。如果正在发送通知，手动评估会等这一步结束后再开始。已有评估在运行，或主动动态已关闭时，板子会拒绝手动评估。
+
+板子在内存中保留最近 10 轮评估和最近 10 次投递，重启或清空动态后清空。没有到期条目的投递不会记录。连续几次投递没有调用任何工具且结果相同时，会合并为一条记录。每轮都按顺序列出所有工具调用：
+
+- 模型调用：`feed_list`、`feed_publish`、`feed_remove`、`feed_revise` 和只读工具。
+- 板子调用：`calendar_query`、`location_get`、`health_query` 和 `notification_send`。
+
+每次调用保留参数和结果的前 2 KB 及完整长度、错误信息，以及结果中出现的 URL。这些 URL 可以帮助判断 `feed_publish` 为什么拒绝某个网页来源。只有最近一轮评估保留发给模型的素材，最多 256 KB。
+
+| 请求 | 结果 |
+| --- | --- |
+| `GET /api/debug/feed` | 页面展示的快照，含各轮摘要，不含调用明细 |
+| `POST /api/debug/feed/run` | 请求体为 `{"full": bool}`，可以为空。请求成功时返回 `202`；已有评估在运行或已请求，或主动动态已关闭时返回 `409` |
+| `GET /api/debug/feed/runs/{id}` | 单轮评估或投递的完整记录，不存在时返回 `404`。评估的 ID 与它保存的条目的 `run_id` 相同 |
+
+主动动态启动前，这些接口同样返回 `503`。
 
 ## 配置
 

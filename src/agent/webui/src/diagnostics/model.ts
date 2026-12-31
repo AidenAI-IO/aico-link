@@ -149,3 +149,133 @@ export interface UTGSnapshot {
 export const utgAtom = queryAtom((signal) =>
   readJSON<UTGSnapshot>("/api/debug/utg", signal),
 );
+
+export interface FeedDebugCall {
+  tool: string;
+  caller: "model" | "board";
+  started_at: string;
+  duration_ms: number;
+  input?: string;
+  input_bytes: number;
+  output?: string;
+  output_bytes: number;
+  // output_clipped reports that output is a preview of a longer result.
+  output_clipped?: boolean;
+  error?: string;
+  urls?: string[];
+}
+export interface FeedDebugRun {
+  id: string;
+  type: "evaluation" | "delivery";
+  trigger?: string;
+  manual?: boolean;
+  full?: boolean;
+  discovery_open?: boolean;
+  started_at: string;
+  finished_at?: string;
+  outcome?: string;
+  detail?: string;
+  new_reasons?: string[];
+  published?: number;
+  removed?: number;
+  failed?: number;
+  capped?: boolean;
+  item_ids?: string[];
+  call_count: number;
+  repeats?: number;
+  has_material?: boolean;
+  calls?: FeedDebugCall[];
+  material?: unknown;
+}
+export interface FeedDebugItem {
+  id: string;
+  title: string;
+  kind?: string;
+  priority?: string;
+  dedupe_key?: string;
+  created_at: string;
+  updated_at?: string;
+  expires_at?: string;
+  notify_at?: string;
+  trigger?: string;
+  run_id?: string;
+  notification?: { status?: string; reason?: string; at?: string };
+  feedback_topic?: string;
+  feedback?: "like" | "dislike";
+  // feedback_used reports that the model sees the reaction.
+  feedback_used?: boolean;
+  [key: string]: unknown;
+}
+export interface FeedTopicHints {
+  overall?: string;
+  prefer?: string[];
+  less?: string[];
+  avoid?: string[];
+}
+export interface FeedDebugSnapshot {
+  now: string;
+  enabled: boolean;
+  notification_frequency: string;
+  sources: Record<string, boolean>;
+  timezone: string;
+  schedule: {
+    next_eval_at: string;
+    next_trigger: string;
+    full_eval_due: boolean;
+    recheck_due: boolean;
+    discovery: {
+      items_left: number;
+      notifications_left: number;
+    };
+  };
+  state: {
+    last_tick_at?: string;
+    last_eval_at?: string;
+    last_full_eval_at?: string;
+    last_discovery_at?: string;
+    recheck_at?: string;
+    failures?: number;
+    failed_material?: string;
+    capped_material?: string;
+    delivery?: { recent?: string[] };
+    [key: string]: unknown;
+  };
+  state_unsaved: boolean;
+  runtime: {
+    evaluating: boolean;
+    manual_pending: boolean;
+    eval_wake_at?: string;
+    wake_at?: string;
+    route_blocked: boolean;
+  };
+  notifications: {
+    pending: number;
+    next_notify_at?: string;
+    next_slot_at: string;
+    slot_open: boolean;
+  };
+  phone?: {
+    connected: boolean;
+    app_state?: string;
+    foreground: boolean;
+    reported: boolean;
+    known: boolean;
+    connected_apps: string[];
+  };
+  // feed_preferences is what the next evaluation would get.
+  feed_preferences?: { ordinary?: FeedTopicHints; discovery?: FeedTopicHints };
+  items: FeedDebugItem[];
+  dismissed: Array<{
+    dedupe_key?: string;
+    title: string;
+    dismissed_at: string;
+  }>;
+  evaluations: FeedDebugRun[];
+  deliveries: FeedDebugRun[];
+}
+// The snapshot leaves out the calls, so polling it stays light while a run
+// is in progress.
+export const feedDebugAtom = queryAtom(
+  (signal) => readJSON<FeedDebugSnapshot>("/api/debug/feed", signal),
+  3000,
+);

@@ -752,6 +752,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/debug", s.handleDebug)
 	mux.HandleFunc("/api/debug/utg", s.handleDebugUTG)
 	mux.HandleFunc("/api/debug/microphone", s.handleDebugMicrophone)
+	mux.HandleFunc("/api/debug/feed", s.handleDebugFeed)
+	mux.HandleFunc("/api/debug/feed/run", s.handleDebugFeedRun)
+	mux.HandleFunc("/api/debug/feed/runs/", s.handleDebugFeedRunDetail)
 	mux.HandleFunc("/api/debug/coordinate/screenshot", s.handleCoordinateDebugScreenshot)
 	mux.HandleFunc("/api/debug/coordinate/tap", s.handleCoordinateDebugTap)
 	mux.HandleFunc("/api/coordinate-debug/tap", s.handleCoordinateDebugTap) // compatibility

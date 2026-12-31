@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -9,6 +10,8 @@ import (
 	"time"
 
 	"aico-agent/internal/feed"
+
+	"github.com/google/uuid"
 )
 
 // feedNotification is one phone notification for one or more feed items.
@@ -83,7 +86,8 @@ func feedItemIDs(items []feed.Item) []string {
 }
 
 // deliver sends the notifications that are due, as one notification when
-// several are due together, within the frequency the user chose.
+// several are due together, within the frequency the user chose. A delivery
+// with due items is recorded for the debug page.
 func (s *proactiveFeedService) deliver(ctx context.Context, cfg Config) {
 	if s.notifier == nil {
 		return
@@ -99,6 +103,13 @@ func (s *proactiveFeedService) deliver(ctx context.Context, cfg Config) {
 	if len(due) == 0 {
 		return
 	}
+	trace := s.debug.start(feedDebugDelivery, uuid.NewString(), func(run *feedDebugRun) {
+		run.ItemIDs = feedItemIDs(due)
+	})
+	outcome, detail := feedOutcomeNothingSendable, ""
+	defer func() { trace.finish(outcome, detail) }()
+	// The refresh and its phone reads belong to this delivery.
+	ctx = withFeedTrace(ctx, trace)
 	location := s.location(cfg)
 	// The App shows the feed itself while the user is in it.
 	if proactiveAppInForeground(s.notifier.Status()) {
@@ -106,6 +117,7 @@ func (s *proactiveFeedService) deliver(ctx context.Context, cfg Config) {
 		defer s.dispatchMu.Unlock()
 		if due = s.stillPending(due); len(due) > 0 {
 			s.finishDelivery(due, feed.NotifyInApp)
+			outcome = feedOutcomeInApp
 		}
 		return
 	}
@@ -121,6 +133,7 @@ func (s *proactiveFeedService) deliver(ctx context.Context, cfg Config) {
 			held = true
 			s.setRouteBlocked(true)
 			s.info("%d item(s) wait for the App to report what the user shares", waiting)
+			detail = fmt.Sprintf("%d item(s) wait for the App to report what the user shares", waiting)
 		}
 	}
 	check := func() {
@@ -128,7 +141,7 @@ func (s *proactiveFeedService) deliver(ctx context.Context, cfg Config) {
 		defer s.dispatchMu.Unlock()
 		cfg = s.config()
 		if !cfg.ProactiveFeed.EnabledOrDefault() {
-			due = nil
+			due, outcome = nil, feedOutcomeDisabled
 			return
 		}
 		location = s.location(cfg)
@@ -141,11 +154,13 @@ func (s *proactiveFeedService) deliver(ctx context.Context, cfg Config) {
 		s.dispatchMu.Lock()
 		defer s.dispatchMu.Unlock()
 		s.deferNotifications(s.stillPending(due), slot)
+		outcome, detail = feedOutcomeDeferred, "frequency allows the next notification at "+slot.Format(time.RFC3339)
 		return
 	}
 	if !s.waitForRoute(ctx, woke) {
 		s.setRouteBlocked(true)
 		s.info("no notification route; %d item(s) stay pending", len(due))
+		outcome = feedOutcomeNoRoute
 		return
 	}
 	// The phone may have reconnected during the wait, and a refresh of an item
@@ -164,6 +179,7 @@ func (s *proactiveFeedService) deliver(ctx context.Context, cfg Config) {
 	location = s.location(cfg)
 	if !cfg.ProactiveFeed.EnabledOrDefault() {
 		s.info("feed disabled before its notification; %d item(s) stay pending", len(due))
+		outcome = feedOutcomeDisabled
 		return
 	}
 	if err := s.store.SkipStaleNotifications(); err != nil {
@@ -173,6 +189,7 @@ func (s *proactiveFeedService) deliver(ctx context.Context, cfg Config) {
 	// The user may have opened the App during the route wait or refresh.
 	if len(due) > 0 && proactiveAppInForeground(s.notifier.Status()) {
 		s.finishDelivery(due, feed.NotifyInApp)
+		outcome = feedOutcomeInApp
 		return
 	}
 	if checkLocked(); len(due) == 0 {
@@ -182,10 +199,17 @@ func (s *proactiveFeedService) deliver(ctx context.Context, cfg Config) {
 	ids := feedItemIDs(due)
 	if slot, open := s.notificationSlot(cfg, location); !open {
 		s.deferNotifications(due, slot)
+		outcome, detail = feedOutcomeDeferred, "frequency allows the next notification at "+slot.Format(time.RFC3339)
 		return
 	}
 	notification := composeFeedNotification(due, cfg.LocaleOrDefault())
+	trace.update(func(run *feedDebugRun) { run.ItemIDs = ids })
+	started := time.Now()
 	err := s.notifier.Send(ctx, notification)
+	if trace != nil {
+		input, _ := json.Marshal(map[string]any{"title": notification.Title, "body": notification.Body, "feed_ids": notification.IDs})
+		trace.call(feedCallerBoard, "notification_send", string(input), "", err, started)
+	}
 	var appErr *bridgeAppError
 	refused := errors.As(err, &appErr)
 	// An answer from the App, even a refusal, came over a working route.
@@ -193,13 +217,16 @@ func (s *proactiveFeedService) deliver(ctx context.Context, cfg Config) {
 	switch {
 	case err == nil:
 		s.finishDelivery(due, feed.NotifySent)
+		outcome = feedOutcomeSent
 	case refused:
 		s.warn("notification rejected by the App: %v", err)
 		if setErr := s.store.SetNotification(ids, feed.Notification{Status: feed.NotifyFailed, Reason: err.Error()}); setErr != nil {
 			s.warn("record notification failure: %v", setErr)
 		}
+		outcome, detail = feedOutcomeRefused, err.Error()
 	default:
 		s.warn("send notification: %v", err)
+		outcome, detail = feedOutcomeSendFailed, err.Error()
 	}
 }
 
