@@ -143,9 +143,12 @@ func benchmarkHeadlessTools(cfg Config, tools []langtools.Tool) []langtools.Tool
 	}
 	result := make([]langtools.Tool, 0, len(tools))
 	for _, tool := range tools {
-		switch builtInToolSpecMetadata[tool.Name()].Category {
-		case "input", "bridge", "observation":
-			continue
+		// read_image is an observation tool that reads local files, not the display.
+		if tool.Name() != toolReadImage {
+			switch builtInToolSpecMetadata[tool.Name()].Category {
+			case "input", "bridge", "observation":
+				continue
+			}
 		}
 		result = append(result, tool)
 	}

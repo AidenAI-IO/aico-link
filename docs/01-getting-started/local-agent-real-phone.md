@@ -27,10 +27,11 @@ Install Git, Go 1.26 or newer, Python 3.10 or newer, and
 [`uv`](https://docs.astral.sh/uv/getting-started/installation/) for isolated
 phone-bridge dependencies. Have a model provider and API key ready.
 
-The first launch builds the Config Web assets into `src/config_web/dist` with
-`scripts/build-config-web.sh`, which needs Docker and `rsync`. Later launches
-reuse the built assets, so Docker is only needed again for `--rebuild-web`.
-The Agent itself still runs natively, not in a Docker sandbox.
+The launcher uses Docker to generate the embedded Agent Web UI before each
+native Go build. Docker caches unchanged frontend layers. A supplied
+`--agent-binary` already includes these assets. Config Web uses Docker and
+`rsync` on first launch and when you request `--rebuild-web`.
+The Agent itself runs natively.
 
 ```bash
 git clone https://github.com/AidenAI-IO/aico-link.git
@@ -156,6 +157,7 @@ Run `python3 scripts/local_agent.py --help` for all options.
 native Agent you started yourself, use Config Web's host profile. Build the native binary and the static frontend, then start the portal from the repository root:
 
 ```bash
+bash scripts/build-agent-webui.sh
 (cd src/agent && go build -o /absolute/path/to/agent ./cmd/daemon)
 bash scripts/build-config-web.sh
 ```

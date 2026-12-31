@@ -69,6 +69,7 @@ mapping in a board's normal data directory.
 From `src/agent/`, start the daemon:
 
 ```bash
+bash ../../scripts/build-agent-webui.sh
 go run ./cmd/daemon \
   -dir /absolute/path/to/mirror-agent-data \
   -addr 127.0.0.1:8080 \

@@ -703,6 +703,10 @@ func TestSkillReadToolReadsLinkedFiles(t *testing.T) {
 	if !strings.Contains(mainContent, "Linked files available") || !strings.Contains(mainContent, "references/notes.md") {
 		t.Fatalf("expected main SKILL.md read to list linked files, got:\n%s", mainContent)
 	}
+	// Scripts run from shell, which needs the directory the skill was loaded from.
+	if !strings.Contains(mainContent, "Skill directory: "+filepath.Join(dir, "alpha")+"\n") {
+		t.Fatalf("expected main SKILL.md read to name the skill directory, got:\n%s", mainContent)
+	}
 
 	got, err := tool.Call(context.Background(), `{"name":"alpha","file_path":"references/notes.md"}`)
 	if err != nil {

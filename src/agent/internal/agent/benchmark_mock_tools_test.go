@@ -204,10 +204,10 @@ func TestBenchmarkMockRuntimeDispatchesDeviceCLIContactsOverPiP(t *testing.T) {
 }
 
 func TestBenchmarkHeadlessToolsExcludeDeviceServices(t *testing.T) {
-	tools := []langtools.Tool{mockPolicyTestTool{"screenshot"}, mockPolicyTestTool{"touch_gesture"}, mockPolicyTestTool{"wait_for_stable_screen"}, mockPolicyTestTool{"bridge_contacts"}, mockPolicyTestTool{"shell"}, mockPolicyTestTool{"recall_device_memory"}}
+	tools := []langtools.Tool{mockPolicyTestTool{"screenshot"}, mockPolicyTestTool{"touch_gesture"}, mockPolicyTestTool{"wait_for_stable_screen"}, mockPolicyTestTool{"bridge_contacts"}, mockPolicyTestTool{"shell"}, mockPolicyTestTool{toolReadImage}, mockPolicyTestTool{"recall_device_memory"}}
 	cfg := Config{Benchmark: BenchmarkConfig{Token: "token", Headless: true}}
 	filtered := benchmarkHeadlessTools(cfg, tools)
-	if len(filtered) != 2 || filtered[0].Name() != "shell" || filtered[1].Name() != "recall_device_memory" {
+	if len(filtered) != 3 || filtered[0].Name() != "shell" || filtered[1].Name() != toolReadImage || filtered[2].Name() != "recall_device_memory" {
 		t.Fatalf("headless tools = %v", filtered)
 	}
 	cfg.Benchmark.Headless = false
