@@ -99,7 +99,9 @@ def test_installed_runner_uses_device_signing_identity(monkeypatch, metadata, ex
         def __init__(self, _): pass
         async def __aenter__(self): return self
         async def __aexit__(self, *_): pass
-        async def get_apps(self): return {bundle: info}
+        async def get_apps(self, *, bundle_identifiers):
+            assert bundle_identifiers == ([bundle] if explicit else None)
+            return {bundle: info}
 
     class Profiles(Proxy):
         async def copy_all(self):

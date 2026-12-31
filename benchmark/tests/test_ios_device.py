@@ -4,6 +4,7 @@ import base64
 import asyncio
 import io
 import json
+import struct
 import urllib.error
 import urllib.request
 from contextlib import AsyncExitStack
@@ -42,6 +43,8 @@ class FakeWDA:
         self.calls.append((method, path, payload))
         if path == "/session":
             return {"value": {"sessionId": "test-session"}}
+        if path.endswith("/source"):
+            return {"value": "<App><Alert/><Button/></App>"}
         if path.endswith("/wda/locked"):
             return {"value": self.locked}
         if path.endswith("/window/size"):
@@ -614,6 +617,89 @@ def test_paired_runner_channel_serializes_and_never_replays():
     asyncio.run(run())
 
 
+class FrameFiles:
+    def __init__(self):
+        self.opened = []
+        self.cleared = 0
+        self.closed = []
+        self.sent = []
+        self.replies = []
+
+    async def exists(self, path):
+        return path == "tmp/runner/in.v1"
+
+    async def fopen(self, path, mode="r"):
+        assert (path, mode) in [("tmp/runner/in.v1", "w"), ("tmp/runner/out.v1", "r+")]
+        self.opened.append(path)
+        return path
+
+    async def ftruncate(self, handle, size):
+        assert handle == "tmp/runner/out.v1" and size == 0
+        self.cleared += 1
+
+    async def fseek(self, handle, offset):
+        assert handle in self.opened and offset == 0
+
+    async def fwrite(self, handle, frame):
+        assert handle == "tmp/runner/in.v1" and len(self.opened) == 2
+        number, length = struct.unpack_from(">II", frame)
+        assert number == len(self.sent) + 1 and length == len(frame) - 8
+        self.sent.append(json.loads(frame[8:]))
+
+    async def fread(self, handle, size):
+        assert handle == "tmp/runner/out.v1"
+        body = self.replies.pop(0)
+        if len(body) > size:
+            self.replies.insert(0, body[size:])
+        return body[:size]
+
+    async def fclose(self, handle):
+        self.closed.append(handle)
+
+
+def test_framed_wireless_channel_clears_replies_and_reads_large_tree():
+    from ios_device.wifi import WirelessClient
+
+    def reply(number, value):
+        raw = json.dumps({"value": value}).encode()
+        return struct.pack(">II", number, len(raw)) + raw
+
+    async def run():
+        files = FrameFiles()
+        tree = "<root>" + "<button/>" * 16000 + "</root>"
+        old = reply(1, "first")
+        files.replies = [b"", old, reply(2, tree)]
+        async with WirelessClient(files, "tmp/runner").open_channel() as client:
+            first, second = await asyncio.gather(client._request_json("GET", "/status"),
+                                                 client._request_json("GET", "/source"))
+            assert first["value"] == "first" and second["value"] == tree
+            assert len(files.sent) == 2 and not files.replies
+        assert sorted(files.closed) == sorted(files.opened) and files.cleared == 2
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("frame", [
+    b"short", struct.pack(">II", 0, 2) + b"{}", struct.pack(">II", 2, 2) + b"{}",
+    struct.pack(">II", 1, (32 << 20) + 1), struct.pack(">II", 1, 1) + b"{}",
+    struct.pack(">II", 1, 5) + b"{}",
+])
+def test_bad_wireless_frame_poisoning_prevents_input_replay(frame):
+    from ios_device.wifi import WirelessClient
+
+    async def run():
+        files = FrameFiles()
+        files.replies = [frame, b""]
+        async with WirelessClient(files, "tmp/runner").open_channel() as client:
+            with pytest.raises(RuntimeError):
+                await client._request_json("POST", "/tap", {"x": 10})
+            with pytest.raises(RuntimeError, match="Restart"):
+                await client._request_json("POST", "/tap", {"x": 10})
+            assert len(files.sent) == 1
+
+    asyncio.run(run())
+
+
 def test_wifi_screenshot_preserves_jpeg_and_only_changes_quality_when_needed():
     jpeg = io.BytesIO()
     Image.new("RGB", (117, 253)).save(jpeg, format="JPEG", quality=83)
@@ -706,6 +792,16 @@ def test_link_control_hidden_location_prompt_and_native_input(device):
         snapshot = request(alert)["data"]
         assert snapshot["text"] == phone.alert["text"] and snapshot["buttons"] == phone.alert["buttons"]
         peer = snapshot["peer"]
+        source = "/link/api/ios/source"
+        assert not any(path.endswith("/source") for _, path, _ in phone.calls)
+        request(source, task=peer, status=403)
+        request(source, task="", status=403)
+        request(source, {}, status=403)
+        assert request(source)["data"]["xml"] == "<App><Alert/><Button/></App>"
+        phone.locked = True
+        request(source, status=503)
+        phone.locked = False
+        assert sum(path.endswith("/source") for _, path, _ in phone.calls) == 1
         selection = {"alert_id": snapshot["alert_id"], "button": "允许一次"}
         tap = {"operation": "click", "click": {"x": 100, "y": 300}}
         request(mnk, tap, peer, 409)

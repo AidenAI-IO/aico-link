@@ -79,7 +79,8 @@ the foreground or supervise the command as the same service user. The bridge
 listens on `127.0.0.1:8896` on the board. Keep the LAN guard enabled on the
 Agent and never forward the bridge port. The bridge has no LAN authentication.
 The dedicated `/link` routes reject the benchmark task ID and expose only
-alert and input operations. Automatic permission policies are disabled.
+alert, read-only page source and input operations. Automatic permission
+policies are disabled.
 The existing USB workflow can also use `--link-control` with a running USB
 WDA session.
 
@@ -148,6 +149,30 @@ single-request runner. Ten subsequent reads had a median of 1.65 seconds.
 All returned the same fingerprint, precision toggle and three permission
 choices. This is one board and network, with no button selection.
 
+### On-demand page source
+
+The board can request the complete WDA `/source` XML without running an
+extra XCTest controller. The Link bridge exposes this read on loopback only.
+The request requires an unlocked phone. The task header identifies the
+board caller and is not an authentication secret. Never relay this endpoint
+to a browser or an untrusted network. XML may contain personal data.
+
+Run this example on the board to verify the tree without displaying or
+saving its contents.
+
+```bash
+curl -fsS --max-time 55 -H 'benchmark-task-id: aico-link-wda' \
+  http://127.0.0.1:8896/link/api/ios/source |
+  python3 -c 'import json,sys,xml.etree.ElementTree as ET
+root = ET.fromstring(json.load(sys.stdin)["data"]["xml"])
+print(sum(1 for _ in root.iter()), "nodes")'
+```
+
+This returns the current accessibility hierarchy exposed by XCTest, which
+can omit inaccessible or offscreen views. The bridge keeps the complete XML
+separate from routine alert polling. Request it only when needed. A source
+read shares the serialized WDA channel with input and alert requests.
+
 ### Wireless transport
 
 The board verifies the paired device ID, installed signing profile and
@@ -160,8 +185,21 @@ paired House Arrest/AFC service. The runner forwards requests to local WDA.
 The wireless build only serves when launched with the channel and loopback
 address. For full-resolution screenshots it preserves the JPEG produced by
 XCTest. A requested quality of 50 or less uses WDA's low preset (25%),
-otherwise its high preset (80%). The bridge serializes requests and removes
-replies after reading them.
+otherwise its high preset (80%).
+
+When both sides support framed transfers, the host opens a pair of files
+once per launch. Each message carries a big-endian 32-bit sequence number
+and 32-bit payload length. The runner clears the request before dispatch.
+The bridge validates the response number and length, then clears the reply.
+The runner also expires unread replies after 60 seconds while running.
+Requests are limited to 1 MiB and responses to 32 MiB. Large XML and JPEG
+responses use the same channel. Older hosts or runners continue to exchange
+single-use files. The protocol is selected before sending the first command.
+
+Startup looks up the requested runner bundle directly and checks its signing
+profile. When both developer services are already present, the bridge skips
+loading the developer image mounting tools.
+
 An interrupted transfer invalidates that channel. Inspect the phone before
 restarting, as a tap or text command may already have taken effect. Temporary
 request or response data can remain on the phone after an abrupt shutdown.

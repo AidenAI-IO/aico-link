@@ -147,6 +147,14 @@ def link_handler(bridge):
 
         def dispatch(self, post):
             task = benchmark_task_id_from_headers(self.headers)
+            if self.path == "/link/api/ios/source":
+                if post or task != "aico-link-wda":
+                    return self._send_error(403, "forbidden", "Board-only read operation.")
+                try:
+                    xml = device.page_source()
+                except (IOSDeviceError, ValueError):
+                    return self._send_error(503, "source_unavailable", "Cannot read the iOS UI tree.")
+                return self._send(200, {"ok": True, "data": {"xml": xml}})
             alert = self.path == "/link/api/ios/alert"
             if not alert and self.path != "/link/api/providers/mnk":
                 return self._send_error(404, "not_found", "Unknown endpoint")

@@ -170,7 +170,7 @@ async def installed_runner(lockdown, requested="auto"):
     from pymobiledevice3.services.misagent import MisagentService
 
     async with InstallationProxyService(lockdown) as proxy:
-        apps = await proxy.get_apps()
+        apps = await proxy.get_apps(bundle_identifiers=None if requested == "auto" else [requested])
     bundle_id = choose_runner(apps, requested)
     info = apps[bundle_id]
     if info.get("CFBundleExecutable") != "WebDriverAgentRunner-Runner":
@@ -246,15 +246,15 @@ async def _download_developer_image(kind):
 
 
 async def ensure_developer_image(rsd):
-    from pymobiledevice3.exceptions import AlreadyMountedError
-    from pymobiledevice3.services.mobile_image_mounter import PersonalizedImageMounter, uses_cryptex_image
-
     def ready():
         services = (rsd.peer_info or {}).get("Services", {})
         return all(name in services for name in ("com.apple.dt.testmanagerd.remote", "com.apple.instruments.dtservicehub"))
 
     if ready():
         return
+    from pymobiledevice3.exceptions import AlreadyMountedError
+    from pymobiledevice3.services.mobile_image_mounter import PersonalizedImageMounter, uses_cryptex_image
+
     try:
         # Both upstream DDI paths fetch synchronously. Download in a child, but
         # keep every mounter, cryptex and RSD operation on this owning loop.

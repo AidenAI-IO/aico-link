@@ -66,14 +66,12 @@ class USBTransport:
                 raise IOSDeviceError("device_timeout", "iOS request timed out; an input request may have been delivered. Inspect the device before retrying.") from exc
 
     async def _connect(self, udid, xctrunner):
-        from pymobiledevice3.lockdown import create_using_usbmux
-        from pymobiledevice3.services.wda import WdaServiceClient
-        from pymobiledevice3.usbmux import list_devices
-
         try:
             if self.wifi and not udid:
                 raise ValueError("Wi-Fi requires a paired device ID.")
             if not udid:
+                from pymobiledevice3.usbmux import list_devices
+
                 devices = [device for device in await list_devices() if device.is_usb]
                 if len(devices) != 1:
                     raise IOSDeviceError("device_selection_required", "Connect one USB iPhone or select it explicitly with --udid.")
@@ -88,6 +86,8 @@ class USBTransport:
 
                 rsd = lockdown = await self.stack.enter_async_context(developer_tunnel(udid))
             else:
+                from pymobiledevice3.lockdown import create_using_usbmux
+
                 lockdown = await self.stack.enter_async_context(await create_using_usbmux(
                     serial=udid, autopair=False, connection_type="USB"))
             if not await lockdown.get_developer_mode_status():
@@ -96,6 +96,8 @@ class USBTransport:
             if self.wifi and not xctrunner:
                 raise ValueError("Wi-Fi requires an installed wireless WDA runner.")
             if not self.wifi:
+                from pymobiledevice3.services.wda import WdaServiceClient
+
                 self.client = WdaServiceClient(lockdown, timeout=self.timeout)
             if xctrunner:
                 if self.wifi and xctrunner == "auto":

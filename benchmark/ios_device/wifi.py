@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import struct
 import sys
 import uuid
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 
 
 async def pair():
@@ -56,6 +57,8 @@ class WirelessClient:
         self.directory = directory
         self.lock = asyncio.Lock()
         self.usable = True
+        self.handles = None
+        self.sequence = 0
 
     async def _request_json(self, method, path, payload=None):
         command = {"method": method, "path": path}
@@ -68,31 +71,90 @@ class WirelessClient:
             # Poison this channel on any failed/cancelled transfer. A late reply
             # must never be returned as the response to a different command.
             self.usable = False
-            prefix = self.directory + "/"
-            await self.afc.set_file_contents(prefix + "pending", data)
-            await self.afc.rename(prefix + "pending", prefix + "request")
-            response = prefix + "response"
-            # The runner publishes the reply atomically. Reuse the first
-            # stat for its length to avoid repeated AFC lookups over Wi-Fi.
-            while True:
-                try:
-                    info = await self.afc.stat(response)
-                    break
-                except self.missing_error:
-                    await asyncio.sleep(0.05)
-            if info["st_ifmt"] != "S_IFREG" or not 0 < int(info["st_size"]) <= 32 << 20:
-                raise RuntimeError("Invalid runner response file.")
-            handle = await self.afc.fopen(response)
-            try:
-                raw = await self.afc.fread(handle, int(info["st_size"]))
-            finally:
-                await self.afc.fclose(handle)
-            await self.afc.rm_single(response)
+            raw = await (self._exchange_frame(data) if self.handles else self._exchange_files(data))
             reply = json.loads(raw)
             if not isinstance(reply, dict) or "value" not in reply:
                 raise RuntimeError("Runner could not reach its local WDA service.")
             self.usable = True
             return reply
+
+    @asynccontextmanager
+    async def open_channel(self):
+        # A new runner publishes both files with the directory. An old runner
+        # ignores AICO_WDA_FRAMES and still expects atomic file renames.
+        request, response = (self.directory + "/" + name for name in ("in.v1", "out.v1"))
+        async with AsyncExitStack() as stack:
+            if await self.afc.exists(request):
+                writer = await self.afc.fopen(request, "w")
+                stack.push_async_callback(self.afc.fclose, writer)
+                reader = await self.afc.fopen(response, "r+")
+                stack.push_async_callback(self.afc.fclose, reader)
+                self.handles = writer, reader
+            try:
+                yield self
+            finally:
+                self.usable = False
+
+    async def _read_frame_chunk(self, size):
+        try:
+            return await self.afc.fread(self.handles[1], size)
+        except OSError as exc:
+            from pymobiledevice3.services.afc import AfcError
+
+            if getattr(exc, "status", None) != AfcError.END_OF_DATA:
+                raise
+            return b""
+
+    async def _exchange_frame(self, data):
+        if len(data) > 1 << 20:
+            raise ValueError("Oversized wireless WDA request")
+        writer, reader = self.handles
+        self.sequence += 1
+        await self.afc.fwrite(writer, struct.pack(">II", self.sequence, len(data)) + data)
+        # While XCTest is busy, prepare the next write and rewind the reply.
+        await asyncio.gather(self.afc.fseek(writer, 0), self.afc.fseek(reader, 0))
+        while True:
+            raw = await self._read_frame_chunk(64 << 10)
+            if not raw:
+                await asyncio.sleep(0.025)
+                continue
+            if len(raw) < 8:
+                raise RuntimeError("Truncated wireless WDA header")
+            sequence, size = struct.unpack_from(">II", raw)
+            if sequence != self.sequence or not 0 < size <= 32 << 20:
+                raise RuntimeError("Invalid wireless WDA response header")
+            body = raw[8:]
+            if len(body) < size:
+                body += await self._read_frame_chunk(size - len(body))
+            if len(body) != size:
+                raise RuntimeError("Invalid wireless WDA response length")
+            # Keep the path until shutdown. iOS AFC invalidates handles on
+            # unlink. Clear even sensitive XML/screenshots before returning.
+            await self.afc.ftruncate(reader, 0)
+            return body
+
+    async def _exchange_files(self, data):
+        prefix = self.directory + "/"
+        await self.afc.set_file_contents(prefix + "pending", data)
+        await self.afc.rename(prefix + "pending", prefix + "request")
+        response = prefix + "response"
+        # The runner publishes the reply atomically. Reuse the first
+        # stat for its length to avoid repeated AFC lookups over Wi-Fi.
+        while True:
+            try:
+                info = await self.afc.stat(response)
+                break
+            except self.missing_error:
+                await asyncio.sleep(0.05)
+        if info["st_ifmt"] != "S_IFREG" or not 0 < int(info["st_size"]) <= 32 << 20:
+            raise RuntimeError("Invalid runner response file.")
+        handle = await self.afc.fopen(response)
+        try:
+            raw = await self.afc.fread(handle, int(info["st_size"]))
+        finally:
+            await self.afc.fclose(handle)
+        await self.afc.rm_single(response)
+        return raw
 
 
 async def _watch_automation(control, pid):
@@ -126,6 +188,7 @@ async def wireless_runner(rsd, bundle):
 
     channel = str(uuid.uuid4())
     env = {"USE_IP": "127.0.0.1", "USE_PORT": "8100", "AICO_WDA_CHANNEL": channel,
+           "AICO_WDA_FRAMES": "1",
            "WDA_PRODUCT_BUNDLE_IDENTIFIER": bundle}
     directory = "tmp/" + channel
     async with DvtProvider(rsd) as dvt, ProcessControl(dvt) as control:
@@ -133,7 +196,9 @@ async def wireless_runner(rsd, bundle):
             pid = await control.launch(bundle, environment=env, extra_options={"ActivateSuspended": True})
             try:
                 await wait_for_channel(control, pid, afc, directory)
-                yield WirelessClient(afc, directory, AfcFileNotFoundError)
+                client = WirelessClient(afc, directory, AfcFileNotFoundError)
+                async with client.open_channel():
+                    yield client
             finally:
                 try:
                     if await control.process_identifier_for_bundle_identifier(bundle) == pid:

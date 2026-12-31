@@ -47,6 +47,15 @@ class IOSDevice:
         if self._call("GET", "/wda/locked"):
             raise IOSDeviceError("device_locked", "Unlock the iPhone to use the direct iOS bridge.")
 
+    def page_source(self):
+        """Request the full WDA XML only on demand, independent of alert polling."""
+        with self.lock:
+            self._unlocked()
+            xml = self._call("GET", "/source")
+            if not isinstance(xml, str) or not xml.lstrip().startswith("<"):
+                raise IOSDeviceError("source_unavailable", "WDA did not return an XML tree.")
+            return xml
+
     def has_alert(self):
         """One read is enough to block a gesture. Only UI inspection needs labels."""
         with self.lock:
