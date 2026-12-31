@@ -1551,6 +1551,51 @@ func TestRealtimeReplyFinalWaitsForTheSavedReply(t *testing.T) {
 	})
 }
 
+func TestRealtimeLateTranscriptStaysWithCompletedReply(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		busyTestSemanticSink = &lockedSemanticSink{}
+		t.Cleanup(func() { busyTestSemanticSink = nil })
+		s, _, _ := watchdogSession().start(t, time.Minute)
+		check := func(want ...string) {
+			t.Helper()
+			synctest.Wait()
+			history, err := contextmanager.ReadCurrentSessionMessages(agentpath.UserContextManagerSessionFolder(busyTestConfigDir))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, message := range history {
+				if message.Role == messages.MessageRoleAssistant {
+					got = append(got, message.Content)
+				}
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("saved replies = %q, want %q", got, want)
+			}
+		}
+		late := func(text string) {
+			s.events <- realtimevoice.Event{Kind: realtimevoice.EventTranscriptDelta, Role: "assistant", Text: text, LateTranscript: true}
+		}
+		// Even the first text can arrive after completion. It must become
+		// durable while the provider stays open and idle.
+		s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted}
+		s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseDone, Status: "completed"}
+		late("first")
+		synctest.Wait()
+		time.Sleep(time.Second)
+		check("first")
+
+		late(" answer")
+		s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted}
+		s.events <- realtimevoice.Event{Kind: realtimevoice.EventTranscriptDelta, Role: "assistant", Text: "second"}
+		s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseCancelled, Status: "cancelled"}
+		late("discarded")
+		synctest.Wait()
+		time.Sleep(time.Second)
+		check("first answer", "second（已中断）")
+	})
+}
+
 func TestRealtimeDisplayOnlyASRDoesNotCancelResponse(t *testing.T) {
 	var interruptErr error
 	s, _, done := startBusyTestSessionWithCapabilities(t, time.Minute, false, &interruptErr, time.Second, realtimevoice.Capabilities{
