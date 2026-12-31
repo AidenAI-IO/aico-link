@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -72,5 +73,12 @@ func TestCoordinateDebugIOSControl(t *testing.T) {
 	result := post(prefix+`"type":"keyboard_tap","keys":["enter"],"refresh":true}`, 200)
 	if len(reports) != 2 || !strings.Contains(result, `"ok":true`) || !strings.Contains(result, `"error"`) {
 		t.Fatalf("input replayed or unacknowledged on refresh error: %s %x", result, reports)
+	}
+	var replaced atomic.Bool
+	s.bleStatusRequest = previewPeer(&replaced)
+	replacePhoneDuringRecovery(s.runtime, &replaced)
+	post(prefix+`"type":"keyboard_text","text":"a"}`, 409)
+	if !replaced.Load() {
+		t.Fatal("expected recovery to replace the paired phone")
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -12,6 +13,32 @@ import (
 	"aico-agent/internal/ble"
 	"nhooyr.io/websocket"
 )
+
+type replacementPreviewPointer struct {
+	mnk.LivePointerProvider
+	replaced *atomic.Bool
+}
+
+func (p replacementPreviewPointer) PointerCancel(context.Context) error {
+	p.replaced.Store(true)
+	return nil
+}
+
+func replacePhoneDuringRecovery(r *Runtime, replaced *atomic.Bool) {
+	r.pointerRecovery.mu.Lock()
+	defer r.pointerRecovery.mu.Unlock()
+	r.pointerRecovery.pointer = replacementPreviewPointer{replaced: replaced}
+}
+
+func previewPeer(replaced *atomic.Bool) func(context.Context, string) (ble.RuntimeStatus, error) {
+	return func(context.Context, string) (ble.RuntimeStatus, error) {
+		peer := "phone"
+		if replaced.Load() {
+			peer = "replacement"
+		}
+		return ble.RuntimeStatus{HIDReady: true, TrustedDeviceAddr: peer, ConnectedDeviceAddr: peer}, nil
+	}
+}
 
 type rotatingPreviewPointer struct {
 	mnk.LivePointerProvider
@@ -35,9 +62,8 @@ func expectRotationDuringRecovery(r *Runtime) {
 }
 
 func TestCoordinateDebugIOSPinch(t *testing.T) {
-	s := &Server{runtime: &Runtime{tools: &ToolSet{}}, bleStatusRequest: func(context.Context, string) (ble.RuntimeStatus, error) {
-		return ble.RuntimeStatus{HIDReady: true, TrustedDeviceAddr: "phone", ConnectedDeviceAddr: "phone"}, nil
-	}}
+	var replaced atomic.Bool
+	s := &Server{runtime: &Runtime{tools: &ToolSet{}}, bleStatusRequest: previewPeer(&replaced)}
 	s.iosInput = newIOSCaptureInput("", "qwerty")
 	s.runtime.link = &phoneLink{wireless: true, frame: []byte("jpeg"), source: "sck", meta: frameMetadata{PixelFormat: "jpeg", Width: 592, Height: 1280, Seq: 40}, received: time.Now()}
 
@@ -131,6 +157,12 @@ func TestCoordinateDebugIOSPinch(t *testing.T) {
 			t.Fatalf("contacts left down: %x", last)
 		}
 	}
+	replacePhoneDuringRecovery(s.runtime, &replaced)
+	send(dial(), "down", 40, 250, false)
+	if !replaced.Load() || len(reports) != 0 {
+		t.Fatal("gesture reached a replacement phone during recovery")
+	}
+	replaced.Store(false)
 	expectRotationDuringRecovery(s.runtime)
 	send(dial(), "down", 40, 250, false)
 	if len(reports) != 0 {
@@ -139,9 +171,8 @@ func TestCoordinateDebugIOSPinch(t *testing.T) {
 }
 
 func TestCoordinateDebugAndroidPointer(t *testing.T) {
-	s := &Server{runtime: &Runtime{tools: &ToolSet{}}, bleStatusRequest: func(context.Context, string) (ble.RuntimeStatus, error) {
-		return ble.RuntimeStatus{HIDReady: true, TrustedDeviceAddr: "phone", ConnectedDeviceAddr: "phone"}, nil
-	}}
+	var replaced atomic.Bool
+	s := &Server{runtime: &Runtime{tools: &ToolSet{}}, bleStatusRequest: previewPeer(&replaced)}
 	reports := make(chan []byte, 80)
 	dev := mnk.NewHIDReportDevice("ble", true, func(data []byte) error {
 		reports <- append([]byte(nil), data...)
@@ -248,6 +279,12 @@ func TestCoordinateDebugAndroidPointer(t *testing.T) {
 			check(false)
 		}
 	}
+	replacePhoneDuringRecovery(s.runtime, &replaced)
+	send(dial(), "down", 200, 42, false)
+	if !replaced.Load() || len(reports) != 0 {
+		t.Fatal("gesture reached a replacement phone during recovery")
+	}
+	replaced.Store(false)
 	expectRotationDuringRecovery(s.runtime)
 	send(dial(), "down", 200, 42, false)
 	if len(reports) != 0 {

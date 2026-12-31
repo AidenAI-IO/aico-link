@@ -106,6 +106,21 @@ func (s *Server) iosPeerReady(ctx context.Context, peer string) bool {
 	return s.iosInput != nil && err == nil && status.HIDReady && status.TrustedDeviceAddr == peer && status.ConnectedDeviceAddr == peer
 }
 
+// A pending release can wait long enough for another phone to take over.
+// Keep the common path to one BLE status request per action.
+func (s *Server) recoverPreviewPointer(ctx context.Context, peer string) bool {
+	recovered, err := s.runtime.recoverCoordinatePointer(ctx)
+	if err != nil || ctx.Err() != nil {
+		return false
+	}
+	if !recovered {
+		return true
+	}
+	check, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	return s.iosPeerReady(check, peer) && check.Err() == nil
+}
+
 func (s *Server) matchingIOSFrame(ctx context.Context, r iosFrameRef, snapshot bool) uint64 {
 	meta, _, info, err := s.link().LatestFrameWithFormat("jpeg", 0, false, screenprovider.CropHint{})
 	if err != nil || ctx.Err() != nil {
@@ -150,8 +165,8 @@ func (s *Server) handleIOSControl(w http.ResponseWriter, r *http.Request) {
 		writeCoordinateDebugTapError(w, 409, "Screen changed or expired. Refresh before sending input.")
 		return
 	}
-	if err := s.runtime.recoverCoordinatePointer(ctx); err != nil {
-		writeCoordinateDebugTapError(w, 409, "Previous contact release is pending.")
+	if !s.recoverPreviewPointer(ctx, req.Peer) {
+		writeCoordinateDebugTapError(w, 409, "Check the paired phone and previous contact release.")
 		return
 	}
 	before = s.matchingIOSFrame(ctx, req.iosFrameRef, req.Refresh)

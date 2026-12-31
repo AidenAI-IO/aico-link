@@ -69,18 +69,19 @@ type coordinatePointerRecovery struct {
 	done    chan struct{}
 }
 
-func (r *Runtime) recoverCoordinatePointer(ctx context.Context) error {
+// The result reports whether recovery actually released a pending contact.
+func (r *Runtime) recoverCoordinatePointer(ctx context.Context) (bool, error) {
 	recovery := &r.pointerRecovery
 	recovery.mu.Lock()
 	defer recovery.mu.Unlock()
 	if recovery.pointer == nil {
-		return nil
+		return false, nil
 	}
 	if err := recovery.pointer.PointerCancel(ctx); err != nil {
-		return fmt.Errorf("previous pointer release is still pending: %w", err)
+		return false, fmt.Errorf("previous pointer release is still pending: %w", err)
 	}
 	recovery.pointer = nil
-	return nil
+	return true, nil
 }
 
 func (r *Runtime) queueCoordinatePointerRecovery(pointer mnk.LivePointerProvider) {
@@ -104,7 +105,7 @@ func (r *Runtime) queueCoordinatePointerRecovery(pointer mnk.LivePointerProvider
 			if err == nil {
 				if r.configOperations.TryRLock() {
 					if release, _, _ := r.devicePermission.tryAcquire(""); release != nil {
-						_ = r.recoverCoordinatePointer(attempt)
+						_, _ = r.recoverCoordinatePointer(attempt)
 						release()
 					}
 					r.configOperations.RUnlock()
@@ -215,7 +216,7 @@ func (s *coordinatePointerSession) acquire(ctx context.Context) error {
 		s.release()
 		return errors.New("device configuration changed; reconnect control")
 	}
-	if err := s.runtime.recoverCoordinatePointer(ctx); err != nil {
+	if _, err := s.runtime.recoverCoordinatePointer(ctx); err != nil {
 		s.release()
 		return err
 	}
