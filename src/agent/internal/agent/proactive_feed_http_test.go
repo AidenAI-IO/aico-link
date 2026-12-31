@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -57,7 +58,7 @@ func TestFeedHTTPListGetDeleteAndClear(t *testing.T) {
 
 	rec = serve(http.MethodGet, "/api/feed/"+ids[0])
 	var item feed.Item
-	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &item) != nil || item.Title != "A" {
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &item) != nil || item.Title != "A" || item.Kind != feed.KindOrdinary {
 		t.Fatalf("get = %d %s", rec.Code, rec.Body.String())
 	}
 	if rec := serve(http.MethodDelete, "/api/feed/"+ids[0]); rec.Code != http.StatusNoContent {
@@ -95,5 +96,77 @@ func TestFeedHTTPUnavailableWithoutRunningFeed(t *testing.T) {
 	server.handleFeed(rec, httptest.NewRequest(http.MethodGet, "/api/feed", nil))
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d", rec.Code)
+	}
+}
+
+func TestFeedHTTPFeedbackLifecycle(t *testing.T) {
+	h := newFeedHarness(t)
+	server := &Server{runtime: &Runtime{proactiveFeed: h.service}}
+	handler := server.Handler()
+	it := stagedFeedItem("Flight")
+	it.FeedbackTopic = "travel_prep"
+	it.Sources = []feed.Source{{Type: feed.SourceCalendar}}
+	facts := CompanionFacts{Known: true, Current: true, ConnectedApps: []string{feed.SourceCalendar}}
+	h.service.phoneFacts = func() CompanionFacts { return facts }
+	saved, err := h.store.Publish(it)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var events int
+	h.store.OnChange(func() { events++ })
+	request := func(method, path, body string, want int) string {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(method, path, strings.NewReader(body)))
+		if rec.Code != want {
+			t.Fatalf("%s %s = %d %s, want %d", method, path, rec.Code, rec.Body.String(), want)
+		}
+		return rec.Body.String()
+	}
+	path := "/api/feed/" + saved.ID
+	vote := path + "/feedback"
+	if got := request("GET", path, "", 200); !strings.Contains(got, `"feedback":null`) {
+		t.Fatalf("missing neutral state: %s", got)
+	}
+	for _, bad := range []string{"", `{}`, `{"value":"skip"}`, `{"value":"like","kind":"discovery"}`, `{"value":"like"} {}`} {
+		request("PUT", vote, bad, 400)
+	}
+	request("DELETE", vote, "", 204)
+	for range 2 {
+		got := request("PUT", vote, `{"value":"like"}`, 200)
+		if !strings.Contains(got, `"feedback":"like"`) {
+			t.Fatal(got)
+		}
+	}
+	if events != 1 {
+		t.Fatalf("duplicate and invalid writes emitted events: %d", events)
+	}
+	request("PUT", vote, `{"value":"dislike"}`, 200)
+	for _, url := range []string{path, "/api/feed"} {
+		got := request("GET", url, "", 200)
+		if !strings.Contains(got, `"feedback":"dislike"`) || !strings.Contains(got, `"feedback_topic":"travel_prep"`) {
+			t.Fatal(got)
+		}
+	}
+	request("DELETE", vote, "", 204)
+	request("PUT", vote, `{"value":"like"}`, 200)
+	request("DELETE", "/api/feed", "", 204)
+	request("PUT", vote, `{"value":"like"}`, 404)
+	// A retained vote still depends on the latest sharing report.
+	facts.Current = false
+	if got := request("GET", "/api/feed-preferences", "", 200); strings.TrimSpace(got) != `{"feed_preferences":{}}` {
+		t.Fatalf("counted an unconfirmed source: %s", got)
+	}
+	facts.Current = true
+	if got := request("GET", "/api/feed-preferences", "", 200); !strings.Contains(got, `"prefer":["travel_prep"]`) {
+		t.Fatal(got)
+	}
+	request("DELETE", "/api/feed-feedback", "", 204)
+	request("DELETE", "/api/feed-feedback", "", 204)
+	if got := request("GET", "/api/feed-preferences", "", 200); strings.TrimSpace(got) != `{"feed_preferences":{}}` {
+		t.Fatal(got)
+	}
+	if events != 6 || len(h.store.Dismissed()) != 1 {
+		t.Fatalf("events=%d dismissals=%v", events, h.store.Dismissed())
 	}
 }

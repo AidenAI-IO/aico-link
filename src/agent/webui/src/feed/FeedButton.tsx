@@ -3,8 +3,8 @@ import { useEffect, useRef, useState } from "react";
 import { Loading } from "../ui/Loading";
 import { Modal } from "../ui/Modal";
 import {
-  deleteFeedAtom,
-  deletingFeedAtom,
+  changeFeedAtom,
+  changingFeedAtom,
   proactiveFeedAtom,
   type FeedItem,
 } from "./model";
@@ -28,8 +28,8 @@ function feedIcon(item: FeedItem) {
 
 function FeedRow({ item }: { item: FeedItem }) {
   const [expanded, setExpanded] = useState(false);
-  const remove = useSetAtom(deleteFeedAtom);
-  const deleting = useAtomValue(deletingFeedAtom);
+  const change = useSetAtom(changeFeedAtom);
+  const changing = useAtomValue(changingFeedAtom);
   const long = item.body.length > 160 || item.body.split("\n").length > 3;
   const collapsed = long && !expanded;
   return (
@@ -61,17 +61,50 @@ function FeedRow({ item }: { item: FeedItem }) {
             ) : null,
           )}
         <div className="feed-actions">
-          {item.kind === "discovery" && <span>Discovery · </span>}
-          <time dateTime={item.created_at}>
-            {dateFormat.format(new Date(item.created_at))}
-          </time>
+          <span className="feed-meta">
+            {item.kind === "discovery" && "Discovery · "}
+            <time dateTime={item.created_at}>
+              {dateFormat.format(new Date(item.created_at))}
+            </time>
+          </span>
+          {item.feedback !== undefined &&
+            (["like", "dislike"] as const).map((value) => {
+              const label = value === "like" ? "Like" : "Dislike";
+              const selected = item.feedback === value;
+              return (
+                <button
+                  type="button"
+                  key={value}
+                  className="topbar-icon-btn feed-vote"
+                  aria-label={`${label} ${item.title}`}
+                  aria-pressed={selected}
+                  title={selected ? `Undo ${value}` : label}
+                  disabled={changing}
+                  onClick={() =>
+                    void change({ action: "feedback", item, value })
+                  }
+                >
+                  <svg
+                    viewBox="0 0 24 24"
+                    aria-hidden="true"
+                    style={
+                      value === "dislike"
+                        ? { transform: "rotate(180deg)" }
+                        : undefined
+                    }
+                  >
+                    <path d="M7 10H3v11h4zm0 0 5-8a3 3 0 0 1 3 3l-1 4h5a2 2 0 0 1 2 2.5l-2 8A2 2 0 0 1 17 21H7" />
+                  </svg>
+                </button>
+              );
+            })}
           <button
             type="button"
             className="topbar-icon-btn feed-delete"
             aria-label={`Delete ${item.title}`}
             title="Delete item"
-            disabled={deleting}
-            onClick={() => void remove(item)}
+            disabled={changing}
+            onClick={() => void change({ action: "delete", item })}
           >
             <svg viewBox="0 0 24 24" aria-hidden="true">
               <path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7" />
@@ -85,14 +118,14 @@ function FeedRow({ item }: { item: FeedItem }) {
 
 function FeedDialog({ close }: { close(): void }) {
   const { data, error, loading, refresh } = useAtomValue(proactiveFeedAtom);
-  const remove = useSetAtom(deleteFeedAtom);
-  const deleting = useAtomValue(deletingFeedAtom);
+  const change = useSetAtom(changeFeedAtom);
+  const changing = useAtomValue(changingFeedAtom);
   const closeButton = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     // Deleting a focused row, here or on the phone, can drop focus on the page.
     if (document.activeElement === document.body)
       closeButton.current?.focus({ preventScroll: true });
-  }, [data, deleting, error]);
+  }, [data, changing, error]);
   return (
     <Modal
       id="feedDialog"
@@ -125,7 +158,7 @@ function FeedDialog({ close }: { close(): void }) {
           </svg>
         </button>
       </header>
-      <div className="feed-content" aria-busy={loading || deleting}>
+      <div className="feed-content" aria-busy={loading || changing}>
         {!data && loading && <Loading label="Loading feed" />}
         {error && (
           <p role="alert" className="feed-message">
@@ -147,16 +180,27 @@ function FeedDialog({ close }: { close(): void }) {
                 <FeedRow key={item.id} item={item} />
               ))}
             </ul>
-            <footer>
+          </>
+        )}
+        {data && (
+          <footer>
+            <button
+              type="button"
+              disabled={changing || loading || Boolean(error)}
+              onClick={() => void change({ action: "reset" })}
+            >
+              Reset feedback
+            </button>
+            {data.length > 0 && (
               <button
                 type="button"
-                disabled={deleting || loading || Boolean(error)}
-                onClick={() => void remove(null)}
+                disabled={changing || loading || Boolean(error)}
+                onClick={() => void change({ action: "clear" })}
               >
                 Clear all
               </button>
-            </footer>
-          </>
+            )}
+          </footer>
         )}
       </div>
     </Modal>

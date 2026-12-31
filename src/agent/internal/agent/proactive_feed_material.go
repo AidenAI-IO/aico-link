@@ -95,6 +95,10 @@ var feedPhoneSources = []feedPhoneSource{
 		instructions: "recent sleep, activity, heart rate and weight. A clear pattern is worth an item; state it without medical judgement. The title of an item that cites health is visible on the lock screen, so keep it neutral."},
 }
 
+func (s feedPhoneSource) sharedBy(cfg ProactiveFeedSourcesConfig, connected []string) bool {
+	return s.enabled(cfg) && slices.Contains(connected, s.name)
+}
+
 func isFeedPhoneSource(kind string) bool {
 	return slices.ContainsFunc(feedPhoneSources, func(s feedPhoneSource) bool { return s.name == kind })
 }
@@ -109,17 +113,21 @@ type feedMaterial struct {
 	Conversation      []feedConversationTurn       `json:"new_conversation,omitempty"`
 	UserProfile       string                       `json:"user_md,omitempty"`
 	CurrentMatters    string                       `json:"now_md,omitempty"`
+	DocumentChanges   []string                     `json:"document_changes,omitempty"`
 	MemoryChanges     []feedRecord                 `json:"memory_changes,omitempty"`
 	NotificationFacts []feedRecord                 `json:"notification_facts,omitempty"`
 	Phone             map[string]feedPhoneSnapshot `json:"phone,omitempty"`
 	// Schedules is nil when the board cannot tell what is set, and empty
 	// when nothing is.
-	Schedules []feedSchedule         `json:"schedules,omitzero"`
-	FeedItems []feedItemSummary      `json:"existing_feed_items"`
-	Dismissed []feedDismissedSummary `json:"dismissed_items,omitempty"`
+	Schedules   []feedSchedule         `json:"schedules,omitzero"`
+	Preferences *feed.Preferences      `json:"feed_preferences,omitempty"`
+	FeedItems   []feedItemSummary      `json:"existing_feed_items"`
+	Dismissed   []feedDismissedSummary `json:"dismissed_items,omitempty"`
 	// DiscoveryOpen allows one discovery in this review; the instructions
 	// for it are added to the prompt.
 	DiscoveryOpen bool `json:"-"`
+	// A feed-only discovery can expire before the next notification window.
+	skipDiscoveryNotification bool
 
 	// newReasons names the sources that changed; empty means nothing new.
 	newReasons []string
@@ -129,7 +137,56 @@ type feedMaterial struct {
 	progress  feed.Progress
 }
 
+// Capture individual reactions and the aggregate from the same read. Neither
+// affects new-material detection, the retry key or the pre-send refresh.
+func (m *feedMaterial) addFeedSnapshot(snapshot feed.Snapshot, shared []string) {
+	m.Preferences = snapshot.Preferences(shared)
+	m.FeedItems = summarizeFeedItems(snapshot.Items[:min(len(snapshot.Items), feedListLimit)])
+	for i := range m.FeedItems {
+		item := &m.FeedItems[i]
+		item.Feedback = snapshot.ModelFeedback(item.ID, shared)
+		item.FeedbackTopic = snapshot.Items[i].FeedbackTopic
+	}
+}
+
+// A temporary disconnect keeps the last confirmed list. After a reconnect,
+// Current stays false until the companion reports the new list.
+func (s *proactiveFeedService) feedbackSources(cfg Config) []string {
+	if s.phoneFacts == nil {
+		return nil
+	}
+	facts := s.phoneFacts()
+	if !facts.Current {
+		return nil
+	}
+	var shared []string
+	for _, source := range feedPhoneSources {
+		if source.sharedBy(cfg.ProactiveFeed.Sources, facts.ConnectedApps) {
+			shared = append(shared, source.name)
+		}
+	}
+	return shared
+}
+
 func (m *feedMaterial) hasNew() bool { return len(m.newReasons) > 0 }
+
+// Only changed first-party material can support a discovery on a regular check.
+func (m *feedMaterial) discoverySources() []string {
+	var sources []string
+	for _, reason := range m.newReasons {
+		switch reason {
+		case "conversation":
+			sources = append(sources, "new_conversation")
+		case "documents":
+			if len(m.DocumentChanges) > 0 {
+				sources = append(sources, "document_changes")
+			}
+		case "memory":
+			sources = append(sources, "memory_changes")
+		}
+	}
+	return sources
+}
 
 // key identifies the new material, so repeated failures on the same material
 // can be recognized and the material dropped.
@@ -228,7 +285,7 @@ func (c feedCollector) collect(ctx context.Context, req feedCollectRequest) (*fe
 	if err := c.collectConversation(ctx, m, req.previous.Cursors); err != nil {
 		return nil, err
 	}
-	if err := c.collectDocuments(m, req.previous.Signatures["docs"]); err != nil {
+	if err := c.collectDocuments(m, req.previous); err != nil {
 		return nil, err
 	}
 	if err := c.collectRecords(ctx, m, req.previous.Records, req.now); err != nil {
@@ -367,7 +424,7 @@ func feedConversationAfter(ctx context.Context, folder string, after time.Time) 
 	return list, isScheduledTaskPrompt(strings.TrimSpace(preceding.Content)), nil
 }
 
-func (c feedCollector) collectDocuments(m *feedMaterial, previous string) error {
+func (c feedCollector) collectDocuments(m *feedMaterial, previous feed.Progress) error {
 	docs, err := c.docs.Read()
 	if err != nil {
 		return err
@@ -378,8 +435,19 @@ func (c feedCollector) collectDocuments(m *feedMaterial, previous string) error 
 		signature = feedHash(docs.User + "\x00" + docs.Now)
 	}
 	m.progress.Signatures["docs"] = signature
-	if signature != previous {
+	if signature != previous.Signatures["docs"] {
 		m.newReasons = append(m.newReasons, "documents")
+	}
+	// Legacy progress has only a combined signature. Establish a baseline
+	// before treating any existing entry as newly written.
+	canCompare := previous.Signatures["docs"] == "" || previous.DocumentLines != nil
+	m.progress.DocumentLines = make(map[string]bool)
+	for _, line := range memoryDocLines(docs.User + "\n" + docs.Now) {
+		hash := feedHash(line)
+		if !m.FullEvaluation && canCompare && !previous.DocumentLines[hash] && !m.progress.DocumentLines[hash] {
+			m.DocumentChanges = append(m.DocumentChanges, line)
+		}
+		m.progress.DocumentLines[hash] = true
 	}
 	return nil
 }
@@ -453,7 +521,7 @@ func (c feedCollector) phoneSources() []feedPhoneSource {
 	connected := c.phone.CompanionAppFacts().ConnectedApps
 	var sources []feedPhoneSource
 	for _, source := range feedPhoneSources {
-		if source.enabled(c.sources) && slices.Contains(connected, source.name) {
+		if source.sharedBy(c.sources, connected) {
 			sources = append(sources, source)
 		}
 	}

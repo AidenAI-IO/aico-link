@@ -370,7 +370,7 @@ export function ConversationPage(props: PageProps) {
                 title: msg('conversation.reset', '重置当前对话'),
                 body: msg(
                   'conversation.reset_confirm',
-                  '确定重置当前对话吗？对话历史、主动动态及其待发送的通知将被清空，已保存的记忆会保留。',
+                  '确定重置当前对话吗？对话历史、主动动态、动态反馈及待发通知将被清空。已保存的记忆会保留。',
                 ),
                 danger: true,
               })
@@ -642,11 +642,11 @@ export function MemoryPage(props: PageProps) {
             restartsOnReset
               ? msg(
                   'memory.reset_help',
-                  '删除对话历史和所有持久化记忆（包括主动动态），然后重启 Agent 并开始新的对话。',
+                  '删除对话历史和所有持久化记忆（包括主动动态和动态反馈），然后重启 Agent 并开始新的对话。',
                 )
               : msg(
                   'memory.reset_local_help',
-                  '删除对话历史和所有持久化记忆（包括主动动态），并开始新的对话。',
+                  '删除对话历史和所有持久化记忆（包括主动动态和动态反馈），并开始新的对话。',
                 )
           }
           labelTone="danger"
@@ -810,7 +810,7 @@ function ProactiveFeedSettings({
                 title: msg('memory.feed_clear_confirm_title', '清空主动动态？'),
                 body: msg(
                   'memory.feed_clear_confirm_body',
-                  '此操作将删除所有主动动态及其待发送的通知。此操作不可撤销。',
+                  '所有动态将被删除，待发通知将被取消。近期有效反馈仍会用于推荐。此操作不可撤销。',
                 ),
                 danger: true,
               })

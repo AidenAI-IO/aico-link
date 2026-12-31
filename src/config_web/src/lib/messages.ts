@@ -1238,10 +1238,10 @@ export const messages: Record<string, Record<string, string>> = {
       'This deletes all conversation history and persisted memory. This cannot be undone.',
     'memory.reset_local_done': 'Conversation and memory reset.',
     'memory.reset_local_help':
-      'Deletes conversation history and all persisted memory, including the proactive feed, then starts a new conversation.',
+      'Deletes conversation history and all persisted memory, including the proactive feed and its feedback, then starts a new conversation.',
     'memory.reset_failed': 'Reset failed.',
     'memory.reset_help':
-      'Clears chat history, saved memories and the proactive feed, then restarts the Agent to begin a new chat.',
+      'Clears chat history, saved memories, the proactive feed and its feedback, then restarts the Agent to begin a new chat.',
     'memory.feed': 'Proactive Feed',
     'memory.feed_help':
       'Aico periodically reviews memory and recent conversations, writes updates worth your attention to the feed, and notifies your phone at the frequency you choose.',
@@ -1258,7 +1258,7 @@ export const messages: Record<string, Record<string, string>> = {
     'memory.feed_clear': 'Clear Proactive Feed',
     'memory.feed_clear_confirm_title': 'Clear the proactive feed?',
     'memory.feed_clear_confirm_body':
-      'This deletes every feed item and its pending notification. This cannot be undone.',
+      'This deletes all feed items and cancels pending notifications. Recent feedback will still guide recommendations. This cannot be undone.',
     'memory.feed_clear_done': 'Proactive feed cleared.',
     'memory.screen_ttl': 'Screen Memory Retention',
     'memory.retention': 'Retention',
@@ -1477,7 +1477,7 @@ export const messages: Record<string, Record<string, string>> = {
     'conversation.ui_grounding_help': 'Helps Aico click buttons and fields more accurately.',
     'conversation.reset': 'Reset Current Chat',
     'conversation.reset_confirm':
-      'Reset the current conversation? This clears its history, the proactive feed and pending feed notifications. Saved memories are kept.',
+      'Reset the current conversation? This clears its history, feed items, reactions and pending feed notifications. Saved memories are kept.',
     'conversation.reset_action': 'Reset',
     'conversation.reset_done': 'Current chat reset.',
     'conversation.reset_failed': 'Reset failed.',
@@ -2646,10 +2646,11 @@ export const messages: Record<string, Record<string, string>> = {
     'memory.reset_done': '已重置，Agent 正在重启',
     'memory.reset_local_confirm_body': '此操作将删除所有对话历史和持久化记忆。此操作不可撤销。',
     'memory.reset_local_done': '已重置对话与记忆',
-    'memory.reset_local_help': '删除对话历史和所有持久化记忆（包括主动动态），并开始新的对话。',
+    'memory.reset_local_help':
+      '删除对话历史和所有持久化记忆（包括主动动态和动态反馈），并开始新的对话。',
     'memory.reset_failed': '重置失败',
     'memory.reset_help':
-      '删除对话历史和所有持久化记忆（包括主动动态），然后重启 Agent 并开始新的对话。',
+      '删除对话历史和所有持久化记忆（包括主动动态和动态反馈），然后重启 Agent 并开始新的对话。',
     'memory.feed': '主动动态',
     'memory.feed_help':
       '开启后，Aico 会定期结合记忆与最近的对话，整理值得关注的信息生成动态，并按通知频率推送到手机。',
@@ -2665,7 +2666,8 @@ export const messages: Record<string, Record<string, string>> = {
     'memory.feed_source_health': '健康',
     'memory.feed_clear': '清空主动动态',
     'memory.feed_clear_confirm_title': '清空主动动态？',
-    'memory.feed_clear_confirm_body': '此操作将删除所有主动动态及其待发送的通知。此操作不可撤销。',
+    'memory.feed_clear_confirm_body':
+      '所有动态将被删除，待发通知将被取消。近期有效反馈仍会用于推荐。此操作不可撤销。',
     'memory.feed_clear_done': '已清空主动动态',
     'memory.screen_ttl': '屏幕记忆保留期',
     'memory.retention': '保留时间',
@@ -2870,7 +2872,7 @@ export const messages: Record<string, Record<string, string>> = {
     'conversation.ui_grounding_help': '帮助 Aico 更准确地点击屏幕上的按钮和输入框。',
     'conversation.reset': '重置当前对话',
     'conversation.reset_confirm':
-      '确定重置当前对话吗？对话历史、主动动态及其待发送的通知将被清空，已保存的记忆会保留。',
+      '确定重置当前对话吗？对话历史、主动动态、动态反馈及待发通知将被清空。已保存的记忆会保留。',
     'conversation.reset_action': '重置',
     'conversation.reset_done': '当前对话已重置',
     'conversation.reset_failed': '重置失败',

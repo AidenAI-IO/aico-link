@@ -31,7 +31,7 @@ RUN set -eux; \
         arm64) go_sha256="bd03b743eb6eb4193ea3c3fd3956546bf0e3ca5b7076c8226334afe6b75704cd" ;; \
         *) echo "Unsupported Go build architecture: $go_architecture (supported: amd64, arm64)" >&2; exit 1 ;; \
     esac; \
-    curl -fsSL --retry 3 --connect-timeout 20 \
+    curl -fsSL --retry 3 --retry-all-errors --connect-timeout 20 \
         "${GO_DOWNLOAD_BASE%/}/go${GO_VERSION}.linux-${go_architecture}.tar.gz" \
         -o /tmp/go.tar.gz; \
     echo "${go_sha256}  /tmp/go.tar.gz" | sha256sum -c -; \
@@ -87,7 +87,7 @@ RUN apt-get update \
             *) echo "Unsupported ttyd Docker architecture: $architecture" >&2; exit 1 ;; \
         esac; \
         mkdir -p /out; \
-        curl -fsSL --retry 3 \
+        curl -fsSL --retry 3 --retry-all-errors --connect-timeout 20 \
             "https://github.com/tsl0922/ttyd/releases/download/${ttyd_version}/${asset}" \
             -o /out/ttyd; \
         echo "$sha256  /out/ttyd" | sha256sum -c -; \
@@ -133,16 +133,16 @@ RUN set -eux; \
         *) echo "Unsupported runtime tools architecture: $architecture" >&2; exit 1 ;; \
     esac; \
     mkdir -p /out; \
-    curl -fsSL --retry 3 \
+    curl -fsSL --retry 3 --retry-all-errors --connect-timeout 20 \
         "https://github.com/wader/fq/releases/download/v0.17.0/fq_0.17.0_linux_${architecture}.tar.gz" \
         -o /tmp/fq.tar.gz; \
     echo "$fq_sha256  /tmp/fq.tar.gz" | sha256sum -c -; \
     tar -xzf /tmp/fq.tar.gz -C /out fq; \
-    curl -fsSL --retry 3 \
+    curl -fsSL --retry 3 --retry-all-errors --connect-timeout 20 \
         "https://github.com/mikefarah/yq/releases/download/v4.53.3/yq_linux_${architecture}" \
         -o /out/yq; \
     echo "$yq_sha256  /out/yq" | sha256sum -c -; \
-    curl -fsSL --retry 3 \
+    curl -fsSL --retry 3 --retry-all-errors --connect-timeout 20 \
         "https://github.com/BurntSushi/ripgrep/releases/download/15.2.0/ripgrep-15.2.0-${rg_target}.tar.gz" \
         -o /tmp/rg.tar.gz; \
     echo "$rg_sha256  /tmp/rg.tar.gz" | sha256sum -c -; \

@@ -112,9 +112,8 @@ type realtimeSemanticEmitter struct {
 }
 
 func newRealtimeSemanticEmitter(sink streamcontract.EventSink) *realtimeSemanticEmitter {
-	if sink == nil {
-		return nil
-	}
+	// Track completed reply identity even without a Web event sink. The
+	// persistent user context uses the same eligibility rules for late text.
 	return &realtimeSemanticEmitter{
 		sink:            sink,
 		outputEpoch:     1,
@@ -237,6 +236,7 @@ func (e *realtimeSemanticEmitter) emit(source realtimevoice.Event, outputEpoch .
 
 // Only public, successful replies may receive late Gemini transcription.
 func (e *realtimeSemanticEmitter) emitTerminal(event realtimevoice.Event, public bool) {
+	e.completedTurnID, e.completedResponseID = "", ""
 	if public && event.Kind == realtimevoice.EventResponseDone && event.Status == "completed" {
 		e.completedTurnID, e.completedResponseID = e.turnID, e.localResponseID
 		if e.completedResponseID == "" {
@@ -1710,7 +1710,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 	voice.MarkReady()
 	info := session.Info()
 	semanticEmitter := newRealtimeSemanticEmitter(sink)
-	if semanticEmitter != nil && runtime != nil && runtime.WorkerTasks() != nil {
+	if sink != nil && runtime != nil && runtime.WorkerTasks() != nil {
 		semanticEmitter.conversationID, _ = runtime.UserAgentStreamIdentity()
 		semanticEmitter.sessionEpoch = runtime.NextUserAgentEngineEpoch()
 	}
@@ -1973,6 +1973,12 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 	// as an answer to noise. Unlike one the user interrupted, it is not saved.
 	responseDiscarded := false
 	interruptedSuffix := realtimeInterruptedReplySuffix(cfg.LocaleOrDefault())
+	var reply realtimeAssistantReply
+	defer func() {
+		if err := reply.flushLate(userContext); err != nil {
+			returnErr = errors.Join(returnErr, err)
+		}
+	}()
 	// saveAssistantReply stores the current response's text once. An
 	// interrupted reply is kept, marked as such, so the user still sees what
 	// was said and the model knows it was cut off.
@@ -1980,22 +1986,23 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 		if assistantPersisted {
 			return nil
 		}
-		text := strings.TrimSpace(responseText.String())
-		if text == "" {
-			text = strings.TrimSpace(responseTranscript.String())
+		text := responseText.String()
+		if strings.TrimSpace(text) == "" {
+			text = responseTranscript.String()
 		}
-		if text == "" {
-			return nil
-		}
-		if interrupted {
-			text += interruptedSuffix
+		if interrupted && strings.TrimSpace(text) != "" {
+			text = strings.TrimSpace(text) + interruptedSuffix
 		}
 		var usage *messages.Usage
 		if hasRealtimeResponseUsage {
 			usageCopy := realtimeResponseUsage
 			usage = &usageCopy
 		}
-		if err := appendRealtimeAssistantMessage(userContext, text, usage); err != nil {
+		reply = realtimeAssistantReply{text: text, usage: usage}
+		if strings.TrimSpace(text) == "" {
+			return nil
+		}
+		if err := reply.save(userContext); err != nil {
 			return fmt.Errorf("persist realtime assistant response: %w", err)
 		}
 		assistantPersisted = true
@@ -2446,6 +2453,9 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 			taskBatch.ready = false
 			return nil
 		}
+		if err := reply.flushLate(userContext); err != nil {
+			return err
+		}
 		currentTurnID = ""
 		message := formatRealtimeTaskUpdates(tasks, delivering, taskUpdatePolicy.unheardTaskUpdates)
 		if err := appendRealtimeNoticeMessage(userContext, message); err != nil {
@@ -2572,6 +2582,9 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 		delegations.voiceStep = transcriptStep{}
 		delegations.resetInput()
 		activeChat = &command
+		if err := reply.flushLate(userContext); err != nil {
+			return err
+		}
 		currentTurnID = command.request.RequestID
 		if textOnly {
 			lastTextTurnID = currentTurnID
@@ -2759,6 +2772,10 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 			turnState.responseRequestPending || turnState.responseTerminalPending || len(foregroundTools) > 0
 		watchdog.setBusy(responseBusy || (turnState.inputTurnPending && !turnState.inputSpeechActive))
 		select {
+		case <-reply.flushDue:
+			if err := reply.flushLate(userContext); err != nil {
+				return err
+			}
 		case <-delegationCue:
 			// Acknowledge receipt locally while routing runs. Only finishTool
 			// may report acceptance, after dispatch. Keep local audio out of
@@ -3138,10 +3155,14 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 			// Late text revises history only. It must not start implicit playback
 			// or enter the buffers of a newly queued chat.
 			if event.LateTranscript {
-				if semanticEmitter != nil {
+				if event.Role == "assistant" && (semanticEmitter.completedTurnID != "" || semanticEmitter.completedResponseID != "") {
+					reply.addLate(event.Text)
 					semanticEmitter.emit(event)
 				}
 				continue
+			}
+			if err := reply.flushLate(userContext); err != nil {
+				return err
 			}
 			if event.Role == "user" && (event.Kind == realtimevoice.EventTranscriptDelta || event.Kind == realtimevoice.EventTranscriptFinal) {
 				if !textOnly && activeChat == nil && !voice.Muted() && !voice.Stopped() &&
@@ -4700,12 +4721,68 @@ func appendRealtimeNoticeMessage(manager *contextmanager.ContextManager, content
 	return manager.AppendMessage(messages.Message{Role: messages.MessageRoleNotice, Content: content})
 }
 
-func appendRealtimeAssistantMessage(manager *contextmanager.ContextManager, content string, usage *messages.Usage) error {
-	content = strings.TrimSpace(content)
-	if manager == nil || content == "" {
+// Keep the untrimmed text across turnComplete: the whitespace between two
+// chunks can belong to either one. Only the session loop owns this state.
+type realtimeAssistantReply struct {
+	text     string
+	usage    *messages.Usage
+	index    int
+	savedAt  time.Time
+	flushDue <-chan time.Time
+}
+
+func (r *realtimeAssistantReply) addLate(chunk string) {
+	r.text += chunk
+	// Coalesce a burst of late chunks into one revision. The next turn and
+	// session shutdown also flush it, even if Gemini never marks a final chunk.
+	r.flushDue = time.After(250 * time.Millisecond)
+}
+
+func (r *realtimeAssistantReply) flushLate(manager *contextmanager.ContextManager) error {
+	if r.flushDue == nil {
 		return nil
 	}
-	return manager.AppendMessage(messages.Message{Role: messages.MessageRoleAssistant, Content: content, Usage: usage})
+	r.flushDue = nil
+	if err := r.save(manager); err != nil {
+		return fmt.Errorf("persist late realtime transcript: %w", err)
+	}
+	return nil
+}
+
+func (r *realtimeAssistantReply) save(manager *contextmanager.ContextManager) error {
+	content := strings.TrimSpace(r.text)
+	if content == "" {
+		return nil
+	}
+	if r.savedAt.IsZero() {
+		// The first text can itself arrive after turnComplete.
+		result, err := manager.AppendMessagesWithResult([]messages.Message{{Role: messages.MessageRoleAssistant, Content: content, Usage: r.usage}})
+		if err != nil {
+			return err
+		}
+		for i, message := range result.Messages {
+			if message.Role == messages.MessageRoleAssistant {
+				r.index, r.savedAt = result.Start+i, message.Timestamp
+				return nil
+			}
+		}
+		return fmt.Errorf("assistant reply missing after append")
+	}
+	// Session files are append-only. Revise the original row, retaining its
+	// timestamp and usage, even if a tool or notice has since been appended.
+	list, version := manager.MessageSnapshot()
+	if r.index >= len(list) || list[r.index].Role != messages.MessageRoleAssistant || !list[r.index].Timestamp.Equal(r.savedAt) {
+		return fmt.Errorf("completed assistant reply no longer in user context")
+	}
+	if list[r.index].Content == content {
+		return nil
+	}
+	list[r.index].Content = content
+	revision, err := contextmanager.NewContextManagerRevisionFromMessageListAtVersion(manager, list, version)
+	if err != nil {
+		return err
+	}
+	return manager.Activate(revision)
 }
 
 // appendRealtimeToolExecution persists the protocol pair only after the tool
