@@ -1887,9 +1887,10 @@ func TestRealtimeTaskEventAckFollowsTextHistory(t *testing.T) {
 		t.Fatalf("before reply, pending = %+v", pending)
 	}
 	changed := q.Subscribe()
-	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted, ResponseID: "reply"}
-	s.events <- realtimevoice.Event{Kind: realtimevoice.EventTranscriptDelta, ResponseID: "reply", Role: "assistant", TextSource: "text", Text: "Your report is ready."}
-	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseDone, ResponseID: "reply", Status: "completed"}
+	// A Gemini task update has neither a chat request nor a response ID.
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseStarted}
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventTranscriptDelta, Role: "assistant", TextSource: "audio", Text: "R1214N：267 "}
+	s.events <- realtimevoice.Event{Kind: realtimevoice.EventResponseDone, Status: "completed", Usage: realtimevoice.Usage{TotalTokens: 42}}
 	select {
 	case <-changed:
 	case <-time.After(3 * time.Second):
@@ -1898,16 +1899,38 @@ func TestRealtimeTaskEventAckFollowsTextHistory(t *testing.T) {
 	if pending := q.ListPending(); len(pending) != 0 {
 		t.Fatalf("after reply, pending = %+v", pending)
 	}
-	history, err := contextmanager.LoadContextManagerFromCurrentSession(agentpath.UserContextManagerSessionFolder(cfg.ConfigDir))
-	if err != nil {
+	readReply := func() messages.Message {
+		t.Helper()
+		history, err := contextmanager.ReadCurrentSessionMessages(agentpath.UserContextManagerSessionFolder(cfg.ConfigDir))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var replies []messages.Message
+		for _, message := range history {
+			if message.Role == messages.MessageRoleAssistant {
+				replies = append(replies, message)
+			}
+		}
+		if len(replies) != 1 {
+			t.Fatalf("expected a single assistant reply, got %+v", replies)
+		}
+		return replies[0]
+	}
+	first := readReply()
+	if first.Content != "R1214N：267" {
+		t.Fatalf("reply at acknowledgement = %q", first.Content)
+	}
+	for _, chunk := range []string{"乘以 3", " 等于 801。"} {
+		s.events <- realtimevoice.Event{Kind: realtimevoice.EventTranscriptDelta, Role: "assistant", TextSource: "audio", Text: chunk, LateTranscript: true}
+	}
+	close(s.events)
+	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	for _, message := range history.MessageListDump().Messages {
-		if message.Role == messages.MessageRoleAssistant && message.Content == "Your report is ready." {
-			return
-		}
+	reply := readReply()
+	if reply.Content != "R1214N：267 乘以 3 等于 801。" || !reply.Timestamp.Equal(first.Timestamp) || reply.Usage == nil || reply.Usage.TotalTokens != 42 {
+		t.Fatalf("saved reply after late transcription = %+v", reply)
 	}
-	t.Fatal("text reply was missing from history after acknowledgement")
 }
 
 // Like Seed, this provider can speak a notification but cannot send a prompt
