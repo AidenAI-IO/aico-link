@@ -364,6 +364,7 @@ const (
 	// EventToolCallCancelled cancels only the invocation identified by CallID.
 	EventToolCallCancelled  EventKind = "tool_call_cancelled"
 	EventDelegationCreated  EventKind = "delegation_created"
+	EventDelegationGet      EventKind = "delegation_get"
 	EventDelegationCancel   EventKind = "delegation_cancel"
 	EventCommentaryAccepted EventKind = "commentary_accepted"
 	EventUsage              EventKind = "usage"
@@ -388,6 +389,11 @@ const TranscriptPairWindow = 5 * time.Second
 // Delegation IDs are scoped to a live session, not Worker task or tool call IDs.
 type Delegation struct {
 	ID string `json:"delegation_id"`
+	// An explicit correction owns a new ID but must revise this delegation.
+	TargetID string `json:"target_delegation_id,omitempty"`
+	// Queries and targeted cancellations reply on ID. An empty query means
+	// all work in this session. Legacy cancellations use ID as the target.
+	TargetIDs []string `json:"-"`
 	// Local chat attribution, not a provider event ID or input to the router.
 	TurnID string `json:"-"`
 	// Compare the delegated objective with recent same-turn speech before direct input.

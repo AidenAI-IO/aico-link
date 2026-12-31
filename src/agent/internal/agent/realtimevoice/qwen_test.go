@@ -54,26 +54,22 @@ func TestQwenLiveServiceMatchesForegroundModel(t *testing.T) {
 }
 
 func TestQwenLive4DelegationTargets(t *testing.T) {
-	s := &qwenSession{seenEvents: make(map[string]bool), updates: make(map[string]string)}
+	s := &qwenSession{seenEvents: make(map[string]bool), live4: true}
 	update := s.translate([]byte(`{"type":"session.delegation.update","event_id":"e1","delegation_id":"call_2","target_delegation_id":"call_1","summary":"tomorrow instead"}`))
 	if len(update) != 1 || update[0].Kind != EventDelegationCreated || update[0].Delegation.ID != "call_2" || update[0].Delegation.Supplement ||
-		update[0].Delegation.Objective != "tomorrow instead" || !strings.Contains(update[0].Delegation.Reason, "call_1") {
+		update[0].Delegation.Objective != "tomorrow instead" || update[0].Delegation.TargetID != "call_1" {
 		t.Fatalf("update = %+v", update)
 	}
-	for _, tc := range []struct{ frame, want string }{
-		{`"delegation_id":"call_4","target_delegation_id":"call_3"`, "call_3"},
-		{`"delegation_id":"call_5","target_delegation_ids":["call_2","call_3"]`, "call_2 call_1 call_3"},
-		{`"delegation_id":"delegate_a"`, "delegate_a"}, // the 3.1 service names no target
+	for _, tc := range []struct{ frame, id, targets string }{
+		{`"delegation_id":"call_4","target_delegation_id":"call_3"`, "call_4", "call_3"},
+		{`"delegation_id":"call_5","target_delegation_ids":["call_2","call_3"]`, "call_5", "call_2 call_3"},
+		{`"delegation_id":"delegate_a"`, "delegate_a", ""}, // the 3.1 service names no target
 	} {
-		var got []string
-		for _, e := range s.translate([]byte(`{"type":"session.delegation.cancel",` + tc.frame + `}`)) {
-			if e.Kind != EventDelegationCancel {
-				t.Fatalf("%s: %+v", tc.frame, e)
-			}
-			got = append(got, e.Delegation.ID)
-		}
-		if strings.Join(got, " ") != tc.want {
-			t.Errorf("%s: cancelled %v, want %s", tc.frame, got, tc.want)
+		s.live4 = tc.targets != ""
+		got := s.translate([]byte(`{"type":"session.delegation.cancel",` + tc.frame + `}`))
+		if len(got) != 1 || got[0].Kind != EventDelegationCancel || got[0].Delegation.ID != tc.id ||
+			strings.Join(got[0].Delegation.TargetIDs, " ") != tc.targets {
+			t.Errorf("%s: cancellation = %+v", tc.frame, got)
 		}
 	}
 }

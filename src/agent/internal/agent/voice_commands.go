@@ -135,7 +135,7 @@ var voiceAppChoice = regexp.MustCompile(`(?:哪个|哪個|什么|什麼|选择|�
 // locale does not determine what language the caller or provider uses.
 func (r *Runtime) canPlanVoiceStep(event realtimevoice.Event) bool {
 	d := event.Delegation
-	return event.Kind == realtimevoice.EventDelegationCreated && !d.Supplement && r.canUseVoiceRules(d.Objective)
+	return event.Kind == realtimevoice.EventDelegationCreated && d.TargetID == "" && !d.Supplement && r.canUseVoiceRules(d.Objective)
 }
 
 func (r *Runtime) canUseVoiceRules(text string) bool {

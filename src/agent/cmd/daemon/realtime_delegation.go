@@ -76,6 +76,8 @@ type realtimeDelegations struct {
 	seen             map[string]bool
 	closed           map[string]bool
 	byTask           map[string]string
+	terminal         map[string]agenttask.Status
+	stopResults      chan delegationStop
 	voiceStep        transcriptStep
 	submittedSteps   []transcriptStep
 	input            voiceInput
@@ -388,7 +390,7 @@ func (d *realtimeDelegations) settleRouting(event realtimevoice.Event) {
 // It returns the task that already owns the command, if any.
 func (d *realtimeDelegations) matchTranscriptStep(event realtimevoice.Event) string {
 	request := event.Delegation
-	if request == nil || request.ID == "" || request.Supplement || d.seen[request.ID] || d.closed[request.ID] || d.cancelling(request.ID) {
+	if request == nil || request.ID == "" || request.TargetID != "" || request.Supplement || d.seen[request.ID] || d.closed[request.ID] || d.cancelling(request.ID) {
 		return ""
 	}
 	command := d.executor.runtime.VoiceCommandKey(request.Objective)
@@ -485,6 +487,7 @@ func newRealtimeDelegations(session realtimevoice.CommentarySender, executor rea
 	return realtimeDelegations{
 		session: session, executor: executor, results: make(chan *delegationResult, 1),
 		seen: make(map[string]bool), closed: make(map[string]bool), byTask: make(map[string]string),
+		terminal: make(map[string]agenttask.Status), stopResults: make(chan delegationStop),
 	}
 }
 
@@ -555,7 +558,7 @@ func (d *realtimeDelegations) enqueue(ctx context.Context, wg *sync.WaitGroup, e
 		at:         time.Now(),
 		inputGen:   inGen,
 		inputItem:  inItem,
-		settleable: event.Kind == realtimevoice.EventDelegationCreated && !event.Delegation.Supplement,
+		settleable: event.Kind == realtimevoice.EventDelegationCreated && event.Delegation.TargetID == "" && !event.Delegation.Supplement,
 	})
 	if len(d.pending) == 1 {
 		d.start(wg)
@@ -563,9 +566,16 @@ func (d *realtimeDelegations) enqueue(ctx context.Context, wg *sync.WaitGroup, e
 }
 
 func (d *realtimeDelegations) waitingCandidates() []agent.DelegationCandidate {
+	return d.waitingCandidatesFor("")
+}
+
+func (d *realtimeDelegations) waitingCandidatesFor(target string) []agent.DelegationCandidate {
 	// A takeover never expires. Offer the same recent questions and choices
 	// to transcript matching and to the delegation router.
 	waiting := d.executor.tasks.Takeovers()
+	if target != "" {
+		waiting = slices.DeleteFunc(waiting, func(task agenttask.Task) bool { return d.byTask[task.ID] != target })
+	}
 	var candidates []agent.DelegationCandidate
 	for _, task := range waiting[max(0, len(waiting)-maxWaitingCandidates):] {
 		question := task.Takeover.Instruction
@@ -577,7 +587,7 @@ func (d *realtimeDelegations) waitingCandidates() []agent.DelegationCandidate {
 			}
 		}
 		candidates = append(candidates, agent.DelegationCandidate{
-			ID: task.ID, Goal: task.Prompt, Status: agent.DelegationWaiting, Kind: task.Kind,
+			ID: task.ID, DelegationID: target, Goal: task.Prompt, Status: agent.DelegationWaiting, Kind: task.Kind,
 			Question: question, TakeoverType: task.Takeover.Type, Options: options,
 		})
 	}
@@ -602,6 +612,9 @@ func (d *realtimeDelegations) candidates(event realtimevoice.Event) []agent.Dele
 	}
 	candidates := make([]agent.DelegationCandidate, 0, len(tasks))
 	for _, task := range tasks {
+		if target := event.Delegation.TargetID; target != "" && d.byTask[task.ID] != target {
+			continue
+		}
 		candidate := agent.DelegationCandidate{
 			ID: task.ID, DelegationID: d.byTask[task.ID], Goal: task.Prompt, Status: task.Status, Kind: task.Kind,
 		}
@@ -611,14 +624,18 @@ func (d *realtimeDelegations) candidates(event realtimevoice.Event) []agent.Dele
 		candidates = append(candidates, candidate)
 	}
 	if event.Kind == realtimevoice.EventDelegationCreated {
-		candidates = append(candidates, d.waitingCandidates()...)
+		candidates = append(candidates, d.waitingCandidatesFor(event.Delegation.TargetID)...)
 	}
 	return candidates
 }
 
 func (d *realtimeDelegations) start(wg *sync.WaitGroup) {
-	for len(d.pending) > 0 && d.pending[0].ctx.Err() != nil {
-		d.pending[0].preview.Cancel()
+	for len(d.pending) > 0 {
+		head := &d.pending[0]
+		if head.ctx.Err() == nil && !(head.Kind == realtimevoice.EventDelegationCreated && d.closed[head.Delegation.ID]) {
+			break
+		}
+		head.preview.Cancel()
 		d.pending[0] = pendingDelegation{}
 		d.pending = d.pending[1:]
 	}
@@ -674,7 +691,7 @@ func (d *realtimeDelegations) apply(wg *sync.WaitGroup, result *delegationResult
 		result.log(event, "ignored", "withdrawn")
 		return false, nil, nil
 	}
-	if result.err == nil && result.actions != nil && len(result.actions) == 0 {
+	if request.TargetID == "" && result.err == nil && result.actions != nil && len(result.actions) == 0 {
 		result.log(event, "noop", "")
 		// Keep existing bindings open, including for supplements and a
 		// cancellation that selected nothing. No task result is due.
@@ -685,7 +702,7 @@ func (d *realtimeDelegations) apply(wg *sync.WaitGroup, result *delegationResult
 	}
 	// Session control never owns a Worker or produces task commentary.
 	if result.err == nil && len(result.actions) == 1 && result.actions[0] == (agent.DelegationAction{Action: "end_conversation"}) &&
-		event.Kind == realtimevoice.EventDelegationCreated && !request.Supplement && strings.TrimSpace(request.Objective) != "" {
+		event.Kind == realtimevoice.EventDelegationCreated && request.TargetID == "" && !request.Supplement && strings.TrimSpace(request.Objective) != "" {
 		endConversation = request.ID == d.latestRequest
 		d.closed[request.ID] = true
 		if endConversation {
@@ -765,6 +782,7 @@ func (d *realtimeDelegations) reportRoutingFailure(ctx context.Context, event re
 		id = "" // Keep the original Worker's result channel open.
 	} else {
 		d.closed[id] = true
+		d.terminal[id] = agenttask.StatusFailed
 	}
 	message := "I couldn't submit the latest request. Earlier work is unaffected."
 	if zh {
@@ -782,6 +800,10 @@ func (d *realtimeDelegations) bind(ctx context.Context, event realtimevoice.Even
 	// Only the surviving goal owns the new delegation. Detach every stopped
 	// Worker so its eventual cancellation can't close the replacement channel.
 	for _, op := range actions {
+		if event.Delegation.TargetID != "" && op.Continues != "" {
+			d.closed[event.Delegation.TargetID] = true
+			delete(d.byTask, op.Continues)
+		}
 		if op.Action != "cancel" {
 			continue
 		}
@@ -829,6 +851,21 @@ func (d *realtimeDelegations) dispatch(ctx context.Context, event realtimevoice.
 		return agenttask.Task{}, errInvalidDelegationPlan
 	}
 	last := result.actions[len(result.actions)-1]
+	if request.TargetID != "" {
+		// Recheck ownership after the helper returns. The task may have
+		// finished, or been withdrawn, while the correction was in flight.
+		bound := d.boundTaskID(request.TargetID)
+		if bound == "" || (d.closed[request.TargetID] && !d.waitingTakeover(request.TargetID)) {
+			return agenttask.Task{}, errInvalidDelegationPlan
+		}
+		first := result.actions[0]
+		revises := len(result.actions) == 1 && last.Action == "update" && last.TaskID == bound
+		resumes := len(result.actions) == 1 && last.Action == "create" && last.Continues == bound
+		replaces := len(result.actions) == 2 && first.Action == "cancel" && first.TaskID == bound && last.Action == "create"
+		if !(revises || resumes || replaces) {
+			return agenttask.Task{}, errInvalidDelegationPlan
+		}
+	}
 	if request.Supplement {
 		if bound := d.boundTaskID(request.ID); bound != "" && (len(result.actions) != 1 || last.Action != "update" || last.TaskID != bound) {
 			return agenttask.Task{}, errInvalidDelegationPlan
@@ -905,6 +942,10 @@ func (d *realtimeDelegations) dispatch(ctx context.Context, event realtimevoice.
 	if next != nil {
 		_, next.AllowCommentary = d.session.(realtimevoice.ProgressCommentarySender)
 	}
+	if request.TargetID != "" && len(settled) == 0 {
+		// A replacement must not append to an unrelated GUI Worker.
+		return d.executor.tasks.ApplyTaskChanges(stops, updateID, next)
+	}
 	task, err := d.executor.tasks.ApplyDelegation(stops, updateID, next, settled...)
 	if !errors.Is(err, agenttask.ErrTaskFinished) || updateID == "" || len(result.actions) != 1 ||
 		request.Supplement || request.ID != d.latestRequest || ctx.Err() != nil {
@@ -980,6 +1021,12 @@ func (d *realtimeDelegations) reportProgress(ctx context.Context, task agenttask
 
 func (d *realtimeDelegations) report(ctx context.Context, task agenttask.Task, locale string) ([]string, error) {
 	id := d.byTask[task.ID]
+	if id != "" && task.Status == agenttask.StatusCancelled && d.closed[id] {
+		// A targeted stop owns the single reply for the whole operation.
+		d.terminal[id] = task.Status
+		delete(d.byTask, task.ID)
+		return nil, nil
+	}
 	if _, canRetire := d.session.(realtimevoice.DelegationCanceller); canRetire && task.Status == agenttask.StatusCancelled {
 		// Work can also be stopped outside this conversation, e.g. in the UI.
 		if err := d.retire(ctx, id); err != nil {
@@ -1005,6 +1052,7 @@ func (d *realtimeDelegations) report(ctx context.Context, task agenttask.Task, l
 	}
 	if id != "" {
 		d.closed[id] = true
+		d.terminal[id] = task.Status
 	}
 	if d.voiceStep.taskID == task.ID {
 		d.voiceStep.reported = true

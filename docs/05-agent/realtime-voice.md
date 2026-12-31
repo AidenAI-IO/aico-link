@@ -455,12 +455,19 @@ The adapter uses caption timestamps and quiet gaps to group local replies.
 Silent duplex audio does not start a reply or hold one open. When transcription
 lags, the Web UI places earlier speech above its reply without moving a later
 interruption above it. The adapter never commits audio or requests a response.
-Typed messages use `session.item.create`. Qwen delegation requests are
-deduplicated by `event_id`. A supplement
-can update an existing task without changing its `delegation_id`.
-With `qwen-audio-4-live`, a change arrives as `session.delegation.update` with
-a new `delegation_id` that takes over the task named by `target_delegation_id`.
-A cancellation names one or more targets in the same way.
+Typed messages use `session.item.create`. For `qwen-audio-3.1-live`, the client
+deduplicates requests by `event_id` because supplements reuse the original
+`delegation_id`.
+
+With `qwen-audio-4-live`, the client deduplicates each
+[operation](https://www.alibabacloud.com/help/en/model-studio/qwen-audio-live-server-events#session-delegation-created)
+by `delegation_id` within the connection. A `session.delegation.update` revises
+or replaces only the task named by `target_delegation_id`. The new ID takes
+over its progress and result. A `session.delegation.get` reads the status of
+the tasks in `target_delegation_ids` or all tasks in this session for an empty
+list. A `session.delegation.cancel` can target one or several delegations.
+Queries and cancellations each receive one `session.commentary.append` on
+their own ID. The cancellation reply includes `error` if any stop is unconfirmed.
 
 Duplex inference needs a running input audio clock, even during a typed
 conversation. As in the [Qwen Audio Agent integration](https://qwenaudio.github.io/qwen-audio-agent/zh/voice-frontends/qwen-audio-live),

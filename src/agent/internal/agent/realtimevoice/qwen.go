@@ -21,8 +21,7 @@ const (
 	// The URL selects the Live service, not the foreground model.
 	qwenLiveService      = "qwen-audio-3.1-live"
 	DefaultQwenLiveModel = "qwen-audio-4.0-realtime-preview"
-	// Qwen-Audio-4-Live is a separate service with one foreground model.
-	// Users configure the service name; session.model accepts only "beta".
+	// Qwen-Audio-4-Live selects a separate service. Use its beta foreground.
 	qwenLive4Service     = "qwen-audio-4-live"
 	qwenLive4Foreground  = "beta"
 	DefaultQwenLiveVoice = "zhixia"
@@ -102,7 +101,7 @@ func (p QwenProvider) Open(ctx context.Context, cfg SessionConfig) (Session, err
 	s := &qwenSession{
 		duplexSession: newDuplexSession(transport, "Qwen Live"),
 		seenEvents:    make(map[string]bool),
-		updates:       make(map[string]string),
+		live4:         strings.TrimSpace(cfg.Model) == qwenLive4Service,
 		duplex:        qwenDuplex(cfg),
 	}
 	if err := s.start(ctx, cfg, 16000, s.duplex, buildQwenLiveUpdate(cfg), s.translate); err != nil {
@@ -114,7 +113,7 @@ func (p QwenProvider) Open(ctx context.Context, cfg SessionConfig) (Session, err
 type qwenSession struct {
 	*duplexSession
 	seenEvents map[string]bool
-	updates    map[string]string // update delegation ID to the one it changed
+	live4      bool
 	duplex     bool
 }
 
@@ -188,21 +187,6 @@ func (s *qwenSession) SendCommentary(ctx context.Context, content, status, id st
 	return []string{eventID}, nil
 }
 
-// An update may still be waiting for a routing decision when the user cancels
-// it. Also withdraw the delegations it changed, so their task cannot keep
-// running. The daemon ignores IDs that it has already retired.
-func (s *qwenSession) cancelDelegations(targets []string, reason string) []Event {
-	var events []Event
-	cancelled := make(map[string]bool)
-	for _, id := range targets {
-		for ; id != "" && !cancelled[id]; id = s.updates[id] {
-			cancelled[id] = true
-			events = append(events, Event{Kind: EventDelegationCancel, Delegation: &Delegation{ID: id, Reason: reason}})
-		}
-	}
-	return events
-}
-
 type qwenContext struct {
 	Summary  string              `json:"summary"`
 	Messages []DelegationMessage `json:"messages"`
@@ -253,29 +237,38 @@ func (s *qwenSession) translate(body []byte) []Event {
 		return liveCommentaryReceipt(frame.Type, frame.ClientEventID)
 	case "session.input_transcript.delta", "session.output_transcript.delta", "session.output_audio.delta":
 		return duplexDelta(frame.Type, frame.Delta, int(frame.StartMS), int(frame.EndMS))
-	case "session.delegation.created", "session.delegation.update", "session.delegation.cancel", "session.delegation.cancelled":
-		if frame.DelegationID == "" || s.seenEvents[frame.EventID] {
+	case "session.delegation.created", "session.delegation.update", "session.delegation.get", "session.delegation.cancel", "session.delegation.cancelled":
+		// 3.1 supplements reuse a delegation ID. 4 Live assigns one ID per
+		// operation, including queries and cancellations with many targets.
+		key := frame.EventID
+		if s.live4 {
+			key = frame.DelegationID
+		}
+		if frame.DelegationID == "" || s.seenEvents[key] {
 			return nil
 		}
-		if frame.EventID != "" {
-			s.seenEvents[frame.EventID] = true
-		}
-		if frame.Type == "session.delegation.cancel" || frame.Type == "session.delegation.cancelled" {
-			targets := frame.TargetIDs
-			if frame.TargetID != "" {
-				targets = append(targets, frame.TargetID)
-			}
-			if len(targets) == 0 {
-				targets = []string{frame.DelegationID}
-			}
-			return s.cancelDelegations(targets, frame.Reason)
+		if key != "" {
+			s.seenEvents[key] = true
 		}
 		d := &Delegation{ID: frame.DelegationID, Reason: frame.Reason}
-		if frame.Type == "session.delegation.update" && frame.TargetID != "" {
-			// The update's own ID replaces its target: later updates and
-			// cancellations refer to it. Let the router revise the task.
-			s.updates[d.ID] = frame.TargetID
-			d.Reason = "Correction or addition to the task with delegation_id " + frame.TargetID
+		switch frame.Type {
+		case "session.delegation.get":
+			d.TargetIDs = frame.TargetIDs
+			return []Event{{Kind: EventDelegationGet, Delegation: d, ItemID: frame.EventID}}
+		case "session.delegation.cancel", "session.delegation.cancelled":
+			d.TargetIDs = frame.TargetIDs
+			if frame.TargetID != "" {
+				d.TargetIDs = append(d.TargetIDs, frame.TargetID)
+			}
+			if s.live4 && len(d.TargetIDs) == 0 {
+				return nil
+			}
+			return []Event{{Kind: EventDelegationCancel, Delegation: d, ItemID: frame.EventID}}
+		case "session.delegation.update":
+			if frame.TargetID == "" {
+				return nil
+			}
+			d.TargetID = frame.TargetID
 		}
 		if frame.Summary == "" && frame.Arguments != "" {
 			var legacy qwenRequest
@@ -294,7 +287,7 @@ func (s *qwenSession) translate(body []byte) []Event {
 			d.Context = append(d.Context, request.Context.Messages...)
 		}
 		d.Objective = strings.Join(goals, "\n")
-		d.Supplement = len(frame.Supplements) > 0 && frame.EventID != ""
+		d.Supplement = !s.live4 && d.TargetID == "" && len(frame.Supplements) > 0 && frame.EventID != ""
 		logging.Infof("agent", "realtime", "Qwen Live delegation created: event_id=%s delegation_id=%s supplement=%t", frame.EventID, d.ID, d.Supplement)
 		return []Event{{Kind: EventDelegationCreated, Delegation: d, ItemID: frame.EventID}}
 	case "session.closed":

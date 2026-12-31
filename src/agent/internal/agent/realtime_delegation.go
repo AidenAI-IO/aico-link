@@ -83,6 +83,9 @@ func (r *Runtime) DecideRealtimeDelegationWithPreview(ctx context.Context, event
 		return nil, delegationFailure("missing_transcript")
 	}
 	request := *event.Delegation
+	if request.TargetID != "" && (len(candidates) != 1 || candidates[0].DelegationID != request.TargetID) {
+		return nil, delegationFailure("missing_target")
+	}
 	canPlan := r.canPlanVoiceStep(event) && !request.CallerTooLong && !(request.FromTranscript && request.CallerPartial)
 	localEligible := canPlan
 	helperEligible := canPlan && CanStartVoiceStep(candidates)
@@ -176,6 +179,9 @@ For every create or update, include a concrete stopping condition in "task": wha
 - For device changes, require verification of the requested effect. If blocked, stop and report what remains unverified.`
 	if event.Kind == realtimevoice.EventDelegationCancel {
 		prompt = rules + `Only return cancellation actions: {"actions":[{"action":"cancel","task_id":"..."}]}. If the delegation_id matches a candidate, stop only that task. Otherwise use the reason, objective and context to identify the explicitly requested targets. Never guess based on recency.`
+	} else if request.TargetID != "" {
+		prompt += `
+This is a correction to the single target candidate. The objective describes only the change. Update its complete goal, or cancel it and create its replacement if the kind changes. For a waiting candidate, continue it with the answer using "continues". Never create independent work.`
 	} else if request.FromTranscript {
 		prompt += `
 The objective is the latest caller transcript, not a provider-written task. It can contain speech recognition mistakes. Use the conversation only as context, never as a new request.`

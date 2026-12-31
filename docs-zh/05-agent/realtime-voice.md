@@ -329,11 +329,16 @@ Qwen Live 分别发送输入和输出转写流，不提供明确的回复边界�
 静默间隔在本地划分回复。双工音频中的静音帧不会开启或延长回复。转写滞后时，Web UI
 会把先说的内容放在对应回复之前，而不会把后来的插话提前。适配器不会提交音频缓冲区
 或主动请求回复。文字消息通过 `session.item.create` 发送。
-Qwen 委派请求按 `event_id` 去重，补充信息可以在不改变
-`delegation_id` 的情况下更新现有任务。
-使用 `qwen-audio-4-live` 时，修改请求以 `session.delegation.update` 事件到达，
-其新的 `delegation_id` 会接管 `target_delegation_id` 指向的任务。
-取消事件也以同样方式指定一个或多个目标。
+使用 `qwen-audio-3.1-live` 服务时，补充信息复用原有的
+`delegation_id`，因此客户端按 `event_id` 对请求去重。
+
+使用 `qwen-audio-4-live` 时，客户端在同一连接内按 `delegation_id` 对每次
+[操作](https://www.alibabacloud.com/help/en/model-studio/qwen-audio-live-server-events#session-delegation-created)
+去重。`session.delegation.update` 只修改或替换 `target_delegation_id` 指向的任务，
+后续进度和结果使用新的 ID 回传。`session.delegation.get` 查询
+`target_delegation_ids` 列出的任务状态，空数组表示查询本次会话中的所有任务。
+`session.delegation.cancel` 可以指定一个或多个委派。查询和取消操作各自使用本次操作的 ID
+接收一条 `session.commentary.append` 回执。只要有任务尚未确认停止，取消回执就会包含 `error`。
 
 即使在文字会话中，双工推理也需要输入
 音频时钟持续推进。与 [Qwen Audio Agent 的接入方式](https://qwenaudio.github.io/qwen-audio-agent/zh/voice-frontends/qwen-audio-live)一样，
