@@ -208,6 +208,8 @@ jobs:
         go-version-file: src/agent/go.mod
         cache: false
 
+    - name: Build embedded Agent Web UI
+      run: bash scripts/build-agent-webui.sh
     - name: Prepare agent configuration
       # The system stage installs an external agent.toml into the userdata image and never
       # copies one out of the source tree. Validate it here so a bad secret

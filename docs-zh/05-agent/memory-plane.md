@@ -340,6 +340,7 @@ memory/
 在 `src/agent` 下运行针对性检查：
 
 ```bash
+bash ../../scripts/build-agent-webui.sh
 go test ./internal/agent -count=1
 go vet ./...
 ```

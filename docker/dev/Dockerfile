@@ -2,6 +2,16 @@
 # docker.1ms.run/library/debian:trixie-slim@sha256:<same digest>.
 ARG BASE_IMAGE=debian:trixie-slim@sha256:3a39a0592364683e6bab97937b72cad5a8fa6dcbbee90edb3bb48c7f8e94f258
 
+FROM --platform=$BUILDPLATFORM node:22.23.2-bookworm-slim@sha256:48e4b67d85f87bd551df43704e24d252f56cc5f8e9718841aace50f19948f0f9 AS agent-webui-builder
+WORKDIR /build/webui
+COPY src/agent/webui/package.json src/agent/webui/package-lock.json ./
+RUN npm ci --ignore-scripts --no-audit --no-fund
+COPY src/agent/webui/ ./
+RUN npm run build
+
+FROM scratch AS agent-webui-assets
+COPY --from=agent-webui-builder /build/internal/agent/web_ui/assets/ /
+
 # The agent is pure Go, so it is cross-compiled on the build platform instead
 # of running the Go toolchain under emulation.
 FROM --platform=$BUILDPLATFORM ${BASE_IMAGE} AS agent-builder
@@ -37,6 +47,7 @@ ARG GOPROXY
 COPY src/agent/go.mod src/agent/go.sum ./
 RUN go mod download
 COPY src/agent/ ./
+COPY --from=agent-webui-builder /build/internal/agent/web_ui/assets/ ./internal/agent/web_ui/assets/
 # Declared late so that a new version or commit only rebuilds the final step.
 ARG TARGETARCH
 ARG AICO_VERSION=dev

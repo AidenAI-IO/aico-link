@@ -40,6 +40,20 @@ Debian BSP 阶段还会针对所配置的内核重新构建厂商媒体模块。
 和 `rockit.ko` 与匹配的内核一起部署。如果在较旧的平台上只更新应用程序包，
 在这些模块更新之前 JPEG 会继续使用软件编码。
 
+## 在本机编译 Agent
+
+Agent 在编译时嵌入浏览器资源。直接用 Go 编译时，请在克隆仓库后和每次修改前端后，
+从仓库根目录运行以下命令。
+
+```bash
+bash scripts/build-agent-webui.sh
+(cd src/agent && go build -o daemon ./cmd/daemon)
+```
+
+脚本默认使用 Docker。如果本机已安装 Node.js 22.23.2 和 npm，也可以运行
+`bash scripts/build-agent-webui.sh --native`。构建 Debian 和 Docker 镜像时会自动执行这一步。
+Git 会忽略 `src/agent/internal/agent/web_ui/assets/` 下生成的文件。
+
 ## Debian ARM 交叉编译
 
 使用以下命令构建并审计 Debian armhf 应用程序包：
@@ -55,7 +69,7 @@ SDK 的修改与其余固件源码一起跟踪。
 
 1. 构建固定版本的 Debian armhf 工具链容器和 opencv-mobile；
 2. 使用 `cmake/toolchains/armhf-debian.cmake` 编译 C/C++ 程序；
-3. 安装/使用 Go 1.26.0；
+3. 使用固定版本的 Node.js 工具链构建 Agent Web UI，并准备 Go 1.26.0；
 4. 为 `linux/arm GOARM=7` 交叉编译 Go Agent 和 BLE 守护进程；
 5. 审计 `output/debian-apps/` 下的应用程序和共享库包。
 

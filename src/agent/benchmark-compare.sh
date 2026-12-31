@@ -7,6 +7,7 @@ echo ""
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR" || exit 1
+bash ../../scripts/build-agent-webui.sh || exit 1
 
 echo "----------------------------------------"
 echo "1. Single Request Latency Test (100 iterations)"
