@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"aico-agent/internal/wakeup"
 )
 
 func TestUpdateWritesWakeupSettingsToClassicRuntime(t *testing.T) {
@@ -35,23 +37,35 @@ tap_wakeup_enabled = true
 	if err := os.WriteFile(path, []byte(source), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	result, err := NewService().Update(path, []byte(`{"config":{"agent":{"tap_wakeup_enabled":false,"keyword_wakeup_enabled":false}}}`))
+	result, err := NewService().Update(path, []byte(`{"config":{"agent":{"wakeup_mode":"keyword"}}}`))
 	if err != nil {
 		t.Fatalf("Update() error = %v", err)
 	}
 	if !result.OK {
 		t.Fatalf("Update() OK = false error=%q", result.Error)
 	}
-	updated, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
+	if mode, err := wakeup.Load(path); err != nil || mode != wakeup.Keyword {
+		t.Fatalf("MCU policy read %q, %v after saving keyword mode", mode, err)
 	}
-	text := string(updated)
-	if !strings.Contains(text, "[voice_settings.classic.runtime]") || !strings.Contains(text, "tap_wakeup_enabled = false") || !strings.Contains(text, "keyword_wakeup_enabled = false") {
-		t.Fatalf("wakeup settings missing from classic.runtime: %s", text)
+	if _, err := NewService().Update(path, []byte(`{"config":{"agent":{"wakeup_mode":"none"}}}`)); err == nil {
+		t.Fatal("update allowed disabling all wake sources")
 	}
-	if strings.Contains(text, "[conversation_settings.agent]") && strings.Contains(text, "tap_wakeup_enabled") {
-		t.Fatalf("tap_wakeup_enabled written under conversation_settings.agent: %s", text)
+	if mode, err := wakeup.Load(path); err != nil || mode != wakeup.Keyword {
+		t.Fatalf("invalid update changed MCU policy to %q, %v", mode, err)
+	}
+	for _, value := range []string{`"none"`, `""`} {
+		if err := os.WriteFile(path, []byte(source+"wakeup_mode = "+value+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := wakeup.Load(path); err == nil {
+			t.Fatalf("MCU accepted invalid mode %s", value)
+		}
+		if _, err := NewService().Update(path, []byte(`{"config":{"agent":{"wakeup_mode":"both"}}}`)); err != nil {
+			t.Fatalf("repairing stored mode %s: %v", value, err)
+		}
+		if mode, err := wakeup.Load(path); err != nil || mode != wakeup.Both {
+			t.Fatalf("MCU policy read %q, %v after repair", mode, err)
+		}
 	}
 }
 

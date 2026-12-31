@@ -17,6 +17,7 @@ import (
 	"aico-agent/internal/logging"
 	"aico-agent/internal/netproxy"
 	"aico-agent/internal/ota/gateway"
+	"aico-agent/internal/wakeup"
 
 	"github.com/BurntSushi/toml"
 )
@@ -304,11 +305,10 @@ type Config struct {
 	VoiceSpeakerModelDir    string  `toml:"voice_speaker_model_dir,omitempty"`
 	VoiceSpeakerStoreDir    string  `toml:"voice_speaker_store_dir,omitempty"`
 	VoiceSpeakerMaxProfiles int     `toml:"voice_speaker_max_profiles,omitempty"`
-	TapWakeupEnabled        *bool   `toml:"tap_wakeup_enabled,omitempty"`     // hardware double-tap wakeup; default true
-	KeywordWakeupEnabled    *bool   `toml:"keyword_wakeup_enabled,omitempty"` // MCU keyword wakeup; default true
-	KeepWakeup              bool    `toml:"keep_wakeup,omitempty"`            // prevent automatic deep sleep
-	SleepIdleMinutes        *int    `toml:"sleep_idle_minutes,omitempty"`     // nil defaults to one minute
-	MCPEnabled              *bool   `toml:"mcp_enabled,omitempty"`            // Streamable HTTP /mcp; default true
+	WakeupMode              *string `toml:"wakeup_mode,omitempty"`
+	KeepWakeup              bool    `toml:"keep_wakeup,omitempty"`        // prevent automatic deep sleep
+	SleepIdleMinutes        *int    `toml:"sleep_idle_minutes,omitempty"` // nil defaults to one minute
+	MCPEnabled              *bool   `toml:"mcp_enabled,omitempty"`        // Streamable HTTP /mcp; default true
 	// UIGroundingEnabled marks detected interface components on every
 	// screenshot the Agent takes for the model by itself: after input tools
 	// and with each user message. The screenshot tool grounds only when asked.
@@ -1431,7 +1431,12 @@ func decodeStoredConfig(path string, cfg *Config, cleanup *[]configdoc.Operation
 		if cleanup != nil {
 			*cleanup = pruneUnknownProviders(grouped)
 		}
+		mode, err := wakeup.FromDocument(grouped)
+		if err != nil {
+			return toml.MetaData{}, err
+		}
 		runtimeMap = groupedConfigToRuntime(grouped)
+		runtimeMap["wakeup_mode"] = mode
 		encoded, err := toml.Marshal(runtimeMap)
 		if err != nil {
 			return toml.MetaData{}, fmt.Errorf("normalize TOML config: %w", err)
@@ -1754,6 +1759,9 @@ func legacyModelMaxTokens(raw map[string]interface{}, section string) (int, erro
 }
 
 func (c Config) Validate() error {
+	if _, err := wakeup.Mask(c.WakeupModeOrDefault()); err != nil {
+		return err
+	}
 	// Validate providers. Iterate in sorted order so a config with several
 	// broken sections reports the same error every run.
 	providerNames := make([]string, 0, len(c.ModelProviders))
@@ -2393,15 +2401,11 @@ func (c Config) VoiceSpeakerMaxProfilesOrDefault() int {
 	return defaultSpeakerMaxProfiles
 }
 
-func (c Config) TapWakeupEnabledOrDefault() bool {
-	if c.TapWakeupEnabled != nil {
-		return *c.TapWakeupEnabled
+func (c Config) WakeupModeOrDefault() string {
+	if c.WakeupMode == nil {
+		return wakeup.Both
 	}
-	return true
-}
-
-func (c Config) KeywordWakeupEnabledOrDefault() bool {
-	return c.KeywordWakeupEnabled == nil || *c.KeywordWakeupEnabled
+	return *c.WakeupMode
 }
 
 func (c Config) SleepIdleMinutesOrDefault() int {

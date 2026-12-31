@@ -738,7 +738,7 @@ func runRealtimeWakeupModeWithServer(cfg agent.Config, sigChan chan os.Signal, s
 		defer stopWakeupWatchers(watchers)
 	}
 
-	logging.Infof("agent", "ready", "Waiting for realtime activation (/api/chat or %s)... Ctrl+C to quit", wakeupReadyLabel(cfg))
+	logging.Infof("agent", "ready", "Waiting for realtime activation (/api/chat or %s)... Ctrl+C to quit", wakeupReadyLabel())
 	bridge.delivery = newRealtimeTaskEvents(tasks)
 	var standby standbyDelivery
 	defer standby.finish(bridge.delivery)

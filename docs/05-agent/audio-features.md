@@ -163,7 +163,7 @@ provider capability differences, and event lifecycle.
 
 ## Wakeup Trigger
 
-Double-tap the device button to open a Classic voice session. On current boards the MCU reports a `touch_key` wakeup event to the Agent; the MCU's ASR wakeup event uses the same voice flow. Prefer the MCU event service for this path. `tap_wakeup_enabled` and `keyword_wakeup_enabled` independently control double-tap wakeup and keyword wakeup. Both default to `true`. In Classic STT mode, wakeup opens a continuous voice session (`voice_followup_enabled` defaults to `true`); set it to `false` only when you need the legacy one-utterance-per-wakeup path. After wakeup, the mic stays open for follow-up turns within `voice_followup_timeout_ms`; `voice_first_turn_timeout_ms` controls the first-turn waiting window, and `voice_max_turns` controls the maximum number of turns per session. Silero detects barge-in speech during thinking and TTS playback so near-field talk can force-stop output; `voice_interrupt_on_wakeup` still controls whether another wakeup cancels the active turn. During Classic listen, a button press while speech is in progress ends the utterance early; a button press while idle listening (no speech yet) closes the session and returns to wakeup-waiting. Duplicate wakeups already drained for the current listen are ignored.
+Double-tap the device button to open a Classic voice session. On current boards the MCU reports a `touch_key` wakeup event to the Agent; the MCU's ASR wakeup event uses the same voice flow. Prefer the MCU event service for this path. `wakeup_mode` selects double-tap, wake word, or both (the default) at the MCU. In Classic STT mode, wakeup opens a continuous voice session (`voice_followup_enabled` defaults to `true`); set it to `false` only when you need the legacy one-utterance-per-wakeup path. After wakeup, the mic stays open for follow-up turns within `voice_followup_timeout_ms`; `voice_first_turn_timeout_ms` controls the first-turn waiting window, and `voice_max_turns` controls the maximum number of turns per session. Silero detects barge-in speech during thinking and TTS playback so near-field talk can force-stop output; `voice_interrupt_on_wakeup` still controls whether another wakeup cancels the active turn. During Classic listen, a button press while speech is in progress ends the utterance early; a button press while idle listening (no speech yet) closes the session and returns to wakeup-waiting. Duplicate wakeups already drained for the current listen are ignored.
 
 On Aico Link SCH v1, wakeup depends on the MCU service: GPIO 33/32 drive RK628 power/reset, so the daemon never falls back to GPIO wakeup when the MCU socket is missing.
 
@@ -187,8 +187,7 @@ min_speech_ms = 300
 # turn_detection_threshold = 0.5
 # turn_detection_analyze_silence_ms = 600
 # turn_detection_silence_fallback_ms = 3000
-tap_wakeup_enabled = true
-keyword_wakeup_enabled = true
+wakeup_mode = "both"
 voice_followup_enabled = true
 voice_followup_timeout_ms = 5000
 voice_first_turn_timeout_ms = 10000
@@ -438,7 +437,7 @@ voice_id = "zh_female_vv_uranus_bigtts"
 - Classic requires the RKNN Silero encoder at `vad_model_path` and the decoder weights. The standalone `rknn_vad` helper must be executable when not using the combined TinyASR worker;
 - when Classic Smart Turn is enabled, `smart_turn_helper` must be executable and at least one of `turn_detection_model_path` and `turn_detection_helper_path` must be set; leave both empty to keep silence-only Silero endpointing;
 - cloud STT/TTS require external API keys; LtVox embeds its voice data and Ekho requires its executable and voice data;
-- In STT mode, double-tap the device button to start a continuous voice session. Set `tap_wakeup_enabled = false` to ignore that button only (Realtime `/api/chat` activation is unchanged).
+- In STT mode, double-tap the device button to start a continuous voice session. Set `wakeup_mode = "keyword"` to disable double-tap wakeup (Realtime `/api/chat` activation is unchanged).
 
 VAD and Smart Turn helpers can be verified directly on the board:
 

@@ -3,8 +3,6 @@ package main
 import (
 	"os"
 	"testing"
-
-	"aico-agent/internal/agent"
 )
 
 func TestLegacyGPIOVoiceWakeupAllowedBoardAndEnvGate(t *testing.T) {
@@ -50,13 +48,13 @@ func TestWakeupReadyLabelUsesGatedGPIOFallback(t *testing.T) {
 	t.Setenv("AICO_MCU_SERVICE_SOCKET", t.TempDir()+"/missing.sock")
 
 	readDeviceTreeModel = func() string { return "Luckfox Pico Zero" }
-	if got := wakeupReadyLabel(agent.Config{}); got != "GPIO 33/32" {
+	if got := wakeupReadyLabel(); got != "GPIO 33/32" {
 		t.Fatalf("wakeupReadyLabel() = %q, want GPIO 33/32", got)
 	}
 
 	readDeviceTreeModel = func() string { return "Aico Link SCH v1" }
-	if got := wakeupReadyLabel(agent.Config{}); got != "MCU ASR (socket unavailable)" {
-		t.Fatalf("wakeupReadyLabel() = %q, want MCU ASR (socket unavailable)", got)
+	if got := wakeupReadyLabel(); got != "MCU wakeup (socket unavailable)" {
+		t.Fatalf("wakeupReadyLabel() = %q, want MCU wakeup (socket unavailable)", got)
 	}
 }
 

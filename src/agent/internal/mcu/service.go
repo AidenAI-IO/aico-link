@@ -105,6 +105,7 @@ type mutation struct {
 type Service struct {
 	mu                    sync.Mutex
 	suspendMu             sync.Mutex
+	wakeupMode            func() (string, error)
 	resumePending         bool // protected by suspendMu; WAKEUP can set Ready before RESUME
 	ctx                   context.Context
 	cancel                context.CancelFunc
@@ -448,6 +449,16 @@ func (s *Service) suspendOperation(ctx context.Context, op string) Response {
 	cmd := SuspendPrepare
 	if op == "suspend_resume" {
 		cmd = SuspendResume
+	}
+	if cmd == SuspendPrepare && s.wakeupMode != nil {
+		// Re-read and confirm the current policy before asking for a grant.
+		mask, err := s.configuredWakeupMask()
+		if err != nil {
+			return errorResponse(&APIError{Status: "INVALID_ARGUMENT", Message: "cannot load wakeup mode: " + err.Error()})
+		}
+		if err := setWakeupMode(ctx, link, mask); err != nil {
+			return errorResponse(err)
+		}
 	}
 	requestCtx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()

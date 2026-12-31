@@ -11,9 +11,9 @@ import (
 	"sync"
 	"time"
 
-	"aico-agent/internal/agent"
 	"aico-agent/internal/logging"
 	"aico-agent/internal/mcu"
+	"aico-agent/internal/wakeup"
 )
 
 const (
@@ -34,34 +34,29 @@ type mcuVoiceCursor struct {
 // One source owns the cursor across voice configuration reloads. The checkpoint
 // in /run also prevents replay when only the Agent process is restarted.
 type mcuWakeupSource struct {
-	client    mcuWakeupEvents
-	statePath string
-	retry     time.Duration
-	now       func() time.Time
-	mu        sync.Mutex
-	active    bool
-	loaded    bool
-	cursor    mcuVoiceCursor
-	startupAt time.Time
+	client     mcuWakeupEvents
+	wakeupMode func() string
+	statePath  string
+	retry      time.Duration
+	now        func() time.Time
+	mu         sync.Mutex
+	active     bool
+	loaded     bool
+	cursor     mcuVoiceCursor
+	startupAt  time.Time
 }
 
 func newMCUWakeupSource(client mcuWakeupEvents, statePath string) *mcuWakeupSource {
 	return &mcuWakeupSource{client: client, statePath: statePath, retry: time.Second, now: time.Now, cursor: mcuVoiceCursor{ID: "0"}}
 }
 
-type mcuWakeupSettings struct {
-	tap, keyword bool
-}
-
-func (s *mcuWakeupSource) newWatcher(cfg agent.Config, callback func()) (wakeupWatcher, error) {
-	settings := mcuWakeupSettings{tap: cfg.TapWakeupEnabledOrDefault(), keyword: cfg.KeywordWakeupEnabledOrDefault()}
-	return &mcuWakeupWatcher{source: s, callback: callback, settings: settings}, nil
+func (s *mcuWakeupSource) newWatcher(callback func()) (wakeupWatcher, error) {
+	return &mcuWakeupWatcher{source: s, callback: callback}, nil
 }
 
 type mcuWakeupWatcher struct {
 	source   *mcuWakeupSource
 	callback func()
-	settings mcuWakeupSettings
 	mu       sync.Mutex
 	cancel   context.CancelFunc
 	done     chan struct{}
@@ -101,7 +96,7 @@ func (w *mcuWakeupWatcher) Start() error {
 	go func() {
 		defer close(w.done)
 		defer func() { s.mu.Lock(); s.active = false; s.mu.Unlock() }()
-		s.run(ctx, w.callback, w.settings)
+		s.run(ctx, w.callback)
 	}()
 	return nil
 }
@@ -147,7 +142,7 @@ func (s *mcuWakeupSource) checkpoint(cursor mcuVoiceCursor) error {
 	return nil
 }
 
-func (s *mcuWakeupSource) run(ctx context.Context, callback func(), settings mcuWakeupSettings) {
+func (s *mcuWakeupSource) run(ctx context.Context, callback func()) {
 	failed := false
 	for ctx.Err() == nil {
 		page, err := s.client.EventsSince(ctx, s.cursor.ID, s.cursor.Generation, 50, 25000)
@@ -157,7 +152,7 @@ func (s *mcuWakeupSource) run(ctx context.Context, callback func(), settings mcu
 				// subscription retries in the retained startup history.
 				s.startupAt = s.now()
 			}
-			err = s.consume(ctx, page, callback, settings)
+			err = s.consume(ctx, page, callback)
 		}
 		if ctx.Err() != nil {
 			return
@@ -183,7 +178,7 @@ func (s *mcuWakeupSource) run(ctx context.Context, callback func(), settings mcu
 	}
 }
 
-func (s *mcuWakeupSource) consume(ctx context.Context, page *mcu.EventPage, callback func(), settings mcuWakeupSettings) error {
+func (s *mcuWakeupSource) consume(ctx context.Context, page *mcu.EventPage, callback func()) error {
 	if page == nil || page.Generation == "" {
 		return errors.New("missing MCU event page or generation")
 	}
@@ -216,10 +211,18 @@ func (s *mcuWakeupSource) consume(ctx context.Context, page *mcu.EventPage, call
 			return fmt.Errorf("save MCU wakeup cursor: %w", err)
 		}
 		cursorID = id
-		asr := settings.keyword && event.Source == "asr" && event.SourceCode == 6
-		tap := settings.tap && event.Source == "touch_key" && event.SourceCode == 3
+		asr := event.Source == "asr" && event.SourceCode == 6
+		tap := event.Source == "touch_key" && event.SourceCode == 3
 		if event.Type != "wakeup" || (!asr && !tap) {
 			continue
+		}
+		// The MCU owns power wakeup. Keep a voice-only safeguard for old
+		// firmware or events queued before a new policy reaches the MCU.
+		if s.wakeupMode != nil {
+			mode := s.wakeupMode()
+			if (asr && mode == wakeup.DoubleTap) || (tap && mode == wakeup.Keyword) {
+				continue
+			}
 		}
 		received, err := time.Parse(time.RFC3339Nano, event.ReceivedAt)
 		maxAge := mcuVoiceWakeupMaxAge

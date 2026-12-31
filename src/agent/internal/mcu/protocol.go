@@ -26,6 +26,7 @@ const (
 	SuspendPrepare  byte = 0x0d
 	SuspendResume   byte = 0x0e
 	SetCharging     byte = 0x0f
+	SetWakeupMode   byte = 0x10
 	Success         byte = 0
 	Busy            byte = 1
 	Invalid         byte = 2

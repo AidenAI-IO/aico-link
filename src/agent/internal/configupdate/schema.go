@@ -486,8 +486,7 @@ type Agent struct {
 	VoiceSpeakerModelDir           string  `json:"voice_speaker_model_dir"`
 	VoiceSpeakerStoreDir           string  `json:"voice_speaker_store_dir"`
 	VoiceSpeakerMaxProfiles        int     `json:"voice_speaker_max_profiles"`
-	TapWakeupEnabled               bool    `json:"tap_wakeup_enabled"`
-	KeywordWakeupEnabled           bool    `json:"keyword_wakeup_enabled"`
+	WakeupMode                     *string `json:"wakeup_mode"`
 	KeepWakeup                     bool    `json:"keep_wakeup"`
 	SleepIdleMinutes               *int    `json:"sleep_idle_minutes"`
 	MCPEnabled                     bool    `json:"mcp_enabled"`
@@ -734,8 +733,7 @@ func (d Config) ToAgentConfig() agent.Config {
 		VoiceSpeakerModelDir:           d.Agent.VoiceSpeakerModelDir,
 		VoiceSpeakerStoreDir:           d.Agent.VoiceSpeakerStoreDir,
 		VoiceSpeakerMaxProfiles:        d.Agent.VoiceSpeakerMaxProfiles,
-		TapWakeupEnabled:               boolPtr(d.Agent.TapWakeupEnabled),
-		KeywordWakeupEnabled:           boolPtr(d.Agent.KeywordWakeupEnabled),
+		WakeupMode:                     d.Agent.WakeupMode,
 		KeepWakeup:                     d.Agent.KeepWakeup,
 		SleepIdleMinutes:               d.Agent.SleepIdleMinutes,
 		MCPEnabled:                     boolPtr(d.Agent.MCPEnabled),
@@ -1156,8 +1154,7 @@ func FromAgentConfig(cfg agent.Config) Config {
 			VoiceSpeakerModelDir:           speakerPathOrDefault(cfg.VoiceSpeakerModelDir, agent.DefaultSpeakerModelDir()),
 			VoiceSpeakerStoreDir:           speakerPathOrDefault(cfg.VoiceSpeakerStoreDir, agent.DefaultSpeakerStoreDir()),
 			VoiceSpeakerMaxProfiles:        cfg.VoiceSpeakerMaxProfilesOrDefault(),
-			TapWakeupEnabled:               cfg.TapWakeupEnabledOrDefault(),
-			KeywordWakeupEnabled:           cfg.KeywordWakeupEnabledOrDefault(),
+			WakeupMode:                     new(cfg.WakeupModeOrDefault()),
 			KeepWakeup:                     cfg.KeepWakeup,
 			SleepIdleMinutes:               new(cfg.SleepIdleMinutesOrDefault()),
 			MCPEnabled:                     cfg.MCPEnabledOrDefault(),

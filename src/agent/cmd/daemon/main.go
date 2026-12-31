@@ -601,7 +601,7 @@ func runWakeupModeWithLifecycle(cfg agent.Config, dialog audioDialogRunner, runt
 		defer voice.SetRealtimeVoiceActivation(nil)
 	}
 
-	logging.Infof("agent", "ready", "Waiting for wakeup event (%s)... Ctrl+C to quit", wakeupReadyLabel(cfg))
+	logging.Infof("agent", "ready", "Waiting for wakeup event (%s)... Ctrl+C to quit", wakeupReadyLabel())
 
 	for {
 		if reloadRequested(reload) {
@@ -698,7 +698,7 @@ func runLegacyWakeupMode(cfg agent.Config, dialog audioDialogRunner, runtime *ag
 	}
 	defer stopWakeupWatchers(watchers)
 
-	logging.Infof("agent", "ready", "Waiting for wakeup event (%s)... Ctrl+C to quit", wakeupReadyLabel(cfg))
+	logging.Infof("agent", "ready", "Waiting for wakeup event (%s)... Ctrl+C to quit", wakeupReadyLabel())
 
 	pendingWakeup := false
 	for {
@@ -757,23 +757,14 @@ func runLegacyWakeupMode(cfg agent.Config, dialog audioDialogRunner, runtime *ag
 	}
 }
 
-func wakeupReadyLabel(cfg agent.Config) string {
+func wakeupReadyLabel() string {
 	if usesLegacyGPIOVoiceWakeup() {
 		return "GPIO 33/32"
 	}
-	if !cfg.KeywordWakeupEnabledOrDefault() {
-		if cfg.TapWakeupEnabledOrDefault() {
-			return "MCU touch key"
-		}
-		return "MCU voice wakeup disabled"
-	}
 	if !mcuServiceSocketAvailable(resolveMCUServiceSocket()) {
-		return "MCU ASR (socket unavailable)"
+		return "MCU wakeup (socket unavailable)"
 	}
-	if cfg.TapWakeupEnabledOrDefault() {
-		return "MCU ASR or touch key"
-	}
-	return "MCU ASR; double-tap wakeup disabled"
+	return "MCU wakeup"
 }
 
 func runSingleTurnSTTWakeupMode(cfg agent.Config, dialog audioDialogRunner, runtime *agent.Runtime, sigChan chan os.Signal, newWatcher voiceWakeupWatcherFactory, reload ...<-chan struct{}) {
@@ -791,7 +782,7 @@ func runSingleTurnSTTWakeupMode(cfg agent.Config, dialog audioDialogRunner, runt
 	}
 	defer stopWakeupWatchers(watchers)
 
-	logging.Infof("agent", "ready", "Waiting for wakeup event (%s)... Ctrl+C to quit", wakeupReadyLabel(cfg))
+	logging.Infof("agent", "ready", "Waiting for wakeup event (%s)... Ctrl+C to quit", wakeupReadyLabel())
 
 	var nextTurn *pendingVoiceTurn
 	var pendingTurnContext agent.VoiceTurnContext
