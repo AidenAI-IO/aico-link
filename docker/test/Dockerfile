@@ -60,14 +60,14 @@ RUN mkdir -p /usr/local/lib/docker/cli-plugins \
     && ln -s /usr/bin/docker-compose /usr/local/lib/docker/cli-plugins/docker-compose \
     && docker compose version
 
-RUN curl -fsSL --retry 3 --connect-timeout 20 \
+RUN curl -fsSL --retry 3 --retry-all-errors --connect-timeout 20 \
         "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz" \
         -o /tmp/go.tar.gz \
     && echo "${GO_SHA256}  /tmp/go.tar.gz" | sha256sum -c - \
     && tar -C /usr/local -xzf /tmp/go.tar.gz \
     && rm /tmp/go.tar.gz
 
-RUN curl -fsSL --retry 3 --connect-timeout 20 \
+RUN curl -fsSL --retry 3 --retry-all-errors --connect-timeout 20 \
         "https://nodejs.org/dist/${NODE_VERSION}/node-${NODE_VERSION}-linux-x64.tar.xz" \
         -o /tmp/node.tar.xz \
     && echo "${NODE_SHA256}  /tmp/node.tar.xz" | sha256sum -c - \
