@@ -171,7 +171,9 @@ Clearing the conversation history (`/api/clear`) clears the feed, feedback, dele
 
 In **For you** in the Agent Web UI, select Like or Dislike to react. Select the same button again to undo. The item stays visible. Older items without `feedback_topic` default to `unclassified`.
 
-The model sees authorized feedback on the 20 newest live items, including unclassified items. Feedback on an unclassified item applies only to that item until a content update assigns a concrete topic. It can then contribute to `feed_preferences` for the rest of the original 30-day window. After 30 days the reaction remains visible only in the client.
+The model sees authorized feedback on the 20 newest live items, including unclassified items. Feedback on an unclassified item applies only to that item until a content update assigns a concrete topic. It can then contribute to `feed_preferences` for the rest of the original 30-day window.
+
+Once a reaction is 30 days old, the board excludes it from model input and preference scoring. The reaction stays stored and visible while the item is live. If a discovery still has a Dislike, updating the same item ID cannot requeue its notification, even after 30 days.
 
 The board saves reactions immediately and applies current source permissions at the next model evaluation. Feedback does not trigger an extra evaluation. Required actions, deadlines and risks take precedence. On updates, individual feedback takes priority over topic preferences. When `discovery.overall` is `less`, the model should add a discovery only for a strong match. See [Proactive Feed Feedback](proactive-feed-feedback.md).
 
