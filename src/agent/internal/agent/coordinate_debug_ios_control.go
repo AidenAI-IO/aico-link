@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"time"
+	"unicode/utf16"
 
 	"aico-agent/internal/agent/mnk"
 	"aico-agent/internal/ble"
@@ -53,9 +54,20 @@ type iosControlRequest struct {
 	Keys    []string `json:"keys"`
 }
 
-func (r iosControlRequest) valid() bool {
+func (r iosControlRequest) valid(wda bool) bool {
 	if !r.validFrame() || r.CropBlackBars {
 		return false
+	}
+	if wda {
+		if !wdaPeer.MatchString(r.Peer) || (r.Source != "sck" && r.Source != "airplay" && r.Source != "replaykit") {
+			return false
+		}
+		if r.Type == "keyboard_text" {
+			return r.X == nil && r.Y == nil && r.EndX == nil && r.EndY == nil && len(r.Keys) == 0 && mnk.ValidateInsertionText(r.Text) == nil && len(utf16.Encode([]rune(r.Text))) <= 512
+		}
+		if r.Type == "keyboard_tap" && (len(r.Keys) != 1 || (r.Keys[0] != "enter" && r.Keys[0] != "tab" && r.Keys[0] != "backspace" && r.Keys[0] != "delete")) {
+			return false
+		}
 	}
 	if r.Type == "keyboard_text" || r.Type == "keyboard_tap" {
 		return r.X == nil && r.Y == nil && r.EndX == nil && r.EndY == nil && validateCoordinateKeyboardEvent(coordinatePointerEvent{Type: r.Type, Keys: r.Keys, Text: r.Text}) == nil
@@ -88,6 +100,34 @@ func (p *iosCaptureInput) send(ctx context.Context, r iosControlRequest) error {
 	case "keyboard_text":
 		return p.text.KeyboardText(ctx, r.Text)
 	}
+	return sendPreviewTouch(ctx, p, r)
+}
+
+func (c *wdaClient) send(ctx context.Context, r iosControlRequest) error {
+	input := c.input(r.Peer)
+	switch r.Type {
+	case "home":
+		return input.SystemAction(ctx, "home")
+	case "app_switch":
+		return input.TouchActions(ctx, []mnk.TouchAction{
+			{Type: "touch_down", Point: &mnk.Point{X: 500, Y: 1000}},
+			{Type: "move_to", Point: &mnk.Point{X: 500, Y: 500}, DurationMs: 350},
+			{Type: "wait", DurationMs: 250}, {Type: "touch_up"},
+		})
+	case "keyboard_tap":
+		return input.Keypress(ctx, r.Keys)
+	case "keyboard_text":
+		return input.InsertText(ctx, r.Text, false)
+	}
+	return sendPreviewTouch(ctx, input, r)
+}
+
+type previewTouchProvider interface {
+	mnk.Provider
+	SwipeWithDuration(context.Context, [][2]float64, string, int) error
+}
+
+func sendPreviewTouch(ctx context.Context, p previewTouchProvider, r iosControlRequest) error {
 	x, y := float64(*r.X), float64(*r.Y)
 	switch r.Type {
 	case "double_tap":
@@ -144,7 +184,8 @@ func (s *Server) handleIOSControl(w http.ResponseWriter, r *http.Request) {
 	if !s.readCoordinateDebugRequest(w, r, &req) {
 		return
 	}
-	if !req.valid() {
+	wda := s.wdaControl()
+	if !req.valid(wda != nil) {
 		writeCoordinateDebugTapError(w, 400, "Invalid phone action, coordinates or portrait frame.")
 		return
 	}
@@ -156,7 +197,7 @@ func (s *Server) handleIOSControl(w http.ResponseWriter, r *http.Request) {
 	defer release()
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
-	if !s.iosPeerReady(ctx, req.Peer) {
+	if wda == nil && !s.iosPeerReady(ctx, req.Peer) {
 		writeCoordinateDebugTapError(w, 409, "Check the paired phone and Bluetooth HID connection.")
 		return
 	}
@@ -165,7 +206,7 @@ func (s *Server) handleIOSControl(w http.ResponseWriter, r *http.Request) {
 		writeCoordinateDebugTapError(w, 409, "Screen changed or expired. Refresh before sending input.")
 		return
 	}
-	if !s.recoverPreviewPointer(ctx, req.Peer) {
+	if wda == nil && !s.recoverPreviewPointer(ctx, req.Peer) {
 		writeCoordinateDebugTapError(w, 409, "Check the paired phone and previous contact release.")
 		return
 	}
@@ -174,7 +215,12 @@ func (s *Server) handleIOSControl(w http.ResponseWriter, r *http.Request) {
 		writeCoordinateDebugTapError(w, 409, "Screen changed during pointer recovery. Refresh before sending input.")
 		return
 	}
-	if err := s.iosInput.send(r.Context(), req); err != nil {
+	if wda != nil {
+		if err := wda.send(r.Context(), req); err != nil {
+			writeCoordinateDebugTapError(w, 502, "WDA input blocked or unverified. Check the iPhone and any open alert before retrying.")
+			return
+		}
+	} else if err := s.iosInput.send(r.Context(), req); err != nil {
 		writeCoordinateDebugTapError(w, 502, "BLE action outcome unknown. Check the phone before retrying.")
 		return
 	}

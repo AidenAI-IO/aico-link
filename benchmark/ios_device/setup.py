@@ -52,7 +52,13 @@ def main(argv=None):
     parser.add_argument("--probe-app", action="store_true", help="Build the permission test app instead of WDA")
     parser.add_argument("--bundle-id", help="Custom app/runner bundle identifier")
     parser.add_argument("--install", action="store_true", help="Install the resulting signed app")
+    parser.add_argument("--wireless-runner", action="store_true",
+                        help="Add the paired sandbox channel to Appium WDA 16.15.3")
+    parser.add_argument("--local-signing", action="store_true",
+                        help="Use existing Xcode signing assets without requesting profile updates or device registration")
     args = parser.parse_args(argv)
+    if args.wireless_runner and args.probe_app:
+        parser.error("--wireless-runner requires WDA")
     output = args.output.resolve()
     if output.exists():
         parser.error("output must be a new dedicated directory")
@@ -73,17 +79,40 @@ def main(argv=None):
         shutil.copytree(args.wda_source, source, ignore=shutil.ignore_patterns(".git", "build", "DerivedData"))
         project = source / "WebDriverAgent.xcodeproj"
         pbx = project / "project.pbxproj"
-        bundle = args.bundle_id or "io.aiden.aico.WebDriverAgentRunner"
+        if args.wireless_runner:
+            runner = source / "WebDriverAgentRunner/UITestingUITests.m"
+            marker = "  [webServer startServing];"
+            code = runner.read_text()
+            if code.count(marker) != 1:
+                parser.error("Expected Appium WDA 16.15.3 testRunner entry point")
+            shutil.copyfile(Path(__file__).with_name("AicoWDAChannel.h"), runner.with_name("AicoWDAChannel.h"))
+            runner.write_text('#import "AicoWDAChannel.h"\n' + code.replace(marker, '  if (!AicoStartWDAChannel()) { return; }\n' + marker))
+            # WDA 16.15.3 converts even a JPEG from XCTest back to PNG. Preserve
+            # the original JPEG for full-size captures on this private channel.
+            capture = source / "WebDriverAgentLib/Utilities/FBScreenshot.m"
+            encode = "  return [[[FBImageProcessor alloc] init] scaledImageWithData:screenshotData"
+            code = capture.read_text()
+            if code.count(encode) != 1:
+                parser.error("Expected Appium WDA 16.15.3 screenshot encoder")
+            fast_path = """  if (scale == SCREENSHOT_SCALE && [uti isEqual:UTTypeJPEG] &&
+      NSProcessInfo.processInfo.environment[@"AICO_WDA_CHANNEL"]) {
+    return screenshotData;
+  }
+"""
+            capture.write_text(code.replace(encode, fast_path + encode))
+        default_bundle = "io.aiden.aico.WirelessWDARunner" if args.wireless_runner else "io.aiden.aico.WebDriverAgentRunner"
+        bundle = args.bundle_id or default_bundle
         original = "PRODUCT_BUNDLE_IDENTIFIER = com.facebook.WebDriverAgentRunner;"
         if original not in pbx.read_text():
             parser.error("WDA source does not contain the expected runner bundle setting; use an unmodified checkout")
         pbx.write_text(pbx.read_text().replace(original, f"PRODUCT_BUNDLE_IDENTIFIER = {json.dumps(bundle)};"))
         scheme, action, app_name = "WebDriverAgentRunner", "build-for-testing", "WebDriverAgentRunner-Runner.app"
+    updates = [] if args.local_signing else ["-allowProvisioningUpdates", "-allowProvisioningDeviceRegistration"]
     subprocess.run(["xcrun", "xcodebuild", "-project", str(project), "-scheme", scheme,
                     "-configuration", "Debug", "-destination", "id=" + args.udid,
                     "-derivedDataPath", str(output / "DerivedData"),
                     "DEVELOPMENT_TEAM=" + args.team_id, "CODE_SIGN_STYLE=Automatic",
-                    "-allowProvisioningUpdates", "-allowProvisioningDeviceRegistration", action], check=True)
+                    *updates, action], check=True)
     app = output / "DerivedData/Build/Products/Debug-iphoneos" / app_name
     if args.install:
         subprocess.run(["xcrun", "devicectl", "device", "install", "app", "--device", args.udid, str(app)], check=True)

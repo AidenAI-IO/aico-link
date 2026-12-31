@@ -7,6 +7,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"strings"
 )
 
 // handleDebug serves the device diagnostics workspace.
@@ -17,7 +18,12 @@ func (s *Server) handleDebug(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if s.link().active() {
-		serveIOSPage(w, false)
+		s.serveIOSPage(w, false)
+		return
+	}
+	if s.wdaControl() != nil {
+		w.Header().Set("Cache-Control", "no-store")
+		io.WriteString(w, strings.Replace(debugHTML, `data-page="debug"`, `data-page="debug" data-wda="true"`, 1))
 		return
 	}
 	w.Write([]byte(debugHTML))

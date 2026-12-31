@@ -23,6 +23,7 @@ class IOSDevice:
         self.policy = policy or PermissionPolicy()
         self.lock = threading.RLock()
         self.auto_attempted = set()
+        self.wireless_quality = None
         caps = {"shouldTerminateApp": False, "defaultAlertAction": ""}
         response = transport.request("POST", "/session", {"capabilities": {"alwaysMatch": caps}})
         value = response.get("value")
@@ -44,6 +45,17 @@ class IOSDevice:
     def _unlocked(self):
         if self._call("GET", "/wda/locked"):
             raise IOSDeviceError("device_locked", "Unlock the iPhone to use the direct iOS bridge.")
+
+    def has_alert(self):
+        """One read is enough to block a gesture. Only UI inspection needs labels."""
+        with self.lock:
+            try:
+                self._call("GET", "/alert/text")
+                return True
+            except IOSDeviceError as exc:
+                if exc.code != "no_alert":
+                    raise
+                return False
 
     def read_alert(self):
         with self.lock:
@@ -99,9 +111,22 @@ class IOSDevice:
 
         with self.lock:
             self.apply_permission_policy()
+            # WDA offers two JPEG presets, ~25% and ~80%. Request the
+            # closest on the phone to avoid decoding full frames on armhf.
+            if getattr(self.transport, "wifi", False):
+                preset = 2 if quality <= 50 else 1
+                if preset != self.wireless_quality:
+                    self._call("POST", "/appium/settings", {"settings": {"screenshotQuality": preset}})
+                    self.wireless_quality = preset
             encoded = self._call("GET", "/screenshot")
             try:
-                image = Image.open(io.BytesIO(base64.b64decode(encoded, validate=True)))
+                raw = base64.b64decode(encoded, validate=True)
+                image = Image.open(io.BytesIO(raw))
+                # Reuse the phone's JPEG for ordinary wireless
+                # frames. A full decode plus RGB copy costs ~24 MB on armhf.
+                if (self.wireless_quality is not None
+                        and image.format == "JPEG" and raw.endswith(b"\xff\xd9")):
+                    return raw, image.width, image.height
                 image.load()
             except (ValueError, TypeError, OSError) as exc:
                 raise IOSDeviceError("capture_failed", "WDA did not return a valid screenshot.") from exc

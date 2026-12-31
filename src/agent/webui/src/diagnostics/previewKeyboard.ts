@@ -32,6 +32,7 @@ export function attachPreviewKeyboard(
   view: Callbacks,
   touching: () => boolean,
 ) {
+  const wda = peer.startsWith("wda:");
   const events = new AbortController();
   const options = { signal: events.signal };
   const queue: Action[] = [];
@@ -68,7 +69,7 @@ export function attachPreviewKeyboard(
     const { source, frame_seq, width, height } = frame;
     request = new AbortController();
     const current = request;
-    const timeout = setTimeout(() => current.abort(), 8000);
+    const timeout = setTimeout(() => current.abort(), wda ? 32000 : 8000);
     view.typing?.(true);
     view.status("Typing…");
     try {
@@ -116,9 +117,24 @@ export function attachPreviewKeyboard(
     queue.push(...actions);
     void flush();
   }
-  const unsupported =
-    "Use an English keyboard here. Enter other text with the phone keyboard.";
+  const unsupported = wda
+    ? "Use the text box for an input method."
+    : "Use an English keyboard here. Enter other text with the phone keyboard.";
   function text(value: string) {
+    if (wda) {
+      if (!value || value.length > 512) {
+        view.status("Paste up to 512 characters at a time.");
+        return;
+      }
+      const tail = queue.at(-1);
+      if (
+        tail?.type === "keyboard_text" &&
+        tail.text.length + value.length <= 512
+      )
+        tail.text += value;
+      else enqueue([{ type: "keyboard_text", text: value }]);
+      return;
+    }
     if (!value || /[^ -~]/.test(value)) {
       view.status(unsupported);
       return;
@@ -167,6 +183,13 @@ export function attachPreviewKeyboard(
       const key = keys[e.key];
       if (!key) return;
       e.preventDefault();
+      if (
+        wda &&
+        (e.shiftKey || !["enter", "tab", "backspace", "delete"].includes(key))
+      ) {
+        view.status("WDA supports Enter, Tab and Backspace.");
+        return;
+      }
       enqueue([
         { type: "keyboard_tap", keys: e.shiftKey ? ["shift", key] : [key] },
       ]);

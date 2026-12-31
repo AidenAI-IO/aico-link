@@ -772,6 +772,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/coordinate-debug/ios-frame", modeHandler(true, s.handleIOSFrame))
 	mux.HandleFunc("/api/coordinate-debug/android-pointer", modeHandler(true, s.handleAndroidPointer))
 	mux.HandleFunc("/api/coordinate-debug/ios-pinch", modeHandler(true, s.handleIOSPinch))
+	mux.HandleFunc("/api/debug/coordinate/ios-alert", s.handleIOSAlert)
 	mux.HandleFunc("/api/debug/coordinate/ios-control", modeHandler(true, s.handleIOSControl))
 	mux.HandleFunc("/api/debug/coordinate/tap", modeHandler(false, s.handleCoordinateDebugTap))
 	mux.HandleFunc("/api/coordinate-debug/tap", modeHandler(false, s.handleCoordinateDebugTap))

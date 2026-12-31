@@ -666,6 +666,7 @@ export const messages: Record<string, Record<string, string>> = {
     'config.fields.hid.keyboard_layout.options.qwertz': 'QWERTZ',
     'config.fields.hid.input_backend.label': 'Input backend',
     'config.fields.hid.input_backend.options.hid': 'Bluetooth HID',
+    'config.fields.hid.input_backend.options.wda': 'iOS · WebDriverAgent',
     'config.fields.hid.input_backend.options.adb': 'ADB',
     'config.fields.model.api_mode.label': 'Conversation API',
     'config.fields.model.api_mode.help':
@@ -2108,6 +2109,7 @@ export const messages: Record<string, Record<string, string>> = {
     'config.fields.hid.keyboard_layout.options.qwertz': 'QWERTZ',
     'config.fields.hid.input_backend.label': '输入后端',
     'config.fields.hid.input_backend.options.hid': 'Bluetooth HID',
+    'config.fields.hid.input_backend.options.wda': 'iOS · WebDriverAgent',
     'config.fields.hid.input_backend.options.adb': 'ADB',
     'config.fields.model.api_mode.label': '对话接口',
     'config.fields.model.api_mode.help':

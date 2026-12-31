@@ -24,6 +24,7 @@ export function IOSPreview() {
     !!stats && !paused && !hidden,
     backend,
     portrait,
+    !hidden && !paused,
   );
   const { peer } = control;
   async function send(action: object, gestureFrame?: Frame) {
@@ -42,14 +43,17 @@ export function IOSPreview() {
     setBusy(true);
     setMessage("");
     try {
-      const result = await sendIOSControl(AbortSignal.timeout(8000), {
-        ...action,
-        peer,
-        source,
-        frame_seq,
-        width,
-        height,
-      });
+      const result = await sendIOSControl(
+        AbortSignal.timeout(control.wda ? 32000 : 8000),
+        {
+          ...action,
+          peer,
+          source,
+          frame_seq,
+          width,
+          height,
+        },
+      );
       if (!result.ok) setMessage(result.error || "Action failed.");
       else {
         setMessage("Sent");
@@ -297,7 +301,7 @@ export function IOSPreview() {
                   : backend
                     ? "IPHONE"
                     : "PHONE"}{" "}
-                · {peer ? "BLE CONTROL" : "PREVIEW"}
+                · {control.wda ? "WDA" : peer ? "BLE CONTROL" : "PREVIEW"}
               </span>
             </div>
           </div>
@@ -328,6 +332,7 @@ export function IOSPreview() {
           </button>
         </div>
         <div className="ios-stage">
+          {control.alert}
           <div className="ios-surface" hidden={!stats}>
             <canvas
               hidden={!stats}
@@ -376,7 +381,7 @@ export function IOSPreview() {
             onSubmit={(e) => {
               e.preventDefault();
               if (!text || disabled) return;
-              if (/[^ -~]/.test(text)) {
+              if (!control.wda && /[^ -~]/.test(text)) {
                 setMessage("Use the phone keyboard for non-ASCII text.");
                 return;
               }
@@ -387,8 +392,10 @@ export function IOSPreview() {
           >
             <input
               aria-label="Keyboard text"
-              placeholder="ASCII text · 16 max"
-              maxLength={16}
+              placeholder={
+                control.wda ? "Text · 512 max" : "ASCII text · 16 max"
+              }
+              maxLength={control.wda ? 512 : 16}
               disabled={disabled}
               value={text}
               onChange={(e) => setText(e.currentTarget.value)}

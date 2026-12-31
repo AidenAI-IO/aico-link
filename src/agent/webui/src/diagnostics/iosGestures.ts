@@ -211,6 +211,10 @@ export function attachIOSGestures(
   }
   function begin(kind: Input, points: Pair) {
     clearTimeout(touchDelay);
+    if (peer.startsWith("wda:")) {
+      reset("Use the iPhone for pinch gestures.");
+      return;
+    }
     if (sending || pinch || keyboard.busy() || !view.frame()) return;
     input = kind;
     first = undefined;

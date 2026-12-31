@@ -95,7 +95,7 @@ class FakeWDA:
             Image.new("RGB", (117, 253)).save(output, format="PNG")
             return {"value": base64.b64encode(output.getvalue()).decode()}
         if path == "/status" or any(path.endswith(route) for route in (
-                "/wda/tap", "/wda/doubleTap", "/wda/touchAndHold", "/wda/dragfromtoforduration",
+                "/appium/settings", "/wda/tap", "/wda/doubleTap", "/wda/touchAndHold", "/wda/dragfromtoforduration",
                 "/wda/keys", "/clear", "/alert/accept", "/actions", "/source")):
             return {"value": {}}
         raise AssertionError(f"Unsupported WDA route: {method} {path}")
@@ -492,3 +492,198 @@ def test_http_alert_selection_obeys_task_lease_and_rejects_stale_prompts(device)
         assert sent == [("POST", "/session/test-session/wda/pressButton")]
     finally:
         bridge.stop()
+
+
+def test_install_wireless_runner_with_existing_signing(tmp_path, monkeypatch):
+    source = tmp_path / "wda"
+    project = source / "WebDriverAgent.xcodeproj"
+    project.mkdir(parents=True)
+    (project / "project.pbxproj").write_text("PRODUCT_BUNDLE_IDENTIFIER = com.facebook.WebDriverAgentRunner;")
+    entry = source / "WebDriverAgentRunner/UITestingUITests.m"
+    entry.parent.mkdir()
+    entry.write_text("  [webServer startServing];")
+    capture = source / "WebDriverAgentLib/Utilities/FBScreenshot.m"
+    capture.parent.mkdir(parents=True)
+    capture.write_text("  return [[[FBImageProcessor alloc] init] scaledImageWithData:screenshotData")
+    commands = []
+    monkeypatch.setattr("ios_device.setup.subprocess.run", lambda command, **kwargs: commands.append(command))
+    output = tmp_path / "external-build"
+    setup_main(["--team-id", "TEST", "--udid", "phone", "--wda-source", str(source), "--output", str(output),
+                "--bundle-id", "test.Wireless", "--local-signing", "--wireless-runner", "--install"])
+    assert entry.read_text() == "  [webServer startServing];"
+    assert "AICO_WDA_CHANNEL" not in capture.read_text()
+    assert "AICO_WDA_CHANNEL" in (output / "WebDriverAgent/WebDriverAgentLib/Utilities/FBScreenshot.m").read_text()
+    assert "AicoStartWDAChannel()" in (output / "WebDriverAgent/WebDriverAgentRunner/UITestingUITests.m").read_text()
+    assert not any(arg.startswith("-allowProvisioning") for arg in commands[0])
+    assert "test.Wireless" in (output / "WebDriverAgent/WebDriverAgent.xcodeproj/project.pbxproj").read_text()
+    assert commands[1][:-1] == ["xcrun", "devicectl", "device", "install", "app", "--device", "phone"]
+    assert commands[1][-1].endswith("WebDriverAgentRunner-Runner.app")
+
+
+@pytest.mark.parametrize("args", [
+    ["--wifi"], ["--wifi", "--udid", "phone"], ["--wifi", "--xctrunner", "auto"],
+    ["--link-control", "--permission-policy", "rules.json"], ["--link-control", "--task-id", "other"],
+])
+def test_wireless_cli_rejects_ambiguous_modes(args):
+    from ios_device.__main__ import main
+    with pytest.raises(SystemExit) as error:
+        main(args)
+    assert error.value.code == 2
+
+
+def test_wifi_probe_reads_frame_without_prompt_policy(monkeypatch, capsys):
+    from ios_device import __main__ as cli
+    wda = FakeWDA()
+    wda.runner = None
+    wda.wifi = True
+    closed = []
+    wda.close = lambda: closed.append(True)
+    def open_device(udid, runner, **kwargs):
+        assert (udid, runner, kwargs["wifi"]) == ("phone", "runner", True)
+        return wda
+    monkeypatch.setattr(cli, "USBTransport", open_device)
+    assert cli.main(["--wifi", "--udid", "phone", "--xctrunner", "runner", "--probe",
+                     "--permission-policy", "nonexistent.json"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["width"] == 117 and result["height"] == 253 and result["screenshot_bytes"] > 0
+    assert not result["permission_policy_enabled"] and closed == [True]
+    assert [path for method, path, _ in wda.calls if method == "POST"] == [
+        "/session", "/session/test-session/appium/settings"]
+
+
+def test_paired_runner_channel_serializes_and_never_replays():
+    from ios_device.wifi import WirelessClient
+
+    class Files:
+        def __init__(self):
+            self.sent = []
+            self.fail = False
+
+        async def set_file_contents(self, path, data):
+            assert path == "tmp/isolated/pending"
+            self.pending = json.loads(data)
+            await asyncio.sleep(0)
+
+        async def rename(self, old, new):
+            assert (old, new) == ("tmp/isolated/pending", "tmp/isolated/request")
+            self.sent.append(self.pending)
+
+        async def stat(self, path):
+            assert path == "tmp/isolated/response"
+            if self.fail:
+                raise TimeoutError()
+            self.reply = json.dumps({"value": self.sent[-1]["path"]}).encode()
+            return {"st_ifmt": "S_IFREG", "st_size": len(self.reply)}
+
+        async def fopen(self, path):
+            return path
+
+        async def fread(self, handle, size):
+            return self.reply[:size]
+
+        async def fclose(self, handle):
+            assert handle == "tmp/isolated/response"
+
+        async def rm_single(self, path):
+            assert path == "tmp/isolated/response"
+
+    async def run():
+        files = Files()
+        client = WirelessClient(files, "tmp/isolated")
+        replies = await asyncio.gather(client._request_json("GET", "/status"),
+                                       client._request_json("GET", "/screenshot"))
+        assert [item["value"] for item in replies] == ["/status", "/screenshot"]
+        files.fail = True
+        with pytest.raises(TimeoutError):
+            await client._request_json("POST", "/tap", {"x": 1, "y": 2})
+        with pytest.raises(RuntimeError, match="Restart"):
+            await client._request_json("GET", "/status")
+        assert len(files.sent) == 3
+        assert files.sent[-1] == {"method": "POST", "path": "/tap", "body": {"x": 1, "y": 2}}
+
+    asyncio.run(run())
+
+
+def test_wifi_screenshot_preserves_jpeg_and_only_changes_quality_when_needed():
+    jpeg = io.BytesIO()
+    Image.new("RGB", (117, 253)).save(jpeg, format="JPEG", quality=83)
+
+    class WirelessWDA(FakeWDA):
+        wifi = True
+
+        def request(self, method, path, payload=None):
+            if path.endswith("/screenshot"):
+                return {"value": base64.b64encode(jpeg.getvalue()).decode()}
+            return super().request(method, path, payload)
+
+    wda = WirelessWDA()
+    device = IOSDevice(wda)
+    for quality in (20, 20, 85):
+        assert device.screenshot_jpeg(quality) == (jpeg.getvalue(), 117, 253)
+    assert [payload["settings"]["screenshotQuality"] for _, path, payload in wda.calls
+            if path.endswith("/appium/settings")] == [2, 1]
+
+
+def test_link_control_hidden_location_prompt_and_native_input(device):
+    from ios_device.server import link_handler
+    bridge = IOSServer(device, port=0, action_settle_sec=0, handler_factory=link_handler)
+    endpoint = bridge.start()
+    agent = "aico-link-wda"
+
+    def request(path, body=None, task=agent, status=200):
+        req = urllib.request.Request(endpoint + path, data=None if body is None else json.dumps(body).encode(),
+                                     headers={"benchmark-task-id": task, "Content-Type": "application/json"})
+        if status != 200:
+            with pytest.raises(urllib.error.HTTPError) as error:
+                urllib.request.urlopen(req, timeout=3)
+            assert error.value.code == status
+            return
+        with urllib.request.urlopen(req, timeout=3) as response:
+            return json.load(response)
+
+    alert, mnk = "/link/api/ios/alert", "/link/api/providers/mnk"
+    phone = device.transport
+    try:
+        request("/api/tools", status=404)
+        request("/api/providers/screenshot", {}, status=404)
+        request(alert, task="", status=409)
+        request(mnk, task="ios-device", status=409)
+        assert request(mnk)["capabilities"]["insert_text"]
+        phone.alert = {"text": "允许地图使用你的位置？", "buttons": ["允许一次", "使用 App 时允许", "不允许"]}
+        snapshot = request(alert)["data"]
+        assert snapshot["text"] == phone.alert["text"] and snapshot["buttons"] == phone.alert["buttons"]
+        peer = snapshot["peer"]
+        selection = {"alert_id": snapshot["alert_id"], "button": "允许一次"}
+        tap = {"operation": "click", "click": {"x": 100, "y": 300}}
+        request(mnk, tap, peer, 409)
+        request(mnk, tap, agent, 409)
+        request(alert, selection, agent, 409)
+        request(alert, selection, "wda:" + "1"*32, 409)
+        request(alert, {**selection, "button": "允许"}, peer, 400)
+        request(alert, {**selection, "alert_id": "stale"}, peer, 409)
+        assert not any(path.endswith(("/wda/tap", "/alert/accept")) for _, path, _ in phone.calls)
+        assert request(alert, selection, peer)["data"]["dismissed"]
+        request(alert, selection, peer, 409)
+        assert [body for _, path, body in phone.calls if path.endswith("/alert/accept")] == [{"name": "允许一次"}]
+        assert not request(alert)["data"]["present"]
+        assert request(mnk, tap, peer)["success"]
+        assert request(mnk, {"operation": "insert_text", "insert_text": {"text": "上海📍"}})["success"]
+        assert phone.field_text == "上海📍"
+        phone.locked = True
+        request(alert, status=503)
+    finally:
+        bridge.stop()
+
+
+def test_wireless_startup_reports_automation_timeout():
+    from ios_device.wifi import wait_for_channel
+
+    async def messages():
+        yield SimpleNamespace(pid=1, message="Timed out while enabling automation mode.")
+
+    async def missing(_):
+        await asyncio.sleep(0)
+        return False
+
+    with pytest.raises(RuntimeError, match="XCTest timed out enabling UI Automation"):
+        asyncio.run(wait_for_channel(messages(), 1, SimpleNamespace(exists=missing), "tmp/test"))

@@ -729,7 +729,7 @@ func ConfigMeta() ConfigMetadata {
 						Enum:    keyboardLayoutEnumOptions(),
 						Default: defaults.HID.KeyboardLayoutOrDefault()},
 					{Key: "input_backend", Widget: WidgetSelect,
-						Enum:    enumOptions("hid", "adb"),
+						Enum:    enumOptions("hid", "wda", "adb"),
 						Default: defaults.HID.InputBackend},
 					{Key: "keyboard_device", Widget: WidgetText, Default: defaults.HID.KeyboardDevice, Layout: "wide"},
 					{Key: "mouse_device", Widget: WidgetText, Default: defaults.HID.MouseDevice, Layout: "wide"},

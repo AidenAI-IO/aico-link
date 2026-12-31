@@ -451,7 +451,7 @@ provider = "ltvox-local"     # Select "ekho-local" to use Ekho instead
 [advanced_settings.hardware.hid]
 # Keyboard, pointer and media reports use Bluetooth HID.
 # frame_socket = "/run/frame_service/frame_service.sock"
-# input_backend = "hid"         # Bluetooth HID on the board. The adb input backend is for desktop testing.
+# input_backend = "hid"         # hid (Bluetooth), wda (iOS only, requires the local --link-control bridge), adb (desktop testing).
 
 [advanced_settings.runtime]
 # keep_wakeup = false           # Prevent automatic deep sleep while idle

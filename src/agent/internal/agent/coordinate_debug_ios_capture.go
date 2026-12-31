@@ -13,9 +13,12 @@ import (
 	"nhooyr.io/websocket"
 )
 
-func serveIOSPage(w http.ResponseWriter, preview bool) {
+func (s *Server) serveIOSPage(w http.ResponseWriter, preview bool) {
 	page := "debug"
 	html := debugHTML
+	if s.wdaControl() != nil {
+		html = strings.Replace(html, `data-page="debug"`, `data-wda="true" data-page="debug"`, 1)
+	}
 	if preview {
 		page = "ios-preview"
 		html = strings.Replace(html, "<title>Debug", "<title>Video Preview", 1)

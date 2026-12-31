@@ -186,6 +186,9 @@ func (a *FunctionAgent) observationMessagesForStep(step schema.AgentStep) (strin
 
 func screenshotObservationStatusSummary(toolName string, result postActionScreenshotResult) string {
 	var notes []string
+	if caption := result.IOSAlert.caption(); caption != "" {
+		notes = append(notes, caption)
+	}
 	// The image is already cropped to the phone screen, whether the crop came
 	// from the companion app's reported screen or from black-border detection,
 	// so its size is the frame every touch coordinate refers to.

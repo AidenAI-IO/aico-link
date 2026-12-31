@@ -70,6 +70,7 @@ export function CoordinatePanel({ active }: { active: boolean }) {
     ios && active && !!frame?.meta.frame_seq,
     frame?.meta.capture_backend,
     !!frame && frame.meta.width < frame.meta.height,
+    active,
   );
   const [status, setStatus] = useState("");
   const [tapStatus, setTapStatus] = useState("");
@@ -319,7 +320,7 @@ export function CoordinatePanel({ active }: { active: boolean }) {
     setTapStatus("Sending action...");
     const timeout = setTimeout(
       () => controller.abort(new Error("Action timed out")),
-      state.grounding ? 55000 : 20000,
+      state.grounding || control.wda ? 55000 : 20000,
     );
     operation.current.timeout = timeout;
     let acknowledged = false;
@@ -553,7 +554,8 @@ export function CoordinatePanel({ active }: { active: boolean }) {
               <option value="long_press">Long press</option>
             </select>
           </div>
-          {ios && control.toggle}
+          {(ios || control.wda) && control.toggle}
+          {control.alert}
           <button className="debug-button" disabled={!frame} onClick={show}>
             Show marker
           </button>

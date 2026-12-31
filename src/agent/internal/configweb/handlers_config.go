@@ -142,8 +142,8 @@ func (s *Server) handleConfigTest(w http.ResponseWriter, r *http.Request) {
 		backend = normalizeInputBackend(backend)
 		for _, key := range []string{"keyboard_device", "mouse_device", "android_keyboard_device"} {
 			path, _ := stringValue(key)
-			if backend == "adb" {
-				add(key, true, "skipped when input_backend=adb")
+			if backend == "adb" || backend == "wda" {
+				add(key, true, "skipped when input_backend="+backend)
 				continue
 			}
 			if path == "" {

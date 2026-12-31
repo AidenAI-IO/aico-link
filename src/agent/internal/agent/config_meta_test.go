@@ -388,7 +388,7 @@ func TestConfigMeta_NonRegistryEnumsMatchValidation(t *testing.T) {
 
 	// hid.input_backend enum must match Validate()'s accepted set.
 	inputBackendEnum := enumValues("hid.input_backend")
-	for _, b := range []string{"hid", "adb"} {
+	for _, b := range []string{"hid", "wda", "adb"} {
 		if !contains(inputBackendEnum, b) {
 			t.Errorf("hid.input_backend enum missing %q", b)
 		}

@@ -62,6 +62,7 @@ func (d ScreenStableDefaults) InputJSON() string {
 }
 
 type WaitStableScreenTool struct {
+	wda          *wdaClient
 	client       screenprovider.Provider
 	defaults     ScreenStableDefaults
 	screen       *screen.ScreenState
@@ -215,6 +216,9 @@ func (t *WaitStableScreenTool) captureScreenshot(ctx context.Context) (screensho
 		return screenshotResult{}, err
 	}
 	result, _, err := shot.prepareScreenshot(meta, jpegData, captureInfo, cropBlack, "wait_stable.captureScreenshot")
+	if err == nil {
+		result.IOSAlert = t.wda.observe(ctx)
+	}
 	return result, err
 }
 

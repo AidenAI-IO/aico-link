@@ -63,19 +63,38 @@ export function PreviewHelp() {
         </>
       }
     >
-      <p>
-        <strong>Control.</strong> Pair Bluetooth HID, turn the phone upright and
-        enable control. Click, hold or drag on the phone image.
-      </p>
-      <p>
-        <strong>Keyboard.</strong> Click a text field on the phone image to type
-        or paste up to 128 printable ASCII characters. Press Esc to release
-        keyboard focus. Use the phone keyboard for other languages.
-      </p>
-      <p>
-        <strong>Zoom.</strong> Pinch with two fingers, use Ctrl + wheel, or hold
-        Option / Alt and drag up to zoom in or down to zoom out.
-      </p>
+      {document.body.dataset.wda === "true" ? (
+        <>
+          <p>
+            Confirm that the paired WDA runner and the shared screen belong to
+            the same iPhone. Enable control to tap, hold or drag in portrait.
+          </p>
+          <p>
+            Paste Unicode text or use the text box for an input method. WDA
+            supports Enter, Tab and Backspace. Use the phone for pinch gestures.
+          </p>
+          <p>
+            Review system alerts here even when they are hidden from the screen
+            share.
+          </p>
+        </>
+      ) : (
+        <>
+          <p>
+            <strong>Control.</strong> Pair Bluetooth HID, turn the phone upright
+            and enable control. Click, hold or drag on the phone image.
+          </p>
+          <p>
+            <strong>Keyboard.</strong> Click a text field on the phone image to
+            type or paste up to 128 printable ASCII characters. Press Esc to
+            release keyboard focus. Use the phone keyboard for other languages.
+          </p>
+          <p>
+            <strong>Zoom.</strong> Pinch with two fingers, use Ctrl + wheel, or
+            hold Option / Alt and drag up to zoom in or down to zoom out.
+          </p>
+        </>
+      )}
       <p>
         <strong>Playback.</strong> Pausing the preview keeps screen sharing
         active on the phone.

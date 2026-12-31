@@ -71,3 +71,65 @@ it("requires fresh approval after the sharing source, connected phone or subscri
   view.rerender(<Viewer portrait={false} />);
   expect(checkbox().disabled).toBe(true);
 });
+
+it("shows hidden WDA alerts, blocks blind gestures and only posts a unique choice once", async () => {
+  vi.useFakeTimers();
+  document.body.dataset.wda = "true";
+  vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  const snapshot = {
+    peer: "wda:first",
+    present: true,
+    alert_id: "current",
+    text: "允许使用位置？",
+    buttons: ["精确", "精确", "允许一次", "不允许"],
+  };
+  const choices: object[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, options?: RequestInit) => {
+      expect(url).toBe("/api/debug/coordinate/ios-alert");
+      if (options?.method === "POST") {
+        choices.push(JSON.parse(String(options.body)));
+        snapshot.present = false;
+        return new Response('{"ok":true}');
+      }
+      return new Response(JSON.stringify(snapshot));
+    }),
+  );
+  function Panel() {
+    const control = useIOSControl(true, "airplay", true);
+    return (
+      <>
+        {control.toggle}
+        {control.alert}
+        <output>{control.peer}</output>
+      </>
+    );
+  }
+  try {
+    const tick = (ms = 0) => act(() => vi.advanceTimersByTimeAsync(ms));
+    render(<Panel />);
+    await tick();
+    expect(screen.getByText("允许使用位置？")).toBeTruthy();
+    const action = () => screen.getByRole("button", { name: "允许一次" });
+    expect(action().hasAttribute("disabled")).toBe(true);
+    fireEvent.click(screen.getByRole("checkbox"));
+    expect(
+      screen.getByRole("button", { name: "精确" }).hasAttribute("disabled"),
+    ).toBe(true);
+    expect(screen.getByRole("status").textContent).toBe("");
+    fireEvent.click(action());
+    await tick();
+    expect(choices).toEqual([
+      { peer: "wda:first", alert_id: "current", button: "允许一次" },
+    ]);
+    expect(screen.queryByText("允许使用位置？")).toBeNull();
+    fireEvent.click(screen.getByRole("checkbox"));
+    expect(screen.getByRole("status").textContent).toBe("wda:first");
+    snapshot.peer = "wda:second";
+    await tick(2000);
+    expect(screen.getByRole("status").textContent).toBe("");
+  } finally {
+    delete document.body.dataset.wda;
+  }
+});

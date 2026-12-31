@@ -681,3 +681,28 @@ body[data-page="ios-preview"] #toolsRoot {
     display: none;
   }
 }
+.wda-alert {
+  display: grid;
+  gap: 10px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  color: var(--text);
+}
+.wda-alert p {
+  white-space: pre-line;
+  margin: 0;
+}
+.wda-alert button {
+  white-space: normal;
+  height: auto;
+}
+.ios-stage {
+  position: relative;
+}
+.ios-stage > .wda-alert {
+  position: absolute;
+  z-index: 3;
+  width: min(360px, 92%);
+  max-height: 94%;
+  box-shadow: 0 8px 48px #0008;
+}

@@ -53,7 +53,7 @@ func (s *Server) handleIOSPinch(w http.ResponseWriter, r *http.Request) {
 // A close, a stale frame or a silent browser
 // releases all contacts before another action can take the device lease.
 func (s *Server) servePreviewTouch(w http.ResponseWriter, r *http.Request, single bool) {
-	if r.Method != http.MethodGet || s.runtime == nil || s.iosInput == nil {
+	if r.Method != http.MethodGet || s.runtime == nil || s.iosInput == nil || s.wdaControl() != nil {
 		http.Error(w, "touch unavailable", http.StatusServiceUnavailable)
 		return
 	}

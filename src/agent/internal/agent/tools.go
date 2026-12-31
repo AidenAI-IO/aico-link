@@ -19,6 +19,7 @@ import (
 
 // ToolSet is a fixed collection of built-in tools, keyed by name.
 type ToolSet struct {
+	wda                 *wdaClient
 	tools               map[string]langtools.Tool
 	screen              *screen.ScreenState
 	screenProvider      screenprovider.Provider
@@ -155,6 +156,11 @@ func newHardwareToolSet(hidCfg HIDConfig, audioCfg AudioConfig, searchCfg Search
 	}
 
 	mnkProvider := toolOptions.mnkProvider
+	var wda *wdaClient
+	if mnkProvider == nil && hidCfg.InputBackendOrDefault() == "wda" && hidCfg.PointerModeOrDefault() == "touchpad" {
+		wda = &wdaClient{endpoint: wdaEndpoint}
+		mnkProvider = wda.input(wdaAgentTask)
+	}
 	if mnkProvider == nil {
 		// All tools use the same serialized Bluetooth report writers.
 		mnkFactory := mnk.NewProviderFactory(screen)
@@ -202,6 +208,7 @@ func newHardwareToolSet(hidCfg HIDConfig, audioCfg AudioConfig, searchCfg Search
 	screenshot := NewScreenshotTool(provider, screen)
 	screenStable := toolOptions.screenStable.Resolved()
 	waitStable := NewWaitStableScreenTool(provider, screenStable, screen)
+	screenshot.wda, waitStable.wda = wda, wda
 	keyboardTap := &KeyboardTapTool{mnkProvider: mnkProvider}
 	keyboardText := &KeyboardTextTool{dev: kbDev, adb: adbInput, keyboardLayout: hidCfg.KeyboardLayoutOrDefault()}
 	keyboardText.textProvider, _ = mnkProvider.(mnk.TextProvider)
@@ -272,6 +279,7 @@ func newHardwareToolSet(hidCfg HIDConfig, audioCfg AudioConfig, searchCfg Search
 	}
 
 	toolSet := &ToolSet{
+		wda:                          wda,
 		tools:                        tools,
 		screen:                       screen,
 		screenProvider:               provider,

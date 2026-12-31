@@ -661,7 +661,7 @@ type HIDConfig struct {
 	// The BLE service advertises one pointer for the configured host.
 	PointerMode string `toml:"pointer_mode,omitempty"`
 	// InputBackend selects the low-level input path for keyboard/touch tools:
-	// "hid" uses Bluetooth. The desktop test backend also supports "adb".
+	// "hid" uses Bluetooth. "wda" uses the local iPhone bridge. "adb" is for desktop testing.
 	InputBackend string `toml:"input_backend,omitempty"`
 }
 
@@ -830,6 +830,8 @@ func (h HIDConfig) PointerDirectTouch() bool {
 
 func (h HIDConfig) InputBackendOrDefault() string {
 	switch strings.ToLower(strings.TrimSpace(h.InputBackend)) {
+	case "wda":
+		return "wda"
 	case "adb":
 		return "adb"
 	default:
@@ -2059,9 +2061,13 @@ func (c Config) Validate() error {
 		return fmt.Errorf("invalid hid.pointer_mode: %s (expected absolute, touchscreen, or touchpad)", c.HID.PointerMode)
 	}
 	switch strings.ToLower(strings.TrimSpace(c.HID.InputBackend)) {
+	case "wda":
+		if c.DevicePlatformOrDefault() != "ios" || c.EnvironmentBridge.Enabled {
+			return fmt.Errorf("invalid hid.input_backend: wda requires iOS without environment bridge mode")
+		}
 	case "", "hid", "adb":
 	default:
-		return fmt.Errorf("invalid hid.input_backend: %s (expected hid or adb)", c.HID.InputBackend)
+		return fmt.Errorf("invalid hid.input_backend: %s (expected hid, wda or adb)", c.HID.InputBackend)
 	}
 
 	if err := c.Telemetry.Validate(); err != nil {

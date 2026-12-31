@@ -173,6 +173,8 @@ async def installed_runner(lockdown, requested="auto"):
         apps = await proxy.get_apps()
     bundle_id = choose_runner(apps, requested)
     info = apps[bundle_id]
+    if info.get("CFBundleExecutable") != "WebDriverAgentRunner-Runner":
+        raise ValueError("The selected application is not a WebDriverAgent test runner.")
     entitlements = info.get("Entitlements") or {}
     signing_identifier = entitlements.get("application-identifier")
     identifier = info.get("ApplicationIdentifier") or ""
