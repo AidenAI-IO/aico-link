@@ -18,15 +18,28 @@ import (
 )
 
 const (
-	// The URL selects the Live service, not the foreground model.
 	qwenLiveService      = "qwen-audio-3.1-live"
 	DefaultQwenLiveModel = "qwen-audio-4.0-realtime-preview"
-	// Qwen-Audio-4-Live selects a separate service. Use its beta foreground.
+	qwenLiveFlash        = "qwen-audio-3.1-realtime-flash"
 	qwenLive4Service     = "qwen-audio-4-live"
-	qwenLive4Foreground  = "beta"
 	DefaultQwenLiveVoice = "zhixia"
 	qwenLivePath         = "/api-ws/v1/live"
 )
+
+// The URL selects a Live service. session.update selects a foreground
+// model within that service. Only 4 Live gives every operation a new ID.
+type qwenLiveProfile struct {
+	service      string
+	foreground   string
+	duplex       bool
+	operationIDs bool
+}
+
+var qwenLiveProfiles = map[string]qwenLiveProfile{
+	DefaultQwenLiveModel: {service: qwenLiveService, foreground: DefaultQwenLiveModel, duplex: true},
+	qwenLiveFlash:        {service: qwenLiveService, foreground: qwenLiveFlash},
+	qwenLive4Service:     {service: qwenLive4Service, foreground: "beta", duplex: true, operationIDs: true},
+}
 
 type QwenProvider struct {
 	WorkspaceID string
@@ -52,7 +65,22 @@ func (p QwenProvider) ValidateRouting() error {
 	return nil
 }
 
-func (p QwenProvider) endpoint(model string) (string, error) {
+func (p QwenProvider) profile(model string) (qwenLiveProfile, error) {
+	model = strings.TrimSpace(model)
+	if model == "" {
+		model = DefaultQwenLiveModel
+	}
+	if profile, ok := qwenLiveProfiles[model]; ok {
+		return profile, nil
+	}
+	if strings.TrimSpace(p.Endpoint) != "" {
+		// Custom gateways may provide their own 3.1 foreground models.
+		return qwenLiveProfile{service: qwenLiveService, foreground: model}, nil
+	}
+	return qwenLiveProfile{}, fmt.Errorf("qwen live: unsupported model %q", model)
+}
+
+func (p QwenProvider) endpoint(profile qwenLiveProfile) (string, error) {
 	if err := p.ValidateRouting(); err != nil {
 		return "", err
 	}
@@ -70,11 +98,7 @@ func (p QwenProvider) endpoint(model string) (string, error) {
 		u.Path = qwenLivePath
 	}
 	query := u.Query()
-	service := qwenLiveService
-	if strings.TrimSpace(model) == qwenLive4Service {
-		service = qwenLive4Service
-	}
-	query.Set("model", service)
+	query.Set("model", profile.service)
 	u.RawQuery = query.Encode()
 	return u.String(), nil
 }
@@ -83,7 +107,11 @@ func (p QwenProvider) Open(ctx context.Context, cfg SessionConfig) (Session, err
 	if strings.TrimSpace(cfg.APIKey) == "" {
 		return nil, errors.New("qwen live: APIKey is required")
 	}
-	endpoint, err := p.endpoint(cfg.Model)
+	profile, err := p.profile(cfg.Model)
+	if err != nil {
+		return nil, err
+	}
+	endpoint, err := p.endpoint(profile)
 	if err != nil {
 		return nil, err
 	}
@@ -101,10 +129,12 @@ func (p QwenProvider) Open(ctx context.Context, cfg SessionConfig) (Session, err
 	s := &qwenSession{
 		duplexSession: newDuplexSession(transport, "Qwen Live"),
 		seenEvents:    make(map[string]bool),
-		live4:         strings.TrimSpace(cfg.Model) == qwenLive4Service,
-		duplex:        qwenDuplex(cfg),
+		profile:       profile,
 	}
-	if err := s.start(ctx, cfg, 16000, s.duplex, buildQwenLiveUpdate(cfg), s.translate); err != nil {
+	if profile.operationIDs {
+		s.seenOperations = make(map[string]bool)
+	}
+	if err := s.start(ctx, cfg, 16000, profile.duplex, profile.sessionUpdate(cfg), s.translate); err != nil {
 		return nil, err
 	}
 	return s, nil
@@ -112,31 +142,19 @@ func (p QwenProvider) Open(ctx context.Context, cfg SessionConfig) (Session, err
 
 type qwenSession struct {
 	*duplexSession
-	seenEvents map[string]bool
-	live4      bool
-	duplex     bool
+	profile        qwenLiveProfile
+	seenEvents     map[string]bool
+	seenOperations map[string]bool
 }
 
 func (s *qwenSession) KeepAlive(ctx context.Context) error {
-	if s.duplex {
+	if s.profile.duplex {
 		return nil // keepInputClock already fills every audio gap.
 	}
 	return sendIdleSilence(ctx, s)
 }
 
-func qwenDuplex(cfg SessionConfig) bool {
-	model := strings.TrimSpace(cfg.Model)
-	return model == "" || model == DefaultQwenLiveModel || model == qwenLive4Service
-}
-
-func buildQwenLiveUpdate(cfg SessionConfig) map[string]any {
-	model := strings.TrimSpace(cfg.Model)
-	switch model {
-	case "":
-		model = DefaultQwenLiveModel
-	case qwenLive4Service:
-		model = qwenLive4Foreground
-	}
+func (p qwenLiveProfile) sessionUpdate(cfg SessionConfig) map[string]any {
 	voice := strings.TrimSpace(cfg.Voice)
 	if voice == "" {
 		voice = DefaultQwenLiveVoice
@@ -146,11 +164,11 @@ func buildQwenLiveUpdate(cfg SessionConfig) map[string]any {
 		modalities = []string{"text"}
 	}
 	session := map[string]any{
-		"model": model, "voice": voice, "modalities": modalities,
+		"model": p.foreground, "voice": voice, "modalities": modalities,
 		"input_audio_format": "pcm", "output_audio_format": "pcm",
 		"delegation": map[string]string{"type": "client"},
 	}
-	if qwenDuplex(cfg) {
+	if p.duplex {
 		session["turn_detection"] = map[string]string{"type": "duplex"}
 	}
 	if cfg.Instructions != "" {
@@ -197,6 +215,49 @@ type qwenRequest struct {
 	Context qwenContext `json:"context"`
 }
 
+// Preserve field presence. Only an explicit [] can request every task,
+// and a cancellation must use exactly one of the two target fields.
+type qwenTargets struct {
+	Single json.RawMessage `json:"target_delegation_id"`
+	Many   json.RawMessage `json:"target_delegation_ids"`
+}
+
+func (t qwenTargets) apply(kind string, d *Delegation) bool {
+	if kind == "session.delegation.created" {
+		return t.Single == nil && t.Many == nil
+	}
+	if t.Single != nil {
+		var id string
+		if t.Many != nil || kind == "session.delegation.get" || json.Unmarshal(t.Single, &id) != nil || !validQwenID(id) {
+			return false
+		}
+		if kind == "session.delegation.update" {
+			d.TargetID = id
+		} else {
+			d.TargetIDs = []string{id}
+		}
+		return true
+	}
+	if kind == "session.delegation.update" || json.Unmarshal(t.Many, &d.TargetIDs) != nil || d.TargetIDs == nil {
+		return false
+	}
+	if kind != "session.delegation.get" && len(d.TargetIDs) < 2 {
+		return false
+	}
+	seen := make(map[string]bool, len(d.TargetIDs))
+	for _, id := range d.TargetIDs {
+		if !validQwenID(id) || seen[id] {
+			return false
+		}
+		seen[id] = true
+	}
+	return true
+}
+
+func validQwenID(id string) bool {
+	return id != "" && strings.TrimSpace(id) == id
+}
+
 func (s *qwenSession) translate(body []byte) []Event {
 	var frame struct {
 		Type          string  `json:"type"`
@@ -212,10 +273,7 @@ func (s *qwenSession) translate(body []byte) []Event {
 		} `json:"session"`
 		Delta        string `json:"delta"`
 		DelegationID string `json:"delegation_id"`
-		// Qwen-Audio-4-Live gives each update and cancellation its own ID
-		// and names the delegations it applies to here.
-		TargetID  string   `json:"target_delegation_id"`
-		TargetIDs []string `json:"target_delegation_ids"`
+		qwenTargets
 		qwenRequest
 		Supplements []qwenRequest            `json:"supplements"`
 		Arguments   string                   `json:"arguments"`
@@ -238,37 +296,27 @@ func (s *qwenSession) translate(body []byte) []Event {
 	case "session.input_transcript.delta", "session.output_transcript.delta", "session.output_audio.delta":
 		return duplexDelta(frame.Type, frame.Delta, int(frame.StartMS), int(frame.EndMS))
 	case "session.delegation.created", "session.delegation.update", "session.delegation.get", "session.delegation.cancel", "session.delegation.cancelled":
-		// 3.1 supplements reuse a delegation ID. 4 Live assigns one ID per
-		// operation, including queries and cancellations with many targets.
-		key := frame.EventID
-		if s.live4 {
-			key = frame.DelegationID
-		}
-		if frame.DelegationID == "" || s.seenEvents[key] {
+		if !validQwenID(frame.DelegationID) || s.seenEvents[frame.EventID] {
 			return nil
 		}
-		if key != "" {
-			s.seenEvents[key] = true
-		}
 		d := &Delegation{ID: frame.DelegationID, Reason: frame.Reason}
+		if s.profile.operationIDs {
+			if !validQwenID(frame.EventID) || s.seenOperations[d.ID] || !frame.qwenTargets.apply(frame.Type, d) {
+				return nil
+			}
+			s.seenOperations[d.ID] = true
+		} else if frame.Type == "session.delegation.update" || frame.Type == "session.delegation.get" {
+			return nil
+		}
+		// 3.1 supplements and cancellations reuse the original delegation ID.
+		if frame.EventID != "" {
+			s.seenEvents[frame.EventID] = true
+		}
 		switch frame.Type {
 		case "session.delegation.get":
-			d.TargetIDs = frame.TargetIDs
 			return []Event{{Kind: EventDelegationGet, Delegation: d, ItemID: frame.EventID}}
 		case "session.delegation.cancel", "session.delegation.cancelled":
-			d.TargetIDs = frame.TargetIDs
-			if frame.TargetID != "" {
-				d.TargetIDs = append(d.TargetIDs, frame.TargetID)
-			}
-			if s.live4 && len(d.TargetIDs) == 0 {
-				return nil
-			}
 			return []Event{{Kind: EventDelegationCancel, Delegation: d, ItemID: frame.EventID}}
-		case "session.delegation.update":
-			if frame.TargetID == "" {
-				return nil
-			}
-			d.TargetID = frame.TargetID
 		}
 		if frame.Summary == "" && frame.Arguments != "" {
 			var legacy qwenRequest
@@ -287,7 +335,7 @@ func (s *qwenSession) translate(body []byte) []Event {
 			d.Context = append(d.Context, request.Context.Messages...)
 		}
 		d.Objective = strings.Join(goals, "\n")
-		d.Supplement = !s.live4 && d.TargetID == "" && len(frame.Supplements) > 0 && frame.EventID != ""
+		d.Supplement = !s.profile.operationIDs && len(frame.Supplements) > 0 && frame.EventID != ""
 		logging.Infof("agent", "realtime", "Qwen Live delegation created: event_id=%s delegation_id=%s supplement=%t", frame.EventID, d.ID, d.Supplement)
 		return []Event{{Kind: EventDelegationCreated, Delegation: d, ItemID: frame.EventID}}
 	case "session.closed":

@@ -942,9 +942,10 @@ func (d *realtimeDelegations) dispatch(ctx context.Context, event realtimevoice.
 	if next != nil {
 		_, next.AllowCommentary = d.session.(realtimevoice.ProgressCommentarySender)
 	}
-	if request.TargetID != "" && len(settled) == 0 {
-		// A replacement must not append to an unrelated GUI Worker.
-		return d.executor.tasks.ApplyTaskChanges(stops, updateID, next)
+	if request.TargetID != "" {
+		// Even when replacing a waiting handoff, never append the new
+		// goal to a different GUI Worker or retry it as a local shortcut.
+		return d.executor.tasks.ApplyTaskChanges(stops, updateID, next, settled...)
 	}
 	task, err := d.executor.tasks.ApplyDelegation(stops, updateID, next, settled...)
 	if !errors.Is(err, agenttask.ErrTaskFinished) || updateID == "" || len(result.actions) != 1 ||

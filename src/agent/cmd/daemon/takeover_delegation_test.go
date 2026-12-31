@@ -29,6 +29,7 @@ func TestDelegationSettlesWaitingTakeover(t *testing.T) {
 		"continue":                     {plan: func(id string) agent.DelegationAction { a := create; a.Continues = id; return a }, active: 1},
 		"native cancel after delivery": {},
 		"native cancel after answer":   {tapped: true},
+		"targeted replacement":         {},
 		"independent transcript":       {},
 		"drop":                         {plan: func(id string) agent.DelegationAction { return agent.DelegationAction{Action: "cancel", TaskID: id} }},
 		"unrelated":                    {plan: func(string) agent.DelegationAction { return create }, waiting: 1, active: 1, wantStep: true},
@@ -128,6 +129,34 @@ func TestDelegationSettlesWaitingTakeover(t *testing.T) {
 				}
 				if err := tasks.AckDelivery(q, agenttask.FinishedEventID(first.ID)); err != nil {
 					t.Fatal(err)
+				}
+				if name == "targeted replacement" {
+					// Another GUI goal started while the first one waited for an
+					// answer. Restarting the first must not change the second.
+					other, err := tasks.Create("other goal")
+					if err != nil {
+						t.Fatal(err)
+					}
+					d.byTask[other.ID] = "other"
+					event.Delegation = &realtimevoice.Delegation{ID: "retry", TargetID: "d", Objective: "restart cleanup"}
+					result := &delegationResult{candidates: d.candidates(event), actions: []agent.DelegationAction{
+						{Action: "cancel", TaskID: first.ID},
+						{Action: "create", Kind: "gui", Task: "restart cleanup"},
+					}}
+					next, err := d.dispatch(t.Context(), event, result)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := d.bind(t.Context(), event, result.actions, next); err != nil {
+						t.Fatal(err)
+					}
+					current, _ := tasks.Query(other.ID)
+					if next.ID == other.ID || current.Prompt != other.Prompt || d.byTask[other.ID] != "other" ||
+						d.byTask[next.ID] != "retry" || d.boundTaskID("d") != "" {
+						t.Fatalf("replacement changed unrelated work: %+v, bindings=%v", current, d.byTask)
+					}
+					checkWaiting(false)
+					return
 				}
 				event.Kind = realtimevoice.EventDelegationCancel
 				event.Delegation.Objective = ""

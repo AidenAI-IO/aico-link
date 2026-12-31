@@ -1305,7 +1305,7 @@ recommendations when offline or before a key is saved.
 | `type` | all | Adapter type: `qwen`, `speko`, `openai`, `openrouter`, `gemini`, `xai`, `moss`, `volcengine`, or `stepfun`. |
 | `api_key` | all | Provider credential; supports `$ENV_VAR` expansion. For Gemini Vertex, this is an OAuth access token. |
 | `model` / `voice` | all | Provider-specific model and voice. Speko requires an explicit model; voice may stay empty for the selected upstream default. Moss Live uses its default persona and ignores `voice`. |
-| `model` / `voice` | Qwen Live | Foreground model: `qwen-audio-4.0-realtime-preview` (default, duplex), `qwen-audio-3.1-realtime-flash`, or `qwen-audio-4-live` (duplex). The adapter defaults to `zhixia`. `qwen-audio-4-live` selects the Live service of that name, with its `beta` foreground model. Other models use the `qwen-audio-3.1-live` service. |
+| `model` / `voice` | Qwen Live | `qwen-audio-4.0-realtime-preview` (default, duplex) and `qwen-audio-3.1-realtime-flash` use the `qwen-audio-3.1-live` service. `qwen-audio-4-live` selects its own service with the `beta` foreground model and duplex audio. The default voice is `zhixia`. The adapter rejects unknown models before connecting unless you set a custom `endpoint`, which receives them as 3.1 foreground models. |
 | `workspace_id` / `region` | Qwen Live | Beijing workspace ID required unless `endpoint` overrides routing. Leave region empty or use `cn-beijing`. |
 | `auth_mode` | Gemini | `api_key` (default) for the Gemini Developer API, or `vertex` for Vertex OAuth. |
 | `project_id` / `location` | Gemini Vertex | Required Google Cloud project and Vertex region, for example `us-central1`. |

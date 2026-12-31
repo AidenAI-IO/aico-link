@@ -459,15 +459,20 @@ Typed messages use `session.item.create`. For `qwen-audio-3.1-live`, the client
 deduplicates requests by `event_id` because supplements reuse the original
 `delegation_id`.
 
-With `qwen-audio-4-live`, the client deduplicates each
+With `qwen-audio-4-live`, the client ignores a repeated
 [operation](https://www.alibabacloud.com/help/en/model-studio/qwen-audio-live-server-events#session-delegation-created)
-by `delegation_id` within the connection. A `session.delegation.update` revises
-or replaces only the task named by `target_delegation_id`. The new ID takes
-over its progress and result. A `session.delegation.get` reads the status of
-the tasks in `target_delegation_ids` or all tasks in this session for an empty
-list. A `session.delegation.cancel` can target one or several delegations.
-Queries and cancellations each receive one `session.commentary.append` on
-their own ID. The cancellation reply includes `error` if any stop is unconfirmed.
+if either `event_id` or `delegation_id` has already been accepted on this connection.
+A `session.delegation.update` revises, resumes or replaces only the task named
+by `target_delegation_id`, even when that task is waiting for user input.
+The new ID takes over its progress and result.
+
+A `session.delegation.get` requires a `target_delegation_ids` array. Only an
+explicit `[]` queries all tasks in the session. A `session.delegation.cancel`
+must specify either one `target_delegation_id` or at least two distinct IDs
+in `target_delegation_ids`. The adapter ignores malformed target fields.
+Each valid query or cancellation receives one `session.commentary.append`
+on its own ID. The cancellation reply includes `error` if any stop remains
+unconfirmed after the shared two-second wait or a target could not be stopped.
 
 Duplex inference needs a running input audio clock, even during a typed
 conversation. As in the [Qwen Audio Agent integration](https://qwenaudio.github.io/qwen-audio-agent/zh/voice-frontends/qwen-audio-live),

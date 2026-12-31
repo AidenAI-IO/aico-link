@@ -15,19 +15,30 @@ import (
 )
 
 func TestQwenLiveWorkspaceRouting(t *testing.T) {
-	endpoint, err := (QwenProvider{WorkspaceID: "ws-123"}).endpoint("")
+	profile, err := (QwenProvider{}).profile("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	endpoint, err := (QwenProvider{WorkspaceID: "ws-123"}).endpoint(profile)
 	if err != nil || endpoint != "wss://ws-123.cn-beijing.maas.aliyuncs.com/api-ws/v1/live?model=qwen-audio-3.1-live" {
 		t.Fatalf("workspace route = %q, %v", endpoint, err)
 	}
 	for _, p := range []QwenProvider{{}, {WorkspaceID: "ws.bad/example"}, {WorkspaceID: "ws", Region: "ap-southeast-1"}} {
-		if _, err := p.endpoint(""); err == nil {
+		if _, err := p.endpoint(profile); err == nil {
 			t.Fatalf("accepted invalid routing: %+v", p)
 		}
 	}
-	endpoint, err = (QwenProvider{Endpoint: "wss://example.org/api-ws/v1/realtime?model=old&tenant=one"}).endpoint(DefaultQwenLiveModel)
+	endpoint, err = (QwenProvider{Endpoint: "wss://example.org/api-ws/v1/realtime?model=old&tenant=one"}).endpoint(profile)
 	u, parseErr := url.Parse(endpoint)
 	if err != nil || parseErr != nil || u.Path != "/api-ws/v1/live" || u.Query().Get("tenant") != "one" || u.Query().Get("model") != qwenLiveService {
 		t.Fatalf("gateway route = %q, %v", endpoint, err)
+	}
+	if _, err := (QwenProvider{WorkspaceID: "ws-123"}).profile("unknown"); err == nil {
+		t.Fatal("unknown model silently selected a service")
+	}
+	custom, err := (QwenProvider{Endpoint: "wss://example.org/live"}).profile(" custom ")
+	if err != nil || custom.foreground != "custom" || custom.service != qwenLiveService || custom.duplex || custom.operationIDs {
+		t.Fatalf("gateway model = %+v, %v", custom, err)
 	}
 }
 
@@ -41,36 +52,64 @@ func TestQwenLiveServiceMatchesForegroundModel(t *testing.T) {
 		{"qwen-audio-3.1-realtime-flash", "qwen-audio-3.1-live", "qwen-audio-3.1-realtime-flash", false},
 		{" qwen-audio-4-live ", "qwen-audio-4-live", "beta", true},
 	} {
-		endpoint, err := (QwenProvider{WorkspaceID: "ws-123"}).endpoint(tc.model)
+		p := QwenProvider{WorkspaceID: "ws-123"}
+		profile, err := p.profile(tc.model)
+		if err != nil {
+			t.Fatal(err)
+		}
+		endpoint, err := p.endpoint(profile)
 		if err != nil || !strings.HasSuffix(endpoint, "/api-ws/v1/live?model="+tc.service) {
 			t.Errorf("%q: endpoint = %q, %v", tc.model, endpoint, err)
 		}
 		cfg := SessionConfig{Model: tc.model}
-		session := buildQwenLiveUpdate(cfg)["session"].(map[string]any)
-		if session["model"] != tc.foreground || (session["turn_detection"] != nil) != tc.duplex || qwenDuplex(cfg) != tc.duplex {
+		session := profile.sessionUpdate(cfg)["session"].(map[string]any)
+		if session["model"] != tc.foreground || (session["turn_detection"] != nil) != tc.duplex || profile.duplex != tc.duplex {
 			t.Errorf("%q: session = %v", tc.model, session)
 		}
 	}
 }
 
 func TestQwenLive4DelegationTargets(t *testing.T) {
-	s := &qwenSession{seenEvents: make(map[string]bool), live4: true}
+	s := &qwenSession{profile: qwenLiveProfiles[qwenLive4Service], seenEvents: make(map[string]bool), seenOperations: make(map[string]bool)}
 	update := s.translate([]byte(`{"type":"session.delegation.update","event_id":"e1","delegation_id":"call_2","target_delegation_id":"call_1","summary":"tomorrow instead"}`))
 	if len(update) != 1 || update[0].Kind != EventDelegationCreated || update[0].Delegation.ID != "call_2" || update[0].Delegation.Supplement ||
 		update[0].Delegation.Objective != "tomorrow instead" || update[0].Delegation.TargetID != "call_1" {
 		t.Fatalf("update = %+v", update)
 	}
-	for _, tc := range []struct{ frame, id, targets string }{
-		{`"delegation_id":"call_4","target_delegation_id":"call_3"`, "call_4", "call_3"},
-		{`"delegation_id":"call_5","target_delegation_ids":["call_2","call_3"]`, "call_5", "call_2 call_3"},
-		{`"delegation_id":"delegate_a"`, "delegate_a", ""}, // the 3.1 service names no target
+	for _, tc := range []struct {
+		frame       string
+		kind        EventKind
+		id, targets string
+	}{
+		{`{"type":"session.delegation.get","event_id":"e2","delegation_id":"g1","target_delegation_ids":[]}`, EventDelegationGet, "g1", ""},
+		{`{"type":"session.delegation.get","event_id":"e3","delegation_id":"g2","target_delegation_ids":["call_2"]}`, EventDelegationGet, "g2", "call_2"},
+		{`{"type":"session.delegation.cancel","event_id":"e4","delegation_id":"c1","target_delegation_id":"call_2"}`, EventDelegationCancel, "c1", "call_2"},
+		{`{"type":"session.delegation.cancel","event_id":"e5","delegation_id":"c2","target_delegation_ids":["call_2","call_3"]}`, EventDelegationCancel, "c2", "call_2 call_3"},
 	} {
-		s.live4 = tc.targets != ""
-		got := s.translate([]byte(`{"type":"session.delegation.cancel",` + tc.frame + `}`))
-		if len(got) != 1 || got[0].Kind != EventDelegationCancel || got[0].Delegation.ID != tc.id ||
+		got := s.translate([]byte(tc.frame))
+		if len(got) != 1 || got[0].Kind != tc.kind || got[0].Delegation.ID != tc.id || got[0].Delegation.TargetIDs == nil ||
 			strings.Join(got[0].Delegation.TargetIDs, " ") != tc.targets {
-			t.Errorf("%s: cancellation = %+v", tc.frame, got)
+			t.Errorf("%s: got %+v", tc.frame, got)
 		}
+	}
+	for _, frame := range []string{
+		`{"type":"session.delegation.created","event_id":"e1","delegation_id":"other"}`,
+		`{"type":"session.delegation.cancel","event_id":"other","delegation_id":"c1","target_delegation_id":"call_3"}`,
+		`{"type":"session.delegation.get","event_id":"new","delegation_id":"g"}`,
+		`{"type":"session.delegation.get","event_id":"new","delegation_id":"g","target_delegation_ids":null}`,
+		`{"type":"session.delegation.update","event_id":"new","delegation_id":"u","target_delegation_ids":["a"]}`,
+		`{"type":"session.delegation.cancel","event_id":"new","delegation_id":"c","target_delegation_id":"a","target_delegation_ids":["b","c"]}`,
+		`{"type":"session.delegation.cancel","event_id":"new","delegation_id":"c","target_delegation_ids":["a","a"]}`,
+		`{"type":"session.delegation.cancel","event_id":"new","delegation_id":"c","target_delegation_ids":["a"]}`,
+		`{"type":"session.delegation.cancel","event_id":"new","delegation_id":"c","target_delegation_id":" "}`,
+	} {
+		if got := s.translate([]byte(frame)); len(got) != 0 {
+			t.Errorf("accepted duplicate or malformed operation: %s", frame)
+		}
+	}
+	// Malformed frames must not claim IDs before a valid retry.
+	if got := s.translate([]byte(`{"type":"session.delegation.cancel","event_id":"new","delegation_id":"c","target_delegation_id":"a"}`)); len(got) != 1 || got[0].Delegation.ID != "c" {
+		t.Fatalf("lost cancel retry: %+v", got)
 	}
 }
 
@@ -197,6 +236,10 @@ func TestQwenLiveClientSession(t *testing.T) {
 	send(`{"type":"session.delegation.created","event_id":"e2","delegation_id":"d1","supplements":[{"summary":"black ones"}]}`)
 	if d := next(EventDelegationCreated).Delegation; !d.Supplement || d.Objective != "black ones" {
 		t.Fatalf("missing supplement: %+v", d)
+	}
+	send(`{"type":"session.delegation.cancel","event_id":"e3","delegation_id":"d1"}`)
+	if d := next(EventDelegationCancel).Delegation; d.ID != "d1" || len(d.TargetIDs) != 0 {
+		t.Fatalf("legacy cancellation lost its original binding: %+v", d)
 	}
 	for _, tc := range []struct{ status, id, kind string }{
 		{"in_progress", "d1", "session.thinking.append"},

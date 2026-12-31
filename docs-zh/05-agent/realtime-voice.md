@@ -332,13 +332,18 @@ Qwen Live 分别发送输入和输出转写流，不提供明确的回复边界�
 使用 `qwen-audio-3.1-live` 服务时，补充信息复用原有的
 `delegation_id`，因此客户端按 `event_id` 对请求去重。
 
-使用 `qwen-audio-4-live` 时，客户端在同一连接内按 `delegation_id` 对每次
-[操作](https://www.alibabacloud.com/help/en/model-studio/qwen-audio-live-server-events#session-delegation-created)
-去重。`session.delegation.update` 只修改或替换 `target_delegation_id` 指向的任务，
-后续进度和结果使用新的 ID 回传。`session.delegation.get` 查询
-`target_delegation_ids` 列出的任务状态，空数组表示查询本次会话中的所有任务。
-`session.delegation.cancel` 可以指定一个或多个委派。查询和取消操作各自使用本次操作的 ID
-接收一条 `session.commentary.append` 回执。只要有任务尚未确认停止，取消回执就会包含 `error`。
+使用 `qwen-audio-4-live` 时，只要当前连接已受理过相同的 `event_id` 或
+`delegation_id`，客户端就会忽略重复的
+[操作](https://www.alibabacloud.com/help/en/model-studio/qwen-audio-live-server-events#session-delegation-created)。
+`session.delegation.update` 只修改、恢复或替换 `target_delegation_id` 指向的任务，
+即使该任务正在等待用户输入也是如此。后续进度和结果使用新的 ID 回传。
+
+`session.delegation.get` 必须提供 `target_delegation_ids` 数组。只有显式传入
+`[]` 才会查询本次会话中的所有任务。`session.delegation.cancel` 必须使用
+`target_delegation_id` 指定单个目标，或使用 `target_delegation_ids` 指定至少两个
+互不相同的目标，两个字段不能同时出现。适配器会忽略目标字段格式错误的请求。
+每次有效的查询或取消操作都以本次操作的 ID 接收一条 `session.commentary.append` 回执。
+同一批取消操作共用两秒的等待时间。只要有目标无法停止或超时仍未确认停止，回执就会包含 `error`。
 
 即使在文字会话中，双工推理也需要输入
 音频时钟持续推进。与 [Qwen Audio Agent 的接入方式](https://qwenaudio.github.io/qwen-audio-agent/zh/voice-frontends/qwen-audio-live)一样，
