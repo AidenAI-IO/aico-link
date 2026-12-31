@@ -352,6 +352,18 @@ sudo grep -E 'RSSI (low|high)|bgscan simple|within-ESS|Trying to associate' \
 sudo wpa_cli -i wlan0 log_level INFO
 ```
 
+### DNS caching
+
+Some DNS filters return `NXDOMAIN` for an IPv6 (`AAAA`) lookup even when
+the name has a valid IPv4 (`A`) record. `NXDOMAIN` applies to the whole
+name, so caching that reply can prevent a later IPv4 lookup from reaching
+the DNS server.
+
+`/etc/systemd/resolved.conf.d/60-aico.conf` sets `Cache=no-negative` in
+`systemd-resolved`. The board still caches positive answers and uses the
+DNS servers supplied by the network. Repeated lookups of missing names or
+record types generate additional DNS traffic.
+
 ## Wi-Fi Proxy
 
 `aico-wifi-proxy.service` starts `agent wifi-proxy` on `127.0.0.1:18080`

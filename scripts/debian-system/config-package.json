@@ -15,6 +15,7 @@
     "etc/systemd/network/30-usb0.network",
     "etc/systemd/network/*-aico-*.network",
     "etc/systemd/journald.conf.d/*-aico.conf",
+    "etc/systemd/resolved.conf.d/*-aico.conf",
     "etc/systemd/system/aico*.service",
     "etc/systemd/system/aico*.path",
     "etc/systemd/system/aico*.timer",
