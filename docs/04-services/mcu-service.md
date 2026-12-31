@@ -136,7 +136,9 @@ pending-event coalescing. The MCU service reads `wakeup_mode` from the Agent TOM
 and sends `SET_WAKEUP_MODE` (`0x10`) to the MCU. The MCU ignores disabled voice
 wake inputs before signaling or powering on the RV. The service confirms the mode
 again before requesting a suspend grant. Older MCU firmware can only use `both`;
-if it cannot apply a single-source selection, suspend is refused. Timer,
+if it cannot apply a single-source selection, suspend is refused. The Agent also
+ignores events from the disabled input when opening a voice session, even if the
+MCU has not applied the policy. Timer,
 plug and unknown events advance the cursor without activating voice. Quick
 Capture's configured GPIO3 input is independent. Text mode does not start this
 consumer.

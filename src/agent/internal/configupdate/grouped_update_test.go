@@ -53,6 +53,20 @@ tap_wakeup_enabled = true
 	if mode, err := wakeup.Load(path); err != nil || mode != wakeup.Keyword {
 		t.Fatalf("invalid update changed MCU policy to %q, %v", mode, err)
 	}
+	for _, value := range []string{`"none"`, `""`} {
+		if err := os.WriteFile(path, []byte(source+"wakeup_mode = "+value+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := wakeup.Load(path); err == nil {
+			t.Fatalf("MCU accepted invalid mode %s", value)
+		}
+		if _, err := NewService().Update(path, []byte(`{"config":{"agent":{"wakeup_mode":"both"}}}`)); err != nil {
+			t.Fatalf("repairing stored mode %s: %v", value, err)
+		}
+		if mode, err := wakeup.Load(path); err != nil || mode != wakeup.Both {
+			t.Fatalf("MCU policy read %q, %v after repair", mode, err)
+		}
+	}
 }
 
 func TestUpdateWritesMCPEnabledToConversationAgent(t *testing.T) {

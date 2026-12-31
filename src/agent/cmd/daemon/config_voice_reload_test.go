@@ -14,7 +14,7 @@ import (
 func TestActiveVoiceConfigIgnoresMCUWakeupPolicy(t *testing.T) {
 	base := agent.DefaultConfig()
 	changed := base
-	changed.WakeupMode = "keyword"
+	changed.WakeupMode = new("keyword")
 	if !reflect.DeepEqual(activeVoiceConfig(base), activeVoiceConfig(changed)) {
 		t.Fatal("MCU wakeup policy change restarted the voice lifecycle")
 	}

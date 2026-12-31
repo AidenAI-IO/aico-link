@@ -486,7 +486,7 @@ type Agent struct {
 	VoiceSpeakerModelDir           string  `json:"voice_speaker_model_dir"`
 	VoiceSpeakerStoreDir           string  `json:"voice_speaker_store_dir"`
 	VoiceSpeakerMaxProfiles        int     `json:"voice_speaker_max_profiles"`
-	WakeupMode                     string  `json:"wakeup_mode"`
+	WakeupMode                     *string `json:"wakeup_mode"`
 	KeepWakeup                     bool    `json:"keep_wakeup"`
 	SleepIdleMinutes               *int    `json:"sleep_idle_minutes"`
 	MCPEnabled                     bool    `json:"mcp_enabled"`
@@ -1154,7 +1154,7 @@ func FromAgentConfig(cfg agent.Config) Config {
 			VoiceSpeakerModelDir:           speakerPathOrDefault(cfg.VoiceSpeakerModelDir, agent.DefaultSpeakerModelDir()),
 			VoiceSpeakerStoreDir:           speakerPathOrDefault(cfg.VoiceSpeakerStoreDir, agent.DefaultSpeakerStoreDir()),
 			VoiceSpeakerMaxProfiles:        cfg.VoiceSpeakerMaxProfilesOrDefault(),
-			WakeupMode:                     cfg.WakeupModeOrDefault(),
+			WakeupMode:                     new(cfg.WakeupModeOrDefault()),
 			KeepWakeup:                     cfg.KeepWakeup,
 			SleepIdleMinutes:               new(cfg.SleepIdleMinutesOrDefault()),
 			MCPEnabled:                     cfg.MCPEnabledOrDefault(),

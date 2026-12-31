@@ -13,6 +13,7 @@ import (
 
 	"aico-agent/internal/logging"
 	"aico-agent/internal/mcu"
+	"aico-agent/internal/wakeup"
 )
 
 const (
@@ -33,15 +34,16 @@ type mcuVoiceCursor struct {
 // One source owns the cursor across voice configuration reloads. The checkpoint
 // in /run also prevents replay when only the Agent process is restarted.
 type mcuWakeupSource struct {
-	client    mcuWakeupEvents
-	statePath string
-	retry     time.Duration
-	now       func() time.Time
-	mu        sync.Mutex
-	active    bool
-	loaded    bool
-	cursor    mcuVoiceCursor
-	startupAt time.Time
+	client     mcuWakeupEvents
+	wakeupMode func() string
+	statePath  string
+	retry      time.Duration
+	now        func() time.Time
+	mu         sync.Mutex
+	active     bool
+	loaded     bool
+	cursor     mcuVoiceCursor
+	startupAt  time.Time
 }
 
 func newMCUWakeupSource(client mcuWakeupEvents, statePath string) *mcuWakeupSource {
@@ -213,6 +215,14 @@ func (s *mcuWakeupSource) consume(ctx context.Context, page *mcu.EventPage, call
 		tap := event.Source == "touch_key" && event.SourceCode == 3
 		if event.Type != "wakeup" || (!asr && !tap) {
 			continue
+		}
+		// The MCU owns power wakeup. Keep a voice-only safeguard for old
+		// firmware or events queued before a new policy reaches the MCU.
+		if s.wakeupMode != nil {
+			mode := s.wakeupMode()
+			if (asr && mode == wakeup.DoubleTap) || (tap && mode == wakeup.Keyword) {
+				continue
+			}
 		}
 		received, err := time.Parse(time.RFC3339Nano, event.ReceivedAt)
 		maxAge := mcuVoiceWakeupMaxAge

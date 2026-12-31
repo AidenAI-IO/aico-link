@@ -197,17 +197,17 @@ func newInputLifecycle(runtime *agent.Runtime, server *agent.Server) *inputLifec
 	// Classic Mode B keeps the mic open for the whole voice session. Runtime.Run
 	// preempts on every turn start, so this hook must only stop TTS — never the
 	// session recording. Listen/session code owns StartRecording/StopRecording.
+	mcuSource := newMCUWakeupSource(mcu.Client{Socket: socket}, defaultMCUVoiceCursorPath)
+	mcuSource.wakeupMode = func() string { return runtime.ConfigSnapshot().WakeupModeOrDefault() }
 	switch {
 	case mcuServiceSocketAvailable(socket):
-		source := newMCUWakeupSource(mcu.Client{Socket: socket}, defaultMCUVoiceCursorPath)
-		c.newVoiceWatcher = source.newWatcher
+		c.newVoiceWatcher = mcuSource.newWatcher
 	case legacyGPIOVoiceWakeupAllowed():
 		logging.Warnf("agent", "wakeup", "MCU service socket %s unavailable; using gated GPIO 33/32 fallback (model=%q)", socket, readDeviceTreeModel())
 		c.newVoiceWatcher = newLegacyGPIOVoiceWatcher
 	default:
 		logging.Warnf("agent", "wakeup", "MCU service socket %s unavailable; GPIO 33/32 fallback disabled (unsafe on SCH v1 HDMI). Prefer the MCU event service, or set %s=1 only on boards where those pins are voice keys", socket, envLegacyGPIOVoiceWakeup)
-		source := newMCUWakeupSource(mcu.Client{Socket: socket}, defaultMCUVoiceCursorPath)
-		c.newVoiceWatcher = source.newWatcher
+		c.newVoiceWatcher = mcuSource.newWatcher
 	}
 	runtime.RegisterPreemptHook(func() {
 		c.dialogMu.Lock()

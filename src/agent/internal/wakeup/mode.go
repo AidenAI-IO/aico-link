@@ -45,8 +45,8 @@ func FromDocument(doc map[string]any) (string, error) {
 		if !ok {
 			return "", errors.New("wakeup_mode must be a string")
 		}
-		_, err := Mask(mode)
-		return mode, err
+		// Preserve invalid strings for the config editor; application validates them.
+		return mode, nil
 	}
 	// Same precedence as the former runtime config merge, highest first.
 	legacy := []map[string]any{runtime, table("voice_settings", "mode"), table("conversation_settings", "agent")}
@@ -79,5 +79,10 @@ func Load(path string) (string, error) {
 		}
 		return "", err
 	}
-	return FromDocument(doc)
+	mode, err := FromDocument(doc)
+	if err != nil {
+		return "", err
+	}
+	_, err = Mask(mode)
+	return mode, err
 }

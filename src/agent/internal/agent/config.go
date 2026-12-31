@@ -305,7 +305,7 @@ type Config struct {
 	VoiceSpeakerModelDir    string  `toml:"voice_speaker_model_dir,omitempty"`
 	VoiceSpeakerStoreDir    string  `toml:"voice_speaker_store_dir,omitempty"`
 	VoiceSpeakerMaxProfiles int     `toml:"voice_speaker_max_profiles,omitempty"`
-	WakeupMode              string  `toml:"wakeup_mode,omitempty"`
+	WakeupMode              *string `toml:"wakeup_mode,omitempty"`
 	KeepWakeup              bool    `toml:"keep_wakeup,omitempty"`        // prevent automatic deep sleep
 	SleepIdleMinutes        *int    `toml:"sleep_idle_minutes,omitempty"` // nil defaults to one minute
 	MCPEnabled              *bool   `toml:"mcp_enabled,omitempty"`        // Streamable HTTP /mcp; default true
@@ -2402,10 +2402,10 @@ func (c Config) VoiceSpeakerMaxProfilesOrDefault() int {
 }
 
 func (c Config) WakeupModeOrDefault() string {
-	if c.WakeupMode == "" {
+	if c.WakeupMode == nil {
 		return wakeup.Both
 	}
-	return c.WakeupMode
+	return *c.WakeupMode
 }
 
 func (c Config) SleepIdleMinutesOrDefault() int {

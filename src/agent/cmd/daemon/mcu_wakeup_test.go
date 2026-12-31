@@ -14,6 +14,7 @@ import (
 
 	"aico-agent/internal/agent"
 	"aico-agent/internal/mcu"
+	"aico-agent/internal/wakeup"
 )
 
 type mcuWakeupEventsFunc func(context.Context, string, string, int, int) (*mcu.EventPage, error)
@@ -56,6 +57,30 @@ func TestMCUWakeupFiltersSourcesAndRetainsPaginationCursor(t *testing.T) {
 	consume()
 	if calls != 3 || s.cursor.ID != "9" {
 		t.Fatalf("later limited page was skipped: calls=%d cursor=%+v", calls, s.cursor)
+	}
+}
+
+func TestMCUWakeupVoiceFallbackUsesCurrentMode(t *testing.T) {
+	s := newMCUWakeupSource(nil, filepath.Join(t.TempDir(), "cursor.json"))
+	now := time.Now()
+	mode := wakeup.Keyword
+	s.wakeupMode = func() string { return mode }
+	var calls []string
+	dispatch := func(tapID, asrID string) {
+		t.Helper()
+		page := &mcu.EventPage{Generation: "g1", NextID: asrID, LastID: asrID, Events: []mcu.HardwareEvent{
+			{ID: tapID, Type: "wakeup", Source: "touch_key", SourceCode: 3, ReceivedAt: now.Format(time.RFC3339Nano)},
+			mcuASREvent(asrID, now),
+		}}
+		if err := s.consume(context.Background(), page, func() { calls = append(calls, s.cursor.ID) }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dispatch("1", "2")
+	mode = wakeup.DoubleTap
+	dispatch("3", "4")
+	if !reflect.DeepEqual(calls, []string{"2", "3"}) || s.cursor.ID != "4" {
+		t.Fatalf("callbacks=%v cursor=%s; want keyword then touch, and cursor 4", calls, s.cursor.ID)
 	}
 }
 
