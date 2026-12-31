@@ -2384,23 +2384,19 @@ func TestToolDescriptorsIncludeMemoryToolMetadata(t *testing.T) {
 	}
 }
 
-func TestSkillCatalogSummaryLimitsEntriesAndDescriptionLength(t *testing.T) {
+func TestSkillCatalogSummaryLimitsEntriesAndKeepsFullDescriptions(t *testing.T) {
 	index := NewSkillIndex()
-	longDesc := strings.Repeat("长", maxSkillCatalogDescriptionRunes+10)
+	longDesc := strings.Repeat("长", 1025) + " end"
 	for i := 0; i < maxSkillCatalogEntries+2; i++ {
 		name := fmt.Sprintf("skill-%02d", i)
 		index.skills[name] = &SkillDefinition{Name: name, Description: longDesc}
 	}
-	manager := NewSkillManager(index)
-	catalog := manager.CatalogSummary()
-	if strings.Count(catalog, "- skill-") != maxSkillCatalogEntries {
-		t.Fatalf("expected %d catalog entries, got catalog:\n%s", maxSkillCatalogEntries, catalog)
+	catalog := NewSkillManager(index).CatalogSummary()
+	if got := strings.Count(catalog, longDesc); got != maxSkillCatalogEntries {
+		t.Fatalf("got %d complete descriptions, want %d", got, maxSkillCatalogEntries)
 	}
 	if !strings.Contains(catalog, "more skills hidden. Use skill_list to search") {
-		t.Fatalf("expected hidden skills hint, got:\n%s", catalog)
-	}
-	if strings.Contains(catalog, strings.Repeat("长", maxSkillCatalogDescriptionRunes+1)) {
-		t.Fatalf("expected long descriptions to be truncated")
+		t.Fatal("expected hidden skills hint")
 	}
 }
 

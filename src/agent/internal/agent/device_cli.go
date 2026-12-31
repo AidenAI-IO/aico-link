@@ -1083,7 +1083,7 @@ func deviceCLIStateMessages(frame visualScreenshotObservation, zoom deviceCLIZoo
 	if stable := frame.Result.ScreenStable; stable != nil && !*stable {
 		caption += " The stability check timed out. The screen may still be moving; inspect the image before acting."
 	}
-	if grounding := screenshotGroundingCaption(frame.Result.Grounding, "normalized device-cli coordinates (0–1000)"); grounding != "" {
+	if grounding := screenshotGroundingCaption(frame.Result.Grounding, deviceCLIGroundingCoordinates); grounding != "" {
 		caption += "\n" + grounding
 	}
 	parts := []llms.ContentPart{llms.TextPart(caption), buildImagePart(frame.MIMEType, frame.ImageBytes)}

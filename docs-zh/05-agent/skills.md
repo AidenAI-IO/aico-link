@@ -6,6 +6,8 @@ sidebar_position: 4
 
 Agent 会自动从配置目录中发现 `SKILL.md` 文件，在系统提示词中展示 Available skills 目录，并通过 `skill_read` 按需加载相关 Skill 的完整说明。被激活的 Skill 会注入 Agent 的 `RoleProfile`，其中包含系统提示词、Skill 说明和可用工具。
 
+提示词按名称排序，最多列出 30 个 Skill，并完整展示每条描述。预加载的 Skill 不占用目录名额。Agent 在建立或刷新 Skill 索引时，会为每条超过 1,024 个 Unicode 字符的描述记录一条 `[WARN][agent][skill_loader]` 警告。默认日志文件为 `/userdata/agent/log/agent.log`。
+
 ## 目录结构
 
 ```text
@@ -29,10 +31,10 @@ name: ui-operator
 description: Prefer screenshot-driven UI inspection before clicking.
 metadata:
   device_types: [iOS, Android]
-  allowed_tools: [screenshot, touch_gesture, keyboard_tap, enter_text]
+  allowed_tools: [shell]
 ---
 
-Take a screenshot before interacting with an unfamiliar UI.
+Run device-cli look through shell before interacting with an unfamiliar UI.
 Prefer describing what you see before clicking.
 ```
 
@@ -86,7 +88,7 @@ name: wechat-login-android
 description: WeChat login flow for Android.
 metadata:
   device_types: [Android]
-  allowed_tools: [screenshot, touch_gesture, enter_text, quick_action]
+  allowed_tools: [shell]
 ---
 
 Follow the Android-specific login flow.

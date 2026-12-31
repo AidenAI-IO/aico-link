@@ -118,23 +118,10 @@ func (t *RecallMemoryTool) SetRerankModel(model llms.Model) {
 func (t *RecallMemoryTool) Name() string { return "recall_memory" }
 
 func (t *RecallMemoryTool) Description() string {
-	return RecallMemoryDescription(true)
-}
-
-// RecallMemoryDescription builds the recall_memory tool description tailored
-// to whether the caller has direct shell access (Worker / legacy runtime) or
-// must delegate raw notification record lookups through create_agent_task
-// (foreground User Agent).
-func RecallMemoryDescription(directShell bool) string {
-	lookup := "use shell"
-	if !directShell {
-		lookup = "delegate via create_agent_task"
-	}
 	return strings.Join([]string{
 		"Recall saved records, user documents, topics and notification conclusions (memory_scope=temporary). Browse with empty arrays. Secrets require tags or entities naming their topic.",
 		"Use synonyms, aliases and Chinese/English variants (e.g. reimbursement/报销/OA).",
 		"For button-saved screens use only screen_snapshot. Report capture time (created_at) and treat status as historical. If none match, say none were saved. For past task findings use recall_session_chunks.",
-		"For exact notification records, " + lookup + " to read /userdata/agent/memory/notifications/events/*.jsonl without modifying it.",
 	}, " ")
 }
 

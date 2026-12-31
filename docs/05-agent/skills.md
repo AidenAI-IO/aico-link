@@ -6,6 +6,8 @@ sidebar_position: 4
 
 The Agent automatically discovers `SKILL.md` files from the config directory, displays an Available skills catalog in the system prompt, and loads the complete instructions of relevant skills on demand via `skill_read`. Activated skills are injected into the Agent's `RoleProfile`, which contains the system prompt, skill instructions, and available tools.
 
+The prompt lists up to 30 skills in name order, each with its full description. Preloaded skills do not count toward this limit. When the Agent builds or refreshes the skill index, it logs a `[WARN][agent][skill_loader]` entry for each description longer than 1,024 Unicode characters. The default log file is `/userdata/agent/log/agent.log`.
+
 ## Directory Structure
 
 ```text
@@ -29,10 +31,10 @@ name: ui-operator
 description: Prefer screenshot-driven UI inspection before clicking.
 metadata:
   device_types: [iOS, Android]
-  allowed_tools: [screenshot, touch_gesture, keyboard_tap, enter_text]
+  allowed_tools: [shell]
 ---
 
-Take a screenshot before interacting with an unfamiliar UI.
+Run device-cli look through shell before interacting with an unfamiliar UI.
 Prefer describing what you see before clicking.
 ```
 
@@ -104,7 +106,7 @@ name: wechat-login-android
 description: WeChat login flow for Android.
 metadata:
   device_types: [Android]
-  allowed_tools: [screenshot, touch_gesture, enter_text, quick_action]
+  allowed_tools: [shell]
 ---
 
 Follow the Android-specific login flow.

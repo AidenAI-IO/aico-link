@@ -249,7 +249,7 @@ var builtInToolSpecMetadata = map[string]toolSpecMetadata{
 		HTTPExposed:  toolSpecBoolPtr(false),
 		Category:     "observation",
 		InputMode:    toolInputModeJSON,
-		ExampleInput: `{"path":"/tmp/device-cli-example.jpg"}`,
+		ExampleInput: `{"path":"/tmp/chart.jpg"}`,
 	},
 	"wait_for_stable_screen": {
 		Category:     "observation",

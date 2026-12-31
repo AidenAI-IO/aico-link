@@ -9,10 +9,7 @@ import (
 	"unicode/utf8"
 )
 
-const (
-	maxSkillCatalogEntries          = 30
-	maxSkillCatalogDescriptionRunes = 160
-)
+const maxSkillCatalogEntries = 30
 
 type SkillManager struct {
 	index           *SkillIndex
@@ -225,7 +222,7 @@ func (m *SkillManager) promptSkills(preload string) (summary, instructions strin
 			hidden++
 			continue
 		}
-		desc := truncateForLog(strings.TrimSpace(skill.Description), maxSkillCatalogDescriptionRunes)
+		desc := strings.TrimSpace(skill.Description)
 		if desc == "" {
 			desc = "(no description)"
 		}

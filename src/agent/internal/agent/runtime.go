@@ -1853,7 +1853,7 @@ func (r *Runtime) stateHook(manager *contextmanager.ContextManager, memoryDocsUp
 			}
 			fmt.Fprintf(&formated, "%s: %s\n", entry.Key, entry.Value)
 		}
-		if caption := screenshotGroundingCaption(grounding, "touch_gesture coordinates"); caption != "" {
+		if caption := screenshotGroundingCaption(grounding, deviceCLIGroundingCoordinates); caption != "" {
 			formated.WriteString(caption + "\n")
 		}
 		formated.WriteString(recalled)

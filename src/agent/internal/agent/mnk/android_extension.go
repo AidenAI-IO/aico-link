@@ -88,7 +88,7 @@ var androidKeyboardTapAliases = map[string]androidKeyboardTapAlias{
 	},
 	"keycode_notification": {
 		Keycode:           83,
-		UnsupportedReason: "notification center has no verified standard Consumer Control usage on this gadget; use quick_action notification_center or touch_gesture instead",
+		UnsupportedReason: "notification center has no verified standard Consumer Control usage on this gadget; open the notification center with a swipe instead",
 	},
 	"keycode_mute": {
 		Keycode:           91,

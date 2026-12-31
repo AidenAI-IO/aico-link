@@ -120,7 +120,7 @@ func (t *EnterTextTool) enterTextInner(ctx context.Context, input string, option
 	}
 	output, callErr = withIOSKeyboardIsolationBatchCall(ctx, controller, func(batchCtx context.Context) (string, error) {
 		if t == nil || t.engine == nil {
-			return enterTextToolFailure(batchCtx, CodeModuleUnavailable, "Configure enter_text dependencies, then retry."), nil
+			return enterTextToolFailure(batchCtx, CodeModuleUnavailable, "Configure the text input backend, then retry."), nil
 		}
 		var publicArgs enterTextArgs
 		if err := decodeStrictJSONObject(input, &publicArgs); err != nil {
@@ -134,7 +134,7 @@ func (t *EnterTextTool) enterTextInner(ctx context.Context, input string, option
 			args.Focus = deviceCLIFocusHint(batchCtx)
 		}
 		if strings.TrimSpace(args.Text) == "" {
-			return enterTextToolFailure(batchCtx, CodeInvalidArguments, "Provide non-empty text, then retry enter_text."), nil
+			return enterTextToolFailure(batchCtx, CodeInvalidArguments, "Provide non-empty text, then retry typing."), nil
 		}
 		switch publicArgs.Route {
 		case "", devicecli.TextRouteDevice, devicecli.TextRouteApp:
@@ -177,7 +177,7 @@ func (t *EnterTextTool) enterTextInner(ctx context.Context, input string, option
 			localController = iosKeyboardIsolationControllerFromContext(batchCtx)
 		}
 		if platform == "ios" && localController == nil && !t.allowIOSKeyboardIsolationBypass {
-			return enterTextToolFailure(batchCtx, CodeModuleUnavailable, "Enable iOS keyboard isolation, then retry enter_text."), nil
+			return enterTextToolFailure(batchCtx, CodeModuleUnavailable, "Enable iOS keyboard isolation, then retry typing."), nil
 		}
 		var result textInputResult
 		var err error
@@ -191,7 +191,7 @@ func (t *EnterTextTool) enterTextInner(ctx context.Context, input string, option
 			err = runLocal()
 		}
 		if err != nil {
-			return enterTextToolFailure(batchCtx, CodeToolExecutionFailed, "Inspect the latest screen, refocus the target field, then retry enter_text."), nil
+			return enterTextToolFailure(batchCtx, CodeToolExecutionFailed, "Inspect the latest screen, refocus the target field, then retry typing."), nil
 		}
 		if !result.OK {
 			logging.Warnf("agent", "text_input", "enter_text failed: %s", result.Reason)
@@ -231,18 +231,18 @@ func enterTextFailureSuggestion(result textInputResult) string {
 		return "Text may already be present. Inspect the latest screen and correct or clear the target field before retrying; do not repeat the insertion blindly."
 	}
 	if strings.Contains(strings.ToLower(result.Reason), "deadline") || strings.Contains(strings.ToLower(result.Reason), "timeout") {
-		return "Retry enter_text; if it times out again, enter a shorter section at a time."
+		return "Retry typing. If it times out again, enter a shorter section at a time."
 	}
 	if result.BackendFailure {
 		return "The input backend could not execute keyboard input. Refocusing will not fix this; report the input connection or unsupported operation."
 	}
 	if result.WrongIMESuspected {
-		return "Switch to the intended IME, refocus the field, then retry enter_text."
+		return "Switch to the intended IME, refocus the field, then retry typing."
 	}
 	if strings.TrimSpace(result.FieldText) != "" {
-		return "Inspect the latest screen and correct or clear the existing field text before retrying enter_text."
+		return "Inspect the latest screen and correct or clear the existing field text before retrying."
 	}
-	return "Inspect the latest screen, refocus the target field, then retry enter_text."
+	return "Inspect the latest screen, refocus the target field, then retry typing."
 }
 
 func (t *EnterTextTool) bridgeAvailable(args textInputArgs) bool {

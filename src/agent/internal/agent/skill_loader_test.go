@@ -1,11 +1,38 @@
 package agent
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"aico-agent/internal/logging"
 )
+
+func TestSkillDescriptionWarningOnlyWhenIndexing(t *testing.T) {
+	dir := t.TempDir()
+	desc := strings.Repeat("长", 1024)
+	writeSKILL(t, dir, "boundary", "---\nname: boundary\ndescription: "+desc+"\n---\nBody")
+	writeSKILL(t, dir, "oversized", "---\nname: oversized\ndescription: "+desc+"!\n---\nBody")
+
+	var logs bytes.Buffer
+	defer logging.SetOutput(&logs)()
+	index, err := LoadSkillsFromDirs([]string{dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	warning := logs.String()
+	if !strings.Contains(warning, "oversized") || strings.Contains(warning, "boundary") || strings.Contains(warning, desc) {
+		t.Fatalf("unexpected skill warnings: %q", warning)
+	}
+	if !strings.Contains(NewSkillManager(index).CatalogSummary(), desc+"!") {
+		t.Fatal("warning should leave the full description available")
+	}
+	if logs.String() != warning {
+		t.Fatal("rendering the catalog repeated the warning")
+	}
+}
 
 func TestLoadSkillsFromDirsSkipsMalformedSkills(t *testing.T) {
 	dir := t.TempDir()

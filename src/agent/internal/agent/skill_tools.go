@@ -37,7 +37,7 @@ func (t *SkillListTool) Name() string { return "skill_list" }
 
 func (t *SkillListTool) Description() string {
 	return strings.Join([]string{
-		"List available skills by name and description, similar to Hermes skills_list.",
+		"List available skills and their full descriptions.",
 		"Use when the user asks what skills exist, when you need to browse/search skills, or when the Available skills catalog is insufficient.",
 		"For ordinary task execution, prefer the Available skills catalog and call skill_read directly for the matching skill.",
 	}, " ")
@@ -222,9 +222,9 @@ func (t *SkillReadTool) Name() string { return "skill_read" }
 
 func (t *SkillReadTool) Description() string {
 	return strings.Join([]string{
-		"Load the full SKILL.md instructions for an available skill, similar to Hermes skill_view.",
+		"Load the full SKILL.md instructions for an available skill.",
 		"Use this before acting when the user's task matches an Available skills entry and the skill is not already fully active.",
-		"Also use it when the user explicitly asks to inspect a skill, or before patching a skill with skill_manage.",
+		"Also use it to inspect a skill on request or to read its current contents before editing.",
 		"Do not read every skill; choose only relevant skills. Reads UTF-8 text files only; binary assets are rejected.",
 	}, " ")
 }

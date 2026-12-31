@@ -6,9 +6,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
 )
+
+// Treat the Agent Skills description limit as guidance when indexing.
+const recommendedSkillDescriptionRunes = 1024
 
 // SkillMetadata represents the frontmatter of a SKILL.md file
 type SkillMetadata struct {
@@ -86,6 +90,9 @@ func (idx *SkillIndex) scanDirectory(dir string) error {
 			return nil
 		}
 
+		if n := utf8.RuneCountInString(strings.TrimSpace(skill.Description)); n > recommendedSkillDescriptionRunes {
+			logging.Warnf("agent", "skill_loader", "skill %q in %q has a %d-character description (recommended maximum %d)", skill.Name, path, n, recommendedSkillDescriptionRunes)
+		}
 		idx.skills[skill.Name] = skill
 		return nil
 	})

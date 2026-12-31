@@ -580,7 +580,7 @@ func TestPostActionScreenshotFollowsUIGroundingSetting(t *testing.T) {
 
 // The screenshot attached to a user turn follows the live UI Grounding
 // setting, and its element list goes into the state message text in the
-// coordinates touch_gesture takes for the current model.
+// normalized coordinates used by device-cli across providers.
 func TestStateHookGroundsUserTurnScreenshotWhenEnabled(t *testing.T) {
 	const width, height = 60, 120
 	jpegData, err := encodeJPEG(bytes.Repeat([]byte{240, 240, 240}, width*height), width, height, screenshotJPEGQuality)
@@ -632,7 +632,7 @@ func TestStateHookGroundsUserTurnScreenshotWhenEnabled(t *testing.T) {
 				}
 				return
 			}
-			if !strings.Contains(state.Content, "UI grounding:") || !strings.Contains(state.Content, tc.wantCenter) {
+			if !strings.Contains(state.Content, deviceCLIGroundingCoordinates) || !strings.Contains(state.Content, tc.wantCenter) {
 				t.Fatalf("state content %q, want grounding with %s", state.Content, tc.wantCenter)
 			}
 		})
