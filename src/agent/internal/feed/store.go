@@ -100,11 +100,13 @@ type Notification struct {
 }
 
 type Item struct {
-	ID                  string       `json:"id"`
-	CreatedAt           time.Time    `json:"created_at"`
-	UpdatedAt           time.Time    `json:"updated_at"`
-	Title               string       `json:"title"`
-	Body                string       `json:"body"`
+	ID        string    `json:"id"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+	Title     string    `json:"title"`
+	Body      string    `json:"body"`
+	// Emoji shows what the item is about. Items from older firmware have none.
+	Emoji               string       `json:"emoji,omitempty"`
 	Kind                string       `json:"kind"`
 	FeedbackTopic       string       `json:"feedback_topic"`
 	Priority            string       `json:"priority"`
@@ -275,6 +277,9 @@ func (s *Store) PublishFrom(in Item, base *Item) (Item, error) {
 		item.ID, item.CreatedAt = old.ID, old.CreatedAt
 		item.KeepClassification(old)
 		item.revision = old.revision + 1
+		if item.Emoji == "" {
+			item.Emoji = old.Emoji
+		}
 		// Only a requested time still ahead reschedules a delivered item; a
 		// past one, even after the delivery, is the matter already notified.
 		requested := in.NotifyAt.After(now) && (old.Notification.At == nil || in.NotifyAt.After(*old.Notification.At))
@@ -361,6 +366,7 @@ func normalize(in Item, now time.Time) (Item, error) {
 	item := Item{
 		Title:               strings.TrimSpace(in.Title),
 		Body:                strings.TrimSpace(in.Body),
+		Emoji:               SingleEmoji(in.Emoji),
 		Kind:                in.KindOrDefault(),
 		FeedbackTopic:       strings.TrimSpace(in.FeedbackTopic),
 		Priority:            strings.TrimSpace(in.Priority),

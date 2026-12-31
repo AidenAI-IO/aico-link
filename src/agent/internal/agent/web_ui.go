@@ -5,7 +5,10 @@ import (
 	"io/fs"
 )
 
-//go:embed web_ui
+// Require the generated entry points even when the HTML files already exist.
+// Run bash scripts/build-agent-webui.sh from the repository root before building.
+//
+//go:embed web_ui web_ui/assets/app.js web_ui/assets/app.css web_ui/assets/workspace.css web_ui/assets/assets/capture-worklet-*.js
 var embeddedWebUI embed.FS
 
 var webUIFiles = mustWebUISubFS()

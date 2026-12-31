@@ -128,6 +128,11 @@ class AgentClient:
         request_headers = {"Content-Type": "application/json"}
         if headers:
             request_headers.update(headers)
+        return self._post_bytes(path, data, request_headers, timeout)
+
+    def _post_bytes(
+        self, path: str, data: bytes, request_headers: dict[str, str], timeout: int
+    ) -> tuple[int, bytes]:
         req = urllib.request.Request(
             f"{self.base_url}{path}",
             data=data,
@@ -216,6 +221,37 @@ class AgentClient:
             raise AgentRequestError(f"seed_memory returned {status}")
         body = json.loads(body_bytes)
         return body if isinstance(body, dict) else {}
+
+    def read_shared_file(self, name: str, timeout: int = 30) -> bytes | None:
+        """Return a shared file's content, or None when it does not exist."""
+        try:
+            return self._get(f"/share/{urllib.parse.quote(name)}", timeout=timeout)[1]
+        except AgentRequestError as e:
+            if e.status_code == 404:
+                return None
+            raise
+
+    def upload_shared_file(self, name: str, data: bytes, timeout: int = 60) -> dict[str, Any]:
+        """Share a file with the Agent through the same endpoint as the Web UI."""
+        if any(char in name for char in "\\\r\n"):
+            raise ValueError(f"unsupported shared file name: {name!r}")
+        quoted = name.replace('"', '\\"')
+        boundary = uuid.uuid4().hex
+        body = b"".join((
+            f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{quoted}"\r\n'
+            "Content-Type: application/octet-stream\r\n\r\n".encode("utf-8"),
+            data,
+            f"\r\n--{boundary}--\r\n".encode("ascii"),
+        ))
+        status, body_bytes = self._post_bytes(
+            "/api/files", body, {"Content-Type": f"multipart/form-data; boundary={boundary}"}, timeout
+        )
+        if status != 201:
+            raise AgentRequestError(f"shared file upload returned {status}")
+        result = _parse_json_response(body_bytes, "shared file upload")
+        if result.get("name") != name:
+            raise AgentRequestError(f"shared file {name!r} was published as {result.get('name')!r}")
+        return result
 
     def seed_episode(self, episode: dict[str, Any], timeout: int = 30) -> dict[str, Any]:
         headers = {}

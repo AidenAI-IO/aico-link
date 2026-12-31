@@ -1,4 +1,12 @@
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  within,
+} from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { Provider } from 'jotai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -12,6 +20,7 @@ import { RequireConfig } from '../pages/Settings';
 import { ValueField } from '../components/fields';
 import { App } from '../app/App';
 import { applyLocale } from '../lib/data';
+import { APIError } from '../api/client';
 import { AgentLogsPage } from '../pages/Advanced';
 import { VoicePage } from '../pages/Voice';
 import { SecurityPage } from '../pages/Security';
@@ -20,6 +29,7 @@ import { ApplicationStatus } from '../components/ApplicationStatus';
 import { SwipeRow } from '../components/SwipeRow';
 import { OverlayHost } from '../components/overlays';
 import * as apply from '../lib/apply';
+import { clearExpectedRestart, useExpectedRestart } from '../lib/expectedRestart';
 import * as wifiAPI from '../api/wifi';
 
 vi.mock('../api/wifi', async (original) => ({
@@ -68,8 +78,32 @@ it.each([
     act(() =>
       value.resources.application.publish({ ...applied, state: 'failed', error: 'Rejected' }),
     );
-    expect(screen.getByText('配置尚未生效，请检查 Agent 日志')).toBeTruthy();
+    // A failed apply reads as an error, with the Agent's reason under it.
+    expect(screen.getByRole('alert').textContent).toBe('配置尚未生效，请检查 Agent 日志');
+    expect(screen.getByText('Rejected').className).toBe('ds-inline-status__detail');
     expect(screen.getByRole('button', { name: '重试应用' })).toBeTruthy();
+    act(() =>
+      value.resources.application.publish({
+        ...applied,
+        state: 'failed',
+        error:
+          'agent config reload request failed: Post "http://127.0.0.1:8080/api/internal/config/reload": dial tcp 127.0.0.1:8080: connect: connection refused',
+      }),
+    );
+    expect(screen.getByText('Agent 未运行或正在重启，暂时无法读取，请稍后重试。')).toBeTruthy();
+    expect(screen.queryByText(/dial tcp/)).toBe(null);
+    // A failed apply that still needs a reboot offers the reboot as well.
+    act(() =>
+      value.resources.application.publish({
+        ...applied,
+        state: 'failed',
+        reboot_required: true,
+        error: 'Rejected',
+      }),
+    );
+    expect(screen.getByRole('button', { name: '重试应用' })).toBeTruthy();
+    if (local || container) expect(screen.queryByRole('button', { name: '重启设备' })).toBe(null);
+    else expect(screen.getByRole('button', { name: '重启设备' })).toBeTruthy();
     act(() => value.resources.application.publish(applied));
     expect(screen.queryByRole('status')).toBe(null);
     await act(() => value.resources.application.refresh());
@@ -133,6 +167,11 @@ function props(value: DeviceState, path: string): PageProps {
 function mount(value: DeviceState, node: ReactNode) {
   return render(<Provider store={value.store}>{node}</Provider>);
 }
+const modeTrigger = () => document.querySelector<HTMLElement>('[data-action="voice-mode"]')!;
+const chooseMode = (label: string) => {
+  fireEvent.click(modeTrigger());
+  fireEvent.click(screen.getByRole('option', { name: new RegExp(`^${label}`) }));
+};
 const wifi = (ssid: string, networks = ['Home', 'Work']) => ({
   wifi_status: { connected: true, state: 'COMPLETED', ssid },
   wifi: { networks: networks.map((name) => ({ ssid: name, has_psk: true, proxy_mode: 'system' })) },
@@ -227,7 +266,7 @@ describe('live React views', () => {
     const send = vi
       .fn()
       .mockResolvedValueOnce({ ota_update_running: false })
-      .mockRejectedValueOnce(new Error('Update in progress'))
+      .mockRejectedValueOnce(Object.assign(new APIError('Update in progress'), { status: 409 }))
       .mockResolvedValue({});
     const value = model(send);
     mount(
@@ -255,15 +294,53 @@ describe('live React views', () => {
       fireEvent.click(dialog.getByRole('button', { name: 'Reboot into recovery' }));
       await act(flush);
     }
+    const expected = renderHook(() => useExpectedRestart());
     await confirmRecovery();
     expect(screen.getByText('Update in progress')).toBeTruthy();
+    expect(expected.result.current).toBeNull();
     await confirmRecovery();
+    expect(expected.result.current).toBe('recovery');
+    act(() => clearExpectedRestart());
     expect(restart).toHaveBeenCalledTimes(1);
     expect(send).toHaveBeenCalledTimes(2);
     expect(send).toHaveBeenLastCalledWith('/api/device/reboot-recovery', { method: 'POST' });
     expect(reboot.getAttribute('aria-disabled')).toBe('true');
     expect(recovery.getAttribute('aria-disabled')).toBe('true');
     expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it.each([
+    { name: 'accepted', error: null, expected: 'reset' },
+    { name: 'without a reply', error: new Error('Failed to fetch'), expected: 'reset' },
+    {
+      name: 'already pending',
+      error: Object.assign(new APIError('queued'), { status: 409, reset_pending: true }),
+      expected: 'reset',
+    },
+    {
+      name: 'refused',
+      error: Object.assign(new APIError('busy'), { status: 409 }),
+      expected: null,
+    },
+  ])('expects a restart after a factory reset unless it is refused: $name', async (test) => {
+    applyLocale('en-US', false);
+    const value = model(async (path) => {
+      if (path === '/api/config/reset' && test.error) throw test.error;
+      return {};
+    });
+    mount(
+      value,
+      <>
+        <AdvancedPage {...props(value, '/advanced')} />
+        <OverlayHost />
+      </>,
+    );
+    const expected = renderHook(() => useExpectedRestart());
+    fireEvent.click(document.querySelector('[data-action="reset-config"]')!);
+    fireEvent.click(within(screen.getByRole('dialog')).getAllByRole('button')[0]);
+    await act(flush);
+    expect(expected.result.current).toBe(test.expected);
+    act(() => clearExpectedRestart());
   });
 
   it('only opens the terminal while a device password is confirmed', () => {
@@ -344,6 +421,26 @@ describe('live React views', () => {
     },
   );
 
+  it('lists the LAN addresses only while LAN access is on', () => {
+    const value = model();
+    const lan = { enabled: false, password_set: true, via_usb: true };
+    const addresses = [
+      { interface: 'wlan0', ip: '192.168.1.23' },
+      { interface: 'eth0', ip: '10.0.0.5' },
+    ];
+    value.resources.lan.publish({ ...lan, addresses });
+    mount(value, <SecurityPage model={value} />);
+    expect(screen.queryByText('http://192.168.1.23')).toBeNull();
+    act(() => value.resources.lan.publish({ ...lan, enabled: true, addresses }));
+    expect(screen.getByText('http://192.168.1.23')).toBeTruthy();
+    expect(screen.getByText('http://10.0.0.5')).toBeTruthy();
+    expect(screen.getByText('有线网络')).toBeTruthy();
+    act(() => value.resources.lan.publish({ ...lan, enabled: true, addresses: [] }));
+    expect(screen.getByText('未连接到局域网')).toBeTruthy();
+    act(() => value.resources.lan.publish({ ...lan, enabled: true }));
+    expect(screen.queryByText('访问地址')).toBeNull();
+  });
+
   it('keeps delete reachable by keyboard while retaining swipe presentation', () => {
     const remove = vi.fn();
     const open = vi.fn();
@@ -371,7 +468,7 @@ describe('live React views', () => {
     fireEvent.click(action);
     expect(remove).toHaveBeenCalledOnce();
   });
-  it('distinguishes available and enabled video only on the selected capable model', async () => {
+  it('offers screen video only on the selected capable model', async () => {
     const value = model(async () => ({
       sections: [
         {
@@ -380,6 +477,7 @@ describe('live React views', () => {
             { key: 'model' },
             {
               key: 'screen_video',
+              label: 'Screen video',
               widget: 'boolean',
               visibleWhen: {
                 all: [
@@ -401,12 +499,12 @@ describe('live React views', () => {
     select('video-model', false);
     mount(value, <VoicePage {...props(value, '/voice')} />);
     await act(flush);
-    expect(screen.getByText('支持视频输入，可在 Extra 中设置')).toBeTruthy();
+    const checked = () => screen.getByRole('switch').getAttribute('aria-checked');
+    expect(checked()).toBe('false');
     act(() => select('video-model', true));
-    expect(screen.getByText('已开启屏幕视频共享')).toBeTruthy();
+    expect(checked()).toBe('true');
     act(() => select('audio-only', true));
-    expect(screen.queryByText('已开启屏幕视频共享')).toBe(null);
-    expect(screen.queryByText('支持视频输入，可在 Extra 中设置')).toBe(null);
+    expect(screen.queryByRole('switch')).toBe(null);
   });
   it('keeps a voice model visible on schema failure and retries without implying a fixed provider', async () => {
     let failed = true;
@@ -426,7 +524,7 @@ describe('live React views', () => {
     failed = false;
     fireEvent.click(screen.getByRole('button', { name: '重试' }));
     await act(flush);
-    expect(screen.getByRole('button', { name: '模型 saved-model' })).toBeTruthy();
+    expect(screen.getByDisplayValue('saved-model')).toBeTruthy();
   });
   it.each<{ mode: string; config: Configuration }>([
     { mode: 'realtime', config: { agent: { input_mode: 'stt' } } },
@@ -450,29 +548,32 @@ describe('live React views', () => {
     mount(value, <VoicePage {...page} />);
     await act(flush);
     send.mockClear();
-    fireEvent.click(screen.getByRole('tab', { name: mode === 'stt' ? '经典模式' : '实时模式' }));
+    chooseMode(mode === 'stt' ? '经典模式' : '实时模式');
     expect(page.navigate).not.toHaveBeenCalled();
     await act(flush);
     expect(value.store.get(value.voiceMode)).toBe(mode);
     expect(value.store.get(value.config)?.agent?.input_mode).toBe(config.agent?.input_mode);
     expect(screen.getByText(/此模式尚未启用/).closest('[role="status"]')).toBeTruthy();
-    expect(
-      screen
-        .getByRole('tab', { name: mode === 'stt' ? '经典模式' : '实时模式' })
-        .getAttribute('aria-selected'),
-    ).toBe('true');
+    expect(modeTrigger().textContent).toContain(mode === 'stt' ? '经典模式' : '实时模式');
   });
-  it('moves focus between voice tabs with the arrow keys', () => {
+  it('offers the modes in one menu, most recommended first', () => {
     const value = model();
     value.store.set(value.config, { agent: { input_mode: 'realtime' } });
     mount(value, <VoicePage {...props(value, '/voice')} />);
-    const realtime = screen.getByRole('tab', { name: '实时模式' });
-    realtime.focus();
-    fireEvent.keyDown(realtime, { key: 'ArrowRight' });
-    const classic = screen.getByRole('tab', { name: '经典模式' });
-    expect(document.activeElement).toBe(classic);
-    expect(classic.getAttribute('aria-selected')).toBe('true');
-    expect(screen.getByRole('tab', { name: '实时模式' }).tabIndex).toBe(-1);
+    expect(screen.queryAllByRole('option')).toHaveLength(0);
+    fireEvent.click(modeTrigger());
+    const options = screen.getAllByRole('option');
+    expect(options.map((option) => option.dataset.action)).toEqual([
+      'voice-mode-realtime',
+      'voice-mode-skydive',
+      'voice-mode-stt',
+    ]);
+    expect(document.activeElement).toBe(options[0]);
+    fireEvent.keyDown(options[0], { key: 'End' });
+    expect(document.activeElement).toBe(options[2]);
+    fireEvent.click(options[2]);
+    expect(value.store.get(value.voiceMode)).toBe('stt');
+    expect(document.activeElement).toBe(modeTrigger());
   });
   it.each([
     { container: false, mode: 'skydive', label: 'Skydive' },
@@ -519,7 +620,7 @@ describe('live React views', () => {
       mount(value, <App model={value} />);
       await act(flush);
       expect(screen.queryByRole('button', { name: '应用' })).toBe(null);
-      fireEvent.click(screen.getByRole('tab', { name: label }));
+      chooseMode(label);
       await act(flush);
       expect(screen.queryByText(/classic-only-voice/) !== null).toBe(mode === 'stt');
       expect(send.mock.calls.some(([, options]) => options?.method === 'PATCH')).toBe(false);
@@ -560,11 +661,11 @@ describe('live React views', () => {
     const value = model(send);
     mount(value, <App model={value} />);
     await act(flush);
-    fireEvent.click(screen.getByRole('tab', { name: 'Skydive' }));
+    chooseMode('Skydive');
     await act(flush);
     expect(screen.getByText(/付费 ChatGPT 订阅/)).toBeTruthy();
     expect((screen.getByRole('button', { name: '应用' }) as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.click(screen.getByRole('tab', { name: '实时模式' }));
+    chooseMode('实时模式');
     const apply = screen.getByRole('button', { name: '应用' }) as HTMLButtonElement;
     expect(apply.disabled).toBe(true);
     fireEvent.click(apply);
@@ -585,7 +686,7 @@ describe('live React views', () => {
     expect(apply.disabled).toBe(false);
   });
   it.each([false, true])(
-    'retains voice tabs across subpages and navigation without saving (container: %s)',
+    'retains the previewed voice mode across subpages and navigation without saving (container: %s)',
     async (container) => {
       const config: Configuration = {
         agent: { input_mode: 'stt' },
@@ -607,19 +708,15 @@ describe('live React views', () => {
       const value = model(send, false, container);
       const view = mount(value, <App model={value} />);
       await act(flush);
-      fireEvent.click(screen.getByRole('tab', { name: '实时模式' }));
-      const selected = () =>
-        expect(screen.getByRole('tab', { name: '实时模式' }).getAttribute('aria-selected')).toBe(
-          'true',
-        );
-      for (const label of ['提供商 demo (Qwen Live)', '模型 realtime-model', '更多设置']) {
-        fireEvent.click(screen.getByRole('button', { name: label }));
-        await act(flush);
-        if (label.startsWith('提供商')) expect(screen.getByText('提供商')).toBeTruthy();
-        fireEvent.click(screen.getByRole('button', { name: '返回' }));
-        await act(flush);
-        selected();
-      }
+      chooseMode('实时模式');
+      const selected = () => expect(modeTrigger().textContent).toContain('实时模式');
+      expect(screen.getByDisplayValue('realtime-model')).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: '提供商 demo (Qwen Live)' }));
+      await act(flush);
+      expect(screen.getByText('提供商')).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: '返回' }));
+      await act(flush);
+      selected();
       fireEvent.click(view.container.querySelector('[data-action="open-model"]')!);
       await act(flush);
       fireEvent.click(view.container.querySelector('[data-action="open-voice"]')!);
@@ -627,25 +724,21 @@ describe('live React views', () => {
       selected();
       await act(() => value.resources.snapshot.refresh());
       selected();
-      fireEvent.click(screen.getByRole('tab', { name: '经典模式' }));
+      chooseMode('经典模式');
       fireEvent.click(view.container.querySelector('[data-action="open-stt-providers"]')!);
       await act(flush);
       fireEvent.click(screen.getByRole('button', { name: '返回' }));
       await act(flush);
-      expect(screen.getByRole('tab', { name: '经典模式' }).getAttribute('aria-selected')).toBe(
-        'true',
-      );
+      expect(modeTrigger().textContent).toContain('经典模式');
       expect(send.mock.calls.some(([, options]) => options?.method)).toBe(false);
       expect(value.store.get(value.config)?.agent?.input_mode).toBe('stt');
-      fireEvent.click(screen.getByRole('tab', { name: '实时模式' }));
+      chooseMode('实时模式');
       selected();
       view.unmount();
       const fresh = model(send, false, container);
       fresh.store.set(fresh.config, config);
       mount(fresh, <VoicePage {...props(fresh, '/voice')} />);
-      expect(screen.getByRole('tab', { name: '经典模式' }).getAttribute('aria-selected')).toBe(
-        'true',
-      );
+      expect(modeTrigger().textContent).toContain('经典模式');
     },
   );
   it.each([false, true])(
@@ -681,7 +774,7 @@ describe('live React views', () => {
       const value = model(send, false, container);
       mount(value, <App model={value} />);
       await act(flush);
-      fireEvent.click(screen.getByRole('tab', { name: '实时模式' }));
+      chooseMode('实时模式');
       fireEvent.click(screen.getByRole('button', { name: '提供商 demo (Qwen Live)' }));
       await act(flush);
       fireEvent.click(screen.getByRole('button', { name: 'demo (Qwen Live)' }));
@@ -697,6 +790,62 @@ describe('live React views', () => {
       expect(send.mock.calls.filter(([, options]) => options?.method === 'PATCH')).toHaveLength(2);
     },
   );
+  it.each([
+    { name: 'a new provider with its key', query: 'type=openai', key: 'new-key', switches: true },
+    { name: 'a new provider without a key', query: 'type=openai', url: 'https://x.example' },
+    { name: 'a saved provider that is not in use', query: 'name=spare', key: 'new-key' },
+  ])('switches to a voice provider only when it is added: $name', async (test) => {
+    const config = {
+      agent: { input_mode: 'realtime' },
+      voice_model: { provider: 'demo' },
+      voice_model_providers: {
+        demo: { type: 'qwen', has_api_key: true },
+        spare: { type: 'gemini', has_api_key: true },
+      } as Record<string, Record<string, unknown>>,
+    };
+    const patches: Record<string, unknown>[] = [];
+    const value = model(async (path, options) => {
+      if (path === '/api/config/plan') return { apply: 'live' };
+      if (path === '/api/config/schema')
+        return {
+          sections: [
+            {
+              name: 'voice_model_providers',
+              fields: [{ key: 'api_key', secret: true }, { key: 'base_url' }],
+            },
+          ],
+        };
+      if (options?.method === 'PATCH') {
+        const patch = JSON.parse(String(options.body)).config;
+        patches.push(patch);
+        for (const [name, record] of Object.entries(patch.voice_model_providers || {})) {
+          const { api_key, ...rest } = record as Record<string, unknown>;
+          config.voice_model_providers[name] = {
+            has_api_key: false,
+            ...config.voice_model_providers[name],
+            ...rest,
+            ...(api_key ? { has_api_key: true } : {}),
+          };
+        }
+        if (patch.voice_model) config.voice_model = patch.voice_model;
+        return { config: { ...config }, state: 'applied', apply: 'live' };
+      }
+      if (path === '/api/config') return { config, config_valid: true };
+      return { state: 'applied' };
+    });
+    window.history.replaceState({}, '', `/voice/providers/edit?kind=realtime&${test.query}`);
+    mount(value, <App model={value} />);
+    await act(flush);
+    const [key, url] = document.querySelectorAll<HTMLInputElement>('.ds-form-card input');
+    if (test.key) fireEvent.change(key, { target: { value: test.key } });
+    if (test.url) fireEvent.change(url, { target: { value: test.url } });
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    await act(flush);
+    await act(flush);
+    expect(patches[0]).toHaveProperty('voice_model_providers');
+    expect(patches.some((patch) => 'voice_model' in patch)).toBe(!!test.switches);
+    expect(config.voice_model.provider).toBe(test.switches ? 'openai' : 'demo');
+  });
   it('uses the system proxy by default and restores focus when dismissing the join sheet', async () => {
     const value = model();
     value.publishWiFi(wifi('Home'));
@@ -1018,11 +1167,15 @@ describe('live React views', () => {
     value.publishWiFi(wifi('Home'));
     const view = mount(value, <WiFiPage {...props(value, '/wifi')} />);
     await act(flush);
-    const info = screen.getByRole('button', { name: /Home 网络信息/ });
-    info.focus();
+    const home = () =>
+      view.container.querySelector<HTMLElement>('[data-action="wifi-network-Home"]')!;
+    const row = home();
+    row.focus();
+    expect(screen.queryByRole('button', { name: /^Home 网络信息/ })).toBe(null);
     act(() => value.publishWiFi(wifi('Work')));
-    expect(screen.getByRole('button', { name: /Home 网络信息/ })).toBe(info);
-    expect(document.activeElement).toBe(info);
+    expect(home()).toBe(row);
+    expect(document.activeElement).toBe(row);
+    expect(screen.getByRole('button', { name: /^Home 网络信息/ })).toBeTruthy();
     const cafe = view.container.querySelector<HTMLElement>('[data-action="wifi-network-Cafe"]')!;
     cafe.focus();
     fireEvent.click(cafe);

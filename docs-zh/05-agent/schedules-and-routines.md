@@ -13,6 +13,9 @@ Agent 的 `schedule` 工具用于创建一次性任务和重复执行的例行�
 | `create` | `kind`、`task`，`delay_s` 或 `run_at` 二选一，可选 `interval_s` | 在当前后台会话中保存一个任务。 |
 | `list` | 无 | 返回定时任务、状态、最新结果/错误，以及 MCU 计时器错误（如有）。 |
 | `update` | `id`，完整替换的 `task`，`delay_s` 或 `run_at` 二选一，可选 `kind` 和 `interval_s` | 替换已停止或待执行的定时任务，保留其原始会话。 |
+| `pause` | `id` | 保留定时任务但不执行。正在运行的任务不能暂停。 |
+| `resume` | `id` | 重新安排已暂停的任务。重复的例行任务从下一次执行继续，跳过暂停期间错过的执行。一次性任务如果已过执行时间则会被拒绝，需用 `update` 设置新时间。 |
+| `stop` | `id` | 只取消正在运行的这一次。重复的例行任务仍保持已安排；一次性任务变为 `cancelled`。 |
 | `cancel` | `id` | 取消未来的执行；如果该任务正在运行，则请求取消。 |
 
 创建时必须根据**到期时要执行的工作**明确指定 `kind`：
@@ -71,9 +74,13 @@ Worker 对话记录和 `schedule(action="list")` 会保留结果。每次执行�
 scheduled -> queued -> running -> completed
                               -> scheduled (next repetition)
                               -> failed
-scheduled / queued / running -> cancelled
+running -> scheduled (stopped repetition)
+scheduled / queued -> paused -> scheduled
+scheduled / queued / running / paused -> cancelled
 running at shutdown/restart  -> interrupted
 ```
+
+已暂停的例行任务以 `paused` 状态持久化，不占用 MCU 计时器。`update` 也会重新安排它。不支持 `pause` 的固件只会为 `scheduled` 的任务设置计时器，因此会让它保持停止。
 
 MCU 唤醒事件（`rtc_timer`，来源代码 4）使到期的工作变为可执行。ASR 和其他唤醒来源不会运行定时任务。游标推进和排队工作会在执行前一起持久化。启动时也会确认硬件计时器：一个先前已设置、现已到期的倒计时可以恢复丢失的事件。当 MCU 状态不可用时，仅凭主机时钟绝不会派发任务。
 

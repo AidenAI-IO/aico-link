@@ -288,7 +288,7 @@ func TestRealtimeChatStreamMarksLiveActivityFailedOnError(t *testing.T) {
 
 	const requestID = "realtime-stream-failure"
 	rec := httptest.NewRecorder()
-	server.handleRealtimeChatStream(rec, httptest.NewRequest(http.MethodPost, "/api/chat", nil), ChatRequest{RequestID: requestID}, TurnInput{InputText: "我叫啥"})
+	server.handleRealtimeChatStream(rec, httptest.NewRequest(http.MethodPost, "/api/chat", nil), ChatRequest{RequestID: requestID}, TurnInput{InputText: "我叫啥"}, nil)
 
 	state := server.liveActivity.Snapshot(requestID)
 	if state == nil {
@@ -320,7 +320,7 @@ func TestRealtimeChatStreamCancelKeepsCanceledState(t *testing.T) {
 		return events, nil
 	})
 
-	server.handleRealtimeChatStream(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/chat", nil), ChatRequest{RequestID: requestID}, TurnInput{InputText: "我叫啥"})
+	server.handleRealtimeChatStream(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/chat", nil), ChatRequest{RequestID: requestID}, TurnInput{InputText: "我叫啥"}, nil)
 
 	state := server.liveActivity.Snapshot(requestID)
 	if state == nil {
@@ -364,7 +364,7 @@ func TestRealtimeChatResultServesTheRequestTurn(t *testing.T) {
 			input := TurnInput{InputText: "realtime question"}
 			if path == "stream" {
 				recorder := httptest.NewRecorder()
-				server.handleRealtimeChatStream(recorder, httptest.NewRequest(http.MethodPost, "/api/chat", nil), request, input)
+				server.handleRealtimeChatStream(recorder, httptest.NewRequest(http.MethodPost, "/api/chat", nil), request, input, nil)
 				var done ChatStreamEvent
 				for _, line := range strings.Split(recorder.Body.String(), "\n") {
 					var event ChatStreamEvent
@@ -376,7 +376,7 @@ func TestRealtimeChatResultServesTheRequestTurn(t *testing.T) {
 					t.Fatalf("stream done = %+v, want the whole reply", done)
 				}
 			} else {
-				server.handleRealtimeChatAsync(httptest.NewRecorder(), request, input)
+				server.handleRealtimeChatAsync(httptest.NewRecorder(), request, input, nil)
 				var resp ChatResultResponse
 				deadline := time.Now().Add(2 * time.Second)
 				for time.Now().Before(deadline) {

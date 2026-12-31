@@ -104,7 +104,7 @@ func (s *Server) localAgentEndpoint(endpoint apiEndpoint) bool {
 
 func isLocalSettingsRoute(path string) bool {
 	switch strings.TrimRight(path, "/") {
-	case "/voice", "/voice/providers", "/voice/providers/edit", "/voice/model", "/voice/extra", "/memory",
+	case "/voice", "/voice/providers", "/voice/providers/edit", "/memory",
 		"", "/basic/language", "/conversation", "/conversation/prompt", "/conversation/tools",
 		"/conversation/tools/provider", "/model", "/model/main", "/model/decision", "/model/providers",
 		"/model/providers/edit", "/model/models", "/advanced/logs", "/advanced/logs/agent", "/advanced/logs/level", "/advanced/mcp":

@@ -415,52 +415,6 @@ func publishSharedUpload(root *os.Root, temp, name string) (string, error) {
 	return published, nil
 }
 
-// saveSharedUpload stores data as a file the user shared, as an upload through
-// POST /api/files would. Chat images use it so they appear in /share too.
-func saveSharedUpload(name string, data []byte) (sharedFile, error) {
-	if !validSharedName(name) {
-		return sharedFile{}, fmt.Errorf("invalid shared file name")
-	}
-	if int64(len(data)) > maxSharedFileBytes {
-		return sharedFile{}, fmt.Errorf("file exceeds the shared file limit")
-	}
-	if err := os.MkdirAll(sharedFilesDir(), 0755); err != nil {
-		return sharedFile{}, err
-	}
-	root, err := os.OpenRoot(sharedFilesDir())
-	if err != nil {
-		return sharedFile{}, err
-	}
-	defer root.Close()
-	temp := ".upload-" + uuid.NewString()
-	file, err := root.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-	if err != nil {
-		return sharedFile{}, err
-	}
-	defer root.Remove(temp)
-	_, err = file.Write(data)
-	if err == nil {
-		err = file.Sync()
-	}
-	if closeErr := file.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return sharedFile{}, err
-	}
-	published, err := publishSharedUpload(root, temp, name)
-	if err != nil {
-		return sharedFile{}, err
-	}
-	info, err := root.Stat(published)
-	if err != nil {
-		return sharedFile{}, err
-	}
-	item := sharedFileInfo(published, info)
-	item.SharedBy = sharedByUser
-	return item, nil
-}
-
 // sharedImageName turns a chat image's name into a valid shared file name
 // that ends in an image extension. A name without one gets the extension of
 // its MIME type.

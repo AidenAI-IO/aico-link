@@ -179,6 +179,7 @@ uv run python -m adbandroid.scripts.start_bridge \
 
 # 2. Run the daemon locally (the daemon and the runner must use the SAME benchmark-task-id)
 cd ../src/agent
+bash ../../scripts/build-agent-webui.sh
 go run ./cmd/daemon \
   -dir <your agent data directory> \
   --environment-bridge-mode \

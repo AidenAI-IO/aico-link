@@ -2,15 +2,15 @@ import { useEffect, useId, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { TextSpec } from '../types';
 import { msg, resolve } from '../lib/i18n';
+import { SelectedCheck } from './marks';
 import { Modal, toast } from './overlays';
 import { Icon, Row, Text } from './ui';
-import type { glyphs } from '../lib/glyphs';
 
 export interface Choice {
   value: string;
   label: TextSpec;
-  icon?: keyof typeof glyphs;
   leading?: ReactNode;
+  description?: TextSpec;
 }
 export function ChoiceRow({
   label,
@@ -20,7 +20,6 @@ export function ChoiceRow({
   disabled,
   action,
   chevron,
-  layout = 'list',
   className,
   leading,
   outlined = false,
@@ -31,8 +30,7 @@ export function ChoiceRow({
   onSelect: (value: string) => unknown;
   disabled?: boolean;
   action?: string;
-  chevron?: boolean;
-  layout?: 'list' | 'cards';
+  chevron?: boolean | 'down';
   className?: string;
   leading?: ReactNode;
   outlined?: boolean;
@@ -53,6 +51,7 @@ export function ChoiceRow({
       <Row
         label={outlined ? (current?.label ?? shown) : label}
         value={outlined ? undefined : (current?.label ?? shown)}
+        tone="accent"
         chevron={chevron}
         action={action}
         className={className}
@@ -62,8 +61,8 @@ export function ChoiceRow({
         }}
       />
       {open && (
-        <Modal title={label} hideTitle onClose={() => setOpen(false)}>
-          <div className={layout === 'cards' ? 'ds-option-list' : 'ds-choice-list'}>
+        <Modal title={label} onClose={() => setOpen(false)}>
+          <div className="ds-choice-list">
             {options.map((option, index) => {
               const active = option.value === shown;
               const choose = async () => {
@@ -80,38 +79,17 @@ export function ChoiceRow({
                   setSaving(false);
                 }
               };
-              return layout === 'cards' ? (
-                <button
-                  key={option.value}
-                  type="button"
-                  className={`ds-option ${active ? 'ds-option--selected' : ''}`}
-                  aria-pressed={active}
-                  data-action={`choose-${option.value}`}
-                  onClick={choose}
-                >
-                  {option.leading ??
-                    (option.icon && (
-                      <span className="ds-option__icon">
-                        <Icon name={option.icon} size={18} />
-                      </span>
-                    ))}
-                  <Text value={option.label} className="ds-option__label" />
-                  {active && (
-                    <span className="ds-option__check">
-                      <Icon name="check" size={16} />
-                    </span>
-                  )}
-                </button>
-              ) : (
+              return (
                 <div key={option.value}>
                   {index > 0 && <div className="ds-separator" />}
                   <Row
                     label={option.label}
-                    className="ds-row--plain ds-choice-row"
+                    className="ds-choice-row"
+                    leading={option.leading}
                     action={`choose-${option.value}`}
                     onPress={choose}
                   >
-                    {active && <Icon name="check" className="ds-choice-row__check" size={24} />}
+                    {active && <SelectedCheck />}
                   </Row>
                 </div>
               );
@@ -122,6 +100,11 @@ export function ChoiceRow({
     </>
   );
 }
+/**
+ * One choice from a short list. With `card` the trigger is a page's headline
+ * choice: it shows the current option's mark and name, and each option may
+ * carry a description.
+ */
 export function Dropdown({
   label,
   options,
@@ -129,6 +112,7 @@ export function Dropdown({
   onSelect,
   disabled,
   action,
+  card = false,
 }: {
   label: TextSpec;
   options: Choice[];
@@ -136,8 +120,10 @@ export function Dropdown({
   onSelect: (value: string) => unknown;
   disabled?: boolean;
   action?: string;
+  card?: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  const current = options.find((option) => option.value === selected);
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const id = useId();
@@ -185,11 +171,11 @@ export function Dropdown({
     };
   }, [open]);
   return (
-    <div ref={root} className="ds-dropdown">
+    <div ref={root} className={`ds-dropdown ${card ? 'ds-dropdown--card' : ''}`}>
       <button
         ref={trigger}
         type="button"
-        className={`ds-dropdown__trigger ${open ? 'ds-dropdown__trigger--open' : ''}`}
+        className="ds-dropdown__trigger"
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={id}
@@ -197,15 +183,10 @@ export function Dropdown({
         data-action={action}
         onClick={() => setOpen(!open)}
       >
-        <Text value={label} className="ds-dropdown__label" />
-        <Text
-          value={options.find((option) => option.value === selected)?.label ?? selected}
-          className="ds-dropdown__value"
-        />
-        <Icon
-          name="chevron"
-          className={`ds-dropdown__chevron ${open ? 'ds-dropdown__chevron--open' : ''}`}
-        />
+        {card && current?.leading}
+        <Text value={label} className={card ? 'ds-sr-only' : 'ds-dropdown__label'} />
+        <Text value={current?.label ?? selected} className="ds-dropdown__value" />
+        <Icon name="chevron" className="ds-dropdown__chevron" />
       </button>
       <div
         id={id}
@@ -221,6 +202,7 @@ export function Dropdown({
             role="option"
             disabled={disabled}
             aria-selected={option.value === selected}
+            data-action={action && `${action}-${option.value}`}
             className={`ds-dropdown__option ${option.value === selected ? 'ds-dropdown__option--selected' : ''}`}
             onClick={() => {
               setOpen(false);
@@ -228,9 +210,15 @@ export function Dropdown({
               if (option.value !== selected) void onSelect(option.value);
             }}
           >
-            <Text value={option.label} className="ds-dropdown__option-label" />
+            {option.leading}
+            <span className="ds-dropdown__option-label">
+              <Text value={option.label} />
+              {option.description && (
+                <Text value={option.description} className="ds-dropdown__option-description" />
+              )}
+            </span>
             {option.value === selected && (
-              <Icon name="check" className="ds-choice-row__check" size={20} />
+              <Icon name="check" className="ds-dropdown__check" size={18} />
             )}
           </button>
         ))}

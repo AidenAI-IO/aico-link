@@ -7,7 +7,10 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"testing"
+	"time"
 
+	"aico-agent/internal/agenttask"
+	"aico-agent/internal/stream"
 	langtools "github.com/tmc/langchaingo/tools"
 )
 
@@ -75,6 +78,71 @@ func TestBenchmarkMockToolsPreserveSchemasAndRejectFixtureFailures(t *testing.T)
 	}
 }
 
+type benchmarkMockTaskRunner func(context.Context, agenttask.Task, string) (string, error)
+
+func (f benchmarkMockTaskRunner) Run(ctx context.Context, task agenttask.Task, prompt string) (string, error) {
+	return f(ctx, task, prompt)
+}
+
+func TestBenchmarkMockToolsRecordDispatchIDAndSkipQuickActionDiscovery(t *testing.T) {
+	var seenDispatches []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenDispatches = append(seenDispatches, r.Header.Get("X-Aico-Benchmark-Dispatch-ID"))
+		json.NewEncoder(w).Encode(map[string]any{"output": `{"ok":true}`})
+	}))
+	defer server.Close()
+	cfg := Config{EnvironmentBridge: EnvironmentBridgeConfig{Enabled: true, Endpoint: server.URL}, Benchmark: BenchmarkConfig{Token: "token", MockTools: true}}
+	tool := benchmarkMockTools(cfg, []langtools.Tool{mockPolicyTestTool{"quick_action"}})[0]
+	recorder := NewCollaborationRecorder("test-clock")
+	defer recorder.Close()
+	cursor := recorder.Cursor()
+	done := make(chan error, 1)
+	manager := agenttask.NewManager(benchmarkMockTaskRunner(func(ctx context.Context, _ agenttask.Task, _ string) (string, error) {
+		ctx = context.WithValue(ctx, benchmarkToolCallContextKey{}, "call-1")
+		for _, payload := range []string{`{"list":true}`, `{"action":"list"}`, `{"action":"home"}`} {
+			if _, err := tool.Call(ctx, payload); err != nil {
+				done <- err
+				return "", err
+			}
+		}
+		done <- nil
+		return "ok", nil
+	}))
+	defer manager.Close()
+	manager.SetEventSink(recorder)
+	if _, err := manager.Submit(agenttask.Request{Kind: agenttask.KindGUI, Prompt: "home"}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for mock tool task")
+	}
+	barrierCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := recorder.Barrier(barrierCtx); err != nil {
+		t.Fatal(err)
+	}
+	replay, _, unsubscribe := recorder.events.Subscribe(&cursor)
+	defer unsubscribe()
+	var inputs []stream.Event
+	for _, ev := range replay.Events {
+		if ev.Kind == "device.input" {
+			inputs = append(inputs, ev)
+		}
+	}
+	if len(inputs) != 1 || len(seenDispatches) != 3 || seenDispatches[2] == "" {
+		t.Fatalf("expected 1 device.input for non-discovery quick_action, got inputs=%+v dispatches=%v", inputs, seenDispatches)
+	}
+	payload, _ := inputs[0].Payload.(map[string]any)
+	if got, _ := payload["dispatch_id"].(string); got != seenDispatches[2] {
+		t.Fatalf("recorded dispatch_id=%q, want header %q (payload=%+v)", got, seenDispatches[2], payload)
+	}
+}
+
 func TestBenchmarkMockToolsKeepNativePostActionVerification(t *testing.T) {
 	base := mockPolicyTestTool{"touch_gesture"}
 	native := newPostActionScreenshotTool(base, nil, 0)
@@ -136,10 +204,10 @@ func TestBenchmarkMockRuntimeDispatchesDeviceCLIContactsOverPiP(t *testing.T) {
 }
 
 func TestBenchmarkHeadlessToolsExcludeDeviceServices(t *testing.T) {
-	tools := []langtools.Tool{mockPolicyTestTool{"screenshot"}, mockPolicyTestTool{"touch_gesture"}, mockPolicyTestTool{"wait_for_stable_screen"}, mockPolicyTestTool{"bridge_contacts"}, mockPolicyTestTool{"shell"}, mockPolicyTestTool{"recall_device_memory"}}
+	tools := []langtools.Tool{mockPolicyTestTool{"screenshot"}, mockPolicyTestTool{"touch_gesture"}, mockPolicyTestTool{"wait_for_stable_screen"}, mockPolicyTestTool{"bridge_contacts"}, mockPolicyTestTool{"shell"}, mockPolicyTestTool{toolReadImage}, mockPolicyTestTool{"recall_device_memory"}}
 	cfg := Config{Benchmark: BenchmarkConfig{Token: "token", Headless: true}}
 	filtered := benchmarkHeadlessTools(cfg, tools)
-	if len(filtered) != 2 || filtered[0].Name() != "shell" || filtered[1].Name() != "recall_device_memory" {
+	if len(filtered) != 3 || filtered[0].Name() != "shell" || filtered[1].Name() != toolReadImage || filtered[2].Name() != "recall_device_memory" {
 		t.Fatalf("headless tools = %v", filtered)
 	}
 	cfg.Benchmark.Headless = false

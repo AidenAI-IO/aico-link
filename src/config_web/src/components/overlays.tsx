@@ -5,7 +5,7 @@ import { createPortal } from 'react-dom';
 import { useEffect, useId, useRef } from 'react';
 import { msg, resolve } from '../lib/i18n';
 import { requestErrorText } from '../lib/requestErrors';
-import { Button, Text } from './ui';
+import { Button, Icon, Text } from './ui';
 import { useSheetDrag } from '../hooks/sheet-drag';
 const store = createStore();
 interface Confirmation {
@@ -60,6 +60,16 @@ export function toast(value: TextSpec, { durationMs = 3500 }: { durationMs?: num
 export function confirmSheet(spec: Omit<Confirmation, 'done'>): Promise<boolean> {
   if (store.get(confirmation)) return Promise.resolve(false);
   return new Promise((done) => store.set(confirmation, { ...spec, done }));
+}
+/**
+ * Whether a restart's progress dialog is up (and has not failed). It already
+ * says the device is restarting and that the page comes back on its own, so
+ * the connection guard stays out of the way instead of stacking a second
+ * dialog over it when the link drops.
+ */
+export function useRestartProgressShown() {
+  const wait = useAtomValue(progress, { store });
+  return Boolean(wait && !wait.failed);
 }
 export function showProgress(title: TextSpec, body: TextSpec) {
   store.set(progress, { title, body });
@@ -156,13 +166,11 @@ export function Modal({
   children,
   onClose,
   busy = false,
-  hideTitle = false,
 }: {
   title: TextSpec;
   children: ReactNode;
   onClose: () => void;
   busy?: boolean;
-  hideTitle?: boolean;
 }) {
   const titleID = useId();
   return (
@@ -173,14 +181,27 @@ export function Modal({
       className="ds-sheet"
       scrimClassName="ds-sheet__scrim ds-sheet__scrim--open"
       panelClassName="ds-sheet__panel ds-sheet__panel--open"
+      initialFocus=".ds-sheet__body :is(input, button, textarea, select, [tabindex='0']):not(:disabled)"
       dragDismiss
     >
       <div className="ds-sheet__grabber">
         <div className="ds-sheet__handle" />
       </div>
-      <h2 id={titleID} tabIndex={-1} className={hideTitle ? 'ds-sr-only' : 'ds-sheet__title'}>
-        <Text value={title} />
-      </h2>
+      <div className="ds-sheet__header">
+        <h2 id={titleID} tabIndex={-1} className="ds-sheet__title">
+          <Text value={title} />
+        </h2>
+        <button
+          type="button"
+          className="ds-round-button"
+          data-action="close-sheet"
+          aria-label={resolve(msg('action.close', '关闭'))}
+          disabled={busy}
+          onClick={onClose}
+        >
+          <Icon name="close" size={16} />
+        </button>
+      </div>
       <div className="ds-sheet__body">{children}</div>
     </Dialog>
   );

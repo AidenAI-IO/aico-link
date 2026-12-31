@@ -533,6 +533,39 @@ func TestInteractionsModelReplaysCompletedStepsVerbatim(t *testing.T) {
 	}
 }
 
+// Config Web offers every effort in the registry, so each one must reach the
+// native request instead of being dropped by the thinking-level normalizer.
+func TestInteractionsModelSendsEveryRegisteredGeminiEffort(t *testing.T) {
+	var raw struct {
+		GenerationConfig struct {
+			ThinkingLevel string `json:"thinking_level"`
+		} `json:"generation_config"`
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw.GenerationConfig.ThinkingLevel = ""
+		if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		_, _ = w.Write([]byte(`{"id":"ix_1","status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"ok"}]}]}`))
+	}))
+	defer server.Close()
+
+	for name, spec := range modelSpecRegistry {
+		if !strings.HasPrefix(name, "gemini-") {
+			continue
+		}
+		for _, effort := range spec.Reasoning.Efforts {
+			m := newInteractionsModel(server.URL, name, "gemini-key", server.Client(), interactionsModelOptions{reasoningEffort: effort})
+			if _, err := m.Call(context.Background(), "hi"); err != nil {
+				t.Fatalf("%s %s: %v", name, effort, err)
+			}
+			if got := raw.GenerationConfig.ThinkingLevel; got != effort {
+				t.Errorf("%s thinking_level = %q, want %q", name, got, effort)
+			}
+		}
+	}
+}
+
 func TestNormalizeInteractionsThinkingLevelDoesNotAliasDisabledThinking(t *testing.T) {
 	if got := normalizeInteractionsThinkingLevel("none"); got != "" {
 		t.Fatalf("normalizeInteractionsThinkingLevel(none) = %q, want empty", got)

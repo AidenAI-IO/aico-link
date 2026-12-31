@@ -420,7 +420,7 @@ type StorageCleaner interface {
 }
 ~~~
 
-Cleaners run in ascending Priority order. Non-force checks normally call EstimateReclaimable first and skip a cleaner when its estimate is zero. A cleaner may additionally implement EmergencyClean for behavior that is safe only when the effective level is Emergency.
+Cleaners run in ascending Priority order. Non-force checks normally skip cleaners whose read-only `EstimateReclaimable` returns zero. Cleaners that also maintain metadata can implement `needsCleanup` instead for this check. For example, `chat_images` starts the 30-day retention period for images saved before clock sync on the first cleanup check after sync, even when no bytes can be reclaimed. A cleaner may additionally implement EmergencyClean for behavior that is safe only when the effective level is Emergency.
 
 #### Default Stages
 
@@ -449,6 +449,7 @@ The runtime also registers these cleaners at minimum level Normal:
 | `tool_result_artifacts` | Expired tool-result artifacts and unreferenced per-session artifact directories under `sessions/backend/` | Keeps artifacts still referenced by persisted sessions |
 | `temporary_memory_expired` | Temporary Memory records past `expires_at` | Rebuilds the index; keeps unexpired records |
 | `episode_retention` | Task episodes under `memory/episodes/` that ended more than 30 days ago, and the oldest beyond 1000 | Keeps running episodes and episodes cited by an active memory |
+| `chat_images` | Chat images under `/share/chat-images/` last sent more than 30 days ago, and the oldest beyond 200 MiB | Deletes only files saved as chat images; touches nothing else in `/share` |
 
 Notification Context stages are listed in [Notification Memory Stages](#notification-memory-stages).
 
@@ -723,6 +724,7 @@ The current test suite covers:
 Common checks:
 
 ~~~bash
+bash scripts/build-agent-webui.sh
 cd src/agent
 go test ./internal/agent
 ~~~

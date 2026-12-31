@@ -17,6 +17,7 @@ import (
 	"aico-agent/internal/logging"
 	"aico-agent/internal/util"
 
+	"github.com/google/uuid"
 	"github.com/tmc/langchaingo/agents"
 	"github.com/tmc/langchaingo/callbacks"
 	"github.com/tmc/langchaingo/chains"
@@ -121,8 +122,15 @@ const (
 )
 
 type AgentLoop struct {
+	firstStep      *agenttask.DeviceStep
+	deferredRecall func() string
 	// onTakeover runs before a run hands over to the user.
 	onTakeover func()
+	verifyOnly bool
+	loopReview *workerLoopReview
+	// VerifyModel handles read-only post-action verification turns for single
+	// preplanned voice inputs (verifyOnly=true) with minimized reasoning.
+	VerifyModel llms.Model
 	// True when the model supplied a final answer within the run budget.
 	modelCompleted   bool
 	Model            model.Model
@@ -187,6 +195,15 @@ func (req RunRequest) runAgentSession(ctx context.Context, loop AgentLoop, worke
 	loop.SteerProvider = req.SteerProvider
 	loop.FinalSteerProvider = req.FinalSteerProvider
 	loop.SteerWaiter = req.SteerWaiter
+	if task := req.Worker; task != nil && !task.Silent && task.Kind != agenttask.KindRecap &&
+		workerModel != nil && loop.loopGuardPolicy().cfg.enabled() {
+		loop.loopReview = &workerLoopReview{model: workerModel}
+		loop.loopReview.resetGoal(task.Prompt)
+	}
+	if req.Worker != nil && req.Worker.Kind == agenttask.KindGUI {
+		loop.firstStep = req.Worker.FirstStep
+		loop.deferredRecall = req.deferredRecall
+	}
 	if req.onWorkerTurn != nil {
 		loop.onWorkerRequest = func(exec *executor.LLMExecutor, opts []llms.CallOption) {
 			req.onWorkerTurn(newWorkerProgressTurn(workerModel, exec.ForkMessages(), opts))
@@ -336,8 +353,14 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 			return "", iterationContinue, fmt.Errorf("ConAct screenshot fallback: %w", err)
 		}
 	}
+	// Keep the tool definitions even after a planned input. Providers such as
+	// Anthropic reject a history with tool_use blocks but no tools, and the
+	// Worker may still need read-only observation. Inputs are guarded below.
 	turnOptions := append([]llms.CallOption{}, callOptions...)
 	turnOptions = append(turnOptions, llms.WithTools(parser.toolsAsLLM()))
+	if l.loopReview != nil && l.loopReview.finalOnly {
+		turnOptions = append(turnOptions, llms.WithToolChoice("none"))
+	}
 	if err := l.guardContextBudgetBeforeLLM(ctx, llmExecutor, turnOptions); err != nil {
 		return "", iterationContinue, err
 	}
@@ -375,27 +398,52 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 			defer close(done)
 		}
 	}
-	if handler, ok := l.CallbacksHandler.(streamingReasoningHandler); ok && handler.StreamingReasoningEnabled() {
-		handler.ResetStreamingReasoning(ctx)
+	// Route a validated first input through the exact same parser, tool hooks,
+	// history and observation path as a planned call, without a model turn.
+	var contentResp *llms.ContentResponse
+	var err error
+	var singleInput bool
+	if iteration == 1 && l.firstStep != nil {
+		contentResp, singleInput = l.initialDeviceCall(llmCtx, toolSpecs)
 	}
-	if handler, ok := l.CallbacksHandler.(modelTurnStartHandler); ok {
-		window := llmExecutor.ContextManager().MessageListWindow(func(_ string, view []messages.Message) (int, int) {
-			start := len(view)
-			for start > 0 {
-				role := view[start-1].Role
-				if role == messages.MessageRoleAssistant || role == messages.MessageRoleToolCall {
-					break
-				}
-				start--
+	preplanned := contentResp != nil
+	if !preplanned && l.deferredRecall != nil {
+		recall := l.deferredRecall
+		l.deferredRecall = nil
+		if text := strings.TrimSpace(recall()); text != "" {
+			if err := llmExecutor.AppendMessage(messages.Message{Role: messages.MessageRoleState, Content: text}); err != nil {
+				return "", iterationContinue, err
 			}
-			return start, len(view)
-		})
-		handler.HandleModelTurnStart(ctx, modelInputObservesScreen(window.Messages))
+		}
 	}
-	if l.onWorkerRequest != nil {
-		l.onWorkerRequest(llmExecutor, turnOptions)
+	if !preplanned {
+		if handler, ok := l.CallbacksHandler.(streamingReasoningHandler); ok && handler.StreamingReasoningEnabled() {
+			handler.ResetStreamingReasoning(ctx)
+		}
+		if handler, ok := l.CallbacksHandler.(modelTurnStartHandler); ok {
+			window := llmExecutor.ContextManager().MessageListWindow(func(_ string, view []messages.Message) (int, int) {
+				start := len(view)
+				for start > 0 {
+					role := view[start-1].Role
+					if role == messages.MessageRoleAssistant || role == messages.MessageRoleToolCall {
+						break
+					}
+					start--
+				}
+				return start, len(view)
+			})
+			handler.HandleModelTurnStart(ctx, modelInputObservesScreen(window.Messages))
+		}
+		if l.onWorkerRequest != nil {
+			l.onWorkerRequest(llmExecutor, turnOptions)
+		}
+		if l.verifyOnly && l.VerifyModel != nil {
+			logging.Infof("agent", "realtime", "delegation_step verify_model=fast")
+			contentResp, err = executor.GenerateContentFromSnapshot(contextWithRawHTTPLog(llmCtx), l.VerifyModel, llmExecutor.ForkMessages()(""), turnOptions...)
+		} else {
+			contentResp, err = llmExecutor.GenerateContent(contextWithRawHTTPLog(llmCtx), turnOptions...)
+		}
 	}
-	contentResp, err := llmExecutor.GenerateContent(contextWithRawHTTPLog(llmCtx), turnOptions...)
 	if err != nil {
 		l.abortStreamingResponse(ctx)
 		if ctx.Err() != nil {
@@ -462,7 +510,9 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 		l.abortStreamingResponse(ctx)
 		return "", iterationContinue, err
 	}
-	l.finishStreamingResponse(ctx)
+	if !preplanned {
+		l.finishStreamingResponse(ctx)
+	}
 	historyResp := contentResp
 	if len(contentResp.Choices) > 0 && contentResp.Choices[0] != nil {
 		// Classify on visible text before publishing it: a turn whose content
@@ -474,6 +524,9 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 		if l.Profile.Worker {
 			choice.Content = workerReplyText(choice)
 			contentResp, progressOnly = l.workerOutput(ctx, historyResp)
+		}
+		if l.loopReview != nil && l.loopReview.finalOnly && (progressOnly || isEmptyModelTurn(*choice) || len(choice.ToolCalls) != 0 || choice.FuncCall != nil) {
+			return l.finishStopDecision(ctx, policy, policy.terminate(StopReasonLoopDetected, "Worker did not provide a final answer after review"))
 		}
 		if progressOnly {
 			// A standalone progress report consumes a turn, not the task.
@@ -608,27 +661,51 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 	// calls in the transcript.
 	unexecuted := max(0, validCalls-1)
 	toolCtx := withUnexecutedToolCalls(WithEpisodeRecorder(ctx, l.Recorder), unexecuted)
+	if singleInput && l.firstStepMayBeDeterministic() {
+		toolCtx = context.WithValue(toolCtx, deterministicStepKey{}, true)
+	}
+	var reviewRejected bool
 	toolExecution := l.executeToolCall(toolCtx, ToolCallExecution{
 		Specs:  toolSpecs,
 		Action: action,
 		Before: func(ctx context.Context, call ToolCall) (ToolResult, bool) {
+			if l.verifyOnly && !verificationToolCall(call.Spec.Name, call.Input) && !(l.Profile.Worker && toolNameEqual(call.Spec.Name, toolFinish)) {
+				return verifyOnlyRejection(), false
+			}
 			result, allowed := policy.BeforeToolCall(call.Spec.Name, call.Input)
 			if !allowed {
 				return result, false
 			}
 			result, allowed = DefaultBeforeToolCall(ctx, call)
-			if !allowed || toolExecutionHooks == nil {
-				return result, allowed
+			if allowed && toolExecutionHooks != nil {
+				result, allowed = toolExecutionHooks.BeforeToolCall(ctx, call)
 			}
-			return toolExecutionHooks.BeforeToolCall(ctx, call)
+			if allowed && l.loopReview != nil {
+				result, allowed = l.loopReview.before(ctx, call, policy)
+				reviewRejected = !allowed
+			}
+			return result, allowed
 		},
 		After:          after,
 		Callback:       l.CallbacksHandler,
 		ResultObserver: l.ToolResultObserver,
 	})
+	if singleInput && toolExecution.ActionCompleted && !l.firstStepIsLaunch() {
+		// The next model turn can observe the result but must not replay
+		// a possibly committed gesture, including on a device timeout. A
+		// launch is idempotent, so the Worker keeps its normal recovery
+		// (waiting for a splash screen, tapping the icon, search fallback).
+		l.verifyOnly = true
+	}
 	name := toolExecution.Call.Spec.Name
 	// Evaluate the raw device frame before assembling the model's screenshot caption.
-	decision := policy.afterExecution(&toolExecution)
+	var decision TerminationDecision
+	if reviewRejected {
+		decision = l.loopReview.stop
+	} else {
+		decision = policy.afterExecution(&toolExecution)
+		l.loopReview.observe(&toolExecution, decision, policy.lastResultHash)
+	}
 	memoryTurn := l.conact != nil && isConactTool(name) && !toolExecution.Result.IsError() && toolExecution.Error == nil
 	if l.Recorder != nil && memoryTurn && name == conactFold {
 		// A successful fold replaces its own tool exchange with the memory block.
@@ -787,6 +864,25 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 		return "", iterationRestartBudget, nil
 	}
 
+	if singleInput {
+		locale := ""
+		if rt, ok := ctx.Value(deviceCLIRuntimeKey{}).(*Runtime); ok && rt != nil {
+			locale = rt.ConfigSnapshot().LocaleOrDefault()
+		}
+		if answer := deterministicFirstStepAnswer(&toolExecution, locale); answer != "" {
+			if resumed, err := l.resumeForFinalSteer(ctx, llmExecutor, policy); err != nil || resumed {
+				return "", iterationRestartBudget, err
+			}
+			l.modelCompleted = true
+			if l.Recorder != nil {
+				l.Recorder.RecordDefaultFinish(answer)
+			}
+			logging.Infof("agent", "realtime", "delegation_step verified=deterministic")
+			answer, err = l.finishRun(ctx, answer)
+			return answer, iterationDone, err
+		}
+	}
+
 	if l.Profile.Worker && toolNameEqual(name, toolFinish) && !toolExecution.Result.IsError() {
 		answer, takeover, err := parseFinish(toolExecution.Call.Input)
 		if err != nil {
@@ -833,7 +929,7 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 		return l.finishStopDecision(ctx, policy, decision)
 	}
 	l.applyLoopGuardDecision(decision)
-	if memoryTurn {
+	if memoryTurn || preplanned {
 		return "", iterationUncharged, nil
 	}
 	if l.onWorkerRequest != nil && !state.workerProgressReminded && (iteration >= 2 || time.Since(iterationStartTime) >= 10*time.Second) {
@@ -841,6 +937,119 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 		return "", iterationContinue, l.remindWorkerProgress(ctx)
 	}
 	return "", iterationContinue, nil
+}
+
+func (l *AgentLoop) firstStepIsLaunch() bool {
+	return strings.HasPrefix(l.firstStep.Command, "device-cli open ")
+}
+
+func (l *AgentLoop) firstStepMayBeDeterministic() bool {
+	return isDirectStep(l.firstStep)
+}
+
+// isDirectStep reports a complete step that normally ends without a model
+// turn. A tap on screen content always needs one to check the result.
+func isDirectStep(step *agenttask.DeviceStep) bool {
+	if step == nil || step.Continue {
+		return false
+	}
+	cmd := strings.TrimSpace(step.Command)
+	return strings.HasPrefix(cmd, "device-cli open ") ||
+		cmd == "device-cli back" ||
+		cmd == "device-cli home" ||
+		strings.HasPrefix(cmd, "device-cli quick ") ||
+		strings.HasPrefix(cmd, "device-cli swipe ")
+}
+
+// After a planned single input, only observation may run: a screenshot, a
+// device-cli look or a bounded wait. Anything else could replay the gesture.
+func verificationToolCall(name, input string) bool {
+	switch name {
+	case "screenshot", "wait_for_stable_screen":
+		return true
+	case "shell":
+		var arguments map[string]any
+		if json.Unmarshal([]byte(input), &arguments) != nil {
+			return false
+		}
+		if _, hasAction := arguments["action"]; hasAction || shellBoolArg(arguments, "background") ||
+			strings.TrimSpace(shellStringArg(arguments, "session_id", "")) != "" {
+			return false
+		}
+		command, _ := arguments["command"].(string)
+		cli := directDeviceArgs(command)
+		return len(cli) > 0 && (cli[0] == "look" || cli[0] == "wait")
+	}
+	return false
+}
+
+func verifyOnlyRejection() ToolResult {
+	const msg = "The requested single input was already sent. Do not send it again or start other inputs. " +
+		"Use device-cli look or wait if you need to observe the result, then report whether it took effect."
+	return ToolResult{Output: msg, Error: NewToolErrorWithDetails(CodeToolExecutionFailed, msg, map[string]any{actionDispatchedDetail: false})}
+}
+
+// Direct gestures and confirmed launches finish without a model turn. Visual
+// taps, unconfirmed launches and errors still need the Worker model to inspect
+// the resulting frame.
+//
+// Some voice providers read the answer aloud as written, so use the locale.
+func deterministicFirstStepAnswer(execution *ToolCallExecutionResult, locale string) string {
+	if execution == nil || execution.Error != nil || execution.Result.IsError() {
+		return ""
+	}
+	calls := execution.Result.deviceCalls
+	if len(calls) != 1 || calls[0].IsError || calls[0].NotDispatched {
+		return ""
+	}
+	localized := func(zh, en string) string {
+		if strings.HasPrefix(strings.ToLower(locale), "zh") {
+			return zh
+		}
+		return en
+	}
+	call := calls[0]
+	if call.Tool == "open_app" {
+		if target := confirmedOpenAppTarget(execution.Result.Output); target != "" && !execution.Result.unconfirmed {
+			return fmt.Sprintf(localized("已打开 %s。", "Opened %s."), target)
+		}
+		return ""
+	}
+	if !isDirectGesture(call) {
+		return ""
+	}
+	if execution.Result.unconfirmed {
+		return localized("操作已发出，但没看到画面变化，效果未确认。", "I sent the input, but saw no change on screen, so its effect is unconfirmed.")
+	}
+	return localized("已完成操作。", "Done.")
+}
+
+func (l *AgentLoop) initialDeviceCall(ctx context.Context, specs *ToolSpecs) (*llms.ContentResponse, bool) {
+	step := l.firstStep
+	spec, ok := specs.Lookup("shell")
+	rt, _ := ctx.Value(deviceCLIRuntimeKey{}).(*Runtime)
+	if !ok || rt.voiceDeviceArgs(step.Command) == nil || step.Check == nil {
+		return nil, false
+	}
+	shell, ok := spec.Tool.(*ShellTool)
+	if !ok || !shell.deviceCLI || shell.execution.deviceCLIDisabled != "" || ctx.Err() != nil {
+		return nil, false
+	}
+	command := step.Command
+	if !step.Check(ctx) {
+		// Rebuild the missing starting observation and let the Worker
+		// plan from the current screen. Never submit the stale input.
+		command = "device-cli look"
+		recordWorkerObservation(ctx, "device.step_rejected")
+		logging.Infof("agent", "realtime", "delegation_step fallback=look")
+	}
+	if obs, ok := agenttask.TaskObservationFromContext(ctx); ctx.Err() != nil || ok && (obs.GoalRevision != 1 || obs.Task.Status != agenttask.StatusRunning) {
+		return nil, false
+	}
+	call := llms.ToolCall{ID: "call_" + uuid.NewString(), Type: "function", FunctionCall: &llms.FunctionCall{
+		Name: "shell", Arguments: jsonString(map[string]string{"command": command}),
+	}}
+	return &llms.ContentResponse{Choices: []*llms.ContentChoice{{ToolCalls: []llms.ToolCall{call}}}}, command == step.Command && !step.Continue
 }
 
 func (l *AgentLoop) guardContextBudgetBeforeLLM(ctx context.Context, llmExecutor *executor.LLMExecutor, options []llms.CallOption) error {
@@ -1007,7 +1216,11 @@ func (l *AgentLoop) persistSteer(ctx context.Context, executor *executor.LLMExec
 	// Normalize once so the model context, the recorded steer, and the emitted
 	// event all carry the same text. Whitespace-only input would otherwise reach
 	// the model as an empty message while being recorded as the placeholder.
+	l.verifyOnly = false
 	steer.Content = steerHumanMessageContent(steer)
+	if l.loopReview != nil {
+		l.loopReview.resetGoal(steer.Content)
+	}
 
 	// Persist the interrupt notice and new instruction together. The
 	// instruction keeps its send time, which can be earlier than when the loop

@@ -4,19 +4,26 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"aico-agent/internal/agent/realtimevoice"
 	"aico-agent/internal/agenttask"
+	"aico-agent/internal/logging"
 	"github.com/tmc/langchaingo/llms"
 )
 
 type DelegationAction struct {
-	Action string `json:"action"`
-	TaskID string `json:"task_id"`
-	Task   string `json:"task"`
-	Kind   string `json:"kind"`
+	Operation   *json.RawMessage      `json:"operation,omitempty"`
+	Local       bool                  `json:"-"`
+	HelperCalls int                   `json:"-"`
+	Step        *agenttask.DeviceStep `json:"-"`
+	Action      string                `json:"action"`
+	TaskID      string                `json:"task_id"`
+	Task        string                `json:"task"`
+	Kind        string                `json:"kind"`
 	// Continues names the waiting task a create carries on.
 	Continues string `json:"continues"`
 }
@@ -32,7 +39,9 @@ type DelegationCandidate struct {
 	Status       agenttask.Status `json:"status"`
 	Kind         agenttask.Kind   `json:"kind"`
 	// Question is what a waiting candidate needs from the user.
-	Question string `json:"question,omitempty"`
+	Question     string                 `json:"question,omitempty"`
+	TakeoverType agenttask.TakeoverType `json:"-"`
+	Options      []string               `json:"-"`
 }
 
 // Only fixed categories cross the logging boundary. Provider errors and JSON
@@ -57,16 +66,92 @@ func DelegationFailureReason(err error) string {
 	}
 }
 
-// DecideRealtimeDelegation uses the helper model, without tools or the Worker's
-// private context. Only the session loop may apply the returned decision.
+// DecideRealtimeDelegation first matches independent phone commands. The
+// helper can inspect one current frame, never the Worker's private history.
+// Only the session loop may apply the returned decision.
 func (r *Runtime) DecideRealtimeDelegation(ctx context.Context, event realtimevoice.Event, candidates []DelegationCandidate) ([]DelegationAction, error) {
+	return r.DecideRealtimeDelegationWithPreview(ctx, event, candidates, nil)
+}
+
+// DecideRealtimeDelegationWithPreview takes ownership of one turn's preview.
+func (r *Runtime) DecideRealtimeDelegationWithPreview(ctx context.Context, event realtimevoice.Event, candidates []DelegationCandidate, preview *VoicePreview) ([]DelegationAction, error) {
+	defer preview.Cancel()
 	if r == nil || r.models == nil {
 		return nil, delegationFailure("no_model")
 	}
-	if event.Delegation.FromTranscript && event.Delegation.Objective == "" {
+	if event.Delegation == nil || event.Delegation.FromTranscript && event.Delegation.Objective == "" {
 		return nil, delegationFailure("missing_transcript")
 	}
-	input, err := json.Marshal(map[string]any{"request": event.Delegation, "candidates": candidates})
+	request := *event.Delegation
+	canPlan := r.canPlanVoiceStep(event) && !request.CallerTooLong && !(request.FromTranscript && request.CallerPartial)
+	localEligible := canPlan
+	helperEligible := canPlan && CanStartVoiceStep(candidates)
+	phrase := voicePhrase(request.Objective)
+	expanded := false
+	if canPlan && !request.FromTranscript {
+		action := r.voiceProviderAction(phrase)
+		expanded = action != phrase
+		phrase = action
+	}
+	var caller string
+	if canPlan && request.CallerText != "" && !request.FromTranscript {
+		caller = voicePhrase(request.CallerText)
+		// A leading conversational "然后" is common in both partial and final
+		// captions. Compare the remaining clause, but never run it zero-LLM.
+		callerCheck := stripLeadingVoiceConnector(caller)
+		if callerCheck != caller {
+			localEligible = false
+		}
+		shortcutCandidate := r.voiceHasShortcutCue(phrase) || r.isLocalVoiceCommand(phrase) || voiceSummaryCommand(phrase) != "" ||
+			(!request.CallerPartial && r.voiceHasShortcutCue(callerCheck))
+		if shortcutCandidate {
+			if !r.canUseVoiceRules(request.CallerText) || r.voiceCaptionConflict(caller, phrase, request.CallerPartial) ||
+				expanded && voiceExpandedCaptionConflict(callerCheck, phrase) {
+				localEligible = false
+				helperEligible = false
+				logging.Infof("agent", "realtime", "delegation_guard reason=caption_mismatch")
+			} else if !request.CallerPartial && !r.voiceGoalsAgree(caller, phrase) {
+				// Harmless paraphrase (e.g. "点开蓝牙页面" -> "打开蓝牙页面") or
+				// leading connector ("然后你再回到微信" -> "切换回微信"): skip the
+				// zero-LLM local shortcut, while letting the Helper LLM inspect
+				// both caller_caption and objective for helper_step planning.
+				localEligible = false
+			}
+		}
+	}
+	if localEligible {
+		// The caller's finished words take precedence over a matching summary.
+		// A partial caption may veto a step but cannot supply one.
+		goal, localPhrase := request.Objective, phrase
+		if !request.CallerPartial && caller != "" && r.isLocalVoiceCommand(caller) {
+			goal, localPhrase = request.CallerText, caller
+		}
+		action, ok := r.localVoiceAction(goal, localPhrase, !request.FromTranscript)
+		if ok && action.CanStart(candidates) && !action.MayAnswerHandoff(candidates) {
+			if action.Step.Continue && request.CallerText != "" && !request.CallerPartial {
+				action.Task = voiceStepTask(request.CallerText, true)
+			}
+			return []DelegationAction{action}, nil
+		}
+	}
+	if expanded && helperEligible {
+		// The helper already has verification instructions. Preserve the
+		// original delegation for history, cancellation and task correlation.
+		request.Objective = phrase
+	}
+	var caption string
+	if !request.FromTranscript && request.CallerText != "" {
+		// Always give the Helper the caller's actual caption whenever we fall
+		// through to model routing, so visual target or intent discrepancies
+		// are never hidden behind a rewritten objective.
+		caption = request.CallerText
+	}
+	payload := map[string]any{"request": &request, "candidates": candidates}
+	if caption != "" {
+		payload["caller_caption"] = caption
+		payload["caption_partial"] = request.CallerPartial
+	}
+	input, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err
 	}
@@ -78,6 +163,8 @@ For task work, list all explicit cancellations first, then at most one create or
 - Managing Aico timers, reminders and schedules is "background" work. Pass the requested timing and action to the Worker. Tell it to use schedule with an explicit kind on create: "background" for reminders and device-free work, "gui" for future phone operations. The schedule's task should describe only what to do when due. Setting an alarm in the phone's Clock app is itself "gui" work.
 - Default volume requests to Aico's own speaker. Talking to Aico is not a phone call. For Aico playback, tell the Worker to use audio_volume and report the current or verified new volume without touching the phone. If the user or context clearly targets phone, app or call volume, use "gui" instead.
 - For an additional GUI goal, return create with kind "gui" and only the added goal. The client appends it to the current GUI task if one exists, otherwise starts a new task. Preserve explicit timing and order. Do not restate existing work. For example, while cleaning up alarms, "这些做完之后打开B站" means {"actions":[{"action":"create","kind":"gui","task":"完成前面的操作后打开哔哩哔哩App；看到应用界面后即完成，无需继续浏览。"}]}.
+- Background tasks run independently. A leading "然后" or "then" alone does not make a phone request depend on a background result. Never ask the GUI Worker to repeat an existing lookup or its prerequisites. Include a dependency only when the caller explicitly requests it.
+- "attachments" in the request lists only files sent with this turn. You cannot see their content. When the goal is about them, name their exact paths in "task". Looking at an image or reading a file is "background" work, unless the goal also needs the phone.
 - Stopping an activity on the phone (e.g. ending active navigation) is a GUI goal, not a cancellation of unrelated Worker tasks.
 - To stop multiple tasks, include {"action":"cancel","task_id":"..."} for each one. For "stop all", include every candidate. Never cancel merely because the user interrupted, corrected a detail within the same kind or requested unrelated work.
 - For a replacement ("stop X and do Y instead"), cancel X, then create the complete goal for Y. Choose "background" or "gui" from Y alone using the rules above. For new or retried work without a stop request, just create.
@@ -89,24 +176,117 @@ For every create or update, include a concrete stopping condition in "task": wha
 - For device changes, require verification of the requested effect. If blocked, stop and report what remains unverified.`
 	if event.Kind == realtimevoice.EventDelegationCancel {
 		prompt = rules + `Only return cancellation actions: {"actions":[{"action":"cancel","task_id":"..."}]}. If the delegation_id matches a candidate, stop only that task. Otherwise use the reason, objective and context to identify the explicitly requested targets. Never guess based on recency.`
-	} else if event.Delegation.FromTranscript {
+	} else if request.FromTranscript {
 		prompt += `
 The objective is the latest caller transcript, not a provider-written task. It can contain speech recognition mistakes. Use the conversation only as context, never as a new request.`
 	}
+	if caption != "" {
+		prompt += `
+The caller_caption is recent speech that may be partial or mistranscribed. Preserve explicit targets, ordinals, directions, conditions, negations and additional steps from caller_caption when omitted or altered in the objective. Do not act on a question, reported speech, or suggestion alone. If caller_caption conflicts with the objective or intent is uncertain, omit operation and return {"actions":[]} when no action was requested.`
+	}
+	parent := ctx
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	resp, err := workflowModel(r.models).GenerateContent(ctx, []llms.MessageContent{
-		llms.TextParts(llms.ChatMessageTypeSystem, prompt),
-		llms.TextParts(llms.ChatMessageTypeHuman, string(input)),
-	}, llms.WithJSONMode())
-	if err != nil {
-		return nil, err
+	msg := llms.TextParts(llms.ChatMessageTypeHuman, string(input))
+	callerFinal := ""
+	if !request.CallerPartial {
+		callerFinal = stripLeadingVoiceConnector(caller)
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
+	// Keep candidates available for corrections and cancellation. For a
+	// separate phone command, the helper may choose a route or a step, but
+	// its rewritten task must not import work owned by a background Worker.
+	backgroundActive := slices.ContainsFunc(candidates, func(c DelegationCandidate) bool {
+		return c.Kind == agenttask.KindBackground && c.Status != DelegationWaiting
+	})
+	independent := helperEligible && r.independentPhoneGoal(phrase) &&
+		(callerFinal == "" || r.independentPhoneGoal(callerFinal))
+	separateGoal := backgroundActive && independent
+	helperEligible = helperEligible && voiceSingleClause(phrase)
+	visual := helperEligible && r.isVoiceScreenTapIntent(callerFinal, phrase)
+	var frame *voiceFrame
+	if visual {
+		frame = r.visualDelegationFrame(ctx, preview)
+		if frame == nil && !voiceHasNavigationCue(phrase) && (callerFinal == "" || !voiceHasNavigationCue(callerFinal)) {
+			helperEligible = false
+		}
+	} else {
+		preview.Cancel()
 	}
-	return decodeDelegationActions(resp)
+	basePrompt := prompt
+	if frame != nil {
+		frame.attach(&msg)
+		prompt += voiceStepPrompt + voiceTargetPrompt
+	} else if helperEligible {
+		prompt += voiceStepPrompt
+	}
+	helper := fastHelperModel(r.models)
+	helperCalls := 0
+	route := func(system string, user llms.MessageContent) ([]DelegationAction, error) {
+		var attempts atomic.Int64
+		start := time.Now()
+		resp, err := helper.GenerateContent(withHelperAttemptCounter(ctx, &attempts), []llms.MessageContent{
+			llms.TextParts(llms.ChatMessageTypeSystem, system), user,
+		}, llms.WithJSONMode())
+		reason := "none"
+		if err != nil {
+			reason = DelegationFailureReason(err)
+		}
+		logging.Infof("agent", "realtime", "helper_request elapsed_ms=%d image=%t reason=%s", time.Since(start).Milliseconds(), len(user.Parts) > 1, reason)
+		if n := int(attempts.Load()); n > 0 {
+			helperCalls += n
+		} else {
+			helperCalls++
+		}
+		if err != nil {
+			return nil, err
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return decodeDelegationActions(resp)
+	}
+	actions, err := route(prompt, msg)
+	if err != nil && frame != nil && ctx.Err() == nil {
+		// A text-only Helper must still be able to submit the normal task.
+		helperEligible = false
+		actions, err = route(basePrompt, llms.TextParts(llms.ChatMessageTypeHuman, string(input)))
+	}
+	// Only fall back to creating a GUI task on helper timeout when there is no
+	// caption conflict or unfinished partial caption that could reverse intent.
+	timeoutSafe := independent && parent.Err() == nil && ctx.Err() != nil && !request.CallerPartial &&
+		(request.CallerText == "" || !r.voiceCaptionConflict(caller, phrase, false)) &&
+		!slices.ContainsFunc(candidates, func(c DelegationCandidate) bool {
+			return c.Status == DelegationWaiting && c.TakeoverType != agenttask.TakeoverUserAction
+		})
+	if err != nil && timeoutSafe {
+		logging.Infof("agent", "realtime", "delegation_guard reason=helper_timeout")
+		return []DelegationAction{{Action: "create", Kind: "gui", Task: request.Objective + separateGoalRule, HelperCalls: helperCalls}}, nil
+	}
+	if len(actions) == 1 {
+		a := &actions[0]
+		if a.Action == "create" && a.Kind == "gui" && a.TaskID == "" && a.Continues == "" && a.Task != "" {
+			if helperEligible {
+				a.Step = r.helperVoiceStep(a.Operation, frame, phrase, callerFinal)
+			}
+			if separateGoal {
+				base := request.Objective
+				if caller != "" && r.independentPhoneGoal(voicePhrase(a.Task)) {
+					base = strings.TrimSpace(a.Task)
+				}
+				a.Task = base + separateGoalRule
+			}
+		}
+	}
+	for i := range actions {
+		actions[i].Operation = nil
+		if actions[i].Action == "create" || actions[i].Action == "update" {
+			actions[i].HelperCalls = helperCalls
+		}
+	}
+	return actions, err
 }
+
+const separateGoalRule = "\nWork only on this phone request. Verify the requested result on screen and report any uncertainty. Do not repeat other tasks."
 
 // delegationKindRule sends work on phone data to the background while the App
 // can handle it. Otherwise a GUI Worker has to use the screen.

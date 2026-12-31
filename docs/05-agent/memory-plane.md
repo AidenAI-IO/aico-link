@@ -533,6 +533,7 @@ The core regression suite covers prefiltering, false success, screenshot attachm
 Run the focused checks from `src/agent`:
 
 ```bash
+bash ../../scripts/build-agent-webui.sh
 go test ./internal/agent -count=1
 go vet ./...
 ```

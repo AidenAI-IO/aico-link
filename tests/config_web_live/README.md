@@ -88,6 +88,7 @@ With Docker and Go, from the repository root (export the `CONFIG_WEB_*` values
 first; use `GOARCH=arm64` on Apple silicon):
 
 ```sh
+bash scripts/build-agent-webui.sh
 (cd src/agent && CGO_ENABLED=0 GOOS=linux go build -trimpath -o /tmp/daemon ./cmd/daemon)
 python3 tests/config_web_live/run.py --daemon-binary /tmp/daemon \
   --seed-template tests/config_web_live/seed.template.toml --out /tmp/config-web-live

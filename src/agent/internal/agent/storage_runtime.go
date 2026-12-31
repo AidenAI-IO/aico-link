@@ -22,6 +22,10 @@ type leveledEmergencyStorageCleaner struct {
 
 func (c leveledStorageCleaner) MinimumLevel() StorageLevel { return c.minimumLevel }
 
+func (c leveledStorageCleaner) needsCleanup(ctx context.Context) (bool, error) {
+	return storageCleanupNeeded(ctx, c.StorageCleaner)
+}
+
 func (c leveledStorageCleaner) ForceClean(ctx context.Context) (uint64, error) {
 	if cleaner, ok := c.StorageCleaner.(forceStorageCleaner); ok {
 		return cleaner.ForceClean(ctx)
@@ -141,6 +145,9 @@ func runtimeStorageMonitorParts(cfg Config, executionFolder ...func() string) (S
 			cleaners = append(cleaners, withMinimumStorageLevel(cleaner, minimumLevel))
 		}
 	}
+
+	cleaners = append(cleaners, withMinimumStorageLevel(NewChatImageCleaner(priority), StorageLevelNormal))
+	priority++
 
 	for range aggressiveLLMDays {
 		cleaner := NewLLMHTTPLogCleanerWithCheckedSessionProvider(logDir, 0, priority, currentSessionID)

@@ -150,18 +150,34 @@ func (m *Manager) DeliveryQueue() *eventqueue.Queue {
 // AckDelivery settles foreground context only on the queue it came from.
 // A Classic turn can overlap a history clear that replaces the queue file.
 func (m *Manager) AckDelivery(queue *eventqueue.Queue, id string) error {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if queue == nil || m.deliveryQueue != queue || m.paused {
 		return nil
 	}
-	return queue.Ack(id)
+	if err := queue.Ack(id); err != nil {
+		return err
+	}
+	kind, rest, _ := strings.Cut(id, "/")
+	taskID, _, _ := strings.Cut(rest, "/")
+	if item := m.tasks[taskID]; item != nil {
+		switch kind {
+		case EventProgress:
+			delete(item.commentaryIDs, id)
+		case EventFinished:
+			// Another foreground (e.g. standby) can settle the result
+			// without consuming Live-only milestones.
+			m.clearProgressLocked(item)
+		}
+	}
+	return nil
 }
 
 type progressEvent struct {
 	TaskID   string `json:"task_id"`
 	Revision uint64 `json:"goal_revision"`
 	Progress string `json:"progress"`
+	Announce bool   `json:"announce,omitempty"`
 }
 
 func (m *Manager) publishProgressLocked(item *entry) {
@@ -169,7 +185,9 @@ func (m *Manager) publishProgressLocked(item *entry) {
 		return
 	}
 	task := item.task
-	payload, err := json.Marshal(progressEvent{TaskID: task.ID, Revision: task.GoalRevision, Progress: task.Progress})
+	payload, err := json.Marshal(progressEvent{
+		TaskID: task.ID, Revision: task.GoalRevision, Progress: task.Progress, Announce: task.AnnounceProgress,
+	})
 	if err != nil {
 		panic(err)
 	}
@@ -181,14 +199,38 @@ func (m *Manager) publishProgressLocked(item *entry) {
 		OccurredAt: task.UpdatedAt,
 		Payload:    payload,
 	}
+	if task.AnnounceProgress {
+		// Each spoken finding has its own in-memory slot. ListPending
+		// orders these by publication sequence, ahead of task.finished.
+		key = event.ID
+	}
 	if err := m.deliveryQueue.PublishLatest(key, event); err != nil {
 		logging.Warnf("agent", "tasks", "Publish progress for %s: %v", task.ID, err)
 		return
 	}
-	item.progressID = event.ID
+	if task.AnnounceProgress {
+		if item.commentaryIDs == nil {
+			item.commentaryIDs = make(map[string]bool)
+		}
+		item.commentaryIDs[event.ID] = true
+	} else {
+		item.progressID = event.ID
+	}
 }
 
 func (m *Manager) clearProgressLocked(item *entry) {
+	m.clearQuietProgressLocked(item)
+	if m.deliveryQueue != nil {
+		for id := range item.commentaryIDs {
+			if err := m.deliveryQueue.Withdraw(id); err != nil {
+				logSettlementFailure(id, err)
+			}
+		}
+	}
+	item.commentaryIDs = nil
+}
+
+func (m *Manager) clearQuietProgressLocked(item *entry) {
 	if item.progressID != "" && m.deliveryQueue != nil {
 		if err := m.deliveryQueue.Withdraw(item.progressID); err != nil {
 			logSettlementFailure(item.progressID, err)
@@ -196,6 +238,7 @@ func (m *Manager) clearProgressLocked(item *entry) {
 	}
 	item.progressID = ""
 	item.task.Progress = ""
+	item.task.AnnounceProgress = false
 }
 
 // ResolveProgress rejects a snapshot superseded since ListPending, even if
@@ -208,11 +251,20 @@ func (m *Manager) ResolveProgress(event eventqueue.Event) (Task, bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	item := m.tasks[payload.TaskID]
-	if item == nil || item.task.Status != StatusRunning || item.progressID != event.ID ||
-		item.goalRevision != payload.Revision || item.task.Progress == "" || item.task.Progress != payload.Progress {
+	if item == nil || item.goalRevision != payload.Revision || payload.Progress == "" {
 		return Task{}, false
 	}
-	return item.task, true
+	if payload.Announce {
+		if !item.commentaryIDs[event.ID] {
+			return Task{}, false
+		}
+	} else if item.task.Status != StatusRunning || item.progressID != event.ID {
+		return Task{}, false
+	}
+	// The task snapshot holds the latest milestone, not necessarily this one.
+	task := item.task
+	task.Progress, task.AnnounceProgress = payload.Progress, payload.Announce
+	return task, true
 }
 
 func finishedEvent(task Task) eventqueue.Event {

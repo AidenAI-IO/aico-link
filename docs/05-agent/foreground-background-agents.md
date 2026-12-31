@@ -97,8 +97,10 @@ timeout, and session release are logged separately for diagnosing busy reports.
 (including `openai/gpt-live-*` on OpenRouter), Qwen Live and Moss Live emit
 native events and receive no tools. Gemini, xAI, Volcengine, Speko, StepFun
 and OpenRouter GA models receive only `delegate(objective, context?)`. The daemon
-routes both forms in order through the helper model. It chooses the Worker
-kind and target for new work, corrections and explicit cancellations.
+routes both forms in order. Local rules can start an independent GUI task.
+The helper model handles other requests—choosing the Worker kind and target
+for new work, corrections and explicit cancellations—and can supply a single
+operation for a new GUI task, including a tap on a visible target.
 The voice model never calls a task-management tool. Realtime appends new
 GUI goals to the current editable GUI task. The latest delegation receives
 progress and the combined result. The router logs this as `actions=update`
@@ -222,7 +224,7 @@ created -> queued -> running -> completed
                  -> cancelled
 ```
 
-Producers submit an `agenttask.Request` with a kind, system prompt, description, and tools. They can also supply private input material and model budgets. Tools can carry an executable implementation bound to a working copy, or name a registered runtime tool. In Realtime the helper model selects the kind. In Classic the foreground chooses the kind through the optional `kind` argument of `create_agent_task`. Use `gui` (the default) for phone or connected-device actions and `background` for device-free lookups, calculations, standalone Aico speaker volume requests, or work that needs only calendar, contacts, location or health data connected in the Aico App. Neither can request `recap`.
+Producers submit an `agenttask.Request` with a kind, system prompt, description, and tools. They can also supply private input material and model budgets. Tools can carry an executable implementation bound to a working copy, or name a registered runtime tool. Realtime assigns local phone commands to GUI Workers and lets the helper model select the kind for other requests. In Classic the foreground chooses the kind through the optional `kind` argument of `create_agent_task`. Use `gui` (the default) for phone or connected-device actions and `background` for device-free lookups, calculations, standalone Aico speaker volume requests, or work that needs only calendar, contacts, location or health data connected in the Aico App. Neither can request `recap`.
 
 A GUI task created by the foreground carries no tool list or system prompt: its worker builds the GUI definition from the connected device, the current configuration, and the tool catalog each time it runs. Background work delegated by the foreground is queued with its complete definition: the background system prompt, the permitted tools registered at that time, and the current local time as task material. Tools are queued by name and resolved when the work runs. The background definition allows lookup and read-only recall tools (`aico_status`, `web_search`, `web_scraper`, `weather`, `wikipedia`, `recall_memory`, `recall_session_chunks`, `skill_list`, `skill_read`) plus `schedule` and `audio_volume`. The latter reads or changes Aico's own playback volume through `audio_service` without waiting for the GUI device lock. Phone, app and call volume still require GUI work.
 
@@ -264,7 +266,9 @@ and an update arriving after the agent loop's last steer check.
 
 Recap and background tasks run in an in-memory conversation that holds only
 the task's system prompt, its tools and this run's user message, and they do
-not take the Worker lane. A GUI task runs in a Worker execution session: a
+not take the Worker lane. Images returned by `read_image` stay in memory for
+the next model call. If the worker saves its transcript for user takeover,
+it saves those images alongside the transcript. A GUI task runs in a Worker execution session: a
 child Runtime with its own conversation under `sessions/workers/<task_id>/`,
 serialized with other device work on the Worker lane. Neither touches the user
 conversation. A task that carries its own system prompt and tools runs with
@@ -297,6 +301,7 @@ private `agent.toml`, `AICO_TASK_MEMORY_LIVE_REPEATS=3`, and optionally
 responses and usage:
 
 ```bash
+bash scripts/build-agent-webui.sh --native
 cd src/agent
 go test -v -count=1 -timeout=12m ./internal/agent -run '^TestTaskConversationMemoryLive$'
 ```
@@ -320,6 +325,9 @@ reorder, and inspect them through these endpoints:
 | `GET /api/agent-tasks` | `{"enabled": bool, "tasks": [...]}`: unfinished tasks, started work first, then waiting work in run order. `enabled` indicates whether the server has a task controller. `takeovers` lists finished tasks [waiting for the user](human-handoff.md#how-it-works). |
 | `GET /api/agent-tasks/{id}` | `{"task": ..., "timeline": {"steps": [...], "omitted": n}}` for one task. |
 | `DELETE /api/agent-tasks/{id}` | Cancels the task, with the same rules as `cancel_agent_task`. |
+| `GET /api/agent-tasks/history` | Finished tasks, newest first, 20 per page. Pass `next_cursor` as `before` for the next page. |
+| `GET /api/agent-tasks/history/{id}` | One finished task with its result and steps. |
+| `DELETE /api/agent-tasks/history/{id}` | Removes a finished task from history and answers `204`. Execution records remain on disk until normal retention removes them, protecting memory evidence. |
 | `PUT /api/agent-tasks/order` | `{"task_ids": [...]}` sets the order of queued tasks. The list must name exactly the tasks queued now; otherwise the request answers `409` and nothing changes. |
 | `POST /api/agent-tasks/{id}/takeover` | `{"option_id": "..."}` answers a finished task that waits for the user and, unless declined, queues the follow-up task. |
 
@@ -445,12 +453,17 @@ when older screenshots are pruned. Only visible model text is parsed, never
 reasoning or tool arguments. The latest milestone is available
 as `progress` in the running task and in its timeline. The task manager
 publishes `task.progress` through the same EventQueue subscription as
-`task.finished`. Each milestone replaces the previous pending one for that
-task in memory. Changing the goal, cancelling or finishing the task withdraws
-its pending milestone. Before sending `session.thinking.append` to GPT-Live,
-Qwen Live or Moss Live, the daemon checks that the milestone still belongs
-to the running goal and its active delegation. Acknowledging that milestone
-cannot retire a newer one or the final result.
+`task.finished`. Only the latest quiet `<progress>` stays pending for a task.
+It is withdrawn when the task ends.
+
+For GPT-Live client delegations, the Worker can use
+`<commentary>The first order shipped. I'm checking the second.</commentary>`
+instead when a verified partial result or delay is worth hearing now.
+Each commentary is queued separately in memory, even if the text repeats.
+The daemon sends them in order before the final result. Neither a later
+milestone nor normal completion replaces a pending commentary. Changing
+the goal or cancelling withdraws unsent updates for the old goal. Only
+the final result survives a process restart.
 
 Text outside the tags on a final turn is the answer. A Worker that
 [needs the user to act](human-handoff.md) ends with instructions, not a pause.

@@ -112,6 +112,18 @@ type StorageCleaner interface {
 	Clean(ctx context.Context) (freed uint64, err error)
 }
 
+// Some cleaners also maintain metadata without freeing any bytes. Let them
+// report pending work in the same read-only pass as their space estimate.
+func storageCleanupNeeded(ctx context.Context, cleaner StorageCleaner) (bool, error) {
+	if c, ok := cleaner.(interface {
+		needsCleanup(context.Context) (bool, error)
+	}); ok {
+		return c.needsCleanup(ctx)
+	}
+	size, err := cleaner.EstimateReclaimable(ctx)
+	return size > 0, err
+}
+
 type forceStorageCleaner interface {
 	ForceClean(ctx context.Context) (freed uint64, err error)
 }
@@ -348,7 +360,7 @@ func (m *StorageMonitor) CheckAndRemediate(ctx context.Context, request StorageC
 					freed, cleanErr = cleaner.Clean(ctx)
 				}
 			} else {
-				estimate, estimateErr := cleaner.EstimateReclaimable(ctx)
+				needed, estimateErr := storageCleanupNeeded(ctx, cleaner)
 				if estimateErr != nil {
 					cleanupHistory = append(cleanupHistory, StorageCleanupResult{Timestamp: time.Now(), Cleaner: cleaner.Name(), Status: "failed", Error: estimateErr.Error()})
 					if m.logger != nil {
@@ -356,7 +368,7 @@ func (m *StorageMonitor) CheckAndRemediate(ctx context.Context, request StorageC
 					}
 					continue
 				}
-				if estimate == 0 {
+				if !needed {
 					continue
 				}
 				freed, cleanErr = cleaner.Clean(ctx)

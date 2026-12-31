@@ -114,6 +114,7 @@ animation.
 Local development:
 
 ```bash
+bash scripts/build-agent-webui.sh
 cd src/agent
 go run ./cmd/daemon -dir ./config -addr :8080
 ```

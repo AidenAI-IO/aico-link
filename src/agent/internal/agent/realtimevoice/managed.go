@@ -105,6 +105,7 @@ type Conversation struct {
 	InterruptionAckTimeoutProvider InterruptionAckTimeoutProvider
 	ToolResultSender               ToolResultSender
 	ImageToolResultSender          ImageToolResultSender
+	ImageTextSender                ImageTextSender
 	VideoSender                    VideoSender
 	MicrophoneBuffer               MicrophoneBuffer
 	ResponseContinuer              ResponseContinuer
@@ -174,6 +175,7 @@ func newConversation(managed *managedSession, raw Session) *Conversation {
 	conversation.InterruptionAckTimeoutProvider, _ = raw.(InterruptionAckTimeoutProvider)
 	conversation.ToolResultSender, _ = raw.(ToolResultSender)
 	conversation.ImageToolResultSender, _ = raw.(ImageToolResultSender)
+	conversation.ImageTextSender, _ = raw.(ImageTextSender)
 	conversation.VideoSender, _ = raw.(VideoSender)
 	conversation.MicrophoneBuffer, _ = raw.(MicrophoneBuffer)
 	conversation.ResponseContinuer, _ = raw.(ResponseContinuer)

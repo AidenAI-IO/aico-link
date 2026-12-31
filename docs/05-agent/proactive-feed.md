@@ -136,6 +136,7 @@ An evaluation may run up to 24 model iterations within 5 minutes.
   "updated_at": "2026-12-21T10:00:00Z",
   "title": "Tue 12/22 09:40 CA925 to Tokyo",
   "body": "CA925 departs 09:40 from PVG T2…",
+  "emoji": "✈️",
   "kind": "ordinary",
   "feedback_topic": "travel_prep",
   "feedback": null,
@@ -150,6 +151,8 @@ An evaluation may run up to 24 model iterations within 5 minutes.
   "run_id": "…"
 }
 ```
+
+`emoji` is one emoji the model picks for the subject of the item. The board drops a value that is not a single emoji, and an update without one keeps the previous emoji. Items without `emoji`, such as those from older firmware, show an icon for their source.
 
 Every item includes `kind`. Its value is `ordinary` for ordinary items and `discovery` for [discoveries](#discoveries). If `feed_publish` omits the field when creating an item, it defaults to `ordinary`. The board reads older items without the field as `ordinary` and writes it on the next save.
 

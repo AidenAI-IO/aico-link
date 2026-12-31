@@ -182,9 +182,24 @@ func TestWorkerResultPreviews(t *testing.T) {
 		if want := map[bool]int{false: 1, true: 2}[private]; rows != want {
 			t.Fatalf("%d rows, want %d", rows, want)
 		}
-		data := string(row.Data)
-		if row.Kind != "result" || strings.Contains(data, "private") || strings.Contains(data, "report.html") == private || strings.Contains(data, "420") != private {
-			t.Fatal(data)
+		var preview struct {
+			View   string         `json:"view"`
+			File   *sharedFile    `json:"file"`
+			Points []previewPoint `json:"points"`
+		}
+		if err := json.Unmarshal(row.Data, &preview); err != nil {
+			t.Fatal(err)
+		}
+		if row.Kind != "result" || strings.Contains(string(row.Data), "private") {
+			t.Fatal(string(row.Data))
+		}
+		if private {
+			want := []previewPoint{{Label: "2026-06-01", Value: 420}}
+			if preview.View != "bar" || !slices.Equal(preview.Points, want) || strings.Contains(string(row.Data), "report.html") {
+				t.Fatal(string(row.Data))
+			}
+		} else if preview.View != "file" || preview.File == nil || preview.File.Name != "report.html" || len(preview.Points) != 0 {
+			t.Fatal(string(row.Data))
 		}
 	}
 }

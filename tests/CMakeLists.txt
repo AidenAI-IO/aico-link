@@ -205,10 +205,17 @@ add_test(NAME aico_tests COMMAND $<TARGET_FILE:aico_tests>)
 # the server, while the web manifest suite runs the frontend tests with npm.
 find_program(GO_EXECUTABLE go)
 if(GO_EXECUTABLE)
+    # This package imports the Agent, including its generated browser assets.
+    # A fixture also covers a standalone ctest -R config_web_go invocation.
+    add_test(NAME build_agent_webui
+        COMMAND bash ${CMAKE_SOURCE_DIR}/scripts/build-agent-webui.sh --native
+    )
+    set_tests_properties(build_agent_webui PROPERTIES FIXTURES_SETUP agent_webui)
     add_test(NAME config_web_go
         COMMAND ${GO_EXECUTABLE} test ./internal/configweb
         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/src/agent
     )
+    set_tests_properties(config_web_go PROPERTIES FIXTURES_REQUIRED agent_webui)
 endif()
 
 add_test(NAME logger_shell_format

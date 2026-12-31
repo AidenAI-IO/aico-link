@@ -54,6 +54,9 @@ var ErrTaskReplaced = errors.New("agent task replaced during recovery")
 // ErrTaskNotFound means the requested ID is unknown to the operation.
 var ErrTaskNotFound = errors.New("agent task not found")
 
+// ErrTaskFinished rejects an update after the target reached a terminal state.
+var ErrTaskFinished = errors.New("agent task is already finished")
+
 // ErrTaskTimeout is the context cause attached when a task's execution timeout
 // expires after dispatch. Waiting in the queue while suspended or behind
 // another task does not consume that budget.
@@ -100,6 +103,8 @@ type Task struct {
 	Result   string `json:"result,omitempty"`
 	Progress string `json:"progress,omitempty"`
 	Error    string `json:"error,omitempty"`
+	// AnnounceProgress distinguishes a spoken milestone from quiet context.
+	AnnounceProgress bool `json:"-"`
 	// Takeover is set when the run completed by handing over to the user.
 	Takeover *Takeover `json:"takeover,omitempty"`
 	// Err keeps the runner's error so in-process producers can classify a
@@ -115,13 +120,14 @@ type Task struct {
 // Step is one entry in a task's observer timeline. Tool steps are keyed by
 // their call ID so a result updates the step that announced the call.
 type Step struct {
-	ID      string    `json:"id,omitempty"`
-	At      time.Time `json:"at"`
-	Kind    string    `json:"kind"`
-	Title   string    `json:"title"`
-	Detail  string    `json:"detail,omitempty"`
-	Status  string    `json:"status,omitempty"`
-	IsError bool      `json:"is_error,omitempty"`
+	ID       string    `json:"id,omitempty"`
+	At       time.Time `json:"at"`
+	Kind     string    `json:"kind"`
+	Title    string    `json:"title"`
+	Detail   string    `json:"detail,omitempty"`
+	Status   string    `json:"status,omitempty"`
+	IsError  bool      `json:"is_error,omitempty"`
+	Announce bool      `json:"-"`
 }
 
 // ProgressStep bounds the same user-facing text for live and saved timelines.
@@ -307,6 +313,7 @@ type entry struct {
 	goalRevision    uint64
 	appliedRevision uint64
 	progressID      string
+	commentaryIDs   map[string]bool
 	pendingSteer    *SteerMessage
 	steerSignal     chan struct{}
 	previews        []Preview // Result cards, until the finish is queued.
@@ -452,20 +459,34 @@ func (m *Manager) CreateKind(kind Kind, prompt string) (Task, error) {
 	return m.CreateKindWithCause(kind, prompt, Cause{})
 }
 
+// DeviceStep is a prevalidated first input for a fresh GUI task. Check runs
+// under device ownership, immediately before using the proposed command.
+type DeviceStep struct {
+	Command  string
+	Check    func(context.Context) bool
+	Continue bool
+	// AnyScreen marks a complete command that means the same on every page,
+	// such as opening an app. Back or a swipe refers to the page the user saw,
+	// so it must never run later on whatever page other work left behind.
+	AnyScreen bool
+}
+
 // Request is one task handed to the generic worker.
 // SystemPrompt and Tools are the agent definition. Prompt is the task description.
 type Request struct {
-	Kind          Kind          `json:"kind,omitempty"`
-	Material      string        `json:"-"`
-	MaxIterations int           `json:"-"`
-	MaxTokens     int           `json:"-"`
-	Timeout       time.Duration `json:"-"`
-	SystemPrompt  string        `json:"-"`
-	Tools         []Tool        `json:"tools,omitempty"`
-	Prompt        string        `json:"prompt"`
-	Cause         Cause         `json:"-"`
-	Silent        bool          `json:"-"`
-	Resume        *Resume       `json:"resume,omitempty"`
+	FirstStep       *DeviceStep   `json:"-"`
+	Kind            Kind          `json:"kind,omitempty"`
+	Material        string        `json:"-"`
+	MaxIterations   int           `json:"-"`
+	MaxTokens       int           `json:"-"`
+	Timeout         time.Duration `json:"-"`
+	SystemPrompt    string        `json:"-"`
+	Tools           []Tool        `json:"tools,omitempty"`
+	Prompt          string        `json:"prompt"`
+	Cause           Cause         `json:"-"`
+	Silent          bool          `json:"-"`
+	AllowCommentary bool          `json:"-"` // The foreground accepts spoken intermediate updates.
+	Resume          *Resume       `json:"resume,omitempty"`
 }
 
 func (m *Manager) Submit(req Request) (Task, error) {
@@ -661,10 +682,13 @@ func (m *Manager) recordStep(taskID string, step Step) {
 			return
 		}
 		text := limitText(step.Detail, maxProgressRunes)
-		if text == "" || text == item.task.Progress {
+		announce := step.Announce && item.task.AllowCommentary
+		duplicateQuiet := !announce && !item.task.AnnounceProgress && text == item.task.Progress
+		if text == "" || duplicateQuiet {
 			return
 		}
 		item.task.Progress = text
+		item.task.AnnounceProgress = announce
 		item.task.UpdatedAt = m.now().UTC()
 		m.publishProgressLocked(item)
 	}
@@ -920,7 +944,10 @@ func (m *Manager) ApplyTaskChanges(stopIDs []string, updateID string, next *Requ
 func (m *Manager) ApplyDelegation(stopIDs []string, updateID string, next *Request, settled ...string) (Task, error) {
 	policy := appendGUI
 	// A continuation needs its own transcript and answer, not a goal revision.
-	if next != nil && next.Resume != nil {
+	// A command that does not depend on the page can wait for the phone and
+	// run as is. Any other step is dropped when its goal joins active work,
+	// and the Worker plans it from the screen.
+	if next != nil && (next.Resume != nil || next.FirstStep != nil && next.FirstStep.AnyScreen) {
 		policy = submitNew
 	}
 	return m.applyTaskChanges(stopIDs, updateID, next, policy, settled...)
@@ -992,8 +1019,8 @@ func (m *Manager) applyTaskChanges(stopIDs []string, updateID string, next *Requ
 			return Task{}, err
 		}
 	} else if policy == appendGUI && task.Kind == KindGUI {
-		// The helper's snapshot may be stale. Select in execution order and
-		// append to the latest revision under the same lock as the stops.
+		// The helper's snapshot may be stale. Append to the latest revision of
+		// the last goal in execution order, under the same lock as the stops.
 		for _, current := range m.activeLocked() {
 			item := m.tasks[current.ID]
 			if current.Kind != KindGUI || stopping[current.ID] || validateUpdate(item, task.Prompt) != nil {
@@ -1002,7 +1029,6 @@ func (m *Manager) applyTaskChanges(stopIDs []string, updateID string, next *Requ
 			update = item
 			addition = "\n\nAdditional user goal:\n" + task.Prompt
 			goal = current.Prompt + addition
-			break
 		}
 	}
 	if update == nil && next != nil && len(m.pending) >= m.queueSize {
@@ -1030,6 +1056,7 @@ func (m *Manager) applyTaskChanges(stopIDs []string, updateID string, next *Requ
 		}
 	}
 	if update != nil {
+		update.task.AllowCommentary = next.AllowCommentary
 		task = m.updateLocked(update, goal, addition, next.Cause)
 	} else if next != nil {
 		task = m.enqueueLocked(task, false)
@@ -1092,6 +1119,9 @@ func (m *Manager) CancelAll() []Task {
 		if item.task.Silent {
 			continue
 		}
+		// A finish still retrying its write has no queued result yet, but
+		// its spoken findings must also be withdrawn on voice stop.
+		m.clearProgressLocked(item)
 		if item.suspended {
 			// The next queue must not resume it either.
 			item.suspended, item.silent = false, true
@@ -1144,7 +1174,7 @@ func validateUpdate(item *entry, prompt string) error {
 	case StatusCancelling:
 		return errors.New("agent task is cancelling")
 	case StatusCancelled, StatusFailed, StatusCompleted:
-		return errors.New("agent task is already finished")
+		return ErrTaskFinished
 	default:
 		return fmt.Errorf("agent task cannot be updated from status %q", item.task.Status)
 	}
@@ -1457,6 +1487,8 @@ func (m *Manager) runTask(taskID string) {
 		}
 		item.task.UpdatedAt = startedAt
 		task := item.task
+		// Consume the proposed input on this run only, even on restart.
+		item.task.FirstStep = nil
 		prompt := task.Prompt
 		if alreadyStarted {
 			prompt = formatUpdatedTaskPrompt("", task.Prompt)
@@ -1544,6 +1576,7 @@ func (m *Manager) runTask(taskID string) {
 func (m *Manager) finishLocked(item *entry, status Status, result, taskError string) {
 	// A finished task never runs again. Drop what only execution needs: the
 	// material, the system prompt and the bound tool implementations.
+	item.task.FirstStep = nil
 	item.task.Material = ""
 	item.task.SystemPrompt = ""
 	names := slices.Clone(item.task.Tools)
@@ -1555,7 +1588,12 @@ func (m *Manager) finishLocked(item *entry, status Status, result, taskError str
 	if item.finishing {
 		return
 	}
-	m.clearProgressLocked(item)
+	// A fast finish must not overtake already queued spoken findings.
+	if status == StatusCancelled || item.silent {
+		m.clearProgressLocked(item)
+	} else {
+		m.clearQuietProgressLocked(item)
+	}
 	now := m.now().UTC()
 	task := item.task
 	task.Status = status
@@ -1658,6 +1696,7 @@ func (m *Manager) acknowledgeSteer(taskID string, message SteerMessage) {
 
 func (m *Manager) updateGoalLocked(item *entry, prompt, addition string) {
 	item.task.Prompt = prompt
+	item.task.FirstStep = nil
 	if resume := item.task.Resume; resume != nil && item.task.StartedAt == nil {
 		// The first run reads the answer instead of the goal. Only an
 		// explicit replacement supersedes the user's reply.

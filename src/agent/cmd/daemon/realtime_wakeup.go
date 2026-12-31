@@ -33,6 +33,10 @@ const (
 	realtimeSleepDrain         = 30 * time.Second
 	realtimePlaybackKeepAlive  = 10 * time.Second
 	realtimeToolCallTimeout    = 30 * time.Second
+	realtimeDelegationCueDelay = 350 * time.Millisecond
+	// Direct steps usually finish within this. A slower one is acknowledged
+	// first and reported like any other task.
+	realtimeStepReceiptWait    = 3 * time.Second
 	realtimeTaskResultDebounce = 500 * time.Millisecond
 	// Well below the Gemini Live 120s client inactivity limit, even if a
 	// Worker starts just after the previous playback tick.
@@ -84,6 +88,8 @@ type realtimeToolResult struct {
 	output  string
 	isError bool
 	created *agenttask.Task
+	// finished is the outcome carried by this receipt.
+	finished *agenttask.Task
 }
 
 // realtimeSemanticEmitter is the observer-side adapter for native realtime
@@ -754,6 +760,7 @@ func runRealtimeWakeupModeWithServer(cfg agent.Config, sigChan chan os.Signal, s
 			endCapture = nil
 		}
 		if voice != nil {
+			voice.StopWakeupPrompt()
 			if server != nil {
 				server.EndRealtimeVoiceSession(voice, reason)
 			} else {
@@ -843,6 +850,7 @@ func runRealtimeWakeupModeWithServer(cfg agent.Config, sigChan chan os.Signal, s
 					activations.SetTextSession(voice.RequestStop)
 				} else {
 					activations.SetRunning(true)
+					voice.StartWakeupPrompt()
 				}
 			}
 			// Keep the claimed device session connecting while aico-power
@@ -1772,11 +1780,14 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 		playbackAudio.backend = audioIO.Playback()
 		// Finish the cue before starting provider audio, so its VAD does not
 		// hear our own speaker and its playback does not cut the cue short.
-		if err := voice.PlayWakeupPrompt(ctx); err != nil {
+		if err := voice.PlaySessionReadyPrompt(ctx); err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			logging.Warnf("agent", "audio", "Wakeup prompt failed: %v", err)
+			logging.Warnf("agent", "audio", "Session ready prompt failed: %v", err)
+		}
+		if voice.Stopped() {
+			return nil
 		}
 		inputFormat := realtimeAgentAudioFormat(info.InputFormatOrDefault(16000))
 		recording, err := recordingAudio.StartRecording(inputFormat)
@@ -1887,6 +1898,9 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 		cancel context.CancelFunc
 	}
 	foregroundTools := make(map[string]foregroundTool)
+	// One timer per spoken response, even when it delegates several calls.
+	// A drained time.After channel stays silent until the next response.
+	var delegationCue <-chan time.Time
 	cancelToolCall := func(tool foregroundTool) {
 		tool.cancel()
 		delete(foregroundTools, tool.call.CallID)
@@ -2555,6 +2569,8 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 		return nil
 	}
 	startChat := func(command realtimeChatCommand) error {
+		delegations.voiceStep = transcriptStep{}
+		delegations.resetInput()
 		activeChat = &command
 		currentTurnID = command.request.RequestID
 		if textOnly {
@@ -2566,10 +2582,25 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 		chatMode = ""
 		chatText.Reset()
 		chatTranscript.Reset()
-		if err := appendRealtimeUserMessage(userContext, command.request.Message); err != nil {
-			return fmt.Errorf("persist realtime chat: %w", err)
+		attachments := command.request.Attachments
+		if len(attachments) == 0 {
+			if err := appendRealtimeUserMessage(userContext, command.request.Message); err != nil {
+				return fmt.Errorf("persist realtime chat: %w", err)
+			}
+		} else {
+			if err := userContext.AppendMessage(agent.RealtimeUserMessage(userContext, command.request.Message, attachments)); err != nil {
+				return fmt.Errorf("persist realtime chat: %w", err)
+			}
 		}
-		if err := textSession.SendText(command.ctx, command.request.Message); err != nil {
+		delegations.attachments = agent.RealtimeDelegationAttachments(attachments)
+		delegations.attachmentTurn = currentTurnID
+		acceptsImages := session.ImageTextSender != nil && realtimevoice.SupportsImageInput(providerName, cfg.VoiceModel.Model)
+		text, images := agent.RealtimeChatInput(command.request.Message, attachments, acceptsImages)
+		send := func() error { return textSession.SendText(command.ctx, text) }
+		if len(images) > 0 {
+			send = func() error { return session.ImageTextSender.SendTextWithImages(command.ctx, text, images) }
+		}
+		if err := send(); err != nil {
 			return fmt.Errorf("send realtime chat: %w", err)
 		}
 		requestResponse()
@@ -2617,6 +2648,10 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 		if err := toolResultSender.SendToolResult(ctx, call.CallID, result.output); err != nil {
 			return markRealtimeProviderFailure(fmt.Errorf("send realtime tool result: %w", err))
 		}
+		if result.finished != nil {
+			// The model has the outcome now. Don't announce it again.
+			delivery.delivered([]agenttask.Task{*result.finished})
+		}
 		if collaboration != nil {
 			collaboration.Record(streamcontract.EventToolCompleted, "foreground", "", tool.turnID,
 				map[string]any{"tool": call.Name, "call_id": call.CallID, "arguments": call.Arguments, "output": result.output}, nil)
@@ -2631,10 +2666,35 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 				return fmt.Errorf("persist realtime tool call and result: %w", err)
 			}
 		}
-		toolReply.failed = toolReply.failed || result.isError
+		// A finished direct step already suppressed separate task announcement
+		// above, so it needs a reply once the conversation is free just like a
+		// failed tool result.
+		toolReply.failed = toolReply.failed || result.isError || result.finished != nil
 		if info.Capabilities.ExplicitToolContinuation && toolTracker.complete(call.ResponseID) {
 			return requestToolReply()
 		}
+		return nil
+	}
+	// finishStep answers a call with the real outcome of its direct step when
+	// that arrives in time. Any provider with function calls then knows the
+	// current state and speaks once. Only a queued result can be settled here.
+	finishStep := func(callCtx context.Context, receipt realtimeToolResult, taskID string) error {
+		if delivery.queue == nil {
+			return finishTool(receipt)
+		}
+		foregroundToolCalls.Go(func() {
+			waitCtx, cancel := context.WithTimeout(callCtx, realtimeStepReceiptWait)
+			defer cancel()
+			task, err := tasks.Wait(waitCtx, taskID)
+			if err == nil && task.Status == agenttask.StatusCompleted && task.Takeover == nil && strings.TrimSpace(task.Result) != "" {
+				receipt.output = realtimeToolJSON(map[string]string{"status": "finished", "result": task.Result})
+				receipt.created, receipt.finished = nil, &task
+			}
+			select {
+			case toolResults <- receipt:
+			case <-callCtx.Done():
+			}
+		})
 		return nil
 	}
 	noteDelegation := func(event realtimevoice.Event) {
@@ -2699,6 +2759,24 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 			turnState.responseRequestPending || turnState.responseTerminalPending || len(foregroundTools) > 0
 		watchdog.setBusy(responseBusy || (turnState.inputTurnPending && !turnState.inputSpeechActive))
 		select {
+		case <-delegationCue:
+			// Acknowledge receipt locally while routing runs. Only finishTool
+			// may report acceptance, after dispatch. Keep local audio out of
+			// the provider's interruption offsets and task delivery accounting.
+			if !turnState.responseActive || turnState.inputSpeechActive || turnState.inputTurnPending ||
+				cancelPending || playback.suppressDeltas || playback.session == nil || playback.finalized ||
+				playback.submittedBytes != 0 || voice.SpeakerMuted() || voice.Stopped() || ctx.Err() != nil {
+				continue
+			}
+			if slices.ContainsFunc(delegations.pending, func(p pendingDelegation) bool {
+				return p.CallID != "" && p.ResponseID == turnState.responseID && p.ctx.Err() == nil
+			}) {
+				if err := agent.WriteAgentSendCue(playbackAudio.backend, playback.session.SessionID, outputFormat); err != nil {
+					logging.Warnf("agent", "realtime", "Delegation cue unavailable: %v", err)
+				} else {
+					logging.Infof("agent", "realtime", "delegation_cue queued=true")
+				}
+			}
 		case <-watchdog.deadline:
 			// The local energy gate can mistake noise for a turn. If the
 			// provider never confirmed it, release just that admission hold;
@@ -2834,7 +2912,22 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 				return err
 			}
 		case result := <-delegations.results:
+			pending, callCtx := delegations.pending[0].Event, delegations.pending[0].ctx
 			endConversation, receipt, err := delegations.apply(&foregroundToolCalls, result)
+			if len(delegations.pending) > 0 && delegations.pending[0].Delegation.ID == pending.Delegation.ID {
+				// Stale result discarded while re-routing with a revised caption.
+				continue
+			}
+			// Record after apply so task creation is visible before the benchmark
+			// decides whether the settled turn still owns outstanding work.
+			if collaboration != nil && pending.Kind == realtimevoice.EventDelegationCreated {
+				request := pending.Delegation
+				payload := map[string]any{"delegation_id": request.ID, "route": result.route(), "failed": result.err != nil}
+				if len(result.actions) == 1 && result.actions[0].Action == "create" {
+					payload["helper_calls"] = result.actions[0].HelperCalls
+				}
+				collaboration.Record("delegation.routed", "foreground", "", request.TurnID, payload, nil)
+			}
 			if err != nil {
 				return markRealtimeProviderFailure(fmt.Errorf("report realtime delegation: %w", err))
 			}
@@ -2843,7 +2936,12 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 				sleep.request()
 			}
 			if receipt != nil {
-				if err := finishTool(*receipt); err != nil {
+				if receipt.created != nil && len(result.actions) == 1 && result.actions[0].EndsSoon(result.candidates) {
+					err = finishStep(callCtx, *receipt, receipt.created.ID)
+				} else {
+					err = finishTool(*receipt)
+				}
+				if err != nil {
 					return err
 				}
 				// A non-blocking provider can finish the farewell before
@@ -3045,6 +3143,15 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 				}
 				continue
 			}
+			if event.Role == "user" && (event.Kind == realtimevoice.EventTranscriptDelta || event.Kind == realtimevoice.EventTranscriptFinal) {
+				if !textOnly && activeChat == nil && !voice.Muted() && !voice.Stopped() &&
+					activeNotificationToken == "" && !suppressedNotificationResponsePending && !responseSuppressed &&
+					!sleep.pending() && !cancelPending {
+					delegations.observeInput(ctx, &foregroundToolCalls, event)
+				} else {
+					delegations.resetInput()
+				}
+			}
 			switch event.Kind {
 			case realtimevoice.EventReady:
 				// Providers may emit a ready frame after Open; negotiated rates
@@ -3052,6 +3159,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 				// event above keeps the lifecycle observable for providers that omit
 				// this frame, so do not publish a duplicate here.
 			case realtimevoice.EventSpeechStarted:
+				delegations.speechStarted()
 				consumeRealtimeReengagement(realtimeReengagement)
 				if semanticEmitter != nil {
 					semanticEmitter.invalidateOutput()
@@ -3122,6 +3230,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 			case realtimevoice.EventInputCommitted:
 				// Server VAD already owns the commit. This event is diagnostic only
 				// and must not commit the buffer or change response admission again.
+				delegations.noteInputCommitted(event.ItemID)
 				logging.Infof("agent", "realtime", "Input audio committed: provider=%s session_id=%s item_id=%s previous_item_id=%s", providerName, info.ID, event.ItemID, event.PreviousItemID)
 				if semanticEmitter != nil {
 					semanticEmitter.emit(event)
@@ -3137,6 +3246,9 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 						return fmt.Errorf("persist realtime user transcript: %w", err)
 					}
 					judgeInterruptedTaskUpdates(transcript)
+					if delegations.input.final {
+						delegations.startTranscriptStep(ctx, event)
+					}
 					if info.Capabilities.InputTranscriptDisplayOnly {
 						continue
 					}
@@ -3209,6 +3321,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 					}
 					continue
 				}
+				delegations.responseStarted()
 				// A fresh turn can cut off buffered direct speech after its
 				// synthesis has ended, without a separate speech_started event.
 				if directSpeech {
@@ -3249,6 +3362,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 					admissionTurnEndpoint.Reset()
 				}
 				logging.Infof("agent", "realtime", "Response created: provider=%s session_id=%s request_id=%s response_id=%s", providerName, info.ID, realtimeChatRequestID(activeChat), event.ResponseID)
+				delegationCue = nil
 				responseSuppressed = bindSuppressedRealtimeNotificationResponse(event.ResponseID, &suppressedNotificationResponsePending, suppressedNotificationResponseIDs)
 				if activeNotificationToken != "" && activeNotificationResponseID == "" && !responseSuppressed {
 					activeNotificationResponseID = event.ResponseID
@@ -3283,6 +3397,9 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 			case realtimevoice.EventTranscriptDelta:
 				if event.Role != "assistant" {
 					if event.Role == "user" {
+						if event.AudioTurn == 0 && delegations.voiceStep.final {
+							delegations.voiceStep = transcriptStep{}
+						}
 						if !info.Capabilities.InputTranscriptDisplayOnly {
 							observeProviderUserTranscript()
 						}
@@ -3303,10 +3420,14 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 					continue
 				}
 				if !supportsText && (!turnState.responseActive || playback.suppressDeltas) {
+					wasActive := turnState.responseActive
 					if err := ensureImplicitRealtimeResponse(&turnState.responseActive, &assistantPersisted, &responseText, &responseTranscript, &playback, playbackAudio, outputFormat); err != nil {
 						return err
 					}
 					turnState.responseOutputObserved(event.ResponseID)
+					if !wasActive {
+						delegations.responseStarted()
+					}
 				}
 				if event.TextSource == "text" {
 					responseText.WriteString(event.Text)
@@ -3338,6 +3459,7 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 					semanticEmitter.emit(event)
 				}
 			case realtimevoice.EventTranscriptFailed:
+				delegations.resetInput()
 				logging.Errorf("agent", "realtime", "User transcript: provider=%s session_id=%s item_id=%s status=failed error=%q", providerName, info.ID, event.ItemID, event.Error)
 				if semanticEmitter != nil {
 					semanticEmitter.emit(event)
@@ -3351,10 +3473,14 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 					continue
 				}
 				if !supportsText {
+					wasActive := turnState.responseActive
 					if err := ensureImplicitRealtimeResponse(&turnState.responseActive, &assistantPersisted, &responseText, &responseTranscript, &playback, playbackAudio, outputFormat); err != nil {
 						return err
 					}
 					turnState.responseOutputObserved(event.ResponseID)
+					if !wasActive {
+						delegations.responseStarted()
+					}
 				}
 				pcm := event.PCM
 				if len(pcm) > 0 {
@@ -3406,6 +3532,9 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 					event.Delegation.TurnID = lastTextTurnID
 				}
 				if event.Kind == realtimevoice.EventDelegationCreated {
+					if !textOnly && activeChat == nil && delegations.matchTranscriptStep(event) != "" {
+						continue
+					}
 					noteDelegation(event)
 				}
 				previous := delegations.latestRequest
@@ -3427,13 +3556,19 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 				if existing, pending := foregroundTools[event.CallID]; pending && existing.call.ResponseID == event.ResponseID {
 					continue
 				}
+				var echoTask string
 				if !notification {
 					event.Delegation = functionDelegation(event, currentTurnID)
 					if event.Delegation != nil {
 						if delegations.seen[event.CallID] {
 							continue
 						}
-						noteDelegation(event)
+						if !textOnly && activeChat == nil {
+							echoTask = delegations.matchTranscriptStep(event)
+						}
+						if echoTask == "" {
+							noteDelegation(event)
+						}
 						sleep.abandon()
 					}
 				}
@@ -3443,13 +3578,21 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 				if info.Capabilities.ExplicitToolContinuation {
 					toolTracker.start(event.ResponseID)
 				}
-				if notification {
-					rejectRealtimeToolCall(toolCtx, event, toolResults, `{"error":"tools are disabled while delivering a voice notification"}`)
-				} else {
-					realtimeToolCallStarter(toolCtx, &delegations, event, toolResults, &foregroundToolCalls)
-				}
 				if semanticEmitter != nil {
 					semanticEmitter.emit(event)
+				}
+				if notification {
+					rejectRealtimeToolCall(toolCtx, event, toolResults, `{"error":"tools are disabled while delivering a voice notification"}`)
+				} else if echoTask != "" {
+					if err := finishStep(toolCtx, realtimeToolResult{call: event, output: `{"status":"accepted","action":"create"}`}, echoTask); err != nil {
+						return err
+					}
+				} else {
+					realtimeToolCallStarter(toolCtx, &delegations, event, toolResults, &foregroundToolCalls)
+					if event.Delegation != nil && delegationCue == nil && activeChat == nil && !textOnly &&
+						voice.Route() == agent.RealtimeAudioRouteDevice && !playback.finalizeResponses {
+						delegationCue = time.After(realtimeDelegationCueDelay)
+					}
 				}
 			case realtimevoice.EventToolCallCancelled:
 				if !info.Capabilities.ToolsSurviveInterruption && semanticEmitter != nil && turnState.acceptsResponseEvent(event.ResponseID) {
@@ -3491,6 +3634,8 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 				}
 				lastProviderActivity = time.Now()
 				wasCanceled := cancelPending || event.Kind == realtimevoice.EventResponseCancelled
+				completedReply := !wasCanceled && (event.Status == "" || event.Status == "completed")
+				delegations.finishResponseInput(completedReply)
 				// emitTerminal sends the reply's final transcript, unless the
 				// response was cut off, and then the terminal event. It runs once
 				// the reply is saved, so a client that reloads history on either

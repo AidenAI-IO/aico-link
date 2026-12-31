@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"aico-agent/internal/agenttask"
+	"github.com/google/uuid"
 	langtools "github.com/tmc/langchaingo/tools"
 )
 
@@ -83,6 +84,18 @@ func (t *benchmarkMockTool) Call(ctx context.Context, input string) (string, err
 		if callID, ok := ctx.Value(benchmarkToolCallContextKey{}).(string); ok {
 			req.Header.Set("X-Aico-Benchmark-Call-ID", callID)
 		}
+		dispatchID := uuid.NewString()
+		req.Header.Set("X-Aico-Benchmark-Dispatch-ID", dispatchID)
+		if recorder, ok := observation.StreamSink.(*CollaborationRecorder); ok &&
+			(builtInToolSpecMetadata[t.Name()].Category == "input" || t.Name() == "open_app") &&
+			!isBenchmarkDiscoveryCall(t.Name(), input) {
+			recorder.Record("device.input", "backend", observation.Task.ID, "",
+				map[string]string{
+					"tool":        t.Name(),
+					"call_id":     req.Header.Get("X-Aico-Benchmark-Call-ID"),
+					"dispatch_id": dispatchID,
+				}, nil)
+		}
 		copyClient := *benchmarkMockClient
 		copyClient.Timeout = 150 * time.Second // bounded collaboration fixture gate budget
 		client = &copyClient
@@ -111,6 +124,17 @@ func (t *benchmarkMockTool) Call(ctx context.Context, input string) (string, err
 	return result.Output, nil
 }
 
+func isBenchmarkDiscoveryCall(tool, input string) bool {
+	if tool != "quick_action" {
+		return false
+	}
+	var args struct {
+		List   bool   `json:"list"`
+		Action string `json:"action"`
+	}
+	return json.Unmarshal([]byte(input), &args) == nil && (args.List || args.Action == "list")
+}
+
 // benchmarkHeadlessTools keeps unavailable hardware services out of memory/shell
 // evaluations. This is explicit container configuration, never inferred on devices.
 func benchmarkHeadlessTools(cfg Config, tools []langtools.Tool) []langtools.Tool {
@@ -119,9 +143,12 @@ func benchmarkHeadlessTools(cfg Config, tools []langtools.Tool) []langtools.Tool
 	}
 	result := make([]langtools.Tool, 0, len(tools))
 	for _, tool := range tools {
-		switch builtInToolSpecMetadata[tool.Name()].Category {
-		case "input", "bridge", "observation":
-			continue
+		// read_image is an observation tool that reads local files, not the display.
+		if tool.Name() != toolReadImage {
+			switch builtInToolSpecMetadata[tool.Name()].Category {
+			case "input", "bridge", "observation":
+				continue
+			}
 		}
 		result = append(result, tool)
 	}

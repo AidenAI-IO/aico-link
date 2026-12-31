@@ -10,12 +10,13 @@ import { toast } from '../components/overlays';
 import { APPLY_REBOOT, performRestart } from '../lib/apply';
 import { isEmbedded } from '../lib/environment';
 import { postToHost } from '../lib/host';
+import { expectRestart, restartRequestFailed } from '../lib/expectedRestart';
 import { LOCAL_ITEMS } from '../app/navItems';
 import { terminalUrl } from './Advanced';
 import { ChoiceRow } from '../components/choices';
 import { FILESYSTEMS, BackupPanel } from './Backup';
 import { MCPTokensPanel } from './MCP';
-import { Button, Group, Icon, InlineStatus, Row, Switch, Text } from '../components/ui';
+import { Button, Group, Icon, IconTile, InlineStatus, Row, Switch, Text } from '../components/ui';
 import { ConfigField, QueryError, ValueField } from '../components/fields';
 import { Loading } from '../components/Loading';
 import { isInitialLoading } from '../state/resource';
@@ -42,7 +43,10 @@ export function USBInternet({ model }: { model: DeviceState }) {
           : msg('usb_internet.mac', '通过 Mac 联网')
         : msg('usb_internet.waiting', '等待主机共享网络');
   return (
-    <Group note={data && !data.via_usb ? msg('lan.usb_only', '只能通过 USB 连接修改') : undefined}>
+    <Group
+      joined
+      note={data && !data.via_usb ? msg('lan.usb_only', '只能通过 USB 连接修改') : undefined}
+    >
       <Row label={label} description={loading ? undefined : status} loading={loading}>
         <Switch
           checked={data?.enabled}
@@ -131,10 +135,12 @@ export function AdvancedPage(props: PageProps) {
     });
     if (!confirmed) return;
     setRebootState('sending');
+    expectRestart('recovery');
     try {
       await model.send('/api/device/reboot-recovery', { method: 'POST' });
       setRebootState('scheduled');
     } catch (error) {
+      restartRequestFailed('recovery', error);
       setRebootState('idle');
       report(error);
     }
@@ -144,18 +150,21 @@ export function AdvancedPage(props: PageProps) {
     <div className="ds-screen">
       <Group>
         <Row
+          leading={<IconTile name="file" />}
           label={msg('advanced.logs', '日志')}
           description={msg('advanced.logs_hint', '管理日志记录和导出')}
           chevron
           onPress={() => navigate('/advanced/logs')}
         />
         <Row
+          leading={<IconTile name="code" />}
           label={msg('advanced.manual_config', '手动编辑配置')}
           description={msg('advanced.manual_config_hint', '编辑 Agent TOML 配置文件')}
           chevron
           onPress={() => navigate('/advanced/config')}
         />
         <Row
+          leading={<IconTile name="terminal" />}
           label={msg('advanced.terminal', '终端')}
           description={
             !stale && lan?.password_set === false
@@ -170,6 +179,7 @@ export function AdvancedPage(props: PageProps) {
           }}
         />
         <Row
+          leading={<IconTile name="wifi" />}
           label={msg('lan.title', '局域网访问')}
           loading={isInitialLoading(lanResource)}
           value={
@@ -179,16 +189,18 @@ export function AdvancedPage(props: PageProps) {
                 ? msg('lan.on', '已开启')
                 : msg('lan.off', '已关闭')
           }
+          tone={!stale && lan?.enabled ? 'success' : undefined}
           chevron
           onPress={() => navigate('/advanced/lan')}
         />
         <Row
+          leading={<IconTile name="remote" />}
           label={msg('remote.title', '远程访问')}
-          description={msg('remote.entry', '通过 Tailscale 从其他网络访问设备')}
           chevron
           onPress={() => navigate('/advanced/tailscale')}
         />
         <Row
+          leading={<IconTile name="lock" />}
           label={msg('lan.password', '设备密码')}
           loading={isInitialLoading(lanResource)}
           value={
@@ -202,6 +214,7 @@ export function AdvancedPage(props: PageProps) {
           onPress={() => navigate('/advanced/password')}
         />
         <Row
+          leading={<IconTile name="link" />}
           label="MCP"
           loading={!snapshot.config && isInitialLoading(config)}
           value={
@@ -210,6 +223,9 @@ export function AdvancedPage(props: PageProps) {
               : snapshot.config.agent?.mcp_enabled === false
                 ? msg('lan.off', '已关闭')
                 : msg('lan.on', '已开启')
+          }
+          tone={
+            snapshot.config && snapshot.config.agent?.mcp_enabled !== false ? 'success' : undefined
           }
           chevron
           onPress={() => navigate('/advanced/mcp')}
@@ -270,7 +286,7 @@ export function AdvancedPage(props: PageProps) {
               rebootState === 'scheduled'
                 ? msg(
                     'advanced.reboot_recovery_started',
-                    '已请求进入恢复模式。正常启动后请刷新页面。',
+                    '已请求进入恢复模式。正常启动后，页面会自动刷新。',
                   )
                 : msg('advanced.reboot_recovery_hint', '通过 USB 刷写固件（Loader 模式）')
             }
@@ -322,6 +338,7 @@ export function AdvancedPage(props: PageProps) {
                     }
                     resetInFlight.current = true;
                     setResetting(true);
+                    expectRestart('reset');
                     try {
                       await model.send('/api/config/reset', {
                         method: 'POST',
@@ -339,6 +356,7 @@ export function AdvancedPage(props: PageProps) {
                       );
                     } catch (error) {
                       const failure = apiError(error);
+                      restartRequestFailed('reset', failure);
                       // A durable reset may need a manual reboot; still forget
                       // the previous setup on the companion app.
                       if (failure.reset_pending) {
@@ -479,6 +497,7 @@ export function StoragePage({ model }: PageProps) {
       </Group>
       <Group caption={msg('storage.microsd_caption', 'microSD 设置')}>
         <Row
+          className="ds-row--wrap"
           label={msg('storage.running_mode', '运行模式')}
           loading={loading}
           value={
@@ -488,6 +507,7 @@ export function StoragePage({ model }: PageProps) {
           }
         />
         <ChoiceRow
+          className="ds-row--wrap"
           label={msg('storage.format_as', '格式化为')}
           options={FILESYSTEMS}
           selected={fs}
@@ -632,11 +652,13 @@ export function MCPPage({ model, navigate, header }: PageProps) {
           label={msg('mcp.install_add', '安装 MCP')}
           labelTone="accent"
           action="install-mcp-server"
+          chevron
           onPress={busy ? undefined : () => setInstalling(true)}
         />
         <Row
           label={msg('mcp.install_refresh', '刷新连接状态')}
           action="refresh-mcp-servers"
+          chevron
           onPress={busy ? undefined : () => void model.resources.mcp.refresh()}
         />
       </Group>

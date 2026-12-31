@@ -55,7 +55,7 @@ func TestPlayPromptSoundRetriesBusyStartPlayback(t *testing.T) {
 	audioServer.startPlaybackStatuses = []string{"SERVICE_RECOVERING", "OK"}
 	audioServer.healthPlaybackSessions = []uint32{0}
 
-	if err := playPromptSound(context.Background(), newAudioBackend(NewAudioServiceClient(audioServer.socketPath)), promptSoundRecordingStart, true); err != nil {
+	if err := playPromptSound(context.Background(), newAudioBackend(NewAudioServiceClient(audioServer.socketPath)), promptSoundSessionReady, true); err != nil {
 		t.Fatalf("playPromptSound() error = %v", err)
 	}
 	if got := audioServer.countOp("start_playback"); got != 2 {
@@ -138,7 +138,7 @@ func TestPlayPromptSoundDoesNotRetryNonRetryableStartPlaybackFailure(t *testing.
 	audioServer := newTestAudioService(t)
 	audioServer.startPlaybackStatuses = []string{"INTERNAL_ERROR", "OK"}
 
-	if err := playPromptSound(context.Background(), newAudioBackend(NewAudioServiceClient(audioServer.socketPath)), promptSoundRecordingStart, true); err == nil {
+	if err := playPromptSound(context.Background(), newAudioBackend(NewAudioServiceClient(audioServer.socketPath)), promptSoundSessionReady, true); err == nil {
 		t.Fatal("playPromptSound() error = nil, want start playback failure")
 	}
 	if got := audioServer.countOp("start_playback"); got != 1 {
@@ -164,7 +164,7 @@ func TestPlayPromptSoundReturnsContextErrorWhenCanceledBeforeRetry(t *testing.T)
 		cancel()
 	}()
 
-	err := playPromptSound(ctx, newAudioBackend(NewAudioServiceClient(audioServer.socketPath)), promptSoundRecordingStart, true)
+	err := playPromptSound(ctx, newAudioBackend(NewAudioServiceClient(audioServer.socketPath)), promptSoundSessionReady, true)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("playPromptSound() error = %v, want context.Canceled", err)
 	}
@@ -296,7 +296,7 @@ func TestAudioDialogInterruptOutputDoesNotStopRecordingPromptSound(t *testing.T)
 
 	done := make(chan struct{})
 	go func() {
-		dialog.playPromptSound(promptSoundRecordingStart, "recording", true)
+		dialog.playPromptSound(promptSoundSessionReady, "recording", true)
 		close(done)
 	}()
 

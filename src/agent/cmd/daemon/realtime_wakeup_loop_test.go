@@ -181,6 +181,12 @@ func (h *loopHarness) startBrowser() (withdraw func()) {
 	if err != nil {
 		h.t.Fatal(err)
 	}
+	// The server first asks for the microphone. Take that frame before anyone
+	// closes the socket: the websocket library stalls the close handshake for
+	// five seconds when it races with a server write.
+	if _, _, err := conn.Read(ctx); err != nil {
+		h.t.Fatal(err)
+	}
 	return func() { _ = conn.Close(websocket.StatusNormalClosure, "") }
 }
 
@@ -327,6 +333,7 @@ func TestWakeupLoopWithdrawnBrowserStartKeepsTaskUpdate(t *testing.T) {
 	// The loop can reach the hook before startBrowser returns, so hand the
 	// withdraw function over through a channel.
 	withdrawReady := make(chan func(), 1)
+	taskFinished := make(chan struct{})
 	first := true
 	oldClaim := realtimeBeforeClaim
 	realtimeBeforeClaim = func() {
@@ -334,16 +341,31 @@ func TestWakeupLoopWithdrawnBrowserStartKeepsTaskUpdate(t *testing.T) {
 			return
 		}
 		first = false
-		(<-withdrawReady)()
+		withdraw, ok := <-withdrawReady
+		if !ok {
+			return // The browser start failed, so the test is over.
+		}
+		withdraw()
 		// Wait until the controller has dropped the browser start.
 		deadline := time.Now().Add(2 * time.Second)
 		for h.server.RealtimeVoicePending() && time.Now().Before(deadline) {
 			time.Sleep(time.Millisecond)
 		}
 		finishTask()
+		close(taskFinished)
 	}
 	t.Cleanup(func() { realtimeBeforeClaim = oldClaim })
-	withdrawReady <- h.startBrowser()
+	// startBrowser may end the test. Closing the channel then releases the hook,
+	// so the loop can stop during cleanup.
+	func() {
+		defer close(withdrawReady)
+		withdrawReady <- h.startBrowser()
+	}()
+	select {
+	case <-taskFinished:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the withdrawn wakeup was not processed")
+	}
 
 	h.noSession("a task update after the browser activation was withdrawn")
 }

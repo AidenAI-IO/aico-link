@@ -9,6 +9,7 @@ export interface FeedItem {
   id: string;
   title: string;
   body: string;
+  emoji?: string;
   created_at: string;
   kind?: "ordinary" | "discovery";
   feedback_topic?: string;

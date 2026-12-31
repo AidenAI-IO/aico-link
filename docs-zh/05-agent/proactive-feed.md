@@ -129,6 +129,8 @@ sidebar_position: 20
 
 ## 动态条目
 
+`emoji` 是模型根据条目主题选择的单个表情符号。板端会丢弃不符合要求的值，更新时未提供有效表情符号则保留原值。条目缺少 `emoji` 时，界面显示对应的数据来源图标。
+
 每条动态都返回 `kind`。普通动态为 `ordinary`，[发现](#发现)为 `discovery`。用 `feed_publish` 新建条目时，省略该字段默认为 `ordinary`。旧条目缺少该字段时，板端按 `ordinary` 读取，在下次正常保存时补写。
 
 `trigger` 为 `scheduled` 时表示常规检查，`recheck` 表示自动重试或跟进，`daily` 表示完整评估。
@@ -140,6 +142,7 @@ sidebar_position: 20
   "updated_at": "2026-12-21T10:00:00Z",
   "title": "Tue 12/22 09:40 CA925 to Tokyo",
   "body": "CA925 departs 09:40 from PVG T2…",
+  "emoji": "✈️",
   "kind": "ordinary",
   "feedback_topic": "travel_prep",
   "feedback": null,

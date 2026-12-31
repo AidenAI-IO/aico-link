@@ -114,7 +114,7 @@ func TestTaskHistoryBackfillPreservesUsageCoverage(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			groups := groupTaskHistory(index, nil)
+			groups := groupTaskHistory(index, nil, "")
 			if len(groups) != 1 {
 				t.Fatalf("got %d history groups, want one", len(groups))
 			}

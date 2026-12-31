@@ -173,6 +173,7 @@ def agent_binary(args):
         return str(binary)
     if not shutil.which("go"):
         raise RuntimeError("Install Go 1.26+, or pass --agent-binary")
+    subprocess.run(["bash", str(ROOT / "scripts/build-agent-webui.sh")], check=True)
     print("Building native Agent (Go reuses its build cache)...", flush=True)
     binary = args.data_dir / "agent"
     env = dict(os.environ, CGO_ENABLED="0")

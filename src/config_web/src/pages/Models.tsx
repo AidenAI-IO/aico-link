@@ -224,28 +224,13 @@ export function ModelsPage(props: PageProps) {
   const on = !!(decision.enabled && decision.has_api_key);
   return (
     <div className="ds-screen">
-      <Group>
-        <Row
-          label={msg('model.main', '主模型')}
-          chevron
-          onPress={() => props.navigate('/model/main')}
-        >
-          <span className="ds-row__value-with-mark">
-            {record && <ProviderMark type={record.type} />}
-            <Text
-              value={
-                name
-                  ? [recordLabel(name, record), saver.config.model?.model]
-                      .filter(Boolean)
-                      .join(' · ')
-                  : msg('model.not_set', '未设置')
-              }
-              className="ds-row__value"
-            />
-          </span>
-        </Row>
-      </Group>
-      <Group caption={msg('model.section_auxiliary', '辅助模型（可选）')}>
+      <MainProviderCard
+        model={saver.config.model?.model}
+        name={name}
+        record={record}
+        onPress={() => props.navigate('/model/main')}
+      />
+      <Group footnote={msg('model.section_auxiliary', '辅助模型（可选）')}>
         <Row
           label={msg('model.decision', '决策模型')}
           value={on ? msg('model.decision_on', '已开启') : msg('model.decision_off', '未开启')}
@@ -255,6 +240,40 @@ export function ModelsPage(props: PageProps) {
         />
       </Group>
     </div>
+  );
+}
+
+/** The main model's provider under its heading. */
+function MainProviderCard({
+  model,
+  name,
+  record,
+  onPress,
+}: {
+  model?: string;
+  name: string;
+  record?: ProviderRecord;
+  onPress: () => void;
+}) {
+  const type = record?.type || name;
+  return (
+    <Group>
+      <Row label={msg('model.main', '主模型')} labelTone="strong" />
+      <Row
+        label={
+          record
+            ? recordLabel(name, record)
+            : name
+              ? providerLabel(name)
+              : msg('model.not_set', '未设置')
+        }
+        leading={type ? <ProviderMark type={type} /> : undefined}
+        value={model}
+        action="open-main-provider"
+        chevron
+        onPress={onPress}
+      />
+    </Group>
   );
 }
 
@@ -309,29 +328,13 @@ export function MainModelPage(props: PageProps) {
   );
   return (
     <div className="ds-screen">
-      <Group>
-        <Row
-          label={msg('model.provider', '主模型提供商')}
-          chevron
-          onPress={() => props.navigate('/model/providers')}
-        >
-          <span className="ds-row__value-with-mark">
-            {type && <ProviderMark type={type} />}
-            <Text
-              value={
-                record
-                  ? recordLabel(provider, record)
-                  : provider
-                    ? providerLabel(provider)
-                    : msg('model.not_set', '未设置')
-              }
-              className="ds-row__value"
-            />
-          </span>
-        </Row>
-      </Group>
+      <MainProviderCard
+        name={provider}
+        record={record}
+        onPress={() => props.navigate('/model/providers')}
+      />
       {provider && (
-        <Group caption={msg('model.section_model', '模型配置')}>
+        <Group>
           <MainModelField props={props} saver={saver} model={model} type={type} />
         </Group>
       )}
@@ -398,9 +401,10 @@ export function ConnectionTest({
 }) {
   const [busy, setBusy] = useState(false);
   return (
-    <div className="ds-group">
+    <div className="page__footer">
       <Button
-        className="ds-card-action"
+        variant="secondary"
+        block
         action={`test-${sectionName}-connection`}
         disabled={busy}
         aria-busy={busy || undefined}
@@ -595,7 +599,8 @@ export function ProviderForm({
   existingName?: string;
   mode?: VoiceMode;
   back: string;
-  onSaved?: (name: string) => Promise<void>;
+  /** `complete`: every secret this provider asks for is typed or stored. */
+  onSaved?: (name: string, complete: boolean) => Promise<void>;
   afterSavePath?: (name: string) => string;
   actions?: ReactNode;
 }) {
@@ -674,7 +679,12 @@ export function ProviderForm({
     setBusy(true);
     try {
       if (await saveRecord(name, record)) {
-        await onSaved?.(name);
+        await onSaved?.(
+          name,
+          shown.every(
+            (field) => !field.secret || record[field.key] || existing?.[`has_${field.key}`],
+          ),
+        );
         props.navigate(afterSavePath?.(name) || back, { replace: true });
       }
     } finally {
@@ -720,7 +730,6 @@ export function ProviderForm({
               <ChoiceRow
                 label={msg('model.interface_type', '接口类型')}
                 leading={<ProviderMark type={providerType} />}
-                layout="cards"
                 selected={providerType}
                 options={['openai', 'anthropic'].map((value) => ({
                   value,
@@ -735,12 +744,14 @@ export function ProviderForm({
               />
             </div>
           )}
-          {shown.map((field) => {
-            const value = draft[field.key] ?? (field.secret ? '' : existing?.[field.key]) ?? '';
-            const options = optionsFor(field, providerType);
-            return field.widget === 'select' ||
-              (field.selectWhen && matches(field.selectWhen, ctx)) ? (
-              <div className="ds-form-card" key={field.key}>
+        </Group>
+        {shown.map((field) => {
+          const value = draft[field.key] ?? (field.secret ? '' : existing?.[field.key]) ?? '';
+          const options = optionsFor(field, providerType);
+          return field.widget === 'select' ||
+            (field.selectWhen && matches(field.selectWhen, ctx)) ? (
+            <Group key={field.key}>
+              <div className="ds-form-card">
                 <Text value={fieldLabel(recordSection, field)} className="ds-form-card__title" />
                 <ChoiceRow
                   label={fieldLabel(recordSection, field)}
@@ -758,9 +769,10 @@ export function ProviderForm({
                   }
                 />
               </div>
-            ) : (
+            </Group>
+          ) : (
+            <Group key={field.key}>
               <FieldInput
-                key={field.key}
                 label={
                   recordSection === 'model_providers' && field.key === 'api_key'
                     ? msg('model.api_key', 'API Key')
@@ -769,6 +781,7 @@ export function ProviderForm({
                       : fieldLabel(recordSection, field)
                 }
                 secret={field.secret}
+                revealed
                 value={String(value)}
                 disabled={busy}
                 placeholder={
@@ -795,9 +808,9 @@ export function ProviderForm({
                   }))
                 }
               />
-            );
-          })}
-        </Group>
+            </Group>
+          );
+        })}
       </form>
       {actions}
     </div>
@@ -809,7 +822,7 @@ export function ProvidersPage(props: PageProps) {
   return (
     <div className="ds-screen">
       {Object.keys(records).length > 0 && (
-        <Group caption={msg('model.configured', '已配置')} captionMarker="success">
+        <Group caption={msg('model.configured', '已配置')}>
           {Object.entries(records)
             .sort(([a], [b]) => a.localeCompare(b))
             .map(([name, record]) => (
@@ -840,7 +853,7 @@ export function ProvidersPage(props: PageProps) {
             ))}
         </Group>
       )}
-      <Group caption={msg('model.unconfigured', '未配置')} captionMarker="muted">
+      <Group caption={msg('model.unconfigured', '未配置')}>
         {PROVIDER_TYPES.filter(
           (type) => !Object.values(records).some((record) => record.type === type),
         ).map((type) => (
@@ -1177,28 +1190,23 @@ export function ProviderEditPage(props: PageProps) {
       actions={
         existingName && record && saver.config.model?.provider !== existingName ? (
           <>
-            <div className="page__footer page__footer--stack">
-              <Button
-                variant="secondary"
-                block
-                onClick={() => props.navigate(modelPickerPath(existingName))}
-              >
+            <div className="page__footer page__footer--bottom page__footer--stack">
+              <Button block onClick={() => props.navigate(modelPickerPath(existingName))}>
                 <Text value={msg('model.use_provider', '设为主模型提供商')} />
               </Button>
-            </div>
-            <Group>
-              <Row
-                label={msg('model.delete_config', '删除配置')}
-                labelTone="danger"
-                className="ds-row--centered"
+              <Button
+                variant="danger-text"
+                block
                 action="delete-provider"
-                onPress={async () => {
+                onClick={async () => {
                   await deleteProvider(saver, 'model_providers', existingName);
                   if (!props.model.store.get(props.model.config)?.model_providers?.[existingName])
                     props.navigate('/model/providers');
                 }}
-              />
-            </Group>
+              >
+                <Text value={msg('model.delete_config', '删除配置')} />
+              </Button>
+            </div>
           </>
         ) : undefined
       }

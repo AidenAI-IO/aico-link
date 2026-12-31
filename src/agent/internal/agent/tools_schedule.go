@@ -112,17 +112,17 @@ type ScheduleTool struct {
 func (t *ScheduleTool) Name() string { return "schedule" }
 
 func (t *ScheduleTool) Description() string {
-	return `Create, list, update, or cancel controller-scheduled tasks and repeating routines. The MCU wakes the Aico Link controller and the task resumes in this conversation.
+	return `Create, list, update, pause, resume, stop, or cancel controller-scheduled tasks and repeating routines. The MCU wakes the Aico Link controller and the task resumes in this conversation.
 Create requires kind, task and either delay_s or run_at. Choose kind for the work when due, not the current turn: background for reminders, calculations and device-free lookups; gui for phone, app or connected-device operations.
 Write task as a direct instruction for the Worker that receives it when the timer fires. Put the trigger and repetition only in the timing fields. For "remind me to drink water in ten minutes", use {"action":"create","kind":"background","task":"Remind the user to drink water.","delay_s":600}.
 Results go to the active conversation, or by app notification in standby if available, otherwise at the next activation. Do not promise an audible alarm in standby. Do not use this to schedule a local notification on the user's phone; use phone notification capabilities for that.
-Use delay_s for up to 7 days (604800s) or run_at (RFC3339 with timezone) for any future deadline. interval_s=0 runs once; a positive interval (up to 604800s) repeats from run_at, skipping missed occurrences. Use update with id and the complete replacement task and timing. List before creating to avoid duplicates. Check timer_error: a saved routine is not armed while that field is nonempty. Cancel stops future occurrences and requests cancellation of an active run.`
+Use delay_s for up to 7 days (604800s) or run_at (RFC3339 with timezone) for any future deadline. interval_s=0 runs once; a positive interval (up to 604800s) repeats from run_at, skipping missed occurrences. Use update with id and the complete replacement task and timing. List before creating to avoid duplicates. Check timer_error: a saved routine is not armed while that field is nonempty. Pause keeps a schedule without running it until resume; a repeating one resumes at its next occurrence. Stop ends only the active run and leaves later repetitions scheduled. Cancel stops future occurrences and requests cancellation of an active run.`
 }
 
 func (t *ScheduleTool) ArgsSchema() map[string]any {
 	return objectArgsSchema(map[string]any{
-		"action":     stringArgSchema("Required: create, list, update, or cancel."),
-		"id":         stringArgSchema("Routine ID for update or cancel."),
+		"action":     stringArgSchema("Required: create, list, update, pause, resume, stop, or cancel."),
+		"id":         stringArgSchema("Routine ID for update, pause, resume, stop, or cancel."),
 		"kind":       stringEnumArgSchema("Required on create. background has no device access; gui requires exclusive device access. Omit on update to keep the current kind.", string(agenttask.KindBackground), string(agenttask.KindGUI)),
 		"task":       stringArgSchema("Required on create and update. Give a self-contained instruction for one occurrence, including the target, constraints and what to report. Do not repeat the scheduling request, wait or reschedule."),
 		"run_at":     stringArgSchema("First execution time in RFC3339 with timezone; use either run_at or delay_s."),
@@ -164,9 +164,20 @@ func (t *ScheduleTool) Call(ctx context.Context, input string) (string, error) {
 			return "", err
 		}
 		result = r
+	case "pause", "resume", "stop":
+		change := map[string]func() (routines.Routine, error){
+			"pause":  func() (routines.Routine, error) { return t.manager.Pause(ctx, args.ID) },
+			"resume": func() (routines.Routine, error) { return t.manager.Resume(ctx, args.ID) },
+			"stop":   func() (routines.Routine, error) { return t.manager.StopRun(args.ID) },
+		}[args.Action]
+		r, err := change()
+		if err != nil {
+			return "", err
+		}
+		result = r
 	case "create", "update":
 		if (args.Action == "create" && args.ID != "") || (args.Action == "update" && args.ID == "") {
-			return "", errors.New("provide id only for update or cancel")
+			return "", errors.New("do not provide id for create; update requires it")
 		}
 		if args.DelayS < 0 || args.DelayS > 604800 || (args.DelayS == 0) == (args.RunAt == "") {
 			return "", errors.New("provide exactly one of delay_s (1..604800) or run_at")
@@ -186,7 +197,7 @@ func (t *ScheduleTool) Call(ctx context.Context, input string) (string, error) {
 		}
 		result = r
 	default:
-		return "", errors.New("action must be create, list, update, or cancel")
+		return "", errors.New("action must be create, list, update, pause, resume, stop, or cancel")
 	}
 	_, timerErr := t.manager.List()
 	return encodeToolJSON(map[string]any{"result": result, "timer_error": timerErr})
