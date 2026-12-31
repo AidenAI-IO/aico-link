@@ -49,7 +49,7 @@ the resident worker owns the model.
 
 ## Build and verify
 
-From the firmware repository root, with Python 3.10+, curl, Rust 1.95 and a
+From the firmware repository root, with Python 3.10+, curl, ffmpeg, Rust 1.95 and a
 C++11 compiler, point to the two separate checkouts. `--vad-dir` is required
 for the Agent's combined worker. Keep `--output` to reuse firmware-local
 caches and exported models. Use a helper supporting `CLASSIC 1` and
@@ -84,9 +84,11 @@ python3 "$ASR/build.py" --rknn --vad-dir "$VAD" --output output/tinyasr \
 ```
 
 The compiler may warn about `+neon`; the upstream ARMv7 assembly needs it.
-Deploy the `output/tinyasr/rknn/` bundle. Keep the unpacked model
-on disk rather than tmpfs on memory-constrained devices. Run the same file
-test there before enabling the provider. Check `MemAvailable` and the helper's
+Deploy the `output/tinyasr/rknn/` bundle. For the file test, also copy
+`output/tinyasr/weather.pcm` to the board alongside `tinyasr_helper`; the
+fixture is not part of the bundle. Keep the unpacked model on disk rather
+than tmpfs on memory-constrained devices. Run the file test before enabling
+the provider. Check `MemAvailable` and the helper's
 peak RSS (`VmHWM` on Linux), not just free CMA. Do not substitute emulator
 timings for board data. For example, from the unpacked helper directory:
 
