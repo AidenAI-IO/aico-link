@@ -11,7 +11,7 @@ Usage:
 
 Runs board-local system readiness checks:
   - board identity, date, kernel, OS
-  - USB HID, frame, and audio service status
+  - USB network, frame, and audio service status
   - required low-level binaries
 
 This script does not use Agent, Config Web, SSH, or HTTP APIs and must run on the board.
@@ -43,18 +43,16 @@ if [ -x /usr/lib/aico/aico-usb-gadget ]; then
 else
     warn "USB gadget helper missing: /usr/lib/aico/aico-usb-gadget"
 fi
-check_exists "USB HID keyboard" /dev/hidg0
-check_exists "USB HID pointer" /dev/hidg1
-check_exists "USB HID consumer/control" /dev/hidg2
+check_exists "Bluetooth HID service" /run/ble_service/ble_service.sock
 if [ -r /sys/kernel/config/usb_gadget/aico_hid/UDC ]; then
     UDC="$(cat /sys/kernel/config/usb_gadget/aico_hid/UDC 2>/dev/null)"
     if [ -n "$UDC" ]; then
-        pass "USB HID gadget bound to UDC: $UDC"
+        pass "USB network gadget bound to UDC: $UDC"
     else
-        fail "USB HID gadget exists but UDC is empty"
+        fail "USB network gadget exists but UDC is empty"
     fi
 else
-    warn "USB HID gadget UDC state not readable"
+    warn "USB network gadget UDC state not readable"
 fi
 service_check "HDMI frame service" "aico-frame.service aico_frame.service frame_service.service aico-frame-service.service" "/usr/lib/aico/aico-frame-control"
 service_check "audio service" "aico-audio.service aico_audio.service audio_service.service aico-audio-service.service" ""

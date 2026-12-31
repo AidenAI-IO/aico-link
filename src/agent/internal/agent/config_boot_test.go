@@ -6,21 +6,21 @@ import (
 	"testing"
 )
 
-func TestUSBBootConfigSurvivesAgentRestart(t *testing.T) {
+func TestBLEBootConfigSurvivesAgentRestart(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.ConfigDir = t.TempDir()
-	path := filepath.Join(cfg.ConfigDir, "cache", "usb-boot.json")
+	path := filepath.Join(cfg.ConfigDir, "cache", "ble-boot.json")
 	if err := os.WriteFile(filepath.Join(cfg.ConfigDir, "agent.toml"), []byte("[device]\ndevice_type='iOS'\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ConfigForUSBBoot(cfg, path, "boot-one", "touchpad"); err != nil {
+	if _, err := ConfigForBLEBoot(cfg, path, "boot-one", "touchpad"); err != nil {
 		t.Fatal(err)
 	}
 	next := cfg
 	next.Device.DeviceType = "Android"
 	next.HID.KeyboardLayout = "azerty"
 	next.MaxIterations = 23
-	active, err := ConfigForUSBBoot(next, path, "boot-one", "touchpad")
+	active, err := ConfigForBLEBoot(next, path, "boot-one", "touchpad")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,25 +39,25 @@ func TestUSBBootConfigSurvivesAgentRestart(t *testing.T) {
 	}
 	r.StopConfigReloads()
 	// A real boot has new descriptors and accepts the new layout.
-	active, err = ConfigForUSBBoot(next, path, "boot-two", "touchscreen")
+	active, err = ConfigForBLEBoot(next, path, "boot-two", "touchscreen")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if configRequiresReboot(active, next) {
-		t.Fatal("device reboot did not apply USB settings")
+		t.Fatal("device reboot did not apply Bluetooth settings")
 	}
 	// Non-Android device type changes remain hot reloadable.
 	cfg.Device.DeviceType = "macOS"
-	active, err = ConfigForUSBBoot(cfg, path, "boot-three", "absolute")
+	active, err = ConfigForBLEBoot(cfg, path, "boot-three", "absolute")
 	if err != nil || active.DeviceTypeOrDefault() != "macOS" {
 		t.Fatalf("desktop type lost: %v", err)
 	}
 }
 
-func TestUSBBootConfigUsesBoundDescriptorOnFirstStart(t *testing.T) {
+func TestBLEBootConfigUsesBoundDescriptorOnFirstStart(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.Device.DeviceType = "Android"
-	active, err := ConfigForUSBBoot(cfg, filepath.Join(t.TempDir(), "usb.json"), "boot-one", "absolute")
+	active, err := ConfigForBLEBoot(cfg, filepath.Join(t.TempDir(), "usb.json"), "boot-one", "absolute")
 	if err != nil || active.PointerModeOrDefault() != "absolute" {
 		t.Fatalf("descriptor mismatch: %v", err)
 	}

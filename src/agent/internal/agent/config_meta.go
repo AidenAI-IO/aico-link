@@ -725,11 +725,11 @@ func ConfigMeta() ConfigMetadata {
 				Name: "hid",
 				Fields: []FieldMeta{
 					{Key: "keyboard_layout", Widget: WidgetSelect,
-						Help:    "How the phone interprets the USB keyboard. Keep qwerty unless typed text comes out transposed; then switch the phone input language to match, save, and reboot the board.",
+						Help:    "How the phone interprets the Bluetooth keyboard. Keep qwerty unless typed text comes out transposed; then switch the phone input language to match, save, and reboot the board.",
 						Enum:    keyboardLayoutEnumOptions(),
 						Default: defaults.HID.KeyboardLayoutOrDefault()},
 					{Key: "input_backend", Widget: WidgetSelect,
-						Enum:    enumOptions("hid", "adb"),
+						Enum:    enumOptions("hid", "wda", "adb"),
 						Default: defaults.HID.InputBackend},
 					{Key: "keyboard_device", Widget: WidgetText, Default: defaults.HID.KeyboardDevice, Layout: "wide"},
 					{Key: "mouse_device", Widget: WidgetText, Default: defaults.HID.MouseDevice, Layout: "wide"},

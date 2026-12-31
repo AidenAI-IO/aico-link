@@ -133,6 +133,7 @@ export interface MCPData {
   servers?: MCPServer[];
 }
 export interface LANData {
+  board_id?: string;
   enabled?: boolean;
   password_set?: boolean;
   via_usb?: boolean;

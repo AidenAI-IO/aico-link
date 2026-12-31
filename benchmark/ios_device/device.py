@@ -23,9 +23,11 @@ class IOSDevice:
         self.policy = policy or PermissionPolicy()
         self.lock = threading.RLock()
         self.auto_attempted = set()
+        self.wireless_quality = None
         caps = {"shouldTerminateApp": False, "defaultAlertAction": ""}
         response = transport.request("POST", "/session", {"capabilities": {"alwaysMatch": caps}})
         value = response.get("value")
+        self.alert_snapshot_supported = isinstance(value, dict) and value.get("aicoAlertSnapshot") is True
         self.session = response.get("sessionId") or (value.get("sessionId") if isinstance(value, dict) else None)
         if not isinstance(self.session, str) or not self.session:
             raise IOSDeviceError("wda_unavailable", "WDA did not create a session.")
@@ -45,8 +47,45 @@ class IOSDevice:
         if self._call("GET", "/wda/locked"):
             raise IOSDeviceError("device_locked", "Unlock the iPhone to use the direct iOS bridge.")
 
-    def read_alert(self):
+    def page_source(self):
+        """Request the full WDA XML only on demand, independent of alert polling."""
         with self.lock:
+            self._unlocked()
+            xml = self._call("GET", "/source")
+            if not isinstance(xml, str) or not xml.lstrip().startswith("<"):
+                raise IOSDeviceError("source_unavailable", "WDA did not return an XML tree.")
+            return xml
+
+    def has_alert(self):
+        """One read is enough to block a gesture. Only UI inspection needs labels."""
+        with self.lock:
+            try:
+                self._call("GET", "/alert/text")
+                return True
+            except IOSDeviceError as exc:
+                if exc.code != "no_alert":
+                    raise
+                return False
+
+    def _read_snapshot(self):
+        value = self._call("GET", "/aico/alert")
+        if not isinstance(value, dict) or value.get("locked") is not False:
+            if isinstance(value, dict) and value.get("locked") is True:
+                raise IOSDeviceError("device_locked", "Unlock the iPhone to use the direct iOS bridge.")
+            raise IOSDeviceError("invalid_snapshot", "Cannot verify iPhone lock state.")
+        if value.get("present") is False and set(value) == {"locked", "present"}:
+            self.auto_attempted.clear()
+            return {"present": False}
+        if value.get("present") is not True:
+            raise IOSDeviceError("invalid_snapshot", "Cannot verify iOS alert state.")
+        return alert_snapshot(value.get("text"), value.get("buttons"))
+
+    def read_alert(self, *, require_unlocked=False):
+        with self.lock:
+            if self.alert_snapshot_supported:
+                return self._read_snapshot()
+            if require_unlocked:
+                self._unlocked()
             try:
                 text = self._call("GET", "/alert/text")
                 buttons = self._call("GET", "/wda/alert/buttons")
@@ -66,8 +105,7 @@ class IOSDevice:
         if not isinstance(alert_id, str) or not alert_id or not isinstance(button, str) or not button:
             raise ValueError("alert_id and button are required")
         with self.lock:
-            self._unlocked()
-            before = self.read_alert()
+            before = self.read_alert(require_unlocked=True)
             if not before.get("present") or before["alert_id"] != alert_id:
                 raise IOSDeviceError("alert_changed", "The alert changed; inspect it again before selecting a button.")
             if before["buttons"].count(button) != 1:
@@ -99,9 +137,22 @@ class IOSDevice:
 
         with self.lock:
             self.apply_permission_policy()
+            # WDA offers two JPEG presets, ~25% and ~80%. Request the
+            # closest on the phone to avoid decoding full frames on armhf.
+            if getattr(self.transport, "wifi", False):
+                preset = 2 if quality <= 50 else 1
+                if preset != self.wireless_quality:
+                    self._call("POST", "/appium/settings", {"settings": {"screenshotQuality": preset}})
+                    self.wireless_quality = preset
             encoded = self._call("GET", "/screenshot")
             try:
-                image = Image.open(io.BytesIO(base64.b64decode(encoded, validate=True)))
+                raw = base64.b64decode(encoded, validate=True)
+                image = Image.open(io.BytesIO(raw))
+                # Reuse the phone's JPEG for ordinary wireless
+                # frames. A full decode plus RGB copy costs ~24 MB on armhf.
+                if (self.wireless_quality is not None
+                        and image.format == "JPEG" and raw.endswith(b"\xff\xd9")):
+                    return raw, image.width, image.height
                 image.load()
             except (ValueError, TypeError, OSError) as exc:
                 raise IOSDeviceError("capture_failed", "WDA did not return a valid screenshot.") from exc

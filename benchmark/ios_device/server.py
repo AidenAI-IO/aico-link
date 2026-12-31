@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import secrets
+
 from desktop.bridge.server import DesktopBridgeServer, _handler_for
 from desktop.bridge.state import NoBridgeEnvAvailableError, benchmark_task_id_from_headers
 from desktop.bridge.tools_api import DesktopToolsAPIHandler, _point
@@ -126,6 +128,60 @@ def ios_handler(bridge):
 
 
 class IOSServer(DesktopBridgeServer):
-    def __init__(self, device, host="127.0.0.1", port=8896, action_settle_sec=0.2):
+    def __init__(self, device, host="127.0.0.1", port=8896, action_settle_sec=0.2, *, handler_factory=None):
         super().__init__(device, host, port, action_settle_sec, tools_factory=IOSTools,
-                         mnk_executor=execute_ios_mnk, handler_factory=ios_handler)
+                         mnk_executor=execute_ios_mnk, handler_factory=handler_factory or ios_handler)
+
+
+def link_handler(bridge):
+    """Loopback-only sidecar. No benchmark setup, policy, tools or screenshot routes."""
+    peer = "wda:" + secrets.token_hex(16)
+    device = bridge.state.device
+
+    class LinkHandler(_handler_for(bridge)):
+        def do_GET(self):
+            self.dispatch(False)
+
+        def do_POST(self):
+            self.dispatch(True)
+
+        def dispatch(self, post):
+            task = benchmark_task_id_from_headers(self.headers)
+            if self.path == "/link/api/ios/source":
+                if post or task != "aico-link-wda":
+                    return self._send_error(403, "forbidden", "Board-only read operation.")
+                try:
+                    xml = device.page_source()
+                except (IOSDeviceError, ValueError):
+                    return self._send_error(503, "source_unavailable", "Cannot read the iOS UI tree.")
+                return self._send(200, {"ok": True, "data": {"xml": xml}})
+            alert = self.path == "/link/api/ios/alert"
+            if not alert and self.path != "/link/api/providers/mnk":
+                return self._send_error(404, "not_found", "Unknown endpoint")
+            # The browser's approval is scoped to one launch of this runner.
+            # The Agent can inspect alerts but cannot choose a button.
+            if task != peer and (task != "aico-link-wda" or (post and alert)):
+                return self._send_error(409, "session_changed", "Refresh the WDA session.")
+            if not post and not alert:
+                return self._send(200, {"capabilities": device.mnk_capabilities})
+            try:
+                payload = self._read_json() if post else None
+                with device.lock:
+                    if alert and post:
+                        result = device.select_alert(payload.get("alert_id"), payload.get("button"))
+                    elif alert:
+                        result = {**device.read_alert(require_unlocked=True), "peer": peer}
+                    else:
+                        # Protected prompts can be invisible in the video. Do not
+                        # allow a normal gesture or keystroke to hit one blindly.
+                        if device.has_alert():
+                            return self._send(409, {"error": "iOS alert pending. Ask the user to review it on the phone or in Video Preview."})
+                        status, response = execute_ios_mnk(payload, bridge.tools_api.invoke)
+                        return self._send(status, response)
+                self._send(200, {"ok": True, "data": result})
+            except IOSDeviceError as exc:
+                self._send_error(409 if exc.code == "alert_changed" else 503, exc.code, str(exc))
+            except ValueError as exc:
+                self._send_error(400, "bad_request", str(exc))
+
+    return LinkHandler

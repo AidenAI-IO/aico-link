@@ -269,7 +269,7 @@ func TestConfigMeta_PreservesExistingFormPresentation(t *testing.T) {
 			layout:      "wide",
 		},
 		"hid.keyboard_layout": {
-			help: "How the phone interprets the USB keyboard. Keep qwerty unless typed text comes out transposed; then switch the phone input language to match, save, and reboot the board.",
+			help: "How the phone interprets the Bluetooth keyboard. Keep qwerty unless typed text comes out transposed; then switch the phone input language to match, save, and reboot the board.",
 		},
 		"hid.keyboard_device":         {layout: "wide"},
 		"hid.mouse_device":            {layout: "wide"},
@@ -388,7 +388,7 @@ func TestConfigMeta_NonRegistryEnumsMatchValidation(t *testing.T) {
 
 	// hid.input_backend enum must match Validate()'s accepted set.
 	inputBackendEnum := enumValues("hid.input_backend")
-	for _, b := range []string{"hid", "adb"} {
+	for _, b := range []string{"hid", "wda", "adb"} {
 		if !contains(inputBackendEnum, b) {
 			t.Errorf("hid.input_backend enum missing %q", b)
 		}

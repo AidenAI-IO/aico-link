@@ -102,6 +102,19 @@ export function SecurityPage({
             )}
           </Group>
         )}
+        {!stale && data?.board_id && (
+          <Group
+            note={msg(
+              'lan.app_setup',
+              '在 Aico App 的无线设置中选择同一 Wi-Fi 下的 Aico Link，或手动输入 IP 地址。核对两端的验证码后，在手机上输入设备密码。',
+            )}
+          >
+            <Row
+              label={msg('lan.board_id', '设备验证码')}
+              value={data.board_id.match(/.{1,4}/g)?.join(' ')}
+            />
+          </Group>
+        )}
       </div>
     );
   const askPassword = () => setSheet('set');

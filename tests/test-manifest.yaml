@@ -70,6 +70,8 @@ suites:
     quick: true
     quick_command: |
       bash ../../scripts/build-agent-webui.sh --native
+      go test -race -count=1 -timeout=2m -run '^TestWirelessADBJPEG$' ./internal/agent/screenprovider
+      go test -race -count=1 -timeout=2m -run '^Test(PhoneLink|LinkDiscovery|BLEBoot|HID)' ./internal/ble ./internal/agent
       go test -race -count=1 -timeout=2m ./internal/useragent
       go test -race -count=1 -timeout=2m -run '^TestUserAgent' ./internal/agent ./cmd/daemon
       go test -race -count=1 -timeout=2m ./internal/mcpclient
@@ -186,6 +188,15 @@ suites:
     requires_host_network: true
     required: false
     timeout_seconds: 1200
+
+  - name: airplay-runtime
+    class: deterministic
+    paths: [scripts/debian-system, overlay-debian/usr/local/bin/uxplay, tests/test_airplay_runtime.py]
+    command: python3 tests/test_airplay_runtime.py
+    quick: true
+    dependencies: [python3]
+    required: true
+    timeout_seconds: 60
 
   - name: debian-systemd-overlay
     ci_shard: agent

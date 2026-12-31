@@ -31,7 +31,7 @@ type lanAddress struct {
 }
 
 func (s *Server) lanAccessStatus(r *http.Request) map[string]any {
-	return map[string]any{
+	status := map[string]any{
 		"ok":           true,
 		"enabled":      s.lanAccess.Enabled(),
 		"password_set": s.lanAccess.PasswordSet(),
@@ -39,6 +39,12 @@ func (s *Server) lanAccessStatus(r *http.Request) map[string]any {
 		"min_length":   lanaccess.MinPasswordLength,
 		"addresses":    lanAddresses(s.options.USBInterface),
 	}
+	// The phone uses this out-of-band fingerprint before sending a password.
+	trusted := s.lanAccessRequestFromUSB(r) || lanaccess.IsUSB(r) || (r.TLS != nil && lanaccess.IsAdmitted(r))
+	if trusted && s.authority != nil && status["enabled"] == true && status["password_set"] == true {
+		status["board_id"] = s.authority.DiscoveryID()
+	}
+	return status
 }
 
 // lanAddresses lists the board's current IPv4 addresses on its local networks.

@@ -863,6 +863,35 @@ func TestConfigTestTTSSeparatesJSONFromLogs(t *testing.T) {
 	}
 }
 
+func TestConfigTestHIDWithoutUSBGadgetNodes(t *testing.T) {
+	server, err := NewServer(testOptions(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		values string
+		want   bool
+	}{
+		{`{}`, true},
+		{`{"input_backend":"hid","mouse_device":"/missing/hidg1"}`, true},
+		{`{"input_backend":"wda"}`, true},
+		{`{"input_backend":"adb"}`, true},
+		{`{"input_backend":"unknown"}`, false},
+		{`{"input_backend":123}`, false},
+		{`{"input_backend":null}`, false},
+	} {
+		body := `{"section":"hid","values":` + tc.values + `}`
+		resp := httptest.NewRecorder()
+		server.ServeHTTP(resp, httptest.NewRequest(http.MethodPost, "/api/config/test", strings.NewReader(body)))
+		var result struct {
+			OK *bool `json:"ok"`
+		}
+		if resp.Code != http.StatusOK || json.Unmarshal(resp.Body.Bytes(), &result) != nil || result.OK == nil || *result.OK != tc.want {
+			t.Errorf("values=%s: status=%d body=%s", tc.values, resp.Code, resp.Body.String())
+		}
+	}
+}
+
 // TestConfigTestInputModeAcceptsUnsetAndRejectsRemovedModes covers the agent
 // section smoke test. The handler sees only this section's values and has no
 // provider context, so an unset mode has to pass here: voice providers are

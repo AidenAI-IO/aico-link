@@ -94,7 +94,7 @@ Current events:
 
 - `phone_environment`: App reports phone environment snapshot upon WebSocket connection success and returning from background to foreground.
 - `phone_app_state`: App reports the last visible app lifecycle state when it changes among `active`, `background`, and `inactive`, plus whether a Live Activity / Dynamic Island entry is available to return to the Aico companion app and whether PiP Bridge mode is enabled. This state is for diagnostics and strategy decisions; it does not mean the app can execute permanently in iOS background.
-- `phone_orientation`: iOS app reports how the phone is physically held, read from the CoreMotion gravity vector, whenever it settles on a new value and again on WebSocket connection. A backgrounded app is usually on HTTP polling instead, so `GET /api/phone-bridge/commands` also accepts the same value as `device_orientation`; an HTTP-carried value stays current for 10 seconds without a WebSocket. Values are `portrait`, `portrait_upside_down`, `landscape_left`, `landscape_right` (matching `UIDeviceOrientation`), and `flat`. It describes the device, not which way the front app turned its interface. The board records it for diagnostics; the iOS touchpad confirms its landscape direction from where a touch visibly reacts instead (see [USB HID](../04-services/usb-hid.md#ios-touchpad-in-landscape)).
+- `phone_orientation`: iOS app reports how the phone is physically held, read from the CoreMotion gravity vector, whenever it settles on a new value and again on WebSocket connection. A backgrounded app is usually on HTTP polling instead, so `GET /api/phone-bridge/commands` also accepts the same value as `device_orientation`; an HTTP-carried value stays current for 10 seconds without a WebSocket. Values are `portrait`, `portrait_upside_down`, `landscape_left`, `landscape_right` (matching `UIDeviceOrientation`), and `flat`. It describes the device, not which way the front app turned its interface. The board records it for diagnostics; the iOS touchpad confirms its landscape direction from where a touch visibly reacts instead (see [Bluetooth HID](../04-services/usb-hid.md#ios-touchpad-in-landscape)).
 
 Example:
 
@@ -160,9 +160,11 @@ The board writes the latest complete environment to the `environment` field of
 `GET /api/phone-bridge/status`, and keeps `app_state`, `return_entry`,
 `return_entry_available`, `pip_bridge_enabled`, and `fgs_bridge_enabled` for
 Agent runtime context and internal routing. The status also reports
-`hid_connection_id`, a board-generated identifier for the current physical USB
+`hid_connection_id`, a board-generated identifier for the current Bluetooth
 HID session. It is stable across WebSocket and HTTP transport changes and is
-cleared when the UDC reports that the USB host detached. Runtime context carries compact
+cleared when the Agent observes a not-ready HID status. A failed BLE query
+or a loss and recovery between polls that no other refresh observes leaves
+the ID unchanged and may preserve cached screen dimensions. Runtime context carries compact
 state facts such as connection status, app foreground/background state,
 return-entry visibility, PiP/Dynamic Island visibility state, Android FGS
 Bridge state, system type/version, language/region/timezone, screen dimensions,
@@ -172,8 +174,8 @@ Bridge and BLE capabilities. `open_app` remains available because it can fall
 back to visible system search; iOS BLE Wake omits clipboard read/write and
 contacts update. Non-screen environment data is cleared on WebSocket
 disconnection. Screen dimensions may be retained for the same
-`hid_connection_id`, and are invalidated when that physical USB session ends;
-the latest app foreground/background state can also be retained for Dynamic
+`hid_connection_id`, and are invalidated when that Bluetooth HID session ends.
+The latest app foreground/background state can also be retained for Dynamic
 Island recovery.
 
 `phone_app_state` example:

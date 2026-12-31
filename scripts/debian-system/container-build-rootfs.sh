@@ -133,6 +133,38 @@ record_archive_state() {
         "${DEBIAN_SECURITY_MIRROR}/dists/trixie-security" Date)
 }
 
+stage_scrcpy() {
+    local server="${WORK_DIR}/scrcpy-server-v5.2" license="${WORK_DIR}/scrcpy-LICENSE"
+    wget -q --timeout=30 --tries=3 -O "${server}" \
+        https://github.com/Genymobile/scrcpy/releases/download/v5.2/scrcpy-server-v5.2
+    wget -q --timeout=30 --tries=3 -O "${license}" \
+        https://raw.githubusercontent.com/Genymobile/scrcpy/v5.2/LICENSE
+    echo "24c077cb675b72adfa759e9d46a561585201a999fba172e196de85c71aae7e56  ${server}" | sha256sum -c -
+    echo "01c12035bf35af37241298dc7ad538eb2a07e5c940437bc6876feeaa9d1951d0  ${license}" | sha256sum -c -
+    install -D -m 0644 "${server}" "${ROOTFS_DIR}/usr/lib/aico/scrcpy-server-v5.2"
+    install -D -m 0644 "${license}" "${ROOTFS_DIR}/usr/share/doc/aico-scrcpy-server/LICENSE"
+}
+
+stage_airplay() {
+    # Use the same signed APT indexes as the base image. Keep the download
+    # cache separate so no package from the base install enters the bundle.
+    local archives=/tmp/aico-airplay-debs
+    local extracted=${WORK_DIR}/airplay-packages
+    local deb name
+    mkdir -p "${ROOTFS_DIR}${archives}/partial" "${extracted}"
+    chroot "${ROOTFS_DIR}" apt-get -o "Dir::Cache::archives=${archives}/" \
+        -o Acquire::http::Timeout=30 -o Acquire::Retries=3 \
+        --download-only --no-install-recommends -y install \
+        uxplay gstreamer1.0-tools gstreamer1.0-libav gstreamer1.0-plugins-base \
+        gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
+    for deb in "${ROOTFS_DIR}${archives}/"*.deb; do
+        name=$(basename "${deb}")
+        dpkg-deb -x "${deb}" "${extracted}/${name%%_*}"
+    done
+    python3 "${SCRIPT_DIR}/stage-airplay.py" "${ROOTFS_DIR}" "${extracted}" "${ROOTFS_DIR}${archives}"
+    rm -rf "${ROOTFS_DIR}${archives}" "${extracted}"
+}
+
 bootstrap_rootfs() {
     rm -rf "${WORK_DIR}"
     mkdir -p "${ROOTFS_DIR}" "${MOUNT_DIR}"
@@ -165,6 +197,8 @@ EOF
     record_archive_state
     chroot "${ROOTFS_DIR}" /bin/sh -ec \
         'DEBIAN_FRONTEND=noninteractive SYSTEMD_OFFLINE=1 apt-get -o Acquire::http::Timeout=30 -o Acquire::Retries=3 install -y --no-install-recommends $(grep -v "^[[:space:]]*#" /tmp/debian-system-packages.list | xargs)'
+    stage_airplay
+    stage_scrcpy
     if [ -s /aico-business.deb ]; then
         python3 "${REPO_ROOT}/scripts/release/contract.py" platform \
             "${ROOTFS_DIR}/usr/lib/aico/platform/contract.json"
@@ -311,7 +345,7 @@ EOF
         aico-environment.service aico-zram.service aico-swap.service \
         aico-media-modules.service aico-wifi-driver.service \
         aico-bluetooth-state.service aico-bluetooth-attach.service \
-        bluetooth.service aico-rtc.service aico-boot-timeline.service aico.target
+        avahi-daemon.service bluetooth.service aico-rtc.service aico-boot-timeline.service aico.target
     local unit
     for unit in \
         dnsmasq.service wpa_supplicant.service \
@@ -349,8 +383,12 @@ EOF
         cd "${OUTPUT_DIR}"
         sha256sum packages.txt >packages.sha256
     )
+    # Keep packages.txt an accurate dpkg inventory. Include the private
+    # runtime's suppliers in the image SBOM as well.
+    cat "${OUTPUT_DIR}/packages.txt" "${ROOTFS_DIR}/usr/lib/aico/airplay/packages.tsv" \
+        >"${WORK_DIR}/sbom-packages.tsv"
     python3 "${SCRIPT_DIR}/generate-spdx.py" \
-        "${OUTPUT_DIR}/packages.txt" "${OUTPUT_DIR}/sbom.spdx.json"
+        "${WORK_DIR}/sbom-packages.tsv" "${OUTPUT_DIR}/sbom.spdx.json"
     cp "${SCRIPT_DIR}/debian.sources" "${OUTPUT_DIR}/debian.sources"
 
     rm -rf "${ROOTFS_DIR}/var/lib/apt/lists/"* \

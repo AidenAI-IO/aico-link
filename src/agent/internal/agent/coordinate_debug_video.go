@@ -14,6 +14,10 @@ func (s *Server) handleVideoPreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if s.link().active() {
+		s.serveIOSPage(w, true)
+		return
+	}
 	_, _ = w.Write([]byte(videoPreviewHTML))
 }
 

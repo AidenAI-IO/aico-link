@@ -68,7 +68,7 @@ type pointerController struct {
 
 func newPointerController(hid HIDConfig) *pointerController {
 	return &pointerController{
-		dev:           mnk.NewHIDDevice(hid.MouseDeviceOrDefault()),
+		dev:           newBLEPointer(hid.PointerModeOrDefault()),
 		state:         &mnk.PointerState{},
 		touchscreen:   hid.PointerTouchscreen(),
 		touchpad:      hid.PointerModeOrDefault() == "touchpad",

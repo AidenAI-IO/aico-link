@@ -1,6 +1,6 @@
 # Direct iOS Device Bridge
 
-Connect a real iPhone to the native Agent over USB using
+Connect a real iPhone to the native Agent over USB or Wi-Fi using
 [pymobiledevice3](https://github.com/doronz88/pymobiledevice3) and
 [WebDriverAgent](https://github.com/appium/WebDriverAgent) (WDA/XCTest).
 This path captures the phone directly, supports Unicode input, and can select
@@ -10,6 +10,199 @@ It does not require macOS Accessibility or Screen Recording permission.
 Start with [Local Agent with a Real Phone](../../docs/01-getting-started/local-agent-real-phone.md)
 for the Agent and Config Web setup. Use a separate Agent data directory for
 this target, especially its `quick_actions.json`.
+
+## Aico Link with wireless WDA
+
+The board runs the Agent and a loopback Python bridge. The iPhone runs a
+development-signed Appium WDA test target. The computer is used for building,
+installing and renewing the app. It is outside the capture and input path.
+The experiment follows [Poki's runner approach](https://github.com/JosssphZhou/poki/tree/977f749/native/ios-runner)
+and [Appium's preinstalled background launch](https://appium.github.io/appium-xcuitest-driver/latest/guides/run-preinstalled-wda/).
+The existing USB Launcher setup remains independent.
+
+### Build and install once
+
+On a Mac with Xcode, select the unlocked device already paired with Xcode.
+Use its UDID and a team with a matching local development certificate and
+profile. From `benchmark/`, with the Python environment described below:
+
+```bash
+git clone --depth 1 --branch v16.15.3 https://github.com/appium/WebDriverAgent.git "$HOME/aico-wda-src"
+"$AICO_IOS_ENV/bin/python" -m ios_device.setup --wireless-runner --local-signing \
+  --team-id "$TEAM_ID" --udid "$UDID" --wda-source "$HOME/aico-wda-src" \
+  --output "$HOME/aico-wda-build-$(date +%s)" --install
+```
+
+Xcode can install over Wi-Fi when the device is reachable over the network.
+`--local-signing` omits both developer portal update flags. The build helper
+adds a channel to a **copy** of the test target. The default app ID is
+`io.aiden.aico.WirelessWDARunner.xctrunner`. Use this exact signed runner for
+the wireless commands. Stock USB runners lack the channel. Rebuild and install
+again with the same team and bundle when signing expires.
+
+### Pair the board and start control
+
+Keep the board and iPhone on the same trusted Wi-Fi with multicast DNS.
+Enable Developer Mode and **Settings > Developer > Enable UI Automation**.
+Keep the phone unlocked and confirm any automation prompt on the phone.
+Use Linux with Python 3.13,
+`ios_device/requirements.txt`, a private persistent home for the service user,
+and a usable `/dev/net/tun`. For Debian armhf, plan for native dependencies
+including Pillow, cryptography, lzfse, pylzss and zstd. Use a separately
+staged Python runtime. These packages are not part of the firmware image.
+Run from the board's `benchmark/` directory.
+
+```bash
+umask 077
+python3 -m ios_device --pair-wifi
+```
+
+On iOS 27, open **Settings > Privacy & Security > Developer Mode > Pair with
+Aico Link**. Enter the displayed code on the phone within five minutes.
+Keep the printed device ID in `UDID`. Protect the pairing record in this
+user's home and use the same account and home on subsequent runs. Pairing
+does not require copying a computer's credentials. Keep the phone unlocked.
+The following example grants the tunnel capability to the bridge alone:
+
+```bash
+sudo systemd-run --pipe --wait --collect --quiet \
+  -p "User=$(id -un)" -p "WorkingDirectory=$PWD" --setenv="HOME=$HOME" \
+  -p AmbientCapabilities=CAP_NET_ADMIN -p CapabilityBoundingSet=CAP_NET_ADMIN \
+  "$(command -v python3)" -m ios_device --wifi --udid "$UDID" \
+  --xctrunner io.aiden.aico.WirelessWDARunner.xctrunner --probe
+```
+
+A successful probe reports the dimensions and JPEG byte count without saving
+an image or sending input. To serve the regular Aico Link Agent, repeat that
+command with **`--link-control` in place of `--probe`**. Keep it running in
+the foreground or supervise the command as the same service user. The bridge
+listens on `127.0.0.1:8896` on the board. Keep the LAN guard enabled on the
+Agent and never forward the bridge port. The bridge has no LAN authentication.
+The dedicated `/link` routes reject the benchmark task ID and expose only
+alert, read-only page source and input operations. Automatic permission
+policies are disabled.
+The existing USB workflow can also use `--link-control` with a running USB
+WDA session.
+
+### Enable WDA in Aico Link
+
+In Config Web, open **Basic Settings** and select iOS, then choose
+**Input backend > iOS · WebDriverAgent**,
+or set the following field in the existing section of the Agent configuration.
+
+```toml
+[advanced_settings.hardware.hid]
+input_backend = "wda"
+```
+
+Keep environment bridge mode off. Reload the diagnostic pages after applying
+the configuration. Select `hid` to return to Bluetooth HID. Android and the
+default Bluetooth path do not use WDA. HDMI, ScreenCaptureKit, ReplayKit
+and AirPlay keep their existing video paths. Wi-Fi pairing grants developer
+access independently of screen sharing. Verify that the paired runner and the
+video source belong to the same iPhone before enabling input. The video does
+not identify the paired device.
+
+* The Agent receives localized alert text and button labels alongside its
+  screen observations. WDA checks for an alert before dispatching ordinary
+  input and rejects input if the check fails or a prompt is present. A
+  prompt that opens after that check can still race an action.
+* Open **Coordinate Debug** (`/debug#coordinate`) or wireless **Video Preview**
+  (`/video-preview`). A separate alert panel works even when the shared
+  picture omits the prompt. Choose **Enable control · WDA** and select one
+  exact button or respond on the phone. Ambiguous buttons are disabled.
+  Selection rechecks the fingerprint and button before dispatch. A new
+  runner session requires fresh approval. WDA can only report prompts exposed
+  through XCTest. Check the phone when a prompt is missing or unverified.
+* Wireless preview supports taps, holds, swipes, Home, the app switcher,
+  Enter, Tab, Backspace and native text insertion. Use the text box or paste
+  for Unicode (up to 512 UTF-16 units). Use Coordinate Debug for double taps
+  and the phone for pinch gestures. Keep the phone upright for preview input.
+* WDA input is never replayed through HID. If the phone locks or disconnects,
+  check the last action on the phone, unlock it and restart the bridge.
+  The developer image may require internet access. Avoid concurrent Xcode
+  or other WDA controllers.
+
+### Checking a protected prompt
+
+Rebuild and install the wireless runner after upgrading the bridge to use
+single-request alert inspection. A compatible runner advertises
+`aicoAlertSnapshot` when it creates the WDA session. The bridge then calls
+the session's read-only `GET /aico/alert` route. It checks the lock state
+and reads the text and button labels from one fresh FBAlert snapshot.
+The runner collapses duplicate button aliases with the same label, identifier
+and nonempty frame. The bridge still checks a fresh alert fingerprint and
+requires a unique button label before selection. Older runners use the
+original separate queries, including the accessibility tree for duplicate
+labels. A failed snapshot request never implies permission to send input.
+
+Open an app that requests location and leave the system prompt open.
+Check the preview panel against the phone, including the precision control.
+Repeat with a simultaneous Agent observation. For a timing comparison,
+measure the board Agent's `GET /api/debug/coordinate/ios-alert` response
+while leaving the same prompt open. Compare its fingerprint and buttons
+before and after upgrading the runner. Exclude browser polling delays.
+
+On an iPhone 12 running iOS 27.2.1, three reads of a location prompt had a
+median of 9.18 seconds with the original runner and 2.41 seconds with the
+single-request runner. Ten subsequent reads had a median of 1.65 seconds.
+All returned the same fingerprint, precision toggle and three permission
+choices. This is one board and network, with no button selection.
+
+### On-demand page source
+
+The board can request the complete WDA `/source` XML without running an
+extra XCTest controller. The Link bridge exposes this read on loopback only.
+The request requires an unlocked phone. The task header identifies the
+board caller and is not an authentication secret. Never relay this endpoint
+to a browser or an untrusted network. XML may contain personal data.
+
+Run this example on the board to verify the tree without displaying or
+saving its contents.
+
+```bash
+curl -fsS --max-time 55 -H 'benchmark-task-id: aico-link-wda' \
+  http://127.0.0.1:8896/link/api/ios/source |
+  python3 -c 'import json,sys,xml.etree.ElementTree as ET
+root = ET.fromstring(json.load(sys.stdin)["data"]["xml"])
+print(sum(1 for _ in root.iter()), "nodes")'
+```
+
+This returns the current accessibility hierarchy exposed by XCTest, which
+can omit inaccessible or offscreen views. The bridge keeps the complete XML
+separate from routine alert polling. Request it only when needed. A source
+read shares the serialized WDA channel with input and alert requests.
+
+### Wireless transport
+
+The board verifies the paired device ID, installed signing profile and
+developer services. It launches the runner in the background via Instruments.
+Both WDA listeners bind to the phone's loopback. On the test device, binding
+the WDA HTTP server to the developer tunnel address succeeded but connections
+to port 8100 timed out. The wireless build therefore exchanges JSON through a
+per-launch directory under the runner's own temporary container using Apple's
+paired House Arrest/AFC service. The runner forwards requests to local WDA.
+The wireless build only serves when launched with the channel and loopback
+address. For full-resolution screenshots it preserves the JPEG produced by
+XCTest. A requested quality of 50 or less uses WDA's low preset (25%),
+otherwise its high preset (80%).
+
+When both sides support framed transfers, the host opens a pair of files
+once per launch. Each message carries a big-endian 32-bit sequence number
+and 32-bit payload length. The runner clears the request before dispatch.
+The bridge validates the response number and length, then clears the reply.
+The runner also expires unread replies after 60 seconds while running.
+Requests are limited to 1 MiB and responses to 32 MiB. Large XML and JPEG
+responses use the same channel. Older hosts or runners continue to exchange
+single-use files. The protocol is selected before sending the first command.
+
+Startup looks up the requested runner bundle directly and checks its signing
+profile. When both developer services are already present, the bridge skips
+loading the developer image mounting tools.
+
+An interrupted transfer invalidates that channel. Inspect the phone before
+restarting, as a tap or text command may already have taken effect. Temporary
+request or response data can remain on the phone after an abrupt shutdown.
 
 ## Prerequisites and Installation
 
@@ -194,7 +387,7 @@ restarting. A timeout may mean input already reached iOS; inspect before retryin
 
 ## Inspect and Select Permission Dialogs
 
-The bridge exposes system and application alerts through WDA, including
+The standalone bridge (without `--link-control`) exposes alerts through WDA, including
 notification, location, and camera prompts. Read the exact localized text and
 button labels first:
 

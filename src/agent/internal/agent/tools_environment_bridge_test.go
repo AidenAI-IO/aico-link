@@ -178,8 +178,8 @@ func TestRegisterEnterTextToolPropagatesBridgeIsolationBypass(t *testing.T) {
 
 	localTools := NewBuiltinToolSetFromConfig(Config{Device: DeviceConfig{DeviceType: "iOS"}}, ProxyConfig{})
 	localTools.RegisterEnterTextTool(&testModelResolver{model: &scriptedModel{}}, func() string { return "iOS" })
-	if registeredEnterTextTool(t, localTools).allowIOSKeyboardIsolationBypass {
-		t.Fatal("local iOS hardware must keep requiring USB keyboard isolation for enter_text")
+	if !registeredEnterTextTool(t, localTools).allowIOSKeyboardIsolationBypass {
+		t.Fatal("Bluetooth enter_text must bypass USB keyboard isolation")
 	}
 }
 
@@ -198,21 +198,6 @@ func registeredEnterTextTool(t *testing.T, tools *ToolSet) *EnterTextTool {
 		t.Fatalf("enter_text inner type = %T, want *EnterTextTool", post.inner)
 	}
 	return entry
-}
-
-func TestIOSKeyboardIsolationIsDisabledForActiveEnvironmentBridge(t *testing.T) {
-	bridge := Config{EnvironmentBridge: EnvironmentBridgeConfig{
-		Enabled:  true,
-		Endpoint: "http://vphone-bridge:8899",
-	}}
-	if shouldEnableIOSKeyboardIsolation(bridge) {
-		t.Fatal("environment bridge must not enable local iOS USB keyboard isolation")
-	}
-
-	localIOS := Config{Device: DeviceConfig{DeviceType: "iOS"}}
-	if !shouldEnableIOSKeyboardIsolation(localIOS) {
-		t.Fatal("local iOS hardware must keep USB keyboard isolation enabled")
-	}
 }
 
 func TestEnvironmentBridgeIOSQuickActionUsesRemoteMNKWithoutIsolation(t *testing.T) {
@@ -291,8 +276,8 @@ func TestWhitespaceOnlyEnvironmentBridgeEndpointKeepsLocalProviders(t *testing.T
 	if _, ok := tools.MNKProvider().(*mnk.HTTPProvider); ok {
 		t.Fatal("blank endpoint selected HTTP MNK provider")
 	}
-	if tools.iosKeyboardIsolationOptional {
-		t.Fatal("blank endpoint disabled local isolation requirement")
+	if !tools.iosKeyboardIsolationOptional {
+		t.Fatal("Bluetooth HID should never require USB isolation")
 	}
 }
 

@@ -657,14 +657,10 @@ type HIDConfig struct {
 	MouseDevice           string `toml:"mouse_device,omitempty"`
 	AndroidKeyboardDevice string `toml:"android_keyboard_device,omitempty"`
 	FrameSocket           string `toml:"frame_socket,omitempty"`
-	// PointerMode selects the hid.usb1 report format: "touchpad" (iOS digitizer
-	// touchpad, used as direct touch with Zoom on, plus
-	// limited hid.usb2 media keys; the keyboard attaches during GUI operations),
-	// "touchscreen" (Android HID digitizer plus full hid.usb2 Android extension
-	// keys), or "absolute" (desktop absolute mouse plus media keys).
+	// The BLE service advertises one pointer for the configured host.
 	PointerMode string `toml:"pointer_mode,omitempty"`
 	// InputBackend selects the low-level input path for keyboard/touch tools:
-	// "hid" writes USB HID reports, "adb" sends Android adb shell input commands.
+	// "hid" uses Bluetooth. "wda" uses the local iPhone bridge. "adb" is for desktop testing.
 	InputBackend string `toml:"input_backend,omitempty"`
 }
 
@@ -819,7 +815,7 @@ func (h HIDConfig) PointerModeOrDefault() string {
 	}
 }
 
-// PointerTouchscreen reports whether hid.usb1 is a touchscreen digitizer.
+// PointerTouchscreen reports whether the pointer is a touchscreen digitizer.
 func (h HIDConfig) PointerTouchscreen() bool {
 	return h.PointerModeOrDefault() == "touchscreen"
 }
@@ -833,6 +829,8 @@ func (h HIDConfig) PointerDirectTouch() bool {
 
 func (h HIDConfig) InputBackendOrDefault() string {
 	switch strings.ToLower(strings.TrimSpace(h.InputBackend)) {
+	case "wda":
+		return "wda"
 	case "adb":
 		return "adb"
 	default:
@@ -841,7 +839,9 @@ func (h HIDConfig) InputBackendOrDefault() string {
 }
 
 func (h HIDConfig) InputBackendADB() bool {
-	return h.InputBackendOrDefault() == "adb"
+	// The production board declares this socket in aico-agent.service.
+	// A legacy desktop override must never turn wireless capture into ADB input.
+	return h.InputBackendOrDefault() == "adb" && strings.TrimSpace(os.Getenv("AICO_BLE_SERVICE_SOCKET")) == ""
 }
 
 type ModelConfig struct {
@@ -2062,9 +2062,13 @@ func (c Config) Validate() error {
 		return fmt.Errorf("invalid hid.pointer_mode: %s (expected absolute, touchscreen, or touchpad)", c.HID.PointerMode)
 	}
 	switch strings.ToLower(strings.TrimSpace(c.HID.InputBackend)) {
+	case "wda":
+		if c.DevicePlatformOrDefault() != "ios" || c.EnvironmentBridge.Enabled {
+			return fmt.Errorf("invalid hid.input_backend: wda requires iOS without environment bridge mode")
+		}
 	case "", "hid", "adb":
 	default:
-		return fmt.Errorf("invalid hid.input_backend: %s (expected hid or adb)", c.HID.InputBackend)
+		return fmt.Errorf("invalid hid.input_backend: %s (expected hid, wda or adb)", c.HID.InputBackend)
 	}
 
 	if err := c.Telemetry.Validate(); err != nil {

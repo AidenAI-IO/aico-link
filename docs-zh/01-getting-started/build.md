@@ -175,3 +175,15 @@ CI 始终使用 full 配置。
 | `example_*` | 唤醒词、音频、摄像头、USB HID 示例 |
 | `agent` | Go Agent 守护进程，包含运行时的 `config-web` 子命令；由应用交叉构建任务额外构建 |
 | `ble_service` | Go BlueZ GATT/ANCS 守护进程，由应用交叉构建任务额外构建 |
+
+## AirPlay 运行环境
+
+Debian 根文件系统构建阶段通过 APT 安装 Avahi 和客户端库，再使用相同的签名索引将 UxPlay 与 GStreamer 包下载到独立临时缓存。构建主机需预留解包空间。
+`/usr/lib/aico/airplay` 仅包含接收器、扫描器、诊断工具、选定插件、所需共享库与版权声明。
+缺少 ARM 依赖、依赖不唯一或目录文件内容超过 110 MiB 时，构建失败。
+
+`/usr/local/bin/uxplay` 为接收器设置库和插件搜索路径。Agent 使用受限用户和新建的私有主目录启动它。
+根文件系统的 SBOM 包含 `/usr/lib/aico/airplay/packages.tsv` 列出的软件包。独立的 `packages.txt` 仅列出 dpkg 管理的软件包。
+Debian 发布安全修复后需重建根文件系统以更新独立运行环境。仅升级 Agent 无法安装该环境。
+
+在板端执行 `du -sh /usr/lib/aico/airplay` 和 `uxplay -v`。从 Aico App 启动 AirPlay，检查接收器是否出现在本地 Wi-Fi 网络中，并通过视频预览确认画面在更新。停止共享后确认接收器退出。

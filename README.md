@@ -4,8 +4,8 @@ Website: [aico.link](https://aico.link) | Docs: [Documentation Hub](docs/README.
 
 **Aico Link** is the hardware. **Aico** is the AI Agent that runs on it.
 This repository provides Aico Link firmware, hardware services, and the Aico
-runtime. The board observes a target device through HDMI capture and controls
-it through USB HID, so Aico can operate normal mobile or desktop apps without
+runtime. The board observes a target device through HDMI or wireless screen sharing and controls
+it through Bluetooth HID, so Aico can operate normal mobile or desktop apps without
 relying on app-specific automation APIs.
 
 This repository contains the firmware overlay, C++ hardware services, the Go
@@ -18,23 +18,18 @@ components and connections.
 
 ## What Aico Does
 
-Aico Link connects to a phone or computer over USB-C:
-
-- the target device's display output is captured over HDMI through an HDMI-to-CSI bridge;
-- the board exposes a composite USB gadget with keyboard, pointer/touch, auxiliary control HID, and USB ECM networking;
-- the Go Agent sends screenshots to a configured multimodal model, decides the next action, and writes keyboard, pointer/touch, and Android extension or Consumer Control reports to `/dev/hidg0`, `/dev/hidg1`, and `/dev/hidg2`;
-- voice mode records audio on the board, applies VAD, then uses configured STT, LLM, and TTS providers.
-
-The basic control path does not require jailbreak, ADB, developer mode, or a custom app on the target device. It does require a target that can output video to the capture path and accept USB HID input. iOS control also requires Zoom to be on.
+Choose [wired or wireless mode](docs/04-services/usb-hid.md) in Aico App.
+The board receives video over HDMI or Wi-Fi and controls the target over
+Bluetooth HID. USB provides networking for setup and wired operation. Wireless
+screen sharing requires both devices on the same LAN. iPhone touch input
+requires Accessibility Zoom at 1×.
 
 ## Key Features
 
 ### 1. **True Portability**
 Most mobile agent projects are lab prototypes that require a laptop or desktop to run. Aico Link is:
 - **Pocket-sized** — Powered entirely by your phone's USB-C port (future versions will be credit-card-sized and magnetically attach to phone backs)
-- **Plug-and-play core control** — HDMI observation and USB HID control work
-  without pairing or a companion app. Optional Phone Bridge, BLE Wake, and
-  notification features require the companion app and their documented setup.
+- **Phone control** — Pair Bluetooth once for keyboard and touch input in both modes.
 - **Production-ready** — Designed for daily use, not just research prototypes
 
 ### 2. **Fully Open**
@@ -79,7 +74,8 @@ Target display
     -> screenshot tool
     -> Go Agent
     -> HID tools
-    -> /dev/hidg0, /dev/hidg1, and /dev/hidg2
+    -> ble_service (Unix domain socket)
+    -> Bluetooth HID
     -> target device input
 
 Board audio
@@ -90,7 +86,7 @@ Board audio
     -> audio_service playback
 ```
 
-At runtime, the Agent is intentionally decoupled from C++ service internals: Frame and Audio capabilities go through Unix domain sockets, while device control goes through the Linux USB gadget HID device nodes.
+The Agent uses Unix domain sockets for frame, audio and BLE services. Both wired and wireless modes send input through Bluetooth HID. USB provides networking. Wireless capture replaces the HDMI path with the selected screen source.
 
 ## Quick Start
 
@@ -178,7 +174,7 @@ The full documentation is organized under [docs/](docs/README.md):
 - [Architecture Overview](docs/02-architecture/overview.md)
 - [Frame Service](docs/04-services/frame-service.md)
 - [Audio Service](docs/04-services/audio-service.md)
-- [USB HID & Device Control](docs/04-services/usb-hid.md)
+- [Bluetooth HID & Device Control](docs/04-services/usb-hid.md)
 - [Go Agent](docs/05-agent/overview.md)
 - [Agent Configuration Reference](docs/05-agent/configuration.md)
 - [Tools HTTP API](docs/05-agent/tools-http-api.md)

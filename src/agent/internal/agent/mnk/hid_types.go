@@ -41,6 +41,8 @@ var usbCompositeRebindDelay = 2 * time.Second
 // HIDDevice manages a single HID device file with lazy open and auto-reopen.
 type HIDDevice struct {
 	path              string
+	reportWriter      func([]byte) error
+	dualTouch         bool
 	mu                sync.Mutex
 	file              io.WriteCloser
 	open              func(string) (io.WriteCloser, error)
@@ -48,6 +50,12 @@ type HIDDevice struct {
 	openedAt          time.Time
 	refreshState      string
 	pointerDescriptor string
+}
+
+// NewHIDReportDevice serializes reports for a non-USB transport. A failed
+// write may already have reached the peer, so never rebind or replay it.
+func NewHIDReportDevice(name string, dualTouch bool, writer func([]byte) error) *HIDDevice {
+	return &HIDDevice{path: name, dualTouch: dualTouch, reportWriter: writer}
 }
 
 // NewHIDDevice creates a lazily opened HID device for a hidg node.
@@ -75,6 +83,9 @@ func NewHIDDeviceWithOpener(path string, open func(string) (io.WriteCloser, erro
 // SupportsTwoTouch checks the currently bound descriptor, so an Agent update on
 // legacy firmware never sends a report that its USB gadget cannot represent.
 func (d *HIDDevice) SupportsTwoTouch() bool {
+	if d != nil && d.reportWriter != nil {
+		return d.dualTouch
+	}
 	if d == nil || d.pointerDescriptor == "" {
 		return false
 	}
@@ -91,6 +102,9 @@ func (d *HIDDevice) Path() string {
 func (d *HIDDevice) Write(data []byte) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.reportWriter != nil {
+		return d.reportWriter(data)
+	}
 	err := d.writeLocked(data)
 	if hidShouldRetryWrite(err) || errors.Is(err, syscall.ENXIO) {
 		return &Error{Kind: ErrHIDDisconnected, Err: err}

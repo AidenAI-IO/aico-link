@@ -15,6 +15,10 @@ jq
 python3
 python3-pip
 adb
+# Avahi integrates with system D-Bus. UxPlay and its selected GStreamer
+# components are staged privately by stage-airplay.py.
+avahi-daemon
+libavahi-client3
 android-sdk-platform-tools-common
 iproute2
 iputils-ping

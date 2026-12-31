@@ -18,6 +18,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -206,6 +207,12 @@ func (a *Authority) Configure(server *http.Server) {
 // getCertificate implements tls.Config.GetCertificate. Clients that connect
 // by IP address send no server name, so the certificate is chosen by the
 // local address the connection arrived on.
+// DiscoveryID selects a candidate only. Clients must verify the TLS chain.
+func (a *Authority) DiscoveryID() string {
+	sum := sha256.Sum256(a.cert.Raw)
+	return fmt.Sprintf("%x", sum[:8])
+}
+
 func (a *Authority) getCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 	ip := net.IPv4(127, 0, 0, 1)
 	if addr, ok := hello.Conn.LocalAddr().(*net.TCPAddr); ok && !addr.IP.IsUnspecified() {

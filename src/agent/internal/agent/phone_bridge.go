@@ -3,7 +3,6 @@ package agent
 import (
 	"aico-agent/internal/agent/screen"
 	"aico-agent/internal/ble"
-	"aico-agent/internal/usbgadget"
 	"context"
 	"encoding/json"
 	"errors"
@@ -211,14 +210,19 @@ type PhoneBridge struct {
 
 func NewPhoneBridge(logger *Logger) *PhoneBridge {
 	return &PhoneBridge{
-		pendingCmds:        make(map[string]chan BridgeCommandResponse),
-		logger:             logger,
-		queue:              NewCommandQueue(logger),
-		bleWake:            defaultBLEWake,
-		bleStatus:          defaultBLEStatus,
-		hidConnectionState: usbgadget.ReadConnectionState,
-		hidMonitorEnabled:  true,
-		hidMonitorStop:     make(chan struct{}),
+		pendingCmds: make(map[string]chan BridgeCommandResponse),
+		logger:      logger,
+		queue:       NewCommandQueue(logger),
+		bleWake:     defaultBLEWake,
+		bleStatus:   defaultBLEStatus,
+		hidConnectionState: func() (bool, bool) {
+			ctx, cancel := context.WithTimeout(context.Background(), 350*time.Millisecond)
+			defer cancel()
+			status, err := ble.RequestStatus(ctx, configuredBLEServiceSocketPath())
+			return status.HIDReady, err == nil
+		},
+		hidMonitorEnabled: true,
+		hidMonitorStop:    make(chan struct{}),
 		proxyClient: &http.Client{
 			Timeout: 30 * time.Second,
 		},
@@ -1178,7 +1182,7 @@ func (pb *PhoneBridge) applyHIDConnectionStateLocked(connected, known bool) {
 	pb.screenCacheAt = time.Time{}
 }
 
-// HIDConnectionPhoneID returns the phone last identified on the current USB HID
+// HIDConnectionPhoneID returns the phone last identified on the current Bluetooth HID
 // connection. Unlike the Phone Bridge phone_id it outlives a WebSocket
 // disconnect and clears only when HID disconnects.
 func (pb *PhoneBridge) HIDConnectionPhoneID() string {

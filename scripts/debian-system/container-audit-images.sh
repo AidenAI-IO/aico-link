@@ -73,7 +73,7 @@ audit_ext4() {
 audit_packages() {
     local package
     for package in \
-        systemd-sysv udev dbus kmod libpam-systemd openssh-server sudo jq adb \
+        systemd-sysv udev dbus kmod libpam-systemd openssh-server sudo jq adb avahi-daemon libavahi-client3 \
         iproute2 iputils-arping wpasupplicant bluez systemd-resolved \
         systemd-timesyncd dnsmasq-base e2fsprogs dosfstools exfatprogs util-linux-extra v4l-utils libdrm2; do
         awk -F '\t' -v package="${package}" \
@@ -215,6 +215,15 @@ audit_rootfs() {
     grep -qx 'PermitRootLogin prohibit-password' \
         "${ROOTFS_MOUNT}/etc/ssh/sshd_config.d/20-aico.conf" \
         || fail "root SSH password authentication is not prohibited"
+    local plugin media=${ROOTFS_MOUNT}/usr/lib/aico/airplay
+    test -x "${ROOTFS_MOUNT}/usr/local/bin/uxplay" && test -x "${media}/bin/uxplay" \
+        && test -x "${media}/bin/gst-plugin-scanner" && test -s "${media}/packages.tsv" \
+        || fail "AirPlay runtime is incomplete"
+    for plugin in libav videoparsersbad coreelements videoconvertscale jpeg multipart; do
+        test -s "${media}/plugins/libgst${plugin}.so" || fail "missing GStreamer plugin: ${plugin}"
+    done
+    cmp "${ROOTFS_MOUNT}/etc/avahi/avahi-daemon.conf" \
+        "${REPO_ROOT}/overlay-debian/etc/avahi/avahi-daemon.conf" || fail "Avahi policy mismatch"
     test -x "${ROOTFS_MOUNT}/usr/bin/adb" || fail "Debian adb is missing"
     test -x "${ROOTFS_MOUNT}/usr/bin/python3" || fail "Debian Python is missing"
     test -x "${ROOTFS_MOUNT}/usr/bin/pip3" || fail "Debian pip is missing"
@@ -348,8 +357,6 @@ audit_platform_files() {
         test -x "${ROOTFS_MOUNT}/usr/sbin/${storage_tool}" \
             || fail "storage tool is missing or not executable: ${storage_tool}"
     done
-    test -x "${ROOTFS_MOUNT}/usr/lib/aico/aico-dynamic-keyboard" \
-        || fail "dynamic keyboard helper is missing"
     (cd "${ROOTFS_MOUNT}" && sha256sum -c "${OUTPUT_DIR}/platform-files.sha256") \
         >>"${REPORT}" || fail "platform files changed after rootfs assembly"
     "${REPO_ROOT}/scripts/validate_ota_pubkey.sh" "${ROOTFS_MOUNT}/usr/share/keyrings/aico-ota.pem"
@@ -427,6 +434,8 @@ audit_elf_closure() {
     declare -A libraries=()
     local library file dynamic dependency runpath machine relative
     while IFS= read -r -d '' library; do
+        # Private receiver libraries cannot satisfy an unrelated service.
+        [[ "${library}" == "${ROOTFS_MOUNT}"/usr/lib/aico/airplay/* ]] && continue
         libraries["$(basename "${library}")"]=${library}
     done < <(find \
         "${ROOTFS_MOUNT}/lib" "${ROOTFS_MOUNT}/usr/lib" \
@@ -446,11 +455,16 @@ audit_elf_closure() {
         fi
         runpath=$(sed -n 's/.*(\(RPATH\|RUNPATH\)).*[[]\([^]]*\)[]].*/\2/p' <<<"${dynamic}")
         case "${relative}:${runpath}" in
+            /usr/lib/aico/airplay/lib/*:'$ORIGIN') ;;
             /usr/bin/*:'$ORIGIN/../lib' | /usr/lib/aico/*:'$ORIGIN/../lib' | *:) ;;
             *) fail "unapproved runtime RPATH/RUNPATH: ${relative}: ${runpath}" ;;
         esac
         while IFS= read -r dependency; do
             [ -n "${dependency}" ] || continue
+            if [[ ${relative} == /usr/lib/aico/airplay/* ]] \
+                && [ -f "${ROOTFS_MOUNT}/usr/lib/aico/airplay/lib/${dependency}" ]; then
+                continue
+            fi
             [ -n "${libraries[${dependency}]:-}" ] \
                 || fail "unresolved runtime DT_NEEDED ${dependency}: ${relative}"
         done < <(sed -n 's/.*(NEEDED).*[[]\([^]]*\)[]].*/\1/p' <<<"${dynamic}")

@@ -86,6 +86,7 @@ const (
 )
 
 type Runtime struct {
+	link                    *phoneLink
 	executionFolder         string
 	executionIdentity       string
 	executionKind           agenttask.Kind
@@ -916,7 +917,10 @@ func newRuntimeWithDeps(cfg Config, models model.Model, memories *MemoryManager,
 		}
 	}
 
+	link := newPhoneLink(cfg.ConfigDir)
+	link.attach(tools)
 	rt := &Runtime{
+		link:          link,
 		config:        cfg,
 		models:        models,
 		memories:      memories,
@@ -1827,13 +1831,14 @@ func (r *Runtime) stateHook(manager *contextmanager.ContextManager, memoryDocsUp
 		// the memory recall from the same request.
 		var attachment *messages.Attachment
 		var grounding *screenshotGrounding
+		var alert *iosAlert
 		var recalled string
 		// A preplanned input has its own freshness check and post-action
 		// observation. Do not run a second grounding pass before dispatch.
 		if !message.Preplanned {
 			turn := r.startTurnDecision(manager, message.Content)
 			if !messageHasImageAttachment(message) {
-				attachment, grounding = r.captureStateScreenshot(manager, func() bool {
+				attachment, grounding, alert = r.captureStateScreenshot(manager, func() bool {
 					return !turn().SkipScreenshot
 				})
 			}
@@ -1852,6 +1857,9 @@ func (r *Runtime) stateHook(manager *contextmanager.ContextManager, memoryDocsUp
 				continue
 			}
 			fmt.Fprintf(&formated, "%s: %s\n", entry.Key, entry.Value)
+		}
+		if caption := alert.caption(); caption != "" {
+			formated.WriteString(caption + "\n")
 		}
 		if caption := screenshotGroundingCaption(grounding, "touch_gesture coordinates"); caption != "" {
 			formated.WriteString(caption + "\n")
@@ -1981,14 +1989,14 @@ func readDeviceScreenshot(ctx context.Context, tool langtools.Tool, ground bool)
 //
 // keep, when set, is asked after the capture and before the screenshot is
 // stored; returning false discards it.
-func (r *Runtime) captureStateScreenshot(manager *contextmanager.ContextManager, keep func() bool) (*messages.Attachment, *screenshotGrounding) {
+func (r *Runtime) captureStateScreenshot(manager *contextmanager.ContextManager, keep func() bool) (*messages.Attachment, *screenshotGrounding, *iosAlert) {
 	tools := r.toolSnapshot()
 	if r == nil || tools == nil || manager == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	screenshotTool, ok := tools.Get("screenshot")
 	if !ok || screenshotTool == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 
 	r.waitReference.Store(nil)
@@ -1998,7 +2006,7 @@ func (r *Runtime) captureStateScreenshot(manager *contextmanager.ContextManager,
 		if r.logger != nil {
 			r.logger.Debug("[state] screenshot unavailable: %v", err)
 		}
-		return nil, nil
+		return nil, nil, nil
 	}
 	observation, ok := parseScreenshotObservation(output)
 	observation = compressCLIFrame(observation)
@@ -2006,21 +2014,21 @@ func (r *Runtime) captureStateScreenshot(manager *contextmanager.ContextManager,
 		if r.logger != nil {
 			r.logger.Debug("[state] screenshot output is not a valid visual observation")
 		}
-		return nil, nil
+		return nil, nil, nil
 	}
 	if keep != nil && !keep() {
-		return nil, nil
+		return nil, nil, nil
 	}
 	attachment, err := manager.StoreAttachment(observation.MIMEType, observation.ImageBytes)
 	if err != nil {
 		if r.logger != nil {
 			r.logger.Debug("[state] failed to store screenshot attachment: %v", err)
 		}
-		return nil, nil
+		return nil, nil, nil
 	}
 	attachment.Source = messages.AttachmentSourceScreenshotObservation
 	r.rememberWaitReference(tools, sample, sample.plain)
-	return &attachment, observation.Result.Grounding
+	return &attachment, observation.Result.Grounding, observation.Result.IOSAlert
 }
 
 func (r *Runtime) beginSession(ctx context.Context, req SessionBeginRequest) (SessionBeginResult, error) {

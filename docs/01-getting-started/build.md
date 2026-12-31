@@ -197,3 +197,25 @@ compiler or host language runtime is required. CI always uses the full profile.
 | `example_*` | Wake word, audio, camera, USB HID examples |
 | `agent` | Go Agent daemon, including the runtime `config-web` subcommand; additionally built by the application cross-build task |
 | `ble_service` | Go BlueZ GATT/ANCS daemon, additionally built by the application cross-build task |
+
+## AirPlay runtime
+
+The Debian rootfs stage installs Avahi and the Avahi client library through
+APT. It downloads the UxPlay and GStreamer packages into a separate temporary
+cache using the same signed indexes. Allow space in the builder for extracted
+packages. Only the receiver, scanner, diagnostic tools, selected plugins,
+required shared libraries and copyright notices enter `/usr/lib/aico/airplay`.
+The build fails if an ARM dependency is missing or ambiguous, or if this
+directory would exceed 110 MiB of file content.
+
+`/usr/local/bin/uxplay` sets the library and plugin search paths for the
+receiver process. The Agent starts it under a restricted user with a fresh
+private home directory. The rootfs SBOM includes the selected packages from
+`/usr/lib/aico/airplay/packages.tsv`. The separate `packages.txt` file lists
+dpkg-managed packages only. Rebuild the rootfs to update the private runtime
+when Debian ships security fixes. An Agent-only update cannot install it.
+
+On a board, check `du -sh /usr/lib/aico/airplay` and `uxplay -v`. Start
+AirPlay from Aico App, check that the receiver appears on the local Wi-Fi,
+and verify a moving picture in Video Preview. Stop sharing and confirm the
+receiver exits.

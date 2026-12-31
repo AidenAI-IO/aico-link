@@ -15,7 +15,7 @@ import {
 } from '../pages/Models';
 import { BackupPanel } from '../pages/Backup';
 import { makeRestoreArchive, maintenanceSession } from './restore';
-import { ConversationPage, MemoryPage } from '../pages/Settings';
+import { BasicPage, ConversationPage, MemoryPage } from '../pages/Settings';
 import { VoicePage } from '../pages/Voice';
 import { RawConfigPage } from '../pages/Advanced';
 import { ValueField } from '../components/fields';
@@ -1669,4 +1669,55 @@ it('updates proactive feed switches when the App connects or disconnects a sourc
   } finally {
     vi.useRealTimers();
   }
+});
+
+it('hides WDA while an Android switch is staged and restores it on revert', async () => {
+  const send = vi.fn(async (path: string, options?: RequestInit) => {
+    const { config } = JSON.parse(String(options?.body));
+    if (path === '/api/config/plan')
+      return { apply: config.device.device_type === 'Android' ? 'reboot' : 'live' };
+    return { apply: 'live', config };
+  });
+  const { model, props, mount } = setup(send, { device: { device_type: 'iOS' } });
+  mount(<BasicPage {...props} />);
+  fireEvent.click(screen.getByText('Device Type'));
+  fireEvent.click(screen.getByText('Android'));
+  await act(flush);
+  expect(screen.queryByText('Input backend')).toBeNull();
+  expect(send.mock.calls.some(([, options]) => options?.method === 'PATCH')).toBe(false);
+  fireEvent.click(screen.getByText('Device Type'));
+  fireEvent.click(screen.getByText('iOS'));
+  await act(flush);
+  expect(screen.getByText('Input backend')).toBeTruthy();
+  model.dispose();
+});
+
+it('selects WDA for iOS and restores Bluetooth when changing platforms', async () => {
+  const send = vi.fn(async (_path: string, options?: RequestInit) => {
+    const config = JSON.parse(String(options?.body)).config;
+    return { apply: 'live', config: { device: { device_type: 'iOS' }, ...config } };
+  });
+  const { model, props, mount } = setup(send, { device: { device_type: 'iOS' } });
+  mount(<BasicPage {...props} />);
+  fireEvent.click(screen.getByText('Input backend'));
+  fireEvent.click(screen.getByText('iOS · WebDriverAgent'));
+  await act(flush);
+  expect(
+    JSON.parse(String(send.mock.calls.filter(([, o]) => o?.method === 'PATCH').at(-1)?.[1]?.body))
+      .config,
+  ).toEqual({
+    hid: { input_backend: 'wda' },
+  });
+  fireEvent.click(screen.getByText('iOS'));
+  fireEvent.click(screen.getByText('Android'));
+  await act(flush);
+  expect(
+    JSON.parse(String(send.mock.calls.filter(([, o]) => o?.method === 'PATCH').at(-1)?.[1]?.body))
+      .config,
+  ).toEqual({
+    device: { device_type: 'Android' },
+    hid: { input_backend: 'hid' },
+  });
+  expect(screen.queryByText('Input backend')).toBeNull();
+  model.dispose();
 });

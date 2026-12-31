@@ -86,6 +86,9 @@ func (s *Server) startHTTPS(handler http.Handler) {
 	}
 	s.startUSBListener(srv, true)
 	s.httpsServing.Store(true)
+	if s.lanAccess != nil {
+		go s.advertiseLink()
+	}
 	go func() {
 		err := srv.ServeTLS(listener, "", "")
 		s.httpsServing.Store(false)

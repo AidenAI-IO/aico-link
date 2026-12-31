@@ -62,6 +62,7 @@ func (d ScreenStableDefaults) InputJSON() string {
 }
 
 type WaitStableScreenTool struct {
+	wda          *wdaClient
 	client       screenprovider.Provider
 	defaults     ScreenStableDefaults
 	screen       *screen.ScreenState
@@ -179,6 +180,9 @@ func (t *WaitStableScreenTool) Call(ctx context.Context, input string) (string, 
 		return toolErrorResultf(ctx, CodeToolExecutionFailed, "%v", err), nil
 	}
 	screenshot, err := t.captureScreenshot(ctx)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return "", ctxErr
+	}
 	if err != nil {
 		return toolErrorResultf(ctx, CodeToolExecutionFailed, "stable-screen wait completed with stable=%v elapsed_ms=%d, but screenshot failed: %v", result.Stable, result.ElapsedMs, err), nil
 	}
@@ -215,6 +219,9 @@ func (t *WaitStableScreenTool) captureScreenshot(ctx context.Context) (screensho
 		return screenshotResult{}, err
 	}
 	result, _, err := shot.prepareScreenshot(meta, jpegData, captureInfo, cropBlack, "wait_stable.captureScreenshot")
+	if err == nil {
+		result.IOSAlert = t.wda.observe(ctx)
+	}
 	return result, err
 }
 

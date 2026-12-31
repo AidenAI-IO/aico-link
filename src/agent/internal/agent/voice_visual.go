@@ -114,7 +114,11 @@ func (r *Runtime) captureVoiceFrame(ctx context.Context, ground bool) *voiceFram
 		return nil
 	}
 	phone, platform := tools.phoneBridge.HIDConnectionPhoneID(), r.devicePlatformFromState()
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	budget := 2 * time.Second
+	if tools.wda != nil {
+		budget = 26 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	wantGround := ground && tools.UIGroundingEnabled()
 	if wantGround {
@@ -167,6 +171,9 @@ func (r *Runtime) groundVoiceFrame(ctx context.Context, f *voiceFrame) bool {
 }
 
 func (f *voiceFrame) attach(msg *llms.MessageContent) {
+	if caption := f.shot.IOSAlert.caption(); caption != "" {
+		msg.Parts = append(msg.Parts, llms.TextPart(caption))
+	}
 	if caption := screenshotGroundingCaption(f.shot.Grounding, "normalized 0-1000"); caption != "" {
 		msg.Parts = append(msg.Parts, llms.TextPart(caption))
 	}
@@ -196,7 +203,7 @@ func (f *voiceFrame) target(op voiceOperation) (int, int, bool) {
 }
 
 func (f *voiceFrame) unchanged(ctx context.Context, x, y int) bool {
-	if time.Since(f.at) > voiceFrameMaxAge || voicePhoneChanged(f.phone, f.tools.phoneBridge) {
+	if f.shot.IOSAlert != nil || time.Since(f.at) > voiceFrameMaxAge || voicePhoneChanged(f.phone, f.tools.phoneBridge) {
 		return false
 	}
 	tool, ok := f.tools.Get("screenshot")
@@ -205,7 +212,9 @@ func (f *voiceFrame) unchanged(ctx context.Context, x, y int) bool {
 	}
 	ctx, cancel := context.WithTimeout(ctx, voiceCheckCaptureIn)
 	defer cancel()
-	raw, err := readDeviceScreenshot(ctx, tool, false)
+	// This check compares pixels only. The WDA bridge independently checks
+	// for a hidden alert immediately before dispatching any input.
+	raw, err := readDeviceScreenshot(context.WithValue(ctx, baselineCaptureKey{}, true), tool, false)
 	if err != nil {
 		return false
 	}

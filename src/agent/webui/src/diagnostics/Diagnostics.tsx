@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ContextPage } from "./Context";
 import { MemoryPage } from "./Memory";
+import { IOSPreview } from "./IOSPreview";
 import { CoordinatePanel } from "./Coordinate";
 import { UTGPanel } from "./UTG";
 import { MicrophonePanel } from "./Microphone";
@@ -112,6 +113,7 @@ function DebugPage() {
   );
 }
 export function Diagnostics({ page }: { page: string }) {
+  if (page === "ios-preview") return <IOSPreview />;
   return page === "context" ? (
     <ContextPage />
   ) : page === "memory" ? (

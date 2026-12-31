@@ -9,6 +9,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
+
+	"nhooyr.io/websocket"
 
 	"aico-agent/internal/agent/screen"
 	"aico-agent/internal/agent/screenprovider"
@@ -164,5 +167,62 @@ func TestProviderScreenshotUsesReportedPhoneWidthWhenRequestOmitsHint(t *testing
 	}
 	if provider.cropHint.ScreenWidth != 1200 || provider.cropHint.ScreenHeight != 2608 {
 		t.Fatalf("crop hint = %+v, want reported 1200x2608 screen", provider.cropHint)
+	}
+}
+
+func TestCoordinateDebugIOSCapture(t *testing.T) {
+	l := &phoneLink{wireless: true, frame: []byte("jpeg"), source: "sck", meta: frameMetadata{PixelFormat: "jpeg", Seq: 2, Width: 592, Height: 1280}, received: time.Now()}
+	server := &Server{runtime: &Runtime{tools: &ToolSet{screen: &screen.ScreenState{}}, link: l}}
+	handler := server.Handler()
+	request := func(method, url string, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest(method, url, strings.NewReader("{}"))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Cookie", "test=private")
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Fatalf("%s: %d %s", url, w.Code, w.Body)
+		}
+		return w
+	}
+	w := request("POST", "/api/debug/coordinate/screenshot", 200)
+	var snap coordinateDebugScreenshotResult
+	if json.Unmarshal(w.Body.Bytes(), &snap) != nil || snap.CaptureBackend != "sck" || snap.Width != 592 || snap.Height != 1280 || snap.SourceActiveArea != nil || snap.Data != "anBlZw==" {
+		t.Fatalf("unexpected snapshot %s", w.Body)
+	}
+	l.source = "replaykit"
+	web := httptest.NewServer(handler)
+	defer web.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(web.URL, "http")+"/api/coordinate-debug/ios-frame", &websocket.DialOptions{HTTPHeader: http.Header{"Cookie": {"test=private"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(websocket.StatusNormalClosure, "")
+	if err := conn.Write(ctx, websocket.MessageText, []byte("next")); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []struct {
+		kind    websocket.MessageType
+		content string
+	}{{websocket.MessageText, "replaykit:2"}, {websocket.MessageBinary, "jpeg"}} {
+		kind, body, err := conn.Read(ctx)
+		if err != nil || kind != want.kind || string(body) != want.content {
+			t.Fatalf("preview message %d %q: %v", kind, body, err)
+		}
+	}
+	if err := conn.Write(ctx, websocket.MessageText, []byte("next")); err != nil {
+		t.Fatal(err)
+	}
+	l.mu.Lock()
+	l.clear()
+	l.mu.Unlock()
+	if _, _, err := conn.Read(ctx); websocket.CloseStatus(err) != websocket.StatusNormalClosure {
+		t.Fatalf("expected preview to close on expiry: %v", err)
+	}
+	for _, path := range []string{"/api/debug/coordinate/tap", "/api/coordinate-debug/control", "/api/coordinate-debug/tap", "/api/coordinate-debug/control/ws"} {
+		request("POST", path, 403)
 	}
 }

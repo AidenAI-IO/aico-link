@@ -12,6 +12,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"aico-agent/internal/localtls"
 )
 
 func newLANAccessServer(t *testing.T) (*Server, string) {
@@ -44,6 +46,31 @@ func callLANAccess(t *testing.T, server *Server, method, body string, usb bool) 
 	decoded := map[string]any{}
 	_ = json.Unmarshal(response.Body.Bytes(), &decoded)
 	return response.Code, decoded
+}
+
+func TestLANBoardIDRequiresTrustedSetup(t *testing.T) {
+	s, _ := newLANAccessServer(t)
+	authority, err := localtls.Load(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.authority = authority
+	_, status := callLANAccess(t, s, http.MethodPut, `{"enabled":true}`, true)
+	if status["board_id"] != nil {
+		t.Fatal("missing password")
+	}
+	_, status = callLANAccess(t, s, http.MethodPut, `{"password":"correct horse"}`, true)
+	if status["board_id"] != authority.DiscoveryID() {
+		t.Fatalf("USB setup: %v", status)
+	}
+	_, status = callLANAccess(t, s, http.MethodGet, "", false)
+	if status["board_id"] != nil {
+		t.Fatal("untrusted setup")
+	}
+	_, status = callLANAccess(t, s, http.MethodPut, `{"enabled":false}`, true)
+	if status["board_id"] != nil {
+		t.Fatal("LAN disabled")
+	}
 }
 
 func TestLANAccessStatusDefaultsOff(t *testing.T) {

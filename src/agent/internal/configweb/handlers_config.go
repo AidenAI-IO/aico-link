@@ -138,22 +138,15 @@ func (s *Server) handleConfigTest(w http.ResponseWriter, r *http.Request) {
 		}
 		add("device_type", valid, detail)
 	case "hid":
-		backend, _ := stringValue("input_backend")
-		backend = normalizeInputBackend(backend)
-		for _, key := range []string{"keyboard_device", "mouse_device", "android_keyboard_device"} {
-			path, _ := stringValue(key)
-			if backend == "adb" {
-				add(key, true, "skipped when input_backend=adb")
-				continue
-			}
-			if path == "" {
-				add(key, false, "path is empty")
-				continue
-			}
-			info, err := os.Stat(path)
-			add(key, err == nil && info.Mode()&os.ModeCharDevice != 0, path+map[bool]string{true: " exists", false: " not found"}[err == nil && info.Mode()&os.ModeCharDevice != 0])
+		// Bluetooth HID uses the BLE service, independent of legacy USB paths.
+		// Config.Validate checks the device and bridge restrictions for WDA.
+		backend, ok := stringValue("input_backend")
+		if raw, present := values["input_backend"]; present && (!ok || string(raw) == "null") {
+			add("input_backend", false, "must be a string")
+			break
 		}
-		valid := backend == "hid" || backend == "adb"
+		backend = normalizeInputBackend(backend)
+		valid := backend == "hid" || backend == "adb" || backend == "wda"
 		add("input_backend", valid, "effective backend: "+backend)
 	case "agent":
 		// An unset or empty input_mode is valid: voice providers are opt-in, so a

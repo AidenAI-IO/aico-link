@@ -18,13 +18,14 @@ class IOSDeviceError(DesktopDeviceError):
 
 
 class USBTransport:
-    """Keep USB, optional XCTest, and all async clients on one owned event loop."""
+    """Keep the device tunnel, optional XCTest, and all async clients on one owned event loop."""
 
-    def __init__(self, udid=None, xctrunner=None, timeout=25, *, device_lease=True, stop_requested=None):
+    def __init__(self, udid=None, xctrunner=None, timeout=25, *, device_lease=True, stop_requested=None, wifi=False):
+        self.wifi = wifi
         self.timeout = timeout
         self.device_lease = device_lease
         self.loop = asyncio.new_event_loop()
-        self.thread = threading.Thread(target=self._serve_loop, daemon=True, name="ios-usb")
+        self.thread = threading.Thread(target=self._serve_loop, daemon=True, name="ios-wifi" if wifi else "ios-usb")
         self.thread.start()
         self.stack = AsyncExitStack()
         self.runner = None
@@ -65,12 +66,12 @@ class USBTransport:
                 raise IOSDeviceError("device_timeout", "iOS request timed out; an input request may have been delivered. Inspect the device before retrying.") from exc
 
     async def _connect(self, udid, xctrunner):
-        from pymobiledevice3.lockdown import create_using_usbmux
-        from pymobiledevice3.services.wda import WdaServiceClient
-        from pymobiledevice3.usbmux import list_devices
-
         try:
+            if self.wifi and not udid:
+                raise ValueError("Wi-Fi requires a paired device ID.")
             if not udid:
+                from pymobiledevice3.usbmux import list_devices
+
                 devices = [device for device in await list_devices() if device.is_usb]
                 if len(devices) != 1:
                     raise IOSDeviceError("device_selection_required", "Connect one USB iPhone or select it explicitly with --udid.")
@@ -80,30 +81,49 @@ class USBTransport:
                     self.stack.enter_context(DeviceLease(udid))
                 except ValueError as exc:
                     raise IOSDeviceError("device_in_use", str(exc)) from exc
-            lockdown = await self.stack.enter_async_context(await create_using_usbmux(
-                serial=udid, autopair=False, connection_type="USB"))
+            if self.wifi:
+                from .wifi import developer_tunnel, wireless_runner
+
+                rsd = lockdown = await self.stack.enter_async_context(developer_tunnel(udid))
+            else:
+                from pymobiledevice3.lockdown import create_using_usbmux
+
+                lockdown = await self.stack.enter_async_context(await create_using_usbmux(
+                    serial=udid, autopair=False, connection_type="USB"))
             if not await lockdown.get_developer_mode_status():
                 raise IOSDeviceError("developer_mode_required", "Enable Developer Mode on the iPhone before starting the bridge.")
             self.version = lockdown.product_version
-            self.client = WdaServiceClient(lockdown, timeout=self.timeout)
-            if xctrunner:
-                from pymobiledevice3.remote.rsd_tunnel import PreferredRsdTunnel
-                from pymobiledevice3.services.dvt.testmanaged.xcuitest import TestConfig, XCUITestService
+            if self.wifi and not xctrunner:
+                raise ValueError("Wi-Fi requires an installed wireless WDA runner.")
+            if not self.wifi:
+                from pymobiledevice3.services.wda import WdaServiceClient
 
+                self.client = WdaServiceClient(lockdown, timeout=self.timeout)
+            if xctrunner:
+                if self.wifi and xctrunner == "auto":
+                    xctrunner = "io.aiden.aico.WirelessWDARunner.xctrunner"
                 try:
                     xctrunner, expiry = await installed_runner(lockdown, xctrunner)
                 except ValueError as exc:
                     raise IOSDeviceError("wda_setup_required", str(exc)) from exc
                 self.runner_bundle_id = xctrunner
                 self.signing_expires_at = expiry.isoformat()
-                # macOS's native developer tunnel completes XCTest handshakes
-                # that may stall on the userspace transport after reconnecting.
-                rsd = await self.stack.enter_async_context(PreferredRsdTunnel(
-                    serial=lockdown.udid, autopair=False, prefer_native=sys.platform == "darwin"))
+                if not self.wifi:
+                    from pymobiledevice3.remote.rsd_tunnel import PreferredRsdTunnel
+
+                    # macOS's native developer tunnel completes XCTest handshakes
+                    # that may stall on the userspace transport after reconnecting.
+                    rsd = await self.stack.enter_async_context(PreferredRsdTunnel(
+                        serial=lockdown.udid, autopair=False, prefer_native=sys.platform == "darwin"))
                 try:
                     await asyncio.wait_for(ensure_developer_image(rsd), 180)
                 except Exception as exc:
                     raise IOSDeviceError("developer_image_unavailable", "Cannot prepare the developer image. Check internet access, unlock the iPhone, and rerun Prepare / renew iPhone.") from exc
+                if self.wifi:
+                    self.client = await self.stack.enter_async_context(wireless_runner(rsd, xctrunner))
+                    return
+                from pymobiledevice3.services.dvt.testmanaged.xcuitest import TestConfig, XCUITestService
+
                 config = await TestConfig.create_for(rsd, runner_bundle_id=xctrunner)
                 self.runner = asyncio.create_task(XCUITestService(rsd).run(config))
                 # The first session may need a passcode entered on the phone.
@@ -124,6 +144,8 @@ class USBTransport:
         except IOSDeviceError:
             raise
         except Exception as exc:
+            if self.wifi:
+                raise IOSDeviceError("device_unavailable", f"Wireless iOS startup failed: {exc or type(exc).__name__}") from exc
             raise IOSDeviceError("device_unavailable", "Cannot connect to iPhone/WDA. Check USB, Trust This Computer, Developer Mode, and the installed/running WDA runner.") from exc
 
     def request(self, method, path, payload=None):
@@ -143,8 +165,9 @@ class USBTransport:
             if ("/alert/" in path and any(text in message for text in (
                     "no alert is open", "no such alert", "modal dialog when one was not open"))):
                 raise IOSDeviceError("no_alert", "No alert is open.") from exc
-            detail = " Input may have been delivered; inspect the device before retrying." if method != "GET" else " Check the USB connection and WDA session."
-            raise IOSDeviceError("wda_request_failed", "WDA request failed." + detail) from exc
+            detail = " Input may have been delivered; inspect the device before retrying." if method != "GET" else " Check the connection and WDA session."
+            reason = f" ({type(exc).__name__})" if getattr(self, "wifi", False) else ""
+            raise IOSDeviceError("wda_request_failed", f"WDA request failed{reason}." + detail) from exc
         value = data.get("value")
         if isinstance(value, dict) and value.get("error"):
             raise IOSDeviceError("no_alert" if value["error"] == "no such alert" else "wda_request_failed", str(value.get("message") or value["error"]))
@@ -164,6 +187,10 @@ class USBTransport:
         finally:
             try:
                 await asyncio.wait_for(self.stack.aclose(), 5)
+            except Exception as exc:
+                if not getattr(self, "wifi", False):
+                    raise
+                raise IOSDeviceError("shutdown_failed", "Wireless shutdown incomplete. Check the runner on the phone.") from exc
             finally:
                 current = asyncio.current_task()
                 pending = [task for task in asyncio.all_tasks() if task is not current and not task.done()]

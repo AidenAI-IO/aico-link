@@ -19,6 +19,7 @@ import (
 const screenshotJPEGQuality = screenprovider.DefaultJPEGQuality
 
 type screenshotResult struct {
+	IOSAlert       *iosAlert                `json:"ios_alert,omitempty"`
 	Width          int                      `json:"width"`
 	Height         int                      `json:"height"`
 	SourceWidth    int                      `json:"source_width,omitempty"`
@@ -317,6 +318,7 @@ func applyScreenCaptureInfo(result *screenshotResult, info screenCaptureInfo) {
 
 // ScreenshotTool captures a screenshot from the frame service.
 type ScreenshotTool struct {
+	wda          *wdaClient
 	client       screenshotFrameClient
 	screen       *screen.ScreenState
 	deviceTypeFn func() string
@@ -503,6 +505,12 @@ func (t *ScreenshotTool) call(ctx context.Context, args screenshotArgs, waitForR
 	result, displayData, err := t.prepareScreenshot(meta, jpegData, captureInfo, cropBlack, "screenshot")
 	if err != nil {
 		return "", err
+	}
+	if ctx.Value(baselineCaptureKey{}) == nil {
+		result.IOSAlert = t.wda.observe(ctx)
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 	}
 	if progress != nil {
 		progress.seq = meta.Seq

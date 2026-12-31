@@ -49,7 +49,20 @@ func newPreviewPeer(codec string) (*webrtc.PeerConnection, error) {
 	return webrtc.NewAPI(webrtc.WithMediaEngine(engine), webrtc.WithSettingEngine(settings)).NewPeerConnection(webrtc.Configuration{})
 }
 
+func (s *Server) handleADBVideo(w http.ResponseWriter, r *http.Request) {
+	video := s.link().adbPreview()
+	if video == nil || r.URL.Query().Get("codec") != "h264" || video.streaming.Load() {
+		http.Error(w, "ADB video unavailable", http.StatusConflict)
+		return
+	}
+	s.servePreviewVideo(w, r, video)
+}
+
 func (s *Server) handleCoordinateDebugVideo(w http.ResponseWriter, r *http.Request) {
+	s.servePreviewVideo(w, r, nil)
+}
+
+func (s *Server) servePreviewVideo(w http.ResponseWriter, r *http.Request, wireless *adbVideoSession) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set("Allow", "GET, HEAD")
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -60,12 +73,16 @@ func (s *Server) handleCoordinateDebugVideo(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "Invalid video options", http.StatusBadRequest)
 		return
 	}
-	fps, bitrate := 30, 4000000
+	maxFPS := 30
+	if wireless != nil {
+		maxFPS = adbMaxFPS
+	}
+	fps, bitrate := maxFPS, 4000000
 	for _, option := range []struct {
 		name     string
 		min, max int
 		out      *int
-	}{{"fps", 1, 30, &fps}, {"bitrate", 128000, 20000000, &bitrate}} {
+	}{{"fps", 1, maxFPS, &fps}, {"bitrate", 128000, 20000000, &bitrate}} {
 		if values, ok := query[option.name]; ok {
 			value, err := strconv.Atoi(values[0])
 			if len(values) != 1 || err != nil || value < option.min || value > option.max {
@@ -220,7 +237,9 @@ func (s *Server) handleCoordinateDebugVideo(w http.ResponseWriter, r *http.Reque
 	sequence := rtp.NewRandomSequencer()
 	var payloader rtp.Payloader = &codecs.H264Payloader{}
 	stream := service.StreamH264
-	if codec == "h265" {
+	if wireless != nil {
+		stream = wireless.stream
+	} else if codec == "h265" {
 		// Send parameter sets individually for decoder interoperability.
 		payloader = &codecs.H265Payloader{SkipAggregation: true}
 		stream = service.StreamH265
@@ -249,7 +268,22 @@ func (s *Server) handleCoordinateDebugVideo(w http.ResponseWriter, r *http.Reque
 			return errors.New("empty video frame")
 		}
 		headers := videoFrameHeaders(meta, len(unit))
-		if control {
+		if wireless != nil {
+			l := s.link()
+			l.mu.Lock()
+			if l.adbVideo != wireless {
+				l.mu.Unlock()
+				return context.Canceled
+			}
+			// BLE input is authorized against the current full-size Agent
+			// snapshot, never against the downscaled encoder dimensions.
+			if l.fresh() && l.source == "adb" && (l.meta.Width < l.meta.Height) == (meta.Width < meta.Height) {
+				headers.Set("X-Frame-Source-Width", strconv.Itoa(int(l.meta.Width)))
+				headers.Set("X-Frame-Source-Height", strconv.Itoa(int(l.meta.Height)))
+				headers.Set("X-Frame-Snapshot", strconv.FormatUint(l.meta.Seq, 10))
+			}
+			l.mu.Unlock()
+		} else if control {
 			viewOnly := s.runtime.devicePermission.workerActive()
 			if viewOnly {
 				headers.Set("X-Frame-View-Only", "1")

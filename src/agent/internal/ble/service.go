@@ -26,6 +26,9 @@ type RuntimeStatus struct {
 	TrustedDevicePath      string `json:"trusted_device_path,omitempty"`
 	TrustedDeviceName      string `json:"trusted_device_name,omitempty"`
 	TrustedDeviceAddr      string `json:"trusted_device_address,omitempty"`
+	HIDPointerMode         string `json:"hid_pointer_mode,omitempty"`
+	HIDEnabled             bool   `json:"hid_enabled,omitempty"`
+	HIDReady               bool   `json:"hid_ready,omitempty"`
 	WakeSubscriber         bool   `json:"wake_subscriber"`
 	ConnectedDevicePath    string `json:"connected_device_path,omitempty"`
 	ConnectedDeviceName    string `json:"connected_device_name,omitempty"`
@@ -87,18 +90,25 @@ type pairingBackend interface {
 }
 
 type Service struct {
-	store        *EventStore
-	status       *statusState
-	consumer     *ANCSConsumer
-	backendMu    sync.RWMutex
-	backend      wakeBackend
-	wakeMu       sync.Mutex
-	wakeSequence uint64
+	hidEnabled    bool
+	pointerReport byte
+	store         *EventStore
+	status        *statusState
+	consumer      *ANCSConsumer
+	backendMu     sync.RWMutex
+	backend       wakeBackend
+	wakeMu        sync.Mutex
+	wakeSequence  uint64
 }
 
 func NewService(eventCapacity int) *Service {
+	return NewServiceWithHID(eventCapacity, false)
+}
+
+func NewServiceWithHID(eventCapacity int, enabled bool) *Service {
 	store := NewEventStore(eventCapacity)
 	return &Service{
+		hidEnabled: enabled, pointerReport: TouchpadReport,
 		store:    store,
 		status:   newStatusState(),
 		consumer: NewANCSConsumer(store),
@@ -110,7 +120,18 @@ func (s *Service) EventsSince(since uint64, limit int, generation string) EventP
 }
 
 func (s *Service) Status() RuntimeStatus {
-	return s.status.snapshot(s.store.Stats())
+	status := s.status.snapshot(s.store.Stats())
+	if s.hidEnabled {
+		switch s.pointerReport {
+		case TouchpadReport:
+			status.HIDPointerMode = "touchpad"
+		case TouchscreenReport:
+			status.HIDPointerMode = "touchscreen"
+		case MouseReport:
+			status.HIDPointerMode = "absolute"
+		}
+	}
+	return status
 }
 
 func (s *Service) Wake(reason string) (sequence uint64, delivered bool, err error) {

@@ -111,6 +111,73 @@ func TestADBScreenClientCapturesPNGAndJPEG(t *testing.T) {
 	}
 }
 
+func TestWirelessADBJPEG(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fixture requires /bin/sh")
+	}
+	dir := t.TempDir()
+	img := image.NewRGBA(image.Rect(0, 0, 8, 12))
+	var jpg, pngData bytes.Buffer
+	if err := jpeg.Encode(&jpg, img, &jpeg.Options{Quality: 95}); err != nil {
+		t.Fatal(err)
+	}
+	if err := png.Encode(&pngData, img); err != nil {
+		t.Fatal(err)
+	}
+	const script = `#!/bin/sh
+[ "$1 $2 $3 $4" = "-s 192.168.1.4:34455 exec-out screencap" ] || exit 1
+case "$5" in
+-j) [ ! -f "$0.offline" ] || exit 1; echo probe >> "$0.calls"; cat "$0.jpg";;
+-p) cat "$0.png";;
+*) exit 1;;
+esac
+`
+	path := filepath.Join(dir, "adb")
+	t.Setenv("AICO_ADB_PATH", path)
+	for suffix, data := range map[string][]byte{"": []byte(script), ".jpg": jpg.Bytes(), ".png": pngData.Bytes()} {
+		if err := os.WriteFile(path+suffix, data, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	client := NewWirelessADB("192.168.1.4:34455")
+	if err := os.WriteFile(path+".offline", nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := client.WirelessJPEG(t.Context()); err == nil {
+		t.Fatal("transport failure fell through to PNG")
+	}
+	if err := os.Remove(path + ".offline"); err != nil {
+		t.Fatal(err)
+	}
+	meta, data, err := client.WirelessJPEG(t.Context())
+	if err != nil || !bytes.Equal(data, jpg.Bytes()) || meta.Width != 8 || meta.Height != 12 || meta.PixelFormat != "jpeg" {
+		t.Fatalf("native JPEG was not passed through: %+v %v", meta, err)
+	}
+	if err := os.WriteFile(path+".jpg", jpg.Bytes()[:jpg.Len()-2], 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := client.WirelessJPEG(t.Context()); err == nil {
+		t.Fatal("accepted truncated JPEG")
+	}
+	if err := os.WriteFile(path+".jpg", []byte("unknown option -j"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	legacy := NewWirelessADB("192.168.1.4:34455")
+	for range 2 {
+		_, data, err := legacy.WirelessJPEG(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := jpeg.Decode(bytes.NewReader(data)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	calls, err := os.ReadFile(path + ".calls")
+	if err != nil || bytes.Count(calls, []byte("probe")) != 3 {
+		t.Fatalf("unexpected JPEG probes: %q %v", calls, err)
+	}
+}
+
 func TestADBScreenClientAutoSetsAICOADBSerialForUniqueDevice(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("test shell script uses /bin/sh")

@@ -744,8 +744,10 @@ func drawMarkerRing(img *image.RGBA, centerX, centerY, radius, thickness int, c 
 	}
 }
 
+type baselineCaptureKey struct{}
+
 func (t *postActionScreenshotTool) captureBaseline(ctx context.Context) (string, []byte) {
-	baselineCtx, _ := WithToolError(ctx)
+	baselineCtx, _ := WithToolError(context.WithValue(ctx, baselineCaptureKey{}, true))
 	touchscreenRCALogf("post_action baseline start inner=%q", t.inner.Name())
 	output, err := t.screenshot.Call(baselineCtx, "{}")
 	if err != nil {

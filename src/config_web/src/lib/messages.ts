@@ -570,7 +570,7 @@ export const messages: Record<string, Record<string, string>> = {
     'config.apply_retry': 'Retry apply',
     'config.reboot_action': 'Restart device',
     'config.apply_reboot':
-      'USB/HID settings need a device restart. Other settings can apply without restarting.',
+      'Bluetooth HID settings need a device restart. Other settings can apply without restarting.',
     'config.saved': '[{{section}}] saved.',
     'config.editing': 'Editing [{{section}}], click Save after changes.',
     'config.cancelled': 'Cancelled changes to [{{section}}].',
@@ -602,13 +602,14 @@ export const messages: Record<string, Record<string, string>> = {
     'config.reboot_sent':
       'reboot command sent. Please wait for USB disconnect and re-enumeration before refreshing page.',
     'config.reboot_failed': 'Reboot failed.',
-    'config.hid_saved': 'USB HID configuration saved. Reboot the board for it to take effect.',
+    'config.hid_saved':
+      'Bluetooth HID configuration saved. Reboot the board for it to take effect.',
     'config.hid_hot_restart_avoided':
-      'Will not hot-restart or re-enumerate USB HID to avoid an inconsistent host USB session.',
+      'Reconnect Bluetooth after rebooting to use the new HID profile.',
     'config.hid_reboot_confirm':
-      'USB HID settings saved, requires reboot to take effect. Reboot now?',
+      'Bluetooth HID settings saved, requires reboot to take effect. Reboot now?',
     'config.hid_reboot_cancelled':
-      'Cancelled immediate reboot. Please reboot manually later, then verify USB HID after reboot.',
+      'Cancelled immediate reboot. Please reboot manually later, then verify Bluetooth HID after reboot.',
     'config.default_empty': 'Default: Empty',
     'config.default_value': 'Default: {{value}}',
     'config.fields.agent.input_mode.label': 'Voice mode',
@@ -664,7 +665,8 @@ export const messages: Record<string, Record<string, string>> = {
     'config.fields.hid.keyboard_layout.options.azerty': 'AZERTY',
     'config.fields.hid.keyboard_layout.options.qwertz': 'QWERTZ',
     'config.fields.hid.input_backend.label': 'Input backend',
-    'config.fields.hid.input_backend.options.hid': 'USB HID',
+    'config.fields.hid.input_backend.options.hid': 'Bluetooth HID',
+    'config.fields.hid.input_backend.options.wda': 'iOS · WebDriverAgent',
     'config.fields.hid.input_backend.options.adb': 'ADB',
     'config.fields.model.api_mode.label': 'Conversation API',
     'config.fields.model.api_mode.help':
@@ -853,7 +855,7 @@ export const messages: Record<string, Record<string, string>> = {
     'config.fields.ota.gateway_url.help':
       'HTTPS base URL for firmware and business package updates. Leave blank to use https://ota.aico.link.',
     'config.fields.hid.keyboard_layout.help':
-      'How the phone interprets the USB keyboard. Keep qwerty unless typed text comes out transposed; then switch the phone input language to match, save, and reboot the board.',
+      'How the phone interprets the Bluetooth keyboard. Keep qwerty unless typed text comes out transposed; then switch the phone input language to match, save, and reboot the board.',
     'config.fields.agent.context_prune_threshold.label': 'Historical prune threshold (fraction)',
     'config.fields.agent.context_prune_threshold.help':
       'Fraction of the usable model input budget that triggers cleanup of expired state and historical tool results, cleaning down to 6/7 of the trigger. Must be 0 or greater than 0 and less than 1; 0 uses 0.5. Capped at context_compaction_threshold so this cheap pass runs before the conversation summary.',
@@ -1048,6 +1050,9 @@ export const messages: Record<string, Record<string, string>> = {
       'Entering USB Loader mode does not erase data. Settings will be unavailable until the device boots normally again.',
     'advanced.reboot_recovery_started':
       'Recovery requested. This page reloads after the device boots normally.',
+    'lan.board_id': 'Verification code',
+    'lan.app_setup':
+      'In Aico App, open wireless settings and select Aico Link on the same Wi-Fi or enter its IP address. Compare the codes on both screens before entering the device password.',
     'lan.title': 'Local Network Access',
     'lan.on': 'On',
     'lan.off': 'Off',
@@ -2017,7 +2022,7 @@ export const messages: Record<string, Record<string, string>> = {
     'config.apply_unavailable': '暂时无法读取应用状态，尚未确认保存的配置是否已生效。',
     'config.apply_retry': '重试应用',
     'config.reboot_action': '重启设备',
-    'config.apply_reboot': 'USB/HID 设置需要重启设备，其他设置可在线应用。',
+    'config.apply_reboot': 'Bluetooth HID 设置需要重启设备，其他设置可在线应用。',
     'config.saved': '[{{section}}] 已保存。',
     'config.editing': '正在编辑 [{{section}}]，修改后请点击保存。',
     'config.cancelled': '已取消 [{{section}}] 的修改。',
@@ -2045,12 +2050,11 @@ export const messages: Record<string, Record<string, string>> = {
     'config.reboot_request_sent': '已发送重启请求，设备将重启。',
     'config.reboot_sent': 'reboot 命令已发送。请等待 USB 断开并重新枚举后再刷新页面。',
     'config.reboot_failed': '重启失败。',
-    'config.hid_saved': 'USB HID 配置已保存，需要重启板子后生效。',
-    'config.hid_hot_restart_avoided':
-      '为避免主机 USB 会话状态不一致，不会热重启或重新枚举 USB HID。',
-    'config.hid_reboot_confirm': 'USB HID 设置已保存，需要重启后生效。现在重启吗？',
+    'config.hid_saved': 'Bluetooth HID 配置已保存，需要重启板子后生效。',
+    'config.hid_hot_restart_avoided': '重启后请重新连接蓝牙以使用新的 HID 配置。',
+    'config.hid_reboot_confirm': 'Bluetooth HID 设置已保存，需要重启后生效。现在重启吗？',
     'config.hid_reboot_cancelled':
-      '已取消立即重启。请稍后手动执行 reboot，并在重启后验证 USB HID。',
+      '已取消立即重启。请稍后手动执行 reboot，并在重启后验证 Bluetooth HID。',
     'config.default_empty': '默认值：空',
     'config.default_value': '默认值：{{value}}',
     'config.fields.agent.input_mode.label': '语音模式',
@@ -2104,7 +2108,8 @@ export const messages: Record<string, Record<string, string>> = {
     'config.fields.hid.keyboard_layout.options.azerty': 'AZERTY',
     'config.fields.hid.keyboard_layout.options.qwertz': 'QWERTZ',
     'config.fields.hid.input_backend.label': '输入后端',
-    'config.fields.hid.input_backend.options.hid': 'USB HID',
+    'config.fields.hid.input_backend.options.hid': 'Bluetooth HID',
+    'config.fields.hid.input_backend.options.wda': 'iOS · WebDriverAgent',
     'config.fields.hid.input_backend.options.adb': 'ADB',
     'config.fields.model.api_mode.label': '对话接口',
     'config.fields.model.api_mode.help':
@@ -2284,7 +2289,7 @@ export const messages: Record<string, Record<string, string>> = {
     'config.fields.ota.gateway_url.help':
       '固件和业务包更新共用的 HTTPS 地址。留空使用 https://ota.aico.link。',
     'config.fields.hid.keyboard_layout.help':
-      '手机如何解释 USB 键盘。除非输入的文本出现错位，否则保持 qwerty；如出现错位，请先将手机输入语言切换为匹配的语言，再保存并重启板子。',
+      '手机如何解释 蓝牙键盘。除非输入的文本出现错位，否则保持 qwerty；如出现错位，请先将手机输入语言切换为匹配的语言，再保存并重启板子。',
     'config.fields.agent.context_prune_threshold.label': '历史上下文清理阈值（比例）',
     'config.fields.agent.context_prune_threshold.help':
       '上下文 token 数达到模型可用输入预算的该比例时，清理过期 state 和历史工具结果，并清理至触发值的 6/7。取值需为 0，或大于 0 且小于 1；设为 0 时使用 0.5。该值不会超过 context_compaction_threshold，以保证这个低成本清理先于对话压缩执行。',
@@ -2467,6 +2472,9 @@ export const messages: Record<string, Record<string, string>> = {
     'advanced.reboot_recovery_body':
       '设备将进入 USB 刷机模式（Loader），不会清除数据。重新正常启动前，设置页面将无法访问。',
     'advanced.reboot_recovery_started': '已请求进入恢复模式。正常启动后，页面会自动刷新。',
+    'lan.board_id': '设备验证码',
+    'lan.app_setup':
+      '在 Aico App 的无线设置中选择同一 Wi-Fi 下的 Aico Link，或手动输入 IP 地址。核对两端的验证码后，在手机上输入设备密码。',
     'lan.title': '局域网访问',
     'lan.on': '已开启',
     'lan.off': '已关闭',

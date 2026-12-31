@@ -351,3 +351,358 @@
 .debug-page .new-chat-btn {
   text-decoration: none;
 }
+body[data-ios-capture="true"] .debug-canvas canvas {
+  max-height: 72dvh;
+  width: auto;
+}
+body[data-page="ios-preview"] #toolsRoot {
+  display: grid;
+  height: 100dvh;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+.preview-heading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.preview-heading .topbar-title {
+  width: 190px;
+  white-space: nowrap;
+}
+.preview-details {
+  position: relative;
+  flex: none;
+}
+.preview-details summary {
+  border: 1px solid var(--line);
+  border-radius: 50%;
+}
+.preview-details summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.preview-details[open] summary,
+.preview-details summary:hover {
+  background: var(--panel-strong);
+  color: var(--accent);
+}
+.preview-popover {
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + 10px);
+  left: 0;
+  width: min(380px, 100vw - 32px);
+  max-height: min(65dvh, 100dvh - 132px);
+  overflow-y: auto;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--panel);
+  box-shadow: var(--shadow-popover);
+  font:
+    13px/1.55 system-ui,
+    sans-serif;
+  color: var(--muted-strong);
+}
+.preview-popover h2 {
+  margin: 0;
+  font-size: 14px;
+}
+.preview-popover h2,
+.preview-popover strong,
+.preview-popover dd {
+  color: var(--text);
+}
+.preview-popover p {
+  margin: 10px 0 0;
+}
+.preview-popover dl {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 6px 12px;
+  margin: 12px 0 0;
+}
+.preview-popover dd {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  margin: 0;
+}
+.ios-preview {
+  display: grid;
+  grid-template-rows: auto minmax(120px, 1fr) auto;
+  gap: 12px;
+  width: 100%;
+  min-width: 0;
+  max-width: 1500px;
+  margin: 0 auto;
+  padding: 12px 24px 16px;
+  color: var(--muted-strong);
+  font-size: 13px;
+}
+.ios-toolbar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(230px, 30%, 345px) 140px;
+  align-items: center;
+  gap: 12px;
+}
+.ios-toolbar .debug-check {
+  min-width: 0;
+  margin: 0;
+}
+.ios-toolbar .debug-check span,
+.preview-readout span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.preview-stream,
+.preview-readout {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 12px;
+}
+.preview-stream summary {
+  border-radius: var(--radius-md);
+}
+.preview-stream .preview-popover {
+  width: min(320px, 100vw - 32px);
+}
+.preview-readout {
+  flex: 1;
+  font-variant-numeric: tabular-nums;
+}
+.preview-readout span:first-child {
+  flex: 0 1 144px;
+  color: var(--text);
+  font-weight: 600;
+}
+.preview-readout span + span {
+  flex: 0 0 auto;
+  padding-left: 12px;
+  border-left: 1px solid var(--line);
+  font:
+    12px ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+}
+.preview-readout span:nth-child(2) {
+  width: 100px;
+}
+.preview-readout span:nth-child(3) {
+  width: 78px;
+  text-align: right;
+}
+.ios-preview .debug-button {
+  margin: 0;
+  white-space: nowrap;
+}
+.ios-stage {
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  container-type: size;
+  background: #080a0c;
+  border-radius: var(--radius-md);
+  color: #c0cad6;
+}
+.ios-stage canvas {
+  display: block;
+  max-height: 100cqh;
+  max-width: 100cqw;
+}
+.ios-stage canvas.interactive {
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+.ios-stage canvas:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.ios-actions {
+  display: grid;
+  grid-template-columns: auto auto minmax(196px, 320px) auto auto minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+}
+.ios-actions form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  padding-inline: 8px;
+}
+.ios-actions input {
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--panel);
+  color: var(--text);
+}
+.ios-actions input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.ios-actions input:disabled {
+  opacity: 0.5;
+}
+.preview-feedback {
+  display: grid;
+  align-items: safe center;
+  height: 36px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  line-height: 17px;
+  text-align: right;
+}
+.ios-surface {
+  position: relative;
+  max-width: 100%;
+  line-height: 0;
+}
+.ios-finger {
+  position: absolute;
+  pointer-events: none;
+  transform: translate(-50%, -50%);
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: rgba(36, 147, 255, 0.55);
+  border: 2px solid white;
+  box-shadow: 0 1px 6px #0009;
+}
+
+@media (max-width: 940px) {
+  .ios-preview {
+    gap: 8px;
+    padding: 8px 16px 12px;
+  }
+  .ios-actions {
+    grid-template-columns: auto auto minmax(0, 1fr) auto auto;
+  }
+  .preview-feedback {
+    grid-column: 1 / -1;
+    text-align: center;
+  }
+  .ios-toolbar {
+    grid-template-columns: minmax(0, 1fr) 140px;
+    gap: 8px;
+  }
+  .preview-stream {
+    grid-column: 1 / -1;
+  }
+}
+@media (max-width: 650px) {
+  .preview-heading .preview-popover {
+    position: fixed;
+    top: 60px;
+    left: 12px;
+    width: calc(100vw - 24px);
+  }
+  .ios-preview {
+    padding: 8px 12px;
+  }
+  .ios-actions {
+    grid-template-columns: 1fr 1.9fr 1.5fr 1fr;
+    gap: 6px;
+  }
+  .ios-actions form {
+    grid-row: 2;
+    grid-column: 1 / -1;
+    padding: 0;
+    gap: 6px;
+  }
+  .ios-preview .debug-button {
+    padding: 8px 6px;
+  }
+  .ios-toolbar {
+    grid-template-columns: minmax(0, 1fr) 120px;
+  }
+  .ios-toolbar .debug-check {
+    font-size: 12px;
+    gap: 4px;
+  }
+  .preview-readout,
+  .preview-stream {
+    gap: 8px;
+    font-size: 12px;
+  }
+  .preview-readout span + span {
+    padding-left: 8px;
+    font-size: 11px;
+  }
+  .preview-readout span:nth-child(2) {
+    width: 84px;
+  }
+  .preview-readout span:nth-child(3) {
+    width: 62px;
+  }
+}
+@media (min-width: 651px) and (max-height: 520px) {
+  body[data-page="ios-preview"] .topbar {
+    min-height: 48px;
+  }
+  .ios-preview {
+    gap: 6px;
+    padding-block: 6px;
+  }
+  .ios-toolbar {
+    grid-template-columns: minmax(0, 1fr) 28% 132px;
+  }
+  .preview-stream {
+    grid-column: auto;
+  }
+}
+@media (max-width: 410px) {
+  .preview-heading .topbar-title {
+    width: 160px;
+  }
+  body[data-page="ios-preview"] .topbar {
+    padding: 0 10px;
+    gap: 4px;
+  }
+  .preview-heading {
+    gap: 6px;
+  }
+  .ios-preview {
+    padding-inline: 8px;
+  }
+  .ios-actions .debug-button {
+    font-size: 11px;
+  }
+}
+@media (max-width: 365px),
+  (min-width: 651px) and (max-width: 760px) and (max-height: 520px) {
+  .preview-readout span:nth-child(2) {
+    display: none;
+  }
+}
+.wda-alert {
+  display: grid;
+  gap: 10px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  color: var(--text);
+}
+.wda-alert p {
+  white-space: pre-line;
+  margin: 0;
+}
+.wda-alert button {
+  white-space: normal;
+  height: auto;
+}
+.ios-stage {
+  position: relative;
+}
+.ios-stage > .wda-alert {
+  position: absolute;
+  z-index: 3;
+  width: min(360px, 92%);
+  max-height: 94%;
+  box-shadow: 0 8px 48px #0008;
+}
