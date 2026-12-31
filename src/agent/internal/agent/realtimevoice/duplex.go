@@ -28,6 +28,7 @@ type duplexSession struct {
 	closeSession    sync.Once
 	clock           sync.WaitGroup
 	inputBytesPerMS int64
+	onAudioSent     func(int) // Successful PCM bytes, including clock fill.
 	inputMu         sync.Mutex
 	nextFill        time.Time
 }
@@ -67,7 +68,11 @@ func (s *duplexSession) SendAudio(ctx context.Context, pcm []byte) error {
 }
 
 func (s *duplexSession) appendAudio(ctx context.Context, pcm []byte) error {
-	return s.writeJSON(ctx, map[string]string{"type": "session.input_audio.append", "audio": base64.StdEncoding.EncodeToString(pcm)})
+	err := s.writeJSON(ctx, map[string]string{"type": "session.input_audio.append", "audio": base64.StdEncoding.EncodeToString(pcm)})
+	if err == nil && s.onAudioSent != nil {
+		s.onAudioSent(len(pcm))
+	}
+	return err
 }
 
 // Live duplex advances text and delegated-result inference on its input

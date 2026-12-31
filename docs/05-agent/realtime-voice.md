@@ -488,6 +488,31 @@ A receipt means Qwen accepted the result, not that it spoke. Compare the
 receipt's `start_ms` with subsequent `Qwen Live output transcript` entries
 on the session timeline.
 
+To investigate Qwen Live throttling, check the Agent log on the device.
+Timestamps are UTC.
+
+```sh
+grep -E 'qwen_live_(upgrade_error|error|usage|closed)|session ended:' /userdata/agent/log/agent.log | tail -30
+```
+
+`qwen_live_upgrade_error` records the HTTP status and any retry or rate
+limit headers on a rejected WebSocket upgrade. For an established connection,
+match `qwen_live_error` to the original `session ended` message. Check
+`error_code`, `error_param`, `error_metric` and `error_limit` when supplied.
+Use the session, request and event IDs to correlate the incident with
+Model Studio. A generic `Throttling` response alone cannot identify the limit.
+
+The first usage snapshot and at most one per minute thereafter appear as
+`qwen_live_usage`. Errors and `qwen_live_closed` also include the latest
+cumulative usage and its age, when available. `usage_*_tokens` appears only
+when supplied by the provider. `context_usage_ratio` measures context occupancy
+and has its own sample age, `context_age_ms`. The `_60s` fields cover the current
+connection in one-second buckets. Audio duration includes input clock fill
+and quiet output frames before playback filtering. `sent_text_tokens_est_60s`
+estimates only text items, progress and commentary sent to the provider.
+`instructions_tokens_est` covers the initial instructions separately.
+Check account-wide RPM, TPM and concurrency in Model Studio at the same time.
+
 Speech and tool or background-task execution can overlap in one response, so
 the realtime instructions require an outcome-claim gate: before a result showing
 the actual outcome is available, the model may only acknowledge that it is

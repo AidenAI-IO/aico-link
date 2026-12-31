@@ -314,6 +314,28 @@ func TestQwenLivePreviewClientSession(t *testing.T) {
 	}
 }
 
+func TestQwenTrafficWindow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d := qwenDiagnostics{start: time.Now()}
+		d.record(qwenTraffic{items: 1, textTokens: 400})
+		time.Sleep(59 * time.Second)
+		d.record(qwenTraffic{audioFrames: 2, inputBytes: 640, textTokens: 8})
+		if got := d.recent(); got.items != 1 || got.textTokens != 408 {
+			t.Fatalf("lost traffic inside the window: %+v", got)
+		}
+		time.Sleep(time.Second)
+		d.record(qwenTraffic{commentary: 1, textTokens: 5})
+		want := qwenTraffic{audioFrames: 2, inputBytes: 640, commentary: 1, textTokens: 13}
+		if got := d.recent(); got != want {
+			t.Fatalf("after reusing first bucket: got %+v, want %+v", got, want)
+		}
+		time.Sleep(time.Minute)
+		if got := d.recent(); got != (qwenTraffic{}) {
+			t.Fatalf("traffic after idle minute: %+v", got)
+		}
+	})
+}
+
 func TestQwenLiveDuplexTranscriptOrder(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := &qwenSession{

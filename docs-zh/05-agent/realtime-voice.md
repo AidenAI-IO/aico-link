@@ -357,6 +357,27 @@ Qwen Live 分别发送输入和输出转写流，不提供明确的回复边界�
 的 `client_event_id`。回执只表示 Qwen 已受理结果，不表示已播报。可对照回执的
 `start_ms` 和同一会话时间线上后续的 `Qwen Live output transcript` 日志。
 
+排查 Qwen Live 限流时，在设备上查看 Agent 日志。时间戳使用 UTC。
+
+```sh
+grep -E 'qwen_live_(upgrade_error|error|usage|closed)|session ended:' /userdata/agent/log/agent.log | tail -30
+```
+
+WebSocket 握手被拒绝时，`qwen_live_upgrade_error` 记录 HTTP 状态码以及服务端返回的
+重试和限流响应头。连接建立后，将 `qwen_live_error` 与原有的 `session ended`
+报错对照，查看服务端是否提供了 `error_code`、`error_param`、`error_metric` 和
+`error_limit`。可用会话、请求和事件 ID 与百炼侧记录核对。仅凭通用的
+`Throttling` 无法确定触发了哪项限制。
+
+收到首个用量快照时记录 `qwen_live_usage`，之后每分钟最多记录一次。
+报错和 `qwen_live_closed` 也会附上最近一次收到的累计用量及距今时间（如有）。
+仅在服务端提供时记录 `usage_*_tokens`。`context_usage_ratio` 表示上下文占用比例，
+`context_age_ms` 单独记录该样本距今的毫秒数。后缀为 `_60s` 的字段按秒统计当前连接
+最近一分钟的数据。音频传输时长包含上行补发的静音帧和播放前被滤除的下行静音帧。
+`sent_text_tokens_est_60s` 仅估算已发送的文字消息、任务进度和回传结果的 Token 数，
+`instructions_tokens_est` 单独估算初始指令。账号级 RPM、TPM 和并发数需在
+百炼侧按同一时间段核对。
+
 在同一个回复中，语音和工具或后台任务的执行可能重叠，因此实时指令要求一道结果声明
 门槛：在能体现实际结果的结果可用之前，模型只能确认自己正在处理请求；之后必须依据该
 证据报告成功或失败。只表明工作已被接受、已排队或已开始的工具结果不算数。工具错误则

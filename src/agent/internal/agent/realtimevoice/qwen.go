@@ -9,7 +9,9 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"time"
 
+	"aico-agent/internal/agent/tokencounter"
 	"aico-agent/internal/logging"
 	"aico-agent/internal/providerretry"
 
@@ -124,6 +126,7 @@ func (p QwenProvider) Open(ctx context.Context, cfg SessionConfig) (Session, err
 	header.Set("Authorization", bearer(cfg.APIKey))
 	conn, resp, err := providerretry.Dial(ctx, dialer, endpoint, header)
 	if err != nil {
+		logQwenUpgradeError(profile, resp, err)
 		return nil, dialError("qwen live", resp, err)
 	}
 	transport := newJSONWebSocketTransport(conn, "qwen live", p.EventBuffer)
@@ -131,6 +134,12 @@ func (p QwenProvider) Open(ctx context.Context, cfg SessionConfig) (Session, err
 		duplexSession: newDuplexSession(transport, "Qwen Live"),
 		seenEvents:    make(map[string]bool),
 		profile:       profile,
+	}
+	s.diagnostics.start = time.Now()
+	s.diagnostics.upgradeID = qwenRequestID(resp)
+	s.diagnostics.instructionTokens = tokencounter.EstimateTextTokens(cfg.Instructions)
+	s.onAudioSent = func(n int) {
+		s.diagnostics.record(qwenTraffic{audioFrames: 1, inputBytes: n})
 	}
 	if profile.operationIDs {
 		s.seenOperations = make(map[string]bool)
@@ -144,6 +153,7 @@ func (p QwenProvider) Open(ctx context.Context, cfg SessionConfig) (Session, err
 type qwenSession struct {
 	*duplexSession
 	profile        qwenLiveProfile
+	diagnostics    qwenDiagnostics
 	seenEvents     map[string]bool
 	seenOperations map[string]bool
 }
@@ -179,7 +189,11 @@ func (p qwenLiveProfile) sessionUpdate(cfg SessionConfig) map[string]any {
 }
 
 func (s *qwenSession) SendText(ctx context.Context, text string) error {
-	return s.sendItem(ctx, contextItemPayload(ContextItem{Type: "message", Role: "user", Content: text}))
+	err := s.sendItem(ctx, contextItemPayload(ContextItem{Type: "message", Role: "user", Content: text}))
+	if err == nil {
+		s.diagnostics.record(qwenTraffic{items: 1, textTokens: tokencounter.EstimateTextTokens(text)})
+	}
+	return err
 }
 
 // Live responds to session.item.create automatically. response.create is
@@ -202,6 +216,13 @@ func (s *qwenSession) SendCommentary(ctx context.Context, content, status, id st
 	if err := s.writeJSON(ctx, frame); err != nil {
 		return nil, err
 	}
+	traffic := qwenTraffic{textTokens: tokencounter.EstimateTextTokens(content)}
+	if status == "in_progress" {
+		traffic.progress = 1
+	} else {
+		traffic.commentary = 1
+	}
+	s.diagnostics.record(traffic)
 	logging.Infof("agent", "realtime", "Qwen Live %s: event_id=%s delegation_id=%s status=%s", frame["type"], eventID, id, status)
 	return []string{eventID}, nil
 }
@@ -285,17 +306,30 @@ func (s *qwenSession) translate(body []byte) []Event {
 		return []Event{{Kind: EventError, Error: fmt.Errorf("qwen live: decode event: %w", err)}}
 	}
 	switch frame.Type {
+	case "session.created":
+		s.diagnostics.sessionID = frame.Session.ID
 	case "session.updated":
+		if frame.Session.ID != "" {
+			s.diagnostics.sessionID = frame.Session.ID
+		}
 		if frame.Session.Delegation.Type != "client" {
 			return []Event{{Kind: EventError, Error: errors.New("qwen live: server did not enable client delegation")}}
 		}
 		return []Event{{Kind: EventReady, SessionID: frame.Session.ID}}
+	case "session.usage.updated":
+		s.observeUsage(body, false)
 	case "session.thinking.appended", "session.commentary.appended":
 		// Receipt means accepted, not spoken. It does not request a response.
 		logging.Infof("agent", "realtime", "Qwen Live %s: client_event_id=%s start_ms=%.0f end_ms=%.0f", frame.Type, frame.ClientEventID, frame.StartMS, frame.EndMS)
 		return liveCommentaryReceipt(frame.Type, frame.ClientEventID)
 	case "session.input_transcript.delta", "session.output_transcript.delta", "session.output_audio.delta":
-		return duplexDelta(frame.Type, frame.Delta, int(frame.StartMS), int(frame.EndMS))
+		events := duplexDelta(frame.Type, frame.Delta, int(frame.StartMS), int(frame.EndMS))
+		for _, event := range events {
+			if event.Kind == EventAudio {
+				s.diagnostics.record(qwenTraffic{outputBytes: len(event.PCM)})
+			}
+		}
+		return events
 	case "session.delegation.created", "session.delegation.update", "session.delegation.get", "session.delegation.cancel", "session.delegation.cancelled":
 		if !validQwenID(frame.DelegationID) || s.seenEvents[frame.EventID] {
 			return nil
@@ -340,8 +374,11 @@ func (s *qwenSession) translate(body []byte) []Event {
 		logging.Infof("agent", "realtime", "Qwen Live delegation created: event_id=%s delegation_id=%s supplement=%t", frame.EventID, d.ID, d.Supplement)
 		return []Event{{Kind: EventDelegationCreated, Delegation: d, ItemID: frame.EventID}}
 	case "session.closed":
+		s.observeUsage(body, true)
+		s.logDiagnostics("qwen_live_closed", logging.Info, logging.Field{Key: "reason", Value: qwenTag(frame.Reason)})
 		return []Event{{Kind: EventClosed}}
 	case "error":
+		s.logDiagnostics("qwen_live_error", logging.Error, qwenErrorFields(body)...)
 		return []Event{{Kind: EventError, Error: providerServerError(body, frame.Error.Message)}}
 	}
 	return nil
