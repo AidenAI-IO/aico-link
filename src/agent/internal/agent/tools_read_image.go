@@ -31,6 +31,8 @@ const (
 	// the controller's memory, checked from the header before decoding.
 	readImageMaxPixels   = 40_000_000
 	readImageJPEGQuality = 85
+
+	readImageCoordinateGuidance = "A saved screenshot may be stale. If device input is available, first confirm the image shows the current full screen, then convert image pixels to normalized device coordinates (0–1000 on each axis)."
 )
 
 // ReadImageTool shows the model an image file on the controller. The
@@ -48,7 +50,7 @@ func (t *ReadImageTool) Description() string {
 	return "View an image file such as an uploaded photo or chart by absolute path under /tmp or " + sharedFilesDir() + ". " +
 		"Input: {\"path\": \"/tmp/chart.jpg\"}. Supports PNG, JPEG, and GIF (first frame). " +
 		"The tool result is ok, and the image arrives in a follow-up state message, scaled down if its longer side exceeds " + fmt.Sprint(readImageMaxEdge) + " px. " +
-		"This file does not show the live display. Do not use its coordinates for device input."
+		readImageCoordinateGuidance
 }
 
 func (t *ReadImageTool) ArgsSchema() map[string]any {
@@ -249,17 +251,15 @@ func scaleImageBox(src image.Image, width, height int) *image.RGBA {
 	return dst
 }
 
-// readImageObservationCaption introduces a read_image result. It names the
-// file and states that it is not the connected display, so the model does not
-// take touch coordinates from it.
+// Keep the file path and any rescaling visible alongside the image.
 func readImageObservationCaption(observation string) string {
 	var result readImageResult
 	_ = json.Unmarshal([]byte(observation), &result)
-	caption := fmt.Sprintf("This image shows the file %s returned by read_image. It is not the connected display. Do not use its coordinates for device input.", result.Path)
+	caption := fmt.Sprintf("This image shows the file %s returned by read_image.", result.Path)
 	if result.SourceWidth > 0 && (result.SourceWidth != result.Width || result.SourceHeight != result.Height) {
 		caption += fmt.Sprintf(" The original is %dx%d px, shown scaled to %dx%d px.", result.SourceWidth, result.SourceHeight, result.Width, result.Height)
 	}
-	return caption
+	return caption + " " + readImageCoordinateGuidance
 }
 
 // readImageToolContent is the tool result kept in the transcript for a

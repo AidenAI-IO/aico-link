@@ -146,12 +146,12 @@ func TestReadImageToolReturnsImageObservation(t *testing.T) {
 		t.Fatalf("followups = %#v", followups)
 	}
 	caption, _ := followups[0].Parts[0].(llms.TextContent)
-	if !strings.Contains(caption.Text, "the file "+large) || !strings.Contains(caption.Text, "not the connected display") ||
-		!strings.Contains(caption.Text, "3200x1600") {
+	if !strings.Contains(caption.Text, large) || !strings.Contains(caption.Text, "3200x1600") ||
+		!strings.Contains(caption.Text, "1568x784") {
 		t.Fatalf("caption = %q", caption.Text)
 	}
 
-	// The file is not the display: touch coordinates must not follow its size.
+	// Opening a saved image must not change the live display dimensions.
 	state := &screen.ScreenState{}
 	newScreenToolResultObserver(state)(context.Background(), ToolCall{Spec: NewToolSpec(tool)}, ToolResult{Output: observation})
 	if _, _, ok := state.ScreenshotDimensions(); ok {
