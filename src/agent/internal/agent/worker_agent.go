@@ -255,7 +255,7 @@ func (r *Runtime) runWorker(ctx context.Context, req RunRequest) (result RunResu
 			return RunResult{}, errors.New("missing task checkpoint")
 		}
 		conversation = append(conversation, prior...)
-		input = "Continue the original task using the saved conversation. Do not repeat completed actions. Verify uncertain outcomes first; ask the user if you cannot verify."
+		input = task.HistoryContinuationPrompt()
 	} else if task.Resume != nil {
 		conversation = append(conversation, r.workerTranscript(task.Resume.TaskID)...)
 	}
@@ -275,14 +275,14 @@ func (r *Runtime) runWorker(ctx context.Context, req RunRequest) (result RunResu
 	if episode != nil && episode.store != nil && episode.startErr == nil {
 		dir := episode.store.episodeDir(TaskEpisode{ID: episode.ID(), StartedAt: episode.startedAt.Format(time.RFC3339Nano)})
 		path := filepath.Join(dir, checkpointName)
-		loop.beforeWorkerTool = func() error {
+		loop.invalidateCheckpoint = func() (bool, error) {
 			err := os.Remove(path)
 			if os.IsNotExist(err) {
-				return nil
+				return false, nil
 			}
-			return err
+			return err == nil, err
 		}
-		loop.afterWorkerTool = func() {
+		loop.saveCheckpoint = func() {
 			list := cm.MessageListDump().Messages
 			if len(list) > 0 && list[0].Role == messages.MessageRoleSystem {
 				list = list[1:]
@@ -295,7 +295,7 @@ func (r *Runtime) runWorker(ctx context.Context, req RunRequest) (result RunResu
 				r.logger.Warn("save task checkpoint: %v", err)
 			}
 		}
-		loop.afterWorkerTool()
+		loop.saveCheckpoint()
 		defer func() {
 			if runErr == nil {
 				_ = os.Remove(path)

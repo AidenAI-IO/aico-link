@@ -302,9 +302,26 @@ func (q *historyQueue) Submit(req agenttask.Request) (agenttask.Task, error) {
 func TestAgentTaskHistoryContinue(t *testing.T) {
 	plane := NewFilesystemMemoryPlane(t.TempDir(), DefaultMemoryExtractionConfig(), nil)
 	rt := &Runtime{memoryPlane: plane, models: &testModelResolver{model: &scriptedModel{responses: []*llms.ContentResponse{toolCallResponse("lookup", "lookup", `{}`)}}}}
-	req := agenttask.Request{Kind: agenttask.KindBackground, Prompt: "Find my order", Tools: []agenttask.Tool{agenttask.Bind(workerTool{name: "lookup", description: "Read order", schema: objectArgsSchema(nil), call: func(context.Context, string) (string, error) { return "order-456", nil }})}}
-	if _, err := rt.RunWorker(t.Context(), "task_order", RunRequest{Worker: &req, Input: req.Prompt}); err == nil {
-		t.Fatal("expected model failure")
+	var lookedUp, steered bool
+	req := agenttask.Request{Kind: agenttask.KindBackground, Prompt: "Find my order", Tools: []agenttask.Tool{agenttask.Bind(workerTool{
+		name: "lookup", description: "Read order", schema: objectArgsSchema(nil),
+		call: func(context.Context, string) (string, error) {
+			lookedUp = true
+			return "order-456", nil
+		},
+	})}}
+	const correction = "Only check the delivery date."
+	if _, err := rt.RunWorker(t.Context(), "task_order", RunRequest{
+		Worker: &req, Input: req.Prompt,
+		SteerProvider: func(context.Context) (RunSteerMessage, bool) {
+			if !lookedUp || steered {
+				return RunSteerMessage{}, false
+			}
+			steered = true
+			return RunSteerMessage{Content: correction}, true
+		},
+	}); err == nil || !steered {
+		t.Fatal("expected model failure after accepting the steer")
 	}
 	server := &Server{runtime: rt, episodeStore: plane.episodes}
 	queue := &historyQueue{}
@@ -334,11 +351,21 @@ func TestAgentTaskHistoryContinue(t *testing.T) {
 	}
 	model := &workerReplayModel{scriptedModel: &scriptedModel{responses: []*llms.ContentResponse{contentResponse("Order shipped.")}}}
 	rt.models = &testModelResolver{model: model}
+	// A queued goal replacement changes the request before the runner starts.
+	next.Prompt = "Check the tracking number instead."
 	if _, err := rt.RunWorker(t.Context(), next.ID, RunRequest{Worker: &next.Request, Input: next.Prompt}); err != nil {
 		t.Fatal(err)
 	}
 	if len(model.messages) != 1 || !runtimeModelCallToolResponseContains(model.messages[0], "order-456") {
 		t.Fatal("model lost completed lookup")
+	}
+	if !runtimeModelCallContains(model.messages[0], correction) {
+		t.Error("continuation lost the accepted steer")
+	}
+	turn := model.messages[0]
+	last := turn[len(turn)-1:]
+	if !runtimeModelCallContains(last, next.Prompt) || !runtimeModelCallContains(last, "no longer authoritative") || !runtimeModelCallContains(last, "Do not repeat") {
+		t.Errorf("queued goal update missing from continuation: %v", last)
 	}
 	queue.tasks = nil
 	var page taskHistoryPage

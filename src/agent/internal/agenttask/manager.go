@@ -476,6 +476,7 @@ type DeviceStep struct {
 type Request struct {
 	// HistoryID groups continuation attempts without reusing a live task ID.
 	HistoryID         string        `json:"history_id,omitempty"`
+	HistoryGoal       string        `json:"-"`
 	HistoryTranscript []byte        `json:"-"`
 	FirstStep         *DeviceStep   `json:"-"`
 	Kind              Kind          `json:"kind,omitempty"`
@@ -1614,6 +1615,7 @@ func (m *Manager) finishLocked(item *entry, status Status, result, taskError str
 func (m *Manager) applyFinishLocked(item *entry, task Task) {
 	m.lastFinished = m.now()
 	task.HistoryTranscript = nil
+	task.HistoryGoal = ""
 	item.task = task
 	item.finishing = false
 	item.pendingSteer = nil
@@ -1748,6 +1750,17 @@ func sortTerminalTasks(tasks []Task) {
 		}
 		return strings.Compare(a.ID, b.ID)
 	})
+}
+
+// HistoryContinuationPrompt uses the goal as of dispatch. Without a queued
+// edit, the latest steer in the transcript still takes precedence over the
+// episode's initial goal, including on repeated continuations.
+func (req Request) HistoryContinuationPrompt() string {
+	const instruction = "Continue from the saved conversation, following the latest instruction. Do not repeat completed actions. Verify uncertain outcomes first; ask the user if you cannot verify."
+	if strings.TrimSpace(req.Prompt) == strings.TrimSpace(req.HistoryGoal) {
+		return instruction
+	}
+	return instruction + "\n\n" + formatUpdatedTaskPrompt(req.HistoryGoal, req.Prompt)
 }
 
 func formatUpdatedTaskPrompt(oldPrompt, newPrompt string) string {

@@ -488,6 +488,7 @@ func (s *Server) resumeHistory(w http.ResponseWriter, id string, index episodeIn
 		}
 		req := s.runtime.BackgroundWorkerRequest(episode.UserGoal)
 		req.HistoryID = id
+		req.HistoryGoal = episode.UserGoal
 		req.HistoryTranscript = prior
 		task, err := queue.Submit(req)
 		if err != nil {

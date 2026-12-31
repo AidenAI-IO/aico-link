@@ -126,11 +126,12 @@ type AgentLoop struct {
 	deferredRecall func() string
 	// onTakeover runs before a run hands over to the user.
 	onTakeover func()
-	// Invalidate the previous checkpoint before a tool can change external state.
-	beforeWorkerTool func() error
-	afterWorkerTool  func()
-	verifyOnly       bool
-	loopReview       *workerLoopReview
+	// A checkpoint must never predate an accepted steer or an unresolved tool.
+	// Invalidation reports whether the run was resumable before the change.
+	invalidateCheckpoint func() (bool, error)
+	saveCheckpoint       func()
+	verifyOnly           bool
+	loopReview           *workerLoopReview
 	// VerifyModel handles read-only post-action verification turns for single
 	// preplanned voice inputs (verifyOnly=true) with minimized reasoning.
 	VerifyModel llms.Model
@@ -667,8 +668,8 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 	if singleInput && l.firstStepMayBeDeterministic() {
 		toolCtx = context.WithValue(toolCtx, deterministicStepKey{}, true)
 	}
-	if l.beforeWorkerTool != nil {
-		if err := l.beforeWorkerTool(); err != nil {
+	if l.invalidateCheckpoint != nil {
+		if _, err := l.invalidateCheckpoint(); err != nil {
 			return "", iterationContinue, err
 		}
 	}
@@ -789,8 +790,8 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 		}
 		appendErr = appendToolExecutionMessages(llmExecutor, parser, toolCallMessage, toolExecution.Step, prepared, transcriptUnexecuted, followup...)
 	}
-	if l.afterWorkerTool != nil && appendErr == nil && toolExecution.Error == nil && !prepared.IsError && name != toolFinish {
-		l.afterWorkerTool()
+	if l.saveCheckpoint != nil && appendErr == nil && toolExecution.Error == nil && !prepared.IsError && name != toolFinish {
+		l.saveCheckpoint()
 	}
 	if err := ctx.Err(); err != nil {
 		if appendErr != nil {
@@ -1233,6 +1234,16 @@ func (l *AgentLoop) persistSteer(ctx context.Context, executor *executor.LLMExec
 		l.loopReview.resetGoal(steer.Content)
 	}
 
+	// Invalidate before accepting the steer: a failed append or save must not
+	// leave the old goal resumable. Never revive an interrupted tool call.
+	var resumable bool
+	if l.invalidateCheckpoint != nil {
+		var err error
+		resumable, err = l.invalidateCheckpoint()
+		if err != nil {
+			return err
+		}
+	}
 	// Persist the interrupt notice and new instruction together. The
 	// instruction keeps its send time, which can be earlier than when the loop
 	// picks it up, so a summary resolves its relative dates correctly.
@@ -1248,6 +1259,9 @@ func (l *AgentLoop) persistSteer(ctx context.Context, executor *executor.LLMExec
 		return err
 	}
 
+	if resumable && l.saveCheckpoint != nil {
+		l.saveCheckpoint()
+	}
 	if l.conact != nil {
 		l.conact.rebase(manager)
 		l.conact.beginInput(appended.Messages)
