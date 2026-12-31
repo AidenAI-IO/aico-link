@@ -476,3 +476,55 @@ func TestProactiveFeedManualRunRetriesDroppedMaterial(t *testing.T) {
 		t.Fatalf("outcome = %q, want committed", runs[0].Outcome)
 	}
 }
+
+func TestProactiveFeedClearForgetsTheDebugHistoryAndAPendingManualRun(t *testing.T) {
+	h := newFeedHarness(t)
+	h.runManual(false)
+	if _, err := h.store.Publish(stagedFeedItem("Trip")); err != nil {
+		t.Fatal(err)
+	}
+	h.service.deliver(context.Background(), h.cfg)
+	evaluation := h.service.debug.summaries(feedDebugEvaluation)
+	if len(evaluation) != 1 || !evaluation[0].HasMaterial || len(h.service.debug.summaries(feedDebugDelivery)) != 1 {
+		t.Fatal("the runs to clear were not recorded")
+	}
+	if err := h.service.RequestRun(true); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.service.Clear(); err != nil {
+		t.Fatal(err)
+	}
+	// The runs came from the conversation, memory and phone data the reset
+	// removed.
+	snapshot := h.service.debugSnapshot()
+	if len(snapshot.Evaluations) != 0 || len(snapshot.Deliveries) != 0 {
+		t.Fatalf("evaluations = %d deliveries = %d, want none after a clear", len(snapshot.Evaluations), len(snapshot.Deliveries))
+	}
+	if _, ok := h.service.debug.detail(evaluation[0].ID); ok {
+		t.Fatal("the run detail with its material is still served after a clear")
+	}
+	// A run requested before the clear must not skip the wait it sets.
+	if snapshot.Runtime.ManualPending {
+		t.Fatal("a clear kept the pending manual run")
+	}
+	evals := h.evals
+	h.service.maybeEvaluate()
+	h.service.wg.Wait()
+	if h.evals != evals {
+		t.Fatal("the manual run requested before the clear still started")
+	}
+}
+
+func TestFeedDebugDetailIsACopy(t *testing.T) {
+	log := &feedDebugLog{now: time.Now}
+	trace := log.start(feedDebugEvaluation, "run", nil)
+	trace.setMaterial(map[string]string{"a": "b"})
+	trace.call(feedCallerModel, "web_search", "", "https://example.com/a", nil, time.Now())
+	detail, _ := log.detail("run")
+	detail.Material[0] = 'x'
+	detail.Calls[0].URLs[0] = "changed"
+	kept, _ := log.detail("run")
+	if string(kept.Material) != `{"a":"b"}` || kept.Calls[0].URLs[0] != "https://example.com/a" {
+		t.Fatalf("material = %s urls = %v, want the log unchanged by edits to a detail", kept.Material, kept.Calls[0].URLs)
+	}
+}

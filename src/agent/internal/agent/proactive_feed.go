@@ -579,12 +579,16 @@ func (s *proactiveFeedService) updateLocked(fn func(*feed.RunState)) {
 }
 
 // Clear removes every item and the evaluation progress and cancels a running
-// evaluation. The next regular check is a tick interval away.
+// evaluation. The next regular check is a tick interval away, even for a
+// manual run requested before. The debug history goes too: its material, tool
+// calls and items came from the data being reset.
 func (s *proactiveFeedService) Clear() error {
 	err := s.replaceFeed(func() error {
 		return errors.Join(s.store.Clear(), s.saveStateLocked(feed.RunState{LastTickAt: s.now()}))
 	})
+	s.debug.reset()
 	s.mu.Lock()
+	s.manual = nil
 	// Only the loop changes the wake-up: a cancel here could hit one it just
 	// armed. Forgetting the time makes its next step replace the wake-up, or
 	// cancel it when the feed is disabled.

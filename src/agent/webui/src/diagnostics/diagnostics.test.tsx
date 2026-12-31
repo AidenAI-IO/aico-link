@@ -449,6 +449,36 @@ describe("diagnostic views", () => {
     expect(attempts).toBe(2);
     expect(screen.getByText("collecting material")).toBeTruthy();
   });
+  it("names yesterday by the calendar across a daylight-saving change", async () => {
+    const zone = process.env.TZ;
+    process.env.TZ = "America/New_York";
+    try {
+      // 00:30 on March 9, 2026, the day after clocks went forward: 24 hours
+      // earlier is March 7, but noon on March 8 is still yesterday.
+      const snapshot = {
+        ...feedSnapshot([]),
+        now: "2026-03-09T04:30:00Z",
+        state: {
+          last_tick_at: "2026-03-09T04:30:00Z",
+          last_full_eval_at: "2026-03-08T16:00:00Z",
+          failures: 0,
+        },
+      };
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => json(snapshot)),
+      );
+      render(
+        <Provider store={createStore()}>
+          <FeedDebugPanel />
+        </Provider>,
+      );
+      await flush();
+      expect(screen.getByText(/^Yesterday /)).toBeTruthy();
+    } finally {
+      process.env.TZ = zone;
+    }
+  });
   it("gives up on a manual run request that never answers", async () => {
     const fetch = vi.fn(async (url: string, options?: RequestInit) => {
       if (url === "/api/debug/feed/run")

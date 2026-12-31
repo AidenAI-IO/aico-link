@@ -138,6 +138,14 @@ func (l *feedDebugLog) start(kind, id string, setup func(*feedDebugRun)) *feedTr
 	return &feedTrace{log: l, run: run}
 }
 
+// reset forgets every run. A run still in progress keeps its trace but is no
+// longer listed.
+func (l *feedDebugLog) reset() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.evaluations, l.deliveries = nil, nil
+}
+
 // summaries returns copies of the runs without calls and material, newest
 // first.
 func (l *feedDebugLog) summaries(kind string) []feedDebugRun {
@@ -173,6 +181,10 @@ func (r *feedDebugRun) copyLocked() feedDebugRun {
 	out.NewReasons = slices.Clone(r.NewReasons)
 	out.ItemIDs = slices.Clone(r.ItemIDs)
 	out.Calls = slices.Clone(r.Calls)
+	for i := range out.Calls {
+		out.Calls[i].URLs = slices.Clone(out.Calls[i].URLs)
+	}
+	out.Material = slices.Clone(r.Material)
 	out.HasMaterial = len(r.Material) > 0
 	if r.FinishedAt != nil {
 		at := *r.FinishedAt

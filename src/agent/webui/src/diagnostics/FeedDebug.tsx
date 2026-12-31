@@ -60,8 +60,12 @@ function clock(value?: string, now = Date.now()) {
     hour: "2-digit",
     minute: "2-digit",
   });
-  const day = (offset: number) =>
-    new Date(now + offset * 86400000).toDateString() === date.toDateString();
+  // Step by calendar days: across a daylight-saving change a day is not 24h.
+  const day = (offset: number) => {
+    const other = new Date(now);
+    other.setDate(other.getDate() + offset);
+    return other.toDateString() === date.toDateString();
+  };
   if (day(0)) return hm;
   if (day(-1)) return `Yesterday ${hm}`;
   if (day(1)) return `Tomorrow ${hm}`;

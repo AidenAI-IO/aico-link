@@ -175,7 +175,7 @@ Reads exclude expired items immediately, even when the feed is disabled. The nex
 
 When the user deletes an item, or clears the feed, the feed remembers each deleted item (its `dedupe_key` and title) until the item would have expired, or for 30 days when it had no `expires_at`. At most 50 are kept. Evaluations see them as `dismissed_items` and are told not to publish the same matter again, and `feed_publish` rejects a deleted `dedupe_key`.
 
-Clearing the conversation history (`/api/clear`) clears the feed, feedback, deleted-item records and run state. So do clearing all memory (`/api/clear-all`, the Config Web memory reset), the handoff reset and the configuration reset. Each also moves the `feed` routine to the next regular check, or cancels it when the feed is disabled.
+Clearing the conversation history (`/api/clear`) clears the feed, feedback, deleted-item records and run state. So do clearing all memory (`/api/clear-all`, the Config Web memory reset), the handoff reset and the configuration reset. Each also moves the `feed` routine to the next regular check, or cancels it when the feed is disabled. A manual run requested from the debug page that has not started yet is dropped, and the debug page's run history is cleared.
 
 ## Feedback and preferences
 
@@ -253,7 +253,7 @@ Open **Debug → Proactive Feed** (`/debug#feed`) in the Agent web UI. The page 
 
 **Run now** starts an evaluation at once, and **Run full review** starts a full evaluation. Both are real evaluations. They call the model even without new material, or on material that scheduled checks dropped after repeated failures, commit like a scheduled check, move the next checks, and notify by the usual rules. They share the daily discovery quota, so a manual full review does not add another discovery. A manual full review that hits the item cap or fails stays a full review in its follow-up or retry until one finishes. Their items carry the usual `trigger` (`scheduled`, `recheck`, or `daily`). Only the page's run list marks a run as manual. A run waits for a notification step in progress and is refused while another evaluation runs or the feed is disabled.
 
-The agent keeps the last 10 evaluations and the last 10 deliveries in memory, so the list is empty after a restart. Deliveries with nothing due are not kept, and repeated deliveries that made no call and ended the same way are merged. Each run lists every tool call in order:
+The agent keeps the last 10 evaluations and the last 10 deliveries in memory, so the list is empty after a restart or after the feed is cleared. Deliveries with nothing due are not kept, and repeated deliveries that made no call and ended the same way are merged. Each run lists every tool call in order:
 
 - Model calls: `feed_list`, `feed_publish`, `feed_remove`, `feed_revise`, and the read-only tools.
 - Board calls: `calendar_query`, `location_get`, `health_query`, and `notification_send`.
