@@ -446,6 +446,13 @@ audit_elf_closure() {
         fi
         runpath=$(sed -n 's/.*(\(RPATH\|RUNPATH\)).*[[]\([^]]*\)[]].*/\2/p' <<<"${dynamic}")
         case "${relative}:${runpath}" in
+            /usr/lib/aico/tinyasr_helper:*)
+                # Only TinyASR loads a private Mini Runtime beside its executable.
+                [[ "${runpath}" = '$ORIGIN' && "${dynamic}" = *'(RUNPATH)'* ]] \
+                    || fail "expected TinyASR RUNPATH \$ORIGIN: ${relative}: ${runpath}"
+                test -s "${file%/*}/librknnmrt.so" \
+                    || fail "missing private librknnmrt.so beside ${relative}"
+                ;;
             /usr/bin/*:'$ORIGIN/../lib' | /usr/lib/aico/*:'$ORIGIN/../lib' | *:) ;;
             *) fail "unapproved runtime RPATH/RUNPATH: ${relative}: ${runpath}" ;;
         esac
