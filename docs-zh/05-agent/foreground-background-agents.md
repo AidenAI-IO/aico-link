@@ -143,6 +143,9 @@ Web UI 检查器会列出未完成的后台任务，并可以通过以下端点�
 | `GET /api/agent-tasks` | `{"enabled": bool, "tasks": [...]}`：未完成的任务，先列出已开始的工作，再按运行顺序列出等待中的工作。`enabled` 表示服务器是否已安装任务控制器。`takeovers` 列出[等待用户](human-handoff.md#工作原理)的已完成任务。 |
 | `GET /api/agent-tasks/{id}` | 单个任务的 `{"task": ..., "timeline": {"steps": [...], "omitted": n}}`。 |
 | `DELETE /api/agent-tasks/{id}` | 取消该任务，规则与 `cancel_agent_task` 相同。 |
+| `GET /api/agent-tasks/history` | 已结束的任务，最新的在前，每页 20 条。将 `next_cursor` 作为 `before` 传入以获取下一页。 |
+| `GET /api/agent-tasks/history/{id}` | 单个已结束任务的结果和步骤。 |
+| `DELETE /api/agent-tasks/history/{id}` | 从历史中移除已结束的任务，返回 `204`。为保护记忆证据，执行记录保留在磁盘上，直到由常规保留策略清理。 |
 | `PUT /api/agent-tasks/order` | `{"task_ids": [...]}` 设置排队任务的顺序。列表必须恰好包含当前排队的任务；否则请求返回 `409`，且不做任何更改。 |
 | `POST /api/agent-tasks/{id}/takeover` | 用 `{"option_id": "..."}` 回应等待用户的已完成任务；除非用户拒绝，否则会排入后续任务。 |
 

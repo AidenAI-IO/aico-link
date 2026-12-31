@@ -1,4 +1,4 @@
-import { IntroTile } from '../components/marks';
+import { SelectedCheck } from '../components/marks';
 import type { FormEvent } from 'react';
 import type { DeviceState } from '../state/device';
 import { validWiFi } from '../state/device';
@@ -75,7 +75,7 @@ function JoinSheet({
       onClose={onClose}
       busy={busy}
     >
-      <form onSubmit={submit}>
+      <form onSubmit={submit} className="ds-sheet__card">
         {!network.ssid && (
           <label className="ds-field">
             <Text value={msg('ui.network_name_label', '名称')} className="ds-field__label" />
@@ -93,9 +93,7 @@ function JoinSheet({
           </label>
         )}
         <label className="ds-field">
-          {!network.ssid && (
-            <Text value={msg('wifi.password', '密码')} className="ds-field__label" />
-          )}
+          <Text value={msg('wifi.password', '密码')} className="ds-field__label" />
           <input
             className={`ds-input ${error ? 'ds-input--invalid' : ''}`}
             type="password"
@@ -115,7 +113,6 @@ function JoinSheet({
             />
           )}
         </label>
-        {network.ssid && <div className="ds-sheet__rule" />}
         <Row
           label={msg('ui.proxy_row_label', '配置代理')}
           labelTone="strong"
@@ -144,7 +141,7 @@ function JoinSheet({
           </label>
         )}
         {error && <InlineStatus error message={error} />}
-        <div className="page__footer page__footer--stack">
+        <div className="ds-card__actions">
           <button
             type="submit"
             className="ds-btn ds-btn--primary ds-btn--block"
@@ -241,17 +238,21 @@ export function WiFiPage({ model, navigate }: PageProps) {
         tone={ready ? 'success' : undefined}
         action={`wifi-network-${network.ssid}`}
         leading={<Icon name="wifi" signalLevel={signal} className="ds-row__icon" />}
-        onPress={!busy ? () => (known ? joinSaved(network.ssid) : setJoining(network)) : undefined}
+        onPress={
+          !busy || active
+            ? () =>
+                active
+                  ? navigate(`/wifi/${encodeURIComponent(network.ssid)}`)
+                  : known
+                    ? joinSaved(network.ssid)
+                    : setJoining(network)
+            : undefined
+        }
       >
-        {ready && !known && (
-          <Icon name="checkCircle" className="ds-row__icon ds-row__icon--success" size={22} />
-        )}
+        {ready && <SelectedCheck />}
         {!known && network.secured && <Icon name="lock" className="ds-row__value" size={18} />}
-        {known && (
+        {known && !active && (
           <span className="ds-row__accessory-group">
-            {ready && (
-              <Icon name="checkCircle" className="ds-row__icon ds-row__icon--success" size={22} />
-            )}
             <button
               type="button"
               className="ds-row__info"
@@ -271,19 +272,13 @@ export function WiFiPage({ model, navigate }: PageProps) {
   };
   return (
     <FocusList className="ds-screen ds-screen--sticky">
-      <Group>
-        <div className="page__intro page__intro--in-card">
-          <IntroTile kind="wifi" />
-          <h1 className="page__title">Wi-Fi</h1>
-          <Text
-            value={msg('ui.wifi_intro', '选择网络以连接设备。')}
-            className="page__description"
-          />
-        </div>
-        {isInitialLoading(resource) && <Loading block />}
-        {profiles.map((network) => networkRow({ ...network, secured: !!network.has_psk }, true))}
-        {resource.error && <InlineStatus error message={resource.error} />}
-      </Group>
+      {(isInitialLoading(resource) || resource.error || profiles.length > 0) && (
+        <Group className={profiles.length === 1 && !resource.error ? 'ds-group--pill' : ''}>
+          {isInitialLoading(resource) && <Loading block />}
+          {profiles.map((network) => networkRow({ ...network, secured: !!network.has_psk }, true))}
+          {resource.error && <InlineStatus error message={resource.error} />}
+        </Group>
+      )}
       <Group caption={msg('ui.section_other_networks', '其他网络')}>
         {scanning && !discovered.length && <Loading block />}
         {others.map((network) => networkRow(network, false))}
@@ -295,7 +290,13 @@ export function WiFiPage({ model, navigate }: PageProps) {
         />
       </Group>
       <div className="page__footer page__footer--bottom">
-        <Button block disabled={scanning} action="wifi-rescan" onClick={runScan}>
+        <Button
+          variant="secondary"
+          block
+          disabled={scanning}
+          action="wifi-rescan"
+          onClick={runScan}
+        >
           <Text
             value={
               scanning

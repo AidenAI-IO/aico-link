@@ -61,7 +61,7 @@ export function useSheetDrag(
         event.target.closest(interactive)
       )
         return;
-      const header = !!event.target.closest('.ds-sheet__grabber,.ds-sheet__title');
+      const header = !!event.target.closest('.ds-sheet__grabber,.ds-sheet__header');
       if (!header && event.currentTarget.scrollTop > 0) return;
       drag.current = {
         id: event.pointerId,

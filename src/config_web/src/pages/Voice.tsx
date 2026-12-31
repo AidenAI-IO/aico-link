@@ -1,20 +1,17 @@
-import { useRef, useState } from 'react';
+import { Fragment, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import { useAtom, useAtomValue } from 'jotai';
 import type { Configuration, PageProps, VoiceMode } from '../types';
 import { voiceModes } from '../types';
 import { useSettings, section, usePageHeader } from '../hooks/settings';
 import type { Settings } from '../hooks/settings';
 import { useQuery, useSchema } from '../hooks/query';
-import {
-  displayDefault,
-  matches,
-  optionLabel,
-  optionsFor,
-  placeholderFor,
-  sectionFields,
-} from '../lib/schema';
+import { displayDefault, matches, optionLabel, optionsFor, sectionFields } from '../lib/schema';
+import type { Field } from '../lib/schema';
 import { getActiveLocale, msg, resolve } from '../lib/i18n';
 import { apiError } from '../api/client';
+import { Dropdown } from '../components/choices';
+import type { Choice } from '../components/choices';
 import { ConfigField, QueryError } from '../components/fields';
 import { ProviderMark, SelectedCheck } from '../components/marks';
 import { Button, Group, Icon, Row, Text } from '../components/ui';
@@ -42,6 +39,35 @@ export const KINDS = {
   tts: { records: 'tts_providers', ref: 'tts', mode: 'stt', prefs: ['speed'] },
 } as const;
 export type VoiceKind = keyof typeof KINDS;
+const MODES: Record<VoiceMode, Omit<Choice, 'value'>> = {
+  realtime: {
+    label: msg('voice.mode_realtime', '实时模式'),
+    description: msg('voice.mode_realtime_help', '语音直达语音，响应最快'),
+    leading: (
+      <span className="ds-mode-mark ds-mode-mark--realtime">
+        <Icon name="voiceBars" size={18} />
+      </span>
+    ),
+  },
+  skydive: {
+    label: 'Skydive',
+    description: msg('voice.mode_skydive_help', '用 ChatGPT 订阅对话并操作屏幕'),
+    leading: (
+      <span className="ds-mode-mark ds-mode-mark--skydive">
+        <ProviderMark type="openai" />
+      </span>
+    ),
+  },
+  stt: {
+    label: msg('voice.mode_classic', '经典模式'),
+    description: msg('voice.mode_classic_help', '语音识别与语音合成分开配置'),
+    leading: (
+      <span className="ds-mode-mark ds-mode-mark--classic">
+        <Icon name="mic" size={18} />
+      </span>
+    ),
+  },
+};
 const kindOf = (props: PageProps): VoiceKind =>
   props.route.query?.kind === 'tts'
     ? 'tts'
@@ -129,6 +155,8 @@ export function VoicePage(props: PageProps) {
   const main = saver.config.model?.provider || '';
   const account = saver.config.model_providers?.[main]?.type === 'openai-codex' ? main : '';
   const login = useCodexStatus(props.model, mode === 'skydive' ? account : '');
+  const history = useAtomValue(props.model.modelHistory);
+  const realtime = useRealtimeCatalog(props, saver.config, mode);
   const ready =
     mode === 'skydive' ? login.data?.skydive_eligible : hasModePrerequisites(saver.config, mode);
   async function applyMode() {
@@ -142,78 +170,32 @@ export function VoicePage(props: PageProps) {
       setApplying(false);
     }
   }
+  // Settings staged for a mode that cannot be applied yet are saved on their own.
+  const applies = preview && (!!ready || !saver.dirty);
   usePageHeader(
     props,
     title,
     preview || saver.dirty,
-    preview ? applyMode : saver.commit,
+    applies ? applyMode : saver.commit,
     saver.level,
     undefined,
     true,
     {
-      actionLabel: preview ? msg('voice.apply_mode', '应用') : undefined,
-      disabled: applying || saver.busy || (preview && !ready),
+      actionLabel: applies ? msg('voice.apply_mode', '应用') : undefined,
+      disabled: applying || saver.busy || (applies && !ready),
     },
   );
   return (
     <div className="ds-screen">
       <QueryError {...schema} />
-      <div
-        className="ds-segmented"
-        role="tablist"
-        style={{ '--segmented-index': voiceModes.indexOf(mode) } as React.CSSProperties}
-      >
-        <div className="ds-segmented__thumb" aria-hidden="true" />
-        {voiceModes.map((value) => (
-          <button
-            key={value}
-            type="button"
-            role="tab"
-            aria-selected={mode === value}
-            tabIndex={mode === value ? 0 : -1}
-            className={`ds-segmented__item ${mode === value ? 'ds-segmented__item--active' : ''}`}
-            data-action={`voice-mode-${value}`}
-            onClick={() => setMode(value)}
-            onKeyDown={(event) => {
-              const choices = voiceModes;
-              const current = choices.indexOf(value);
-              const next =
-                event.key === 'ArrowRight'
-                  ? (current + 1) % choices.length
-                  : event.key === 'ArrowLeft'
-                    ? (current - 1 + choices.length) % choices.length
-                    : event.key === 'Home'
-                      ? 0
-                      : event.key === 'End'
-                        ? choices.length - 1
-                        : -1;
-              if (next < 0) return;
-              event.preventDefault();
-              const selected = choices[next];
-              setMode(selected);
-              event.currentTarget.parentElement
-                ?.querySelector<HTMLButtonElement>(`[data-action="voice-mode-${selected}"]`)
-                ?.focus();
-            }}
-          >
-            <span
-              className={`ds-segmented__check ${mode === value ? 'ds-segmented__check--visible' : ''}`}
-            >
-              <Icon name="check" size={16} />
-            </span>
-            <Text
-              value={
-                value === 'stt'
-                  ? msg('voice.mode_classic', '经典模式')
-                  : value === 'skydive'
-                    ? 'Skydive'
-                    : msg('voice.mode_realtime', '实时模式')
-              }
-              className="ds-segmented__label"
-            />
-          </button>
-        ))}
-      </div>
+      <Dropdown
+        card
+        label={msg('config.fields.agent.input_mode.label', '语音模式')}
+        action="voice-mode"
+        options={voiceModes.map((value) => ({ value, ...MODES[value] }))}
+        selected={mode}
+        onSelect={(value) => setMode(value as VoiceMode)}
+      />
       {mode === 'skydive' && (
         <Group>
           <QueryError inGroup {...login} />
@@ -243,7 +225,7 @@ export function VoicePage(props: PageProps) {
         </Group>
       )}
       {preview && (mode !== 'skydive' || ready) && (
-        <p className="ds-group__note ds-group__note--page" role="status">
+        <p className="page__note" role="status">
           <Text
             value={
               ready
@@ -270,82 +252,56 @@ export function VoicePage(props: PageProps) {
         const reference = section(saver.config, KINDS[kind].ref),
           record = recordsOf(saver.config, KINDS[kind].records)[String(reference.provider || '')];
         const type = record?.type || (kind === 'realtime' ? 'qwen' : '');
-        const ctx = {
-          [`${KINDS[kind].records}.type`]: type,
-          [`${KINDS[kind].records}.model`]: String(record?.model || '').trim(),
-          'agent.input_mode': mode,
-        };
-        const videoCapable = sectionFields(schema.data, KINDS[kind].records).some(
-          (field) => field.key === 'screen_video' && matches(field.visibleWhen, ctx),
-        );
-        const modelField = sectionFields(schema.data, KINDS[kind].records).find(
-          (field) => field.key === 'model' && matches(field.visibleWhen, ctx),
-        );
+        const { model, settings } = voiceFields(saver, schema.data, kind, mode, realtime, history);
         return (
-          <Group
-            key={kind}
-            caption={
-              kind === 'realtime'
-                ? undefined
-                : kind === 'stt'
-                  ? msg('voice.stt', 'STT（语音转文字）')
-                  : msg('voice.tts', 'TTS（文字转语音）')
-            }
-          >
-            <Row
-              label={msg('voice.provider', '提供商')}
-              action={`open-${kind}-providers`}
-              chevron
-              onPress={() => props.navigate(`/voice/providers?kind=${kind}`)}
+          <Fragment key={kind}>
+            <Group
+              className="ds-group--voice"
+              caption={
+                kind === 'realtime'
+                  ? msg('voice.realtime', '实时语音')
+                  : kind === 'stt'
+                    ? msg('voice.stt', '语音转文字（STT）')
+                    : msg('voice.tts', '文字转语音（TTS）')
+              }
             >
-              <span className="ds-row__value-with-mark">
-                {type && <ProviderMark type={type} />}
-                <Text
+              <Row
+                label={msg('voice.provider', '提供商')}
+                action={`open-${kind}-providers`}
+                chevron
+                tone={kind === 'realtime' && type ? 'link' : undefined}
+                value={
+                  record
+                    ? voiceRecordLabel(schema.data, kind, String(reference.provider), record)
+                    : type
+                      ? voiceLabel(schema.data, kind, type)
+                      : msg('voice.not_configured', '未配置')
+                }
+                onPress={() => props.navigate(`/voice/providers?kind=${kind}`)}
+              />
+              {realtime.fetchRealtimeCatalog && <QueryError inGroup {...realtime.catalog} />}
+              {model || (
+                <Row
+                  label={msg('voice.model', '模型')}
+                  tone={record ? 'muted' : undefined}
                   value={
-                    record
-                      ? voiceRecordLabel(schema.data, kind, String(reference.provider), record)
-                      : type
-                        ? voiceLabel(schema.data, kind, type)
-                        : msg('voice.not_configured', '未配置')
+                    !record
+                      ? msg('voice.not_configured', '未配置')
+                      : !schema.data
+                        ? String(record.model || '—')
+                        : msg('voice.model_fixed', '由提供商决定')
                   }
-                  className="ds-row__value"
+                  loading={!!record && !record.model && schema.loading}
                 />
-              </span>
-            </Row>
-            <Row
-              label={msg('voice.model', '模型')}
-              description={
-                videoCapable
-                  ? record?.screen_video
-                    ? msg('voice.video_enabled', '已开启屏幕视频共享')
-                    : msg('voice.video_capable', '支持视频输入，可在 Extra 中设置')
-                  : undefined
-              }
-              value={
-                !record
-                  ? msg('voice.not_configured', '未配置')
-                  : !schema.data
-                    ? String(record.model || '—')
-                    : modelField
-                      ? String(
-                          record.model ||
-                            placeholderFor(modelField, ctx) ||
-                            resolve(msg('voice.default', '默认')),
-                        )
-                      : msg('voice.model_fixed', '由提供商决定')
-              }
-              loading={!!record && !record.model && schema.loading}
-              chevron={!!record && !!modelField}
-              onPress={
-                record && modelField ? () => props.navigate(`/voice/model?kind=${kind}`) : undefined
-              }
-            />
-            <Row
-              label={msg('voice.extra', 'Extra')}
-              chevron
-              onPress={() => props.navigate(`/voice/extra?kind=${kind}`)}
-            />
-          </Group>
+              )}
+              {kind !== 'realtime' && settings}
+            </Group>
+            {kind === 'realtime' && settings.length > 0 && (
+              <Group className="ds-group--voice" caption={msg('voice.extra', '更多设置')}>
+                {settings}
+              </Group>
+            )}
+          </Fragment>
         );
       })}
       {mode === 'stt' && !props.model.local && <SpeakerPanel props={props} saver={saver} />}
@@ -365,7 +321,7 @@ export function VoiceProviders(props: PageProps) {
     <div className="ds-screen">
       <QueryError {...schema} />
       {Object.keys(records).length > 0 && (
-        <Group caption={msg('model.configured', '已配置')} captionMarker="success">
+        <Group caption={msg('model.configured', '已配置')}>
           {Object.entries(records)
             .sort(([a], [b]) => a.localeCompare(b))
             .map(([name, record]) => (
@@ -394,7 +350,7 @@ export function VoiceProviders(props: PageProps) {
             ))}
         </Group>
       )}
-      <Group caption={msg('model.unconfigured', '未配置')} captionMarker="muted">
+      <Group caption={msg('model.unconfigured', '未配置')}>
         {options
           .filter(
             (option) => !Object.values(records).some((record) => record.type === option.value),
@@ -444,9 +400,8 @@ export function VoiceProviderEdit(props: PageProps) {
         record &&
         (section(config, spec.ref).provider !== existing || config.agent?.input_mode !== mode) ? (
           <>
-            <div className="page__footer page__footer--stack">
+            <div className="page__footer page__footer--bottom page__footer--stack">
               <Button
-                variant="secondary"
                 block
                 onClick={async () => {
                   if ((await chooseRecord(saver, kind, existing, mode, config)) === 'saved')
@@ -455,15 +410,12 @@ export function VoiceProviderEdit(props: PageProps) {
               >
                 <Text value={msg('voice.use_provider', '设为当前提供商')} />
               </Button>
-            </div>
-            {section(config, spec.ref).provider !== existing && (
-              <Group>
-                <Row
-                  label={msg('model.delete_config', '删除配置')}
-                  labelTone="danger"
-                  className="ds-row--centered"
+              {section(config, spec.ref).provider !== existing && (
+                <Button
+                  variant="danger-text"
+                  block
                   action="delete-provider"
-                  onPress={async () => {
+                  onClick={async () => {
                     await deleteProvider(saver, spec.records, existing);
                     if (
                       !recordsOf(props.model.store.get(props.model.config) || {}, spec.records)[
@@ -472,9 +424,11 @@ export function VoiceProviderEdit(props: PageProps) {
                     )
                       props.navigate(`/voice/providers?kind=${kind}`);
                   }}
-                />
-              </Group>
-            )}
+                >
+                  <Text value={msg('model.delete_config', '删除配置')} />
+                </Button>
+              )}
+            </div>
           </>
         ) : undefined
       }
@@ -490,22 +444,11 @@ export function VoiceProviderEdit(props: PageProps) {
   );
 }
 
-export function VoiceOptions(props: PageProps) {
+function useRealtimeCatalog(props: PageProps, config: Settings['config'], mode: VoiceMode) {
   const localeRevision = useAtomValue(props.model.locale);
-  const history = useAtomValue(props.model.modelHistory);
-  const mode = useAtomValue(props.model.voiceMode);
-  const kind = kindOf(props),
-    spec = KINDS[kind];
-  const modelOnly = props.route.path.endsWith('/model');
-  const saver = useSettings(
-    props,
-    msg(modelOnly ? 'model.model' : 'voice.extra', modelOnly ? '模型' : 'Extra'),
-    '/voice',
-  );
-  const schema = useSchema(props.model);
-  const name = String(section(saver.config, spec.ref).provider || ''),
-    record = recordsOf(saver.config, spec.records)[name];
-  const fetchRealtimeCatalog = kind === 'realtime' && modelOnly && record?.type === 'openrouter';
+  const name = String(section(config, 'voice_model').provider || '');
+  const record = recordsOf(config, 'voice_model_providers')[name];
+  const fetchRealtimeCatalog = mode === 'realtime' && record?.type === 'openrouter';
   const catalog = useQuery(
     (signal) =>
       fetchRealtimeCatalog
@@ -547,90 +490,99 @@ export function VoiceOptions(props: PageProps) {
       : catalogStatus === 'access_denied'
         ? msg('model.catalog_access_denied', '当前凭证无权访问厂商模型列表')
         : undefined;
+  return { catalog, catalogModels, catalogMessage, fetchRealtimeCatalog };
+}
+
+/** The editable fields of a kind's current provider: its model, and the rest. */
+function voiceFields(
+  saver: Settings,
+  schema: import('../lib/schema').Schema | null | undefined,
+  kind: VoiceKind,
+  mode: VoiceMode,
+  realtime: ReturnType<typeof useRealtimeCatalog>,
+  history: Record<string, string[]>,
+): { model: ReactNode; settings: ReactNode[] } {
+  const spec = KINDS[kind];
+  const name = String(section(saver.config, spec.ref).provider || ''),
+    record = recordsOf(saver.config, spec.records)[name];
+  if (!record) return { model: null, settings: [] };
+  const { catalogModels, catalogMessage, fetchRealtimeCatalog } = realtime;
   const ctx = Object.fromEntries(
-    Object.entries(record || {}).map(([key, value]) => [`${spec.records}.${key}`, value]),
+    Object.entries(record).map(([key, value]) => [`${spec.records}.${key}`, value]),
   );
-  if (kind === 'realtime' && typeof record?.model === 'string')
+  if (kind === 'realtime' && typeof record.model === 'string')
     ctx['voice_model_providers.model'] = record.model.trim();
   ctx['agent.input_mode'] = mode;
   // Visibility rules follow what an unset select shows, so OpenAI's implicit
   // server_vad reveals its tuning fields.
-  for (const field of sectionFields(schema.data, spec.records))
-    if (record && field.enum?.length && ctx[`${spec.records}.${field.key}`] == null)
+  for (const field of sectionFields(schema, spec.records))
+    if (field.enum?.length && ctx[`${spec.records}.${field.key}`] == null)
       ctx[`${spec.records}.${field.key}`] = displayDefault(field, String(record.type || ''));
-  const fields = sectionFields(schema.data, spec.records).filter(
-    (field) =>
-      field.key !== 'type' &&
-      matches(field.visibleWhen, ctx) &&
-      (modelOnly
-        ? field.key === 'model'
-        : field.key !== 'model' && !field.secret && !CONNECTION_KEYS.has(field.key)),
+  const chevron = kind === 'realtime' ? undefined : 'down';
+  const recordField = (field: Field) => (
+    <ConfigField
+      key={`${name}:${field.key}`}
+      section={spec.records}
+      field={field}
+      value={record[field.key]}
+      ctx={ctx}
+      type={record.type}
+      chevron={chevron}
+      {...(field.key === 'model' ? { label: msg('voice.model', '模型'), description: null } : {})}
+      status={field.key === 'model' ? catalogMessage : undefined}
+      showAllOnFocus={field.key === 'model' && fetchRealtimeCatalog}
+      suggestions={
+        field.key === 'model'
+          ? withModelHistory(
+              fetchRealtimeCatalog && catalogModels.length
+                ? catalogModels
+                : optionsFor(field, record.type).map((option) => ({
+                    id: option.value,
+                    name: resolve(optionLabel(spec.records, field.key, option)),
+                  })),
+              history[modelScope(spec.records, name, record)],
+            )
+          : undefined
+      }
+      save={(value) =>
+        saver.change(`${spec.records}.${name}.${field.key}`, {
+          [spec.records]: { [name]: { [field.key]: value } },
+        })
+      }
+    />
   );
-  return (
-    <div className="ds-screen">
-      <QueryError {...schema} />
-      {record ? (
-        <Group>
-          {fetchRealtimeCatalog && <QueryError inGroup {...catalog} />}
-          {!modelOnly &&
-            sectionFields(schema.data, spec.ref)
-              .filter(
-                (field) =>
-                  spec.prefs.some((key) => key === field.key) && matches(field.visibleWhen, ctx),
-              )
-              .map((field) => (
-                <ConfigField
-                  key={field.key}
-                  section={spec.ref}
-                  field={field}
-                  value={section(saver.config, spec.ref)[field.key]}
-                  ctx={ctx}
-                  type={record.type}
-                  save={(value) =>
-                    saver.change(`${spec.ref}.${field.key}`, { [spec.ref]: { [field.key]: value } })
-                  }
-                />
-              ))}
-          {fields.map((field) => (
-            <ConfigField
-              key={field.key}
-              section={spec.records}
-              field={field}
-              value={record[field.key]}
-              ctx={ctx}
-              type={record.type}
-              suggestions={
-                field.key === 'model'
-                  ? withModelHistory(
-                      fetchRealtimeCatalog && catalogModels.length
-                        ? catalogModels
-                        : optionsFor(field, record.type).map((option) => ({
-                            id: option.value,
-                            name: resolve(optionLabel(spec.records, field.key, option)),
-                          })),
-                      history[modelScope(spec.records, name, record)],
-                    )
-                  : undefined
-              }
-              status={field.key === 'model' ? catalogMessage : undefined}
-              showAllOnFocus={field.key === 'model' && fetchRealtimeCatalog}
-              save={(value) =>
-                saver.change(`${spec.records}.${name}.${field.key}`, {
-                  [spec.records]: { [name]: { [field.key]: value } },
-                })
-              }
-            />
-          ))}
-        </Group>
-      ) : (
-        <Row
-          label={msg('model.not_set', '未设置')}
-          chevron
-          onPress={() => props.navigate(`/voice/providers?kind=${kind}`)}
-        />
-      )}
-    </div>
+  const fields = sectionFields(schema, spec.records).filter(
+    (field) => field.key !== 'type' && matches(field.visibleWhen, ctx),
   );
+  const model = fields.find((field) => field.key === 'model');
+  return {
+    model: model ? recordField(model) : null,
+    settings: [
+      ...sectionFields(schema, spec.ref)
+        .filter(
+          (field) => spec.prefs.some((key) => key === field.key) && matches(field.visibleWhen, ctx),
+        )
+        .map((field) => (
+          <ConfigField
+            key={field.key}
+            section={spec.ref}
+            field={field}
+            value={section(saver.config, spec.ref)[field.key]}
+            ctx={ctx}
+            type={record.type}
+            chevron={chevron}
+            save={(value) =>
+              saver.change(`${spec.ref}.${field.key}`, { [spec.ref]: { [field.key]: value } })
+            }
+          />
+        )),
+      ...fields
+        .filter(
+          (field) => field.key !== 'model' && !field.secret && !CONNECTION_KEYS.has(field.key),
+        )
+        .map(recordField),
+    ],
+  };
 }
 function SpeakerPanel({ props, saver }: { props: PageProps; saver: Settings }) {
   const [busy, setBusy] = useState(false);

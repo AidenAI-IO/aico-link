@@ -3,7 +3,8 @@ import type { PageProps, TailscaleData } from '../types';
 import { apiError } from '../api/client';
 import { msg } from '../lib/i18n';
 import { confirmSheet, toast } from '../components/overlays';
-import { Button, Group, InlineStatus, Row, Text } from '../components/ui';
+import { Loading } from '../components/Loading';
+import { Button, Group, Icon, InlineStatus, Row, Text } from '../components/ui';
 import { isInitialLoading } from '../state/resource';
 
 export function TailscalePage({ model, navigate }: PageProps) {
@@ -70,13 +71,28 @@ export function TailscalePage({ model, navigate }: PageProps) {
           '在远程电脑或手机上安装 Tailscale，并加入同一网络，即可通过组网 IP 访问这台设备。',
         )}
       >
-        <Row
-          label="Tailscale"
-          value={
-            stale ? msg('status.state.unknown', '未知') : labels[data?.state || ''] || data?.state
-          }
-          loading={isInitialLoading(state)}
-        />
+        <div className="ds-product">
+          <span className="ds-product__tile" aria-hidden="true">
+            <Icon name="grid" size={24} />
+          </span>
+          <div className="ds-product__body">
+            <span className="ds-product__name">Tailscale</span>
+            {isInitialLoading(state) ? (
+              <Loading />
+            ) : (
+              <Text
+                value={
+                  stale
+                    ? msg('status.state.unknown', '未知')
+                    : labels[data?.state || ''] ||
+                      data?.state ||
+                      msg('status.state.unknown', '未知')
+                }
+                className={`ds-product__status ${!stale && data?.state === 'Running' ? 'ds-product__status--success' : ''}`}
+              />
+            )}
+          </div>
+        </div>
         {state.error && <InlineStatus error message={state.error} />}
         {data?.dns_name && <Row label={msg('remote.node', '节点名称')} value={data.dns_name} />}
         {data?.ipv4 && <Row label={msg('remote.ip', '组网 IP')} value={data.ipv4} />}
@@ -103,61 +119,32 @@ export function TailscalePage({ model, navigate }: PageProps) {
           />
         </Group>
       )}
-      {data?.supported && (
+      {data?.supported && (data.agent_url || data.settings_url) && (
         <Group>
-          {data.state !== 'Running' && (
-            <Row>
-              <Button
-                disabled={busy || stale || !data.can_connect}
-                onClick={() => void change('connect')}
-              >
-                <Text value={msg('remote.connect', '连接 Tailscale')} />
-              </Button>
-            </Row>
-          )}
-          {data.state === 'NeedsLogin' && data.login_url && (
-            <Row>
-              <a
-                className="ds-btn ds-btn--primary"
-                href={data.login_url}
-                target="_blank"
-                rel="noopener noreferrer"
-                referrerPolicy="no-referrer"
-              >
-                <Text value={msg('remote.authorize', '打开 Tailscale 登录授权')} />
-              </a>
-            </Row>
-          )}
           {data.agent_url && (
             <Row label={msg('remote.open_agent', '打开 Agent')}>
-              <a href={data.agent_url} target="_blank" rel="noopener noreferrer">
+              <a
+                className="ds-row__value ds-row__value--link"
+                href={data.agent_url}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
                 {data.agent_url}
               </a>
             </Row>
           )}
           {data.settings_url && (
             <Row label={msg('remote.open_settings', '远程设置地址')}>
-              <a href={data.settings_url} target="_blank" rel="noopener noreferrer">
+              <a
+                className="ds-row__value ds-row__value--link"
+                href={data.settings_url}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
                 {data.settings_url}
               </a>
             </Row>
           )}
-          {data.enabled && (
-            <Row>
-              <Button
-                variant="secondary"
-                disabled={busy || stale}
-                onClick={() => void change('disconnect')}
-              >
-                <Text value={msg('remote.disconnect', '断开连接')} />
-              </Button>
-            </Row>
-          )}
-          <Row>
-            <Button variant="quiet" disabled={busy || stale} onClick={() => void change('logout')}>
-              <Text value={msg('remote.logout', '退出 Tailscale 登录')} />
-            </Button>
-          </Row>
         </Group>
       )}
       {!!data?.peers.length && (
@@ -170,6 +157,49 @@ export function TailscalePage({ model, navigate }: PageProps) {
             />
           ))}
         </Group>
+      )}
+      {data?.supported && (
+        <div className="page__footer page__footer--bottom page__footer--stack">
+          {data.state === 'NeedsLogin' && data.login_url ? (
+            <a
+              className="ds-btn ds-btn--primary ds-btn--block"
+              href={data.login_url}
+              target="_blank"
+              rel="noopener noreferrer"
+              referrerPolicy="no-referrer"
+            >
+              <Text value={msg('remote.authorize', '打开 Tailscale 登录授权')} />
+            </a>
+          ) : (
+            data.state !== 'Running' && (
+              <Button
+                block
+                disabled={busy || stale || !data.can_connect}
+                onClick={() => void change('connect')}
+              >
+                <Text value={msg('remote.connect', '连接 Tailscale')} />
+              </Button>
+            )
+          )}
+          {data.enabled && (
+            <Button
+              variant="secondary"
+              block
+              disabled={busy || stale}
+              onClick={() => void change('disconnect')}
+            >
+              <Text value={msg('remote.disconnect', '断开连接')} />
+            </Button>
+          )}
+          <Button
+            variant="danger-text"
+            block
+            disabled={busy || stale}
+            onClick={() => void change('logout')}
+          >
+            <Text value={msg('remote.logout', '退出 Tailscale 登录')} />
+          </Button>
+        </div>
       )}
     </div>
   );

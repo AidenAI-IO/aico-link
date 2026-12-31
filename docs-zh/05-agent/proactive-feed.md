@@ -126,7 +126,7 @@ sidebar_position: 20
 
 ## 动态条目
 
-字段见下方示例。`kind` 为 `discovery` 时表示[发现](#发现)，其他条目不含该字段。`trigger` 为 `scheduled` 时表示常规检查，`recheck` 表示自动重试或跟进，`daily` 表示完整评估。
+字段见下方示例。`emoji` 是模型按条目主题选的一个 emoji。值不是单个 emoji 时板子会丢弃它，更新时没有给出则保留原来的 emoji。没有 `emoji` 的条目（例如旧固件生成的）按来源显示图标。`kind` 为 `discovery` 时表示[发现](#发现)，其他条目不含该字段。`trigger` 为 `scheduled` 时表示常规检查，`recheck` 表示自动重试或跟进，`daily` 表示完整评估。
 
 ```json
 {
@@ -135,6 +135,7 @@ sidebar_position: 20
   "updated_at": "2026-12-21T10:00:00Z",
   "title": "Tue 12/22 09:40 CA925 to Tokyo",
   "body": "CA925 departs 09:40 from PVG T2…",
+  "emoji": "✈️",
   "priority": "normal",
   "dedupe_key": "trip:2026-12-22:tokyo",
   "sources": [{"type": "memory", "ref": "mem_123"}, {"type": "calendar", "ref": "e1"}],

@@ -7,6 +7,7 @@ export interface FeedItem {
   id: string;
   title: string;
   body: string;
+  emoji?: string;
   created_at: string;
   kind?: "discovery";
   sources: { type: string; ref?: string; title?: string }[];

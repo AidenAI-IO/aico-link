@@ -6,6 +6,9 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -202,5 +205,88 @@ func TestAgentTaskHistoryUsesTelemetryCostFallback(t *testing.T) {
 	}
 	if got := telemetryCostDetailsFromMap(provider)["total"]; math.Abs(got) > 0 {
 		t.Fatalf("Langfuse telemetry replaced the provider's zero cost: %v", got)
+	}
+}
+
+func TestAgentTaskHistoryDelete(t *testing.T) {
+	memoryDir := t.TempDir()
+	store := NewTaskEpisodeStore(filepath.Join(memoryDir, "episodes"))
+	for _, episode := range []TaskEpisode{
+		{ID: "ep_first", TaskID: "task_weather", StartedAt: "2026-11-20T02:40:00Z", EndedAt: "2026-11-20T02:41:00Z"},
+		{ID: "ep_cited", TaskID: "task_weather", StartedAt: "2026-11-20T02:42:00Z", EndedAt: "2026-11-20T02:43:00Z"},
+		// A partial deletion hid only the execution newer than the weather cursor.
+		{ID: "ep_other_hidden", TaskID: "task_other", HistoryHidden: true, StartedAt: "2026-11-20T02:48:00Z", EndedAt: "2026-11-20T02:49:00Z"},
+		{ID: "ep_other", TaskID: "task_other", StartedAt: "2026-11-20T02:38:00Z", EndedAt: "2026-11-20T02:39:00Z"},
+		{ID: "ep_older", TaskID: "task_older", StartedAt: "2026-11-20T02:36:00Z", EndedAt: "2026-11-20T02:37:00Z"},
+		{ID: "ep_newer", TaskID: "task_newer", StartedAt: "2026-11-20T02:44:00Z", EndedAt: "2026-11-20T02:45:00Z"},
+		{ID: "ep_active", TaskID: "task_active", StartedAt: "2026-11-20T02:46:00Z", EndedAt: "2026-11-20T02:47:00Z"},
+	} {
+		episode.UserGoal, episode.Outcome.Success = "Check the weather", true
+		if _, err := store.AddEpisode(t.Context(), episode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	longTerm := NewLongTermMemoryStore(filepath.Join(memoryDir, "long_term"))
+	if _, err := longTerm.AddMemory(t.Context(), MemoryItem{
+		Type: "fact", Priority: 50, Title: "evidence", Content: "cites an execution",
+		EvidenceExcerpts: []string{"e"},
+		EvidenceRefs:     []MemorySourceRef{{Type: "episode", ID: "ep_cited"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	server := &Server{episodeStore: store, userFilesMemoryDir: memoryDir}
+	server.SetAgentTasks(&fakeAgentTasks{tasks: []agenttask.Task{{ID: "task_active", Status: agenttask.StatusRunning}}})
+	request := func(method, path string) *httptest.ResponseRecorder {
+		response := httptest.NewRecorder()
+		server.handleTaskHistory(response, httptest.NewRequest(method, "/api/agent-tasks/history"+path, nil))
+		return response
+	}
+	for _, check := range []struct {
+		path string
+		want int
+	}{
+		{"", http.StatusMethodNotAllowed},
+		{"/task_active", http.StatusNotFound},
+		{"/task_missing", http.StatusNotFound},
+		{"/task_weather", http.StatusNoContent},
+		{"/task_weather", http.StatusNotFound},
+	} {
+		if got := request(http.MethodDelete, check.path); got.Code != check.want {
+			t.Fatalf("DELETE %q = %d %s, want %d", check.path, got.Code, got.Body, check.want)
+		}
+	}
+	// Rebuilding the index from disk must not bring the task back.
+	if err := store.RebuildIndex(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	checkPage := func(query string, want ...string) {
+		t.Helper()
+		var page taskHistoryPage
+		if err := json.Unmarshal(request(http.MethodGet, query).Body.Bytes(), &page); err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, task := range page.Tasks {
+			got = append(got, task.ID)
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("history %q = %v, want %v", query, got, want)
+		}
+	}
+	checkPage("", "task_newer", "task_other", "task_older")
+	checkPage("?before=task_weather", "task_other", "task_older")
+	checkPage("?before=task_other", "task_older")
+	if got := request(http.MethodDelete, "/task_other"); got.Code != http.StatusNoContent {
+		t.Fatalf("delete partially hidden task = %d %s", got.Code, got.Body)
+	}
+	checkPage("?before=task_other", "task_older")
+	if err := store.RebuildIndex(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	checkPage("?before=task_other", "task_older")
+	for _, id := range []string{"ep_first", "ep_cited", "ep_other"} {
+		if _, err := os.Stat(filepath.Join(store.rootDir, "2026", id, "episode.yaml")); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

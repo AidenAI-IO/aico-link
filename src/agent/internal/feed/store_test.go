@@ -530,6 +530,30 @@ func TestDueNotificationsPutDiscoveriesLast(t *testing.T) {
 	}
 }
 
+func TestPublishKeepsOneEmoji(t *testing.T) {
+	s, _, _ := newTestStore(t)
+	for in, want := range map[string]string{
+		"1️⃣": "1️⃣", "™️": "™️", "ℹ️": "ℹ️", "1": "", "⣿": "",
+		" 🎧 ": "🎧", "✈️": "✈️", "🇯🇵": "🇯🇵", "🇯": "", "👩🏽‍⚕️": "👩🏽‍⚕️", "🏴󠁧󠁢󠁥󠁮󠁧󠁿": "🏴󠁧󠁢󠁥󠁮󠁧󠁿",
+		"": "", "🎧🎸": "", "🇯🇵🇫🇷": "", "plane": "", "✈️ trip": "", "机": "", "👩\u200d": "",
+	} {
+		it := item("Emoji")
+		it.Emoji = in
+		if got, err := s.Publish(it); err != nil || got.Emoji != want {
+			t.Errorf("emoji %q = %q, %v, want %q", in, got.Emoji, err, want)
+		}
+	}
+
+	it := item("Headphones")
+	it.DedupeKey, it.Emoji = "headphones", "🎧"
+	for _, step := range []struct{ in, want string }{{"🎧", "🎧"}, {"", "🎧"}, {"🎸", "🎸"}} {
+		it.Emoji = step.in
+		if got, err := s.Publish(it); err != nil || got.Emoji != step.want {
+			t.Errorf("update with %q = %q, %v, want %q", step.in, got.Emoji, err, step.want)
+		}
+	}
+}
+
 func TestPublishKeepsTheKindOfAnItem(t *testing.T) {
 	for _, kind := range []string{"", KindDiscovery} {
 		s, c, _ := newTestStore(t)

@@ -94,7 +94,11 @@ export function rangeOptions(field: Field) {
   for (let value = range.min; value <= range.max + range.step / 2; value += range.step)
     values.push({
       value: String(Number(value.toFixed(range.precision ?? 2))),
-      label: String(Number(value.toFixed(range.precision ?? 2))),
+      // A speed reads as a multiple, e.g. 1.0×.
+      label:
+        field.key === 'speed'
+          ? `${value.toFixed(range.precision ?? 1)}×`
+          : String(Number(value.toFixed(range.precision ?? 2))),
     });
   return values;
 }

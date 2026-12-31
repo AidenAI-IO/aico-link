@@ -16,7 +16,7 @@ function status(item: { status?: string }, snapshot: Snapshot, model: DeviceStat
     if (!snapshot.wifi_status.connected) return { value: msg('ui.not_connected', '未连接') };
     if (snapshot.wifi_status.ipv4_ready === false)
       return { value: msg('wifi.waiting_ipv4', '等待 IPv4 网络') };
-    return { value: msg('wifi.connected', '已连接'), tone: 'success' };
+    return { value: msg('wifi.connected', '已连接'), tone: 'accent' };
   }
   if (item.status === 'voice' && snapshot.config) {
     const mode = voiceMode(snapshot);
@@ -34,7 +34,7 @@ function status(item: { status?: string }, snapshot: Snapshot, model: DeviceStat
   if (item.status === 'storage') {
     if (model.store.get(model.resources.storage.atom).stale) return { value: unknown };
     return storageStatus(snapshot) === 'mounted'
-      ? { value: msg('wifi.connected', '已连接'), tone: 'success' }
+      ? { value: msg('wifi.connected', '已连接'), tone: 'accent' }
       : {};
   }
   if (item.status === 'firmware') {

@@ -23,18 +23,27 @@ const (
 var sharedUploadsMu sync.Mutex
 
 func readSharedUploads(root *os.Root) map[string]bool {
+	uploads, _ := loadSharedUploads(root)
+	return uploads
+}
+
+func loadSharedUploads(root *os.Root) (map[string]bool, error) {
 	uploads := map[string]bool{}
 	data, err := root.ReadFile(sharedUploadsManifest)
+	if os.IsNotExist(err) {
+		return uploads, nil
+	}
 	if err != nil {
-		return uploads
+		return uploads, err
 	}
 	var paths []string
-	if json.Unmarshal(data, &paths) == nil {
-		for _, rel := range paths {
-			uploads[rel] = true
-		}
+	if err := json.Unmarshal(data, &paths); err != nil {
+		return uploads, err
 	}
-	return uploads
+	for _, rel := range paths {
+		uploads[rel] = true
+	}
+	return uploads, nil
 }
 
 func writeSharedUploads(root *os.Root, uploads map[string]bool) error {

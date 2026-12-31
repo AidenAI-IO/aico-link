@@ -50,7 +50,7 @@ it('requires device security settings before connecting', () => {
   expect(app.send).not.toHaveBeenCalled();
   expect(
     screen.getByText(
-      'Enable LAN access and set a device password before connecting. Remote access uses the same device password.',
+      'Turn on local network access and set a device password before connecting. Remote access uses the same device password.',
     ),
   ).toBeTruthy();
 });
@@ -68,10 +68,10 @@ it('starts enrollment and exposes the authorization link returned to the owner',
   );
   fireEvent.click(screen.getByRole('button', { name: 'Connect Tailscale' }));
   await waitFor(() =>
-    expect(screen.getByRole('link', { name: 'Open Tailscale sign-in' })).toBeTruthy(),
+    expect(screen.getByRole('link', { name: 'Log in to Tailscale' })).toBeTruthy(),
   );
   expect(app.send).toHaveBeenCalledWith('/api/network/tailscale/connect', { method: 'POST' });
-  expect(screen.getByRole('link', { name: 'Open Tailscale sign-in' }).getAttribute('href')).toBe(
+  expect(screen.getByRole('link', { name: 'Log in to Tailscale' }).getAttribute('href')).toBe(
     'https://login.tailscale.com/a/test',
   );
 });

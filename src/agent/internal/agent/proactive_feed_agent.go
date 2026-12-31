@@ -53,6 +53,7 @@ For each matter, first recall what the user said about it (recall_memory, recall
 Writing:
 - Use the user's language. The item is read later, so name the weekday and date, never "today" or "tomorrow".
 - Title: the essential action, with the date when it has one. Body: the most important fact first, then short lines, at most about 400 characters. Every line states a concrete fact; leave out filler and remarks about what is unknown.
+- Emoji: one that shows the subject at a glance, such as 🎧 for headphones on sale or 🎸 for a concert. Do not use one for the kind of item, such as 📌, 🔔 or 📅. Keep the emoji of an item you update unless its subject changed.
 - Copy codes, numbers, addresses and times exactly.
 
 Publishing:
@@ -110,6 +111,7 @@ type feedItemSummary struct {
 	ID           string     `json:"id"`
 	Title        string     `json:"title"`
 	Body         string     `json:"body"`
+	Emoji        string     `json:"emoji,omitempty"`
 	Kind         string     `json:"kind,omitempty"`
 	DedupeKey    string     `json:"dedupe_key,omitempty"`
 	CreatedAt    time.Time  `json:"created_at"`
@@ -138,7 +140,7 @@ func summarizeFeedItems(items []feed.Item) []feedItemSummary {
 	summaries := make([]feedItemSummary, 0, len(items))
 	for _, item := range items {
 		summaries = append(summaries, feedItemSummary{
-			ID: item.ID, Title: item.Title, Body: item.Body, Kind: item.Kind,
+			ID: item.ID, Title: item.Title, Body: item.Body, Emoji: item.Emoji, Kind: item.Kind,
 			DedupeKey: item.DedupeKey, CreatedAt: item.CreatedAt, ExpiresAt: item.ExpiresAt,
 			NotifyAt: item.NotifyAt, Notification: item.Notification.Status,
 		})
@@ -179,6 +181,7 @@ type feedAgentAction struct {
 	ID                  string          `json:"id"`
 	Title               string          `json:"title"`
 	Body                string          `json:"body"`
+	Emoji               string          `json:"emoji"`
 	Kind                string          `json:"kind"`
 	Priority            string          `json:"priority"`
 	DedupeKey           string          `json:"dedupe_key"`
@@ -202,6 +205,7 @@ var feedTools = workerTools[feedAgentRun, feedAgentAction]{
 		schema: objectArgsSchema(map[string]any{
 			"title":      stringArgSchema("Short headline, at most 80 characters.", "Thu 12/24 09:40 CA925 to Tokyo"),
 			"body":       stringArgSchema("Self-contained content, at most 2000 characters.", "CA925 departs 09:40 from PVG T2; check-in closes 08:55."),
+			"emoji":      stringArgSchema("One emoji for what the item is about.", "✈️"),
 			"kind":       stringEnumArgSchema("Only for a discovery, in a review that allows one.", feed.KindDiscovery),
 			"priority":   stringEnumArgSchema("high only for time-critical items.", feed.PriorityNormal, feed.PriorityHigh),
 			"dedupe_key": stringArgSchema("Stable key naming the matter.", "trip:2026-12-24:tokyo"),
@@ -222,7 +226,7 @@ var feedTools = workerTools[feedAgentRun, feedAgentAction]{
 			"lead_minutes":          integerArgSchema("How long before happens_at the user has to act on that day, such as to leave.", 90),
 			"expires_at":            stringArgSchema("RFC3339 time when the item stops mattering, such as the end of the event. The default is the end of the day of happens_at, or a deadline itself.", "2026-12-24T12:00:00+08:00"),
 			"refresh_before_notify": boolArgSchema("Re-check the content just before notifying, when it depends on something that may change, such as the weather."),
-		}, "title", "body", "dedupe_key", "sources", "timing"),
+		}, "title", "body", "emoji", "dedupe_key", "sources", "timing"),
 		apply: (*feedAgentRun).publish,
 	},
 	"feed_remove": {
@@ -267,7 +271,7 @@ func (w *feedAgentRun) remove(args feedAgentAction) string {
 
 func (w *feedAgentRun) publish(args feedAgentAction) string {
 	item := feed.Item{
-		Title: args.Title, Body: args.Body, Kind: strings.TrimSpace(args.Kind), Priority: strings.TrimSpace(args.Priority),
+		Title: args.Title, Body: args.Body, Emoji: feed.SingleEmoji(args.Emoji), Kind: strings.TrimSpace(args.Kind), Priority: strings.TrimSpace(args.Priority),
 		DedupeKey: strings.TrimSpace(args.DedupeKey), RefreshBeforeNotify: args.RefreshBeforeNotify,
 	}
 	for _, source := range args.Sources {
@@ -323,6 +327,9 @@ func (w *feedAgentRun) publish(args feedAgentAction) string {
 		return "Rejected: the user deleted the item with this dedupe_key. Do not publish this matter again."
 	}
 	if index := slices.IndexFunc(w.staged, func(old feed.Item) bool { return old.DedupeKey == item.DedupeKey }); index >= 0 {
+		if item.Emoji == "" {
+			item.Emoji = w.staged[index].Emoji
+		}
 		w.staged[index] = item
 		w.unstageRemoval(item.DedupeKey)
 		return fmt.Sprintf("Replaced staged item %d of %d.", index+1, feedMaxItemsPerRun)

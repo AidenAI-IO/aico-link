@@ -1,7 +1,7 @@
 body {
   margin: 0;
-  background: #f9fafb;
-  color: #111827;
+  background: #111214;
+  color: #f3f5f4;
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
 }
 .topbar {
@@ -9,15 +9,15 @@ body {
   align-items: center;
   gap: 12px;
   padding: 14px 20px;
-  background: #fff;
-  border-bottom: 1px solid #e5e7eb;
+  background: #1b1d20;
+  border-bottom: 1px solid #303336;
 }
 .topbar h1 {
   margin: 0;
   font-size: 18px;
 }
 .topbar a {
-  color: #2563eb;
+  color: #91b9f5;
   text-decoration: none;
   font-size: 14px;
 }
@@ -30,8 +30,8 @@ body {
 }
 .sidebar {
   flex: 0 0 280px;
-  border-right: 1px solid #e5e7eb;
-  background: #fff;
+  border-right: 1px solid #303336;
+  background: #1b1d20;
   overflow-y: auto;
 }
 .sidebar-head {
@@ -39,7 +39,7 @@ body {
   align-items: center;
   justify-content: space-between;
   padding: 12px 14px;
-  border-bottom: 1px solid #f0f1f4;
+  border-bottom: 1px solid #26282c;
 }
 .sidebar-head .button {
   padding: 5px 10px;
@@ -52,32 +52,32 @@ body {
 .action-status {
   min-height: 36px;
   padding: 8px 14px;
-  border-bottom: 1px solid #f0f1f4;
+  border-bottom: 1px solid #26282c;
   font-size: 12px;
   line-height: 1.4;
-  color: #6b7280;
+  color: #acb0b7;
 }
 .action-status.error {
-  color: #991b1b;
-  background: #fef2f2;
+  color: #ff9a9d;
+  background: #33211f;
 }
 .file-row {
   display: block;
   width: 100%;
   border: 0;
-  border-bottom: 1px solid #f0f1f4;
+  border-bottom: 1px solid #26282c;
   background: transparent;
   text-align: left;
   padding: 10px 14px;
   cursor: pointer;
   font: inherit;
-  color: #111827;
+  color: #f3f5f4;
 }
 .file-row:hover {
-  background: #f9fafb;
+  background: #111214;
 }
 .file-row.active {
-  background: #eff6ff;
+  background: #222b3a;
 }
 .file-name {
   display: block;
@@ -88,7 +88,7 @@ body {
 .file-meta {
   display: block;
   font-size: 11px;
-  color: #6b7280;
+  color: #acb0b7;
   margin-top: 2px;
 }
 .detail {
@@ -98,8 +98,8 @@ body {
 }
 .request-list {
   flex: 0 0 360px;
-  border-right: 1px solid #e5e7eb;
-  background: #fff;
+  border-right: 1px solid #303336;
+  background: #1b1d20;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -109,16 +109,16 @@ body {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  background: #f9fafb;
+  background: #111214;
 }
 .request-list-head,
 .request-detail-head {
   padding: 12px 14px;
-  border-bottom: 1px solid #e5e7eb;
+  border-bottom: 1px solid #303336;
   font-size: 13px;
   font-weight: 600;
-  color: #111827;
-  background: #f9fafb;
+  color: #f3f5f4;
+  background: #111214;
 }
 .request-detail-head {
   display: flex;
@@ -139,20 +139,20 @@ body {
   display: block;
   width: 100%;
   border: 0;
-  border-bottom: 1px solid #f0f1f4;
+  border-bottom: 1px solid #26282c;
   background: transparent;
   text-align: left;
   padding: 12px 14px;
   cursor: pointer;
   font: inherit;
-  color: #111827;
+  color: #f3f5f4;
 }
 .request-item:hover {
-  background: #f9fafb;
+  background: #111214;
 }
 .request-item.active {
-  background: #eff6ff;
-  border-left: 3px solid #2563eb;
+  background: #222b3a;
+  border-left: 3px solid #3566c4;
 }
 .request-item-head {
   display: flex;
@@ -163,11 +163,11 @@ body {
 .request-item-index {
   font-size: 12px;
   font-weight: 700;
-  color: #6b7280;
+  color: #acb0b7;
 }
 .request-item-preview {
   font-size: 13px;
-  color: #111827;
+  color: #f3f5f4;
   overflow: hidden;
   text-overflow: ellipsis;
   display: -webkit-box;
@@ -176,14 +176,14 @@ body {
   line-height: 1.4;
 }
 .empty {
-  color: #6b7280;
+  color: #acb0b7;
   font-size: 14px;
   padding: 24px 0;
 }
 .group {
-  border: 1px solid #e5e7eb;
+  border: 1px solid #303336;
   border-radius: 12px;
-  background: #fff;
+  background: #1b1d20;
   margin-bottom: 16px;
   overflow: hidden;
 }
@@ -192,8 +192,8 @@ body {
   align-items: center;
   gap: 10px;
   padding: 10px 14px;
-  background: #f3f4f6;
-  border-bottom: 1px solid #e5e7eb;
+  background: #25282d;
+  border-bottom: 1px solid #303336;
   flex-wrap: wrap;
 }
 .group-title {
@@ -207,16 +207,16 @@ body {
   font-weight: 600;
 }
 .badge.ok {
-  background: #dcfce7;
-  color: #166534;
+  background: #1d2b24;
+  color: #86c6a2;
 }
 .badge.err {
-  background: #fee2e2;
-  color: #991b1b;
+  background: #3b2427;
+  color: #ff9a9d;
 }
 .badge.none {
-  background: #fef3c7;
-  color: #92400e;
+  background: #33291a;
+  color: #f0b45b;
 }
 .group-actions {
   margin-left: auto;
@@ -230,16 +230,16 @@ body {
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
-  background: #f3f4f6;
-  color: #111827;
+  background: #25282d;
+  color: #f3f5f4;
 }
 .button.primary {
-  background: #2563eb;
-  color: #fff;
+  background: #3566c4;
+  color: #ffffff;
 }
 .button.active {
-  background: #2563eb;
-  color: #fff;
+  background: #3566c4;
+  color: #ffffff;
 }
 .button:hover {
   opacity: 0.9;
@@ -248,7 +248,7 @@ body {
   padding: 12px 14px;
 }
 .msg {
-  border: 1px solid #e5e7eb;
+  border: 1px solid #303336;
   border-radius: 8px;
   margin-bottom: 10px;
   overflow: hidden;
@@ -259,18 +259,18 @@ body {
   align-items: center;
   gap: 6px;
   padding: 6px 10px;
-  background: #f9fafb;
-  border-bottom: 1px solid #f0f1f4;
+  background: #111214;
+  border-bottom: 1px solid #26282c;
   font-size: 12px;
   line-height: 1.2;
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.03em;
-  color: #374151;
+  color: #c3c6ce;
 }
 .msg-index {
   font-variant-numeric: tabular-nums;
-  color: #6b7280;
+  color: #acb0b7;
 }
 .msg-role,
 .diff-mark {
@@ -284,10 +284,10 @@ body {
 .msg-collapse {
   width: 22px;
   height: 22px;
-  border: 1px solid #d1d5db;
+  border: 1px solid #373a43;
   border-radius: 6px;
-  background: #fff;
-  color: #374151;
+  background: #1b1d20;
+  color: #c3c6ce;
   cursor: pointer;
   font-size: 13px;
   line-height: 1;
@@ -296,19 +296,19 @@ body {
   justify-content: center;
 }
 .msg-collapse:hover {
-  background: #f3f4f6;
+  background: #25282d;
 }
 .role-system {
-  color: #7c3aed;
+  color: #b9a5f5;
 }
 .role-user {
-  color: #2563eb;
+  color: #91b9f5;
 }
 .role-assistant {
-  color: #059669;
+  color: #86c6a2;
 }
 .role-tool {
-  color: #b45309;
+  color: #f0b45b;
 }
 .msg-content {
   padding: 8px 10px;
@@ -330,7 +330,7 @@ body {
   left: 0;
   right: 0;
   height: 3em;
-  background: linear-gradient(transparent, #fff);
+  background: linear-gradient(transparent, #1b1d20);
 }
 .msg-part {
   margin: 0 0 8px;
@@ -344,9 +344,9 @@ body {
 }
 .msg-reasoning {
   padding: 8px 10px;
-  background: #fffbeb;
-  border-left: 3px solid #d97706;
-  color: #78350f;
+  background: #2a2418;
+  border-left: 3px solid #f0b45b;
+  color: #f3d3a0;
 }
 .msg-part-label {
   margin-bottom: 4px;
@@ -355,20 +355,20 @@ body {
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.03em;
-  color: #92400e;
+  color: #f0b45b;
 }
 .msg-image {
   display: block;
   max-width: 100%;
   max-height: 460px;
   object-fit: contain;
-  border: 1px solid #d1d5db;
+  border: 1px solid #373a43;
   border-radius: 6px;
-  background: #111827;
+  background: #08090b;
 }
 .msg-image-meta {
   margin-top: 4px;
-  color: #6b7280;
+  color: #acb0b7;
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   font-size: 11px;
   line-height: 1.3;
@@ -397,75 +397,75 @@ body {
   font-weight: 700;
 }
 .diff-stat.added .icon {
-  background: #dcfce7;
-  color: #166534;
+  background: #1d2b24;
+  color: #86c6a2;
 }
 .diff-stat.removed .icon {
-  background: #fee2e2;
-  color: #991b1b;
+  background: #3b2427;
+  color: #ff9a9d;
 }
 .diff-stat.modified .icon {
-  background: #dbeafe;
-  color: #1e40af;
+  background: #222b3a;
+  color: #91b9f5;
 }
 .tool-call {
   margin-top: 8px;
-  border-top: 1px dashed #e5e7eb;
+  border-top: 1px dashed #303336;
   padding-top: 8px;
 }
 .tool-call .tc-name {
   font-weight: 700;
-  color: #b45309;
+  color: #f0b45b;
   font-size: 12.5px;
 }
 .diff-line {
   border-left: 3px solid transparent;
 }
 .diff-line.collapsed::after {
-  background: linear-gradient(transparent, #fff);
+  background: linear-gradient(transparent, #1b1d20);
 }
 .diff-line.collapsed.diff-add::after {
-  background: linear-gradient(transparent, #ecfdf5);
+  background: linear-gradient(transparent, #1b2a22);
 }
 .diff-line.collapsed.diff-del::after {
-  background: linear-gradient(transparent, #fef2f2);
+  background: linear-gradient(transparent, #33211f);
 }
 .diff-line.collapsed.diff-mod::after {
-  background: linear-gradient(transparent, #eff6ff);
+  background: linear-gradient(transparent, #222b3a);
 }
 .diff-add {
-  background: #ecfdf5;
-  border-left-color: #059669;
+  background: #1b2a22;
+  border-left-color: #86c6a2;
 }
 .diff-del {
-  background: #fef2f2;
-  border-left-color: #dc2626;
-  color: #7f1d1d;
+  background: #33211f;
+  border-left-color: #ff7b7f;
+  color: #ffc2c4;
 }
 .diff-mod {
-  background: #eff6ff;
-  border-left-color: #2563eb;
+  background: #222b3a;
+  border-left-color: #3566c4;
 }
 .diff-same {
-  color: #6b7280;
+  color: #acb0b7;
 }
 .diff-msg {
   margin-bottom: 10px;
-  border: 1px solid #e5e7eb;
+  border: 1px solid #303336;
   border-radius: 8px;
   overflow: hidden;
 }
 .diff-msg.added .diff-msg-head {
-  background: #ecfdf5;
-  color: #166534;
+  background: #1b2a22;
+  color: #86c6a2;
 }
 .diff-msg.removed .diff-msg-head {
-  background: #fef2f2;
-  color: #991b1b;
+  background: #33211f;
+  color: #ff9a9d;
 }
 .diff-msg.modified .diff-msg-head {
-  background: #eff6ff;
-  color: #1e40af;
+  background: #222b3a;
+  color: #91b9f5;
 }
 .line-diff {
   padding: 6px 0;
@@ -480,32 +480,32 @@ body {
   word-break: break-word;
 }
 .line-diff-row.add {
-  background: #ecfdf5;
-  border-left-color: #059669;
-  color: #064e3b;
+  background: #1b2a22;
+  border-left-color: #86c6a2;
+  color: #b5dfc7;
 }
 .line-diff-row.del {
-  background: #fef2f2;
-  border-left-color: #dc2626;
-  color: #7f1d1d;
+  background: #33211f;
+  border-left-color: #ff7b7f;
+  color: #ffc2c4;
 }
 .line-diff-row.same {
-  color: #4b5563;
+  color: #acb0b7;
 }
 .line-diff-row.skip {
-  background: #f9fafb;
-  color: #6b7280;
+  background: #111214;
+  color: #acb0b7;
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   font-size: 12px;
 }
 .line-diff-prefix {
   user-select: none;
-  color: #6b7280;
+  color: #acb0b7;
   text-align: right;
 }
 .raw-toggle {
   font-size: 12px;
-  color: #6b7280;
+  color: #acb0b7;
   cursor: pointer;
   text-decoration: underline;
   margin-top: 8px;
@@ -514,7 +514,7 @@ body {
 pre.raw {
   white-space: pre-wrap;
   word-break: break-word;
-  background: #0b1021;
+  background: #08090b;
   color: #d6e2ff;
   padding: 10px;
   border-radius: 8px;
@@ -524,7 +524,7 @@ pre.raw {
 .response-section {
   margin-top: 18px;
   padding-top: 14px;
-  border-top: 2px solid #e5e7eb;
+  border-top: 2px solid #303336;
 }
 .response-section-head {
   display: flex;
@@ -533,7 +533,7 @@ pre.raw {
   margin-bottom: 10px;
   font-size: 13px;
   font-weight: 700;
-  color: #111827;
+  color: #f3f5f4;
 }
 
 .msg-content pre {

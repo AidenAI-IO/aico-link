@@ -107,7 +107,7 @@ export function MCPTokensPanel(props: PageProps) {
   };
   return (
     <>
-      <Group>
+      <Group caption={msg('mcp.desktop', '电脑连接')}>
         {snapshot.config ? (
           <ConfigField
             section="agent"
@@ -187,6 +187,7 @@ export function MCPTokensPanel(props: PageProps) {
             label={msg('mcp.create', '创建令牌')}
             labelTone="accent"
             action="create-mcp-token"
+            chevron
             onPress={busy || !endpoint ? undefined : () => setDialog('name')}
           />
         </Group>
