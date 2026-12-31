@@ -17,14 +17,14 @@ embeds [aico-vad](https://github.com/AidenAI-IO/aico-vad). The Go provider
 and session lifecycle remain here. Selecting cloud STT uses
 standalone Silero instead of loading TinyASR.
 
-The default helper build runs on CPU. The optional RV1106 build
+Classic requires the RV1106 RKNN build for Silero. The ASR model
 uses an INT16 feature embedding and, by default, 15 INT8 Zipformer layers
 on the NPU. Mixed placement (`TINYASR_CPU_LAYERS=4`) moves
 selected layers to the Cortex-A7 to trade CPU time and RAM for lower CMA.
 
 ## Classic streaming
 
-The private `--classic BACKEND MODEL WEIGHTS --serve` protocol starts with
+The private `--classic rknn MODEL WEIGHTS --serve` protocol starts with
 `CLASSIC 1`. Older helpers are rejected at readiness. In the listening loop,
 Go sends two 512-sample frames per request (`V`, frame count, 16 kHz mono
 PCM16LE) and receives one little-endian float32 probability per frame. This
@@ -58,7 +58,7 @@ caches and exported models. Use a helper supporting `CLASSIC 1` and
 ```sh
 ASR=../aico-tinyasr
 VAD=../aico-vad
-python3 "$ASR/build.py" --vad-dir "$VAD" --output output/tinyasr
+python3 "$ASR/build.py" --output output/tinyasr
 ffmpeg -loglevel error -i tests/config_web_live/fixtures/stt_weather_zh.wav \
   -ar 16000 -ac 1 -f s16le output/tinyasr/weather.pcm
 output/tinyasr/host/tinyasr_helper --benchmark < output/tinyasr/weather.pcm
@@ -70,27 +70,21 @@ includes stdin reads and the final flush. RTF is decode seconds per second
 of audio, excluding initial `.tzf` load but including layer binding in the
 RKNN build. Measure both on the target.
 
-For a Linux armhf cross-build, install `g++-arm-linux-gnueabihf` and
-`libc6-dev-armhf-cross` on a Debian build host with Rust:
-
-```sh
-rustup target add armv7-unknown-linux-gnueabihf
-python3 "$ASR/build.py" --armhf --vad-dir "$VAD" --output output/tinyasr
-```
-
-For RKNN, follow the conversion guide in `rknn/README.md`
+The host build above tests ASR only. For Classic, install
+`g++-arm-linux-gnueabihf` and `libc6-dev-armhf-cross` on a Debian build
+host with Rust. Follow the conversion guide in `rknn/README.md`
 in the TinyASR checkout. Set `work` there to the absolute path of this
 firmware checkout's `output/tinyasr/probe`. Then from the firmware root:
 
 ```sh
+rustup target add armv7-unknown-linux-gnueabihf
 python3 "$ASR/build.py" --rknn --vad-dir "$VAD" --output output/tinyasr \
   --rknn-include third_party/rknpu2/v2.5.0/include \
   --rknn-runtime assets/business/models/ui-detr
 ```
 
 The compiler may warn about `+neon`; the upstream ARMv7 assembly needs it.
-Use the entire `output/tinyasr/armhf/` directory for CPU, or the entire
-`output/tinyasr/rknn/` for the hybrid build. Keep the unpacked model
+Deploy the `output/tinyasr/rknn/` bundle. Keep the unpacked model
 on disk rather than tmpfs on memory-constrained devices. Run the same file
 test there before enabling the provider. Check `MemAvailable` and the helper's
 peak RSS (`VmHWM` on Linux), not just free CMA. Do not substitute emulator
@@ -105,22 +99,9 @@ Before running Go tests, generate the
 [embedded Agent web assets](../docs/01-getting-started/build.md) from
 the firmware root with `bash scripts/build-agent-webui.sh`.
 
-For the optional integration test, build the combined helper for the
-same Linux environment as the Go test. In the project's Go test environment,
-with `rustc` available for the helper build:
-
-```sh
-python3 "$ASR/build.py" --vad-dir "$VAD" --output output/tinyasr
-export PATH="$PWD/output/tinyasr/host:$PATH"
-cd src/agent
-AICO_TEST_TINYASR=1 go test -v -count=1 -run '^TestTinyASRSilero$' ./internal/agent
-```
-
-The test feeds the Chinese fixture and trailing silence twice through the
-same worker and the Agent's VAD, without forcing a flush. It does not
-require a microphone, an API key, or NPU hardware.
-
-For a board check, cross-compile this same test in `src/agent`:
+The optional board test feeds the Chinese fixture and trailing silence
+twice through the same worker and the Agent's RKNN VAD, without opening
+the microphone or contacting a cloud provider. Cross-compile it in `src/agent`:
 
 ```sh
 GOOS=linux GOARCH=arm GOARM=7 CGO_ENABLED=0 go test -c -ldflags="-s -w" \
@@ -190,7 +171,6 @@ the configured TTS provider and the other settings:
 input_mode = "stt"
 
 [voice_settings.classic.runtime]
-vad_backend = "rknn"
 turn_detection_model_path = ""
 turn_detection_helper_path = ""
 silence_ms = 550
@@ -203,8 +183,7 @@ provider = "tinyasr-local"
 language = "zh"
 ```
 
-Both Smart Turn paths must be empty for silence-only endpointing. The board's
-`rknn` setting above applies to **Silero** and requires the `--rknn` build.
-Use `vad_backend = "cpu"` for a CPU-only build. The installed helper binary
-determines TinyASR's backend. To revert, reselect
+Both Smart Turn paths must be empty for silence-only endpointing. The
+Silero encoder always uses RKNN, independently of ASR layer placement.
+To revert, reselect
 the previous STT provider and restore the previous runtime settings.

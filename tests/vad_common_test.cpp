@@ -45,33 +45,8 @@ std::string write_recurrent_weights(uint32_t version) {
     write_floats(out, aico_vad::kGates * aico_vad::kHidden);
     write_floats(out, 2 * aico_vad::kGates);
     write_floats(out, aico_vad::kHidden);
-    write_floats(out, 1);
-    REQUIRE(out.good());
-    return path;
-}
-
-std::string write_combined_weights(uint32_t version) {
-    std::string path = write_recurrent_weights(version);
-    std::ofstream out(path.c_str(), std::ios::binary | std::ios::app);
-    REQUIRE(out);
-
-    const uint32_t layers[4][5] = {
-        {aico_vad::kSTFTBins, 128, 3, 1, 1},
-        {128, 64, 3, 2, 1},
-        {64, 64, 3, 2, 1},
-        {64, aico_vad::kHidden, 3, 1, 1},
-    };
-
-    out.write("SVCE", 4);
-    write_u32(out, 1);
-    write_u32(out, 4);
-    for (int i = 0; i < 4; ++i) {
-        for (int field = 0; field < 5; ++field) {
-            write_u32(out, layers[i][field]);
-        }
-        write_floats(out, layers[i][0] * layers[i][1] * layers[i][2]);
-        write_floats(out, layers[i][1]);
-    }
+    const float bias = -1.25f;
+    out.write(reinterpret_cast<const char*>(&bias), sizeof(bias));
     REQUIRE(out.good());
     return path;
 }
@@ -118,24 +93,28 @@ TEST_CASE("Silero FFT matches the windowed DFT across frame boundaries and reset
     }
 }
 
-TEST_CASE("SileroWeights accepts current SVLW version 2 combined weights") {
-    const std::string path = write_combined_weights(2);
-
-    aico_vad::SileroWeights weights;
+TEST_CASE("RKNN reads the same decoder from compact and legacy SVLW files") {
+    const std::string path = write_recurrent_weights(2);
+    aico_vad::RecurrentWeights weights;
     std::string err;
-    CHECK(weights.load(path, true, &err));
-    CHECK(err.empty());
-    CHECK(weights.has_encoder);
+    REQUIRE(weights.load(path, &err));
+    CHECK(weights.dec_bias == -1.25f);
+
+    // An old optional encoder section must not affect the RKNN decoder.
+    std::ofstream(path, std::ios::binary | std::ios::app).write("SVCE", 4);
+    weights.dec_bias = 0;
+    REQUIRE(weights.load(path, &err));
+    CHECK(weights.dec_bias == -1.25f);
 
     std::remove(path.c_str());
 }
 
-TEST_CASE("SileroWeights rejects unknown SVLW versions with the version number") {
+TEST_CASE("RecurrentWeights rejects unknown SVLW versions with the version number") {
     const std::string path = write_recurrent_weights(3);
 
-    aico_vad::SileroWeights weights;
+    aico_vad::RecurrentWeights weights;
     std::string err;
-    CHECK_FALSE(weights.load(path, false, &err));
+    CHECK_FALSE(weights.load(path, &err));
     CHECK(err == "unsupported weights version: 3");
 
     std::remove(path.c_str());

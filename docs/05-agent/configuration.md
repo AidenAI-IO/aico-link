@@ -384,7 +384,6 @@ timezone = "UTC"
 input_mode = "stt"
 
 [voice_settings.classic.runtime]
-vad_backend = "rknn"
 vad_model_path = "/usr/lib/aico/models/silero_vad_6_2_encoder_rv1106_w8a8_v1.rknn"
 vad_helper_path = "/usr/lib/aico/rknn_vad"
 vad_speech_threshold = 0.5
@@ -512,9 +511,8 @@ Unless noted otherwise, these fields apply to the `stt` input mode.
 
 | Field                           | Default                                                     | Description                                                                                                                                                                            |
 | ------------------------------- | ----------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `vad_backend`                   | `rknn`                                                      | VAD backend: `rknn` uses NPU encoder + CPU LSTM/decoder, `cpu` uses a pure-CPU helper                                                                                                  |
-| `vad_model_path`                | `/usr/lib/aico/models/silero_vad_6_2_encoder_rv1106_w8a8_v1.rknn` | Silero VAD RKNN encoder model path; not used when `vad_backend="cpu"`                                                                                                                  |
-| `vad_helper_path`               | `/usr/lib/aico/rknn_vad`                                     | VAD helper executable path; the CPU backend defaults to `/usr/lib/aico/cpu_vad`                                                                                                         |
+| `vad_model_path`                | `/usr/lib/aico/models/silero_vad_6_2_encoder_rv1106_w8a8_v1.rknn` | Silero VAD RKNN encoder model path |
+| `vad_helper_path`               | `/usr/lib/aico/rknn_vad`                                     | Standalone VAD helper executable path |
 | `vad_speech_threshold`          | `0.5`                                                       | Silero VAD speech probability threshold                                                                                                                                                |
 | `silence_ms`                    | `550`                                                       | Silence-only endpointing when Classic Smart Turn paths are unset; unused once Smart Turn is enabled                                                                                    |
 | `min_speech_ms`                 | `300`                                                       | Minimum valid speech duration                                                                                                                                                          |
@@ -542,8 +540,12 @@ Unless noted otherwise, these fields apply to the `stt` input mode.
 
 Classic STT Agent turns use the main model's `max_response_tokens` output limit; there is no separate voice output-token setting. After upgrading, any existing `voice_max_response_tokens` key is ignored, so set `model_settings.model.max_response_tokens` if you need to control the voice output limit (by default no limit is sent, except that native Anthropic uses the model's advertised output limit). Voice replies should still be kept short through the voice instructions rather than a second token cap.
 
-The model pointed to by `vad_model_path` must first be converted from the Silero ONNX to RV1106 RKNN on a PC using `silero-vad/convert_silero_vad_to_rknn.py`, then placed at the corresponding path on the device. The CPU backend requires `silero_vad_6_2_lstm_decoder_weights.bin` to include the Conv1d encoder extension, which can be generated from the TorchScript file shipped with the repo using `silero-vad/export_silero_vad_v6_2_weights.py`.
-When `vad_helper_path` is still the built-in default, switching `vad_backend` automatically switches the helper; only when set to a custom path does it run that custom path.
+Classic runs the Silero encoder on the NPU and the LSTM/decoder on the CPU.
+Use `silero-vad/convert_silero_vad_to_rknn.py` for the RKNN encoder and
+`silero-vad/export_silero_vad_v6_2_weights.py` for the decoder weights.
+Existing TOML files can omit the retired `vad_backend` key; it is ignored.
+The former built-in CPU helper path maps to the RKNN default on load.
+Custom helper paths are preserved.
 
 ## `[conversation_settings.termination_policy]`
 

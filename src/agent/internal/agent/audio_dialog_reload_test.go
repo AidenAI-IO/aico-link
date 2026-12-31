@@ -16,7 +16,6 @@ func TestAudioDialogInputReplacementSeparatesVADModelAndSettings(t *testing.T) {
 		{"changed silence", func(c *Config) { c.SilenceMs += 100 }, true},
 		{"changed minimum speech", func(c *Config) { c.MinSpeechMs += 100 }, true},
 		{"changed threshold", func(c *Config) { c.VADSpeechThreshold = 0.7 }, true},
-		{"changed backend", func(c *Config) { c.VADBackend = "cpu" }, false},
 		{"changed model", func(c *Config) { c.VADModelPath += ".new" }, false},
 		{"changed executable", func(c *Config) { c.VADHelperPath += ".new" }, false},
 	} {
@@ -28,7 +27,7 @@ func TestAudioDialogInputReplacementSeparatesVADModelAndSettings(t *testing.T) {
 				vad, err := NewAudioVAD(AudioVADConfig{
 					SampleRate: config.Audio.SampleRateOrDefault(),
 					SilenceMs:  config.SilenceMs, MinSpeechMs: config.MinSpeechMs,
-					Backend: config.VADBackend, ModelPath: config.VADModelPath,
+					ModelPath:  config.VADModelPath,
 					HelperPath: config.VADHelperPath, SpeechThreshold: config.VADSpeechThreshold,
 				})
 				if err != nil {

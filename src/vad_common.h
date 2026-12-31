@@ -166,74 +166,8 @@ struct RecurrentWeights {
     std::vector<float> lstm_B;
     std::vector<float> dec_weight;
     float dec_bias = 0.0f;
-};
 
-struct Conv1dLayerWeights {
-    int in_channels = 0;
-    int out_channels = 0;
-    int kernel_size = 0;
-    int stride = 0;
-    int padding = 0;
-    std::vector<float> weight;
-    std::vector<float> packed_weight;
-    std::vector<float> bias;
-
-    int output_length(int input_length) const {
-        return ((input_length + 2 * padding - kernel_size) / stride) + 1;
-    }
-
-    bool set_weights(std::vector<float>* raw_weight, std::vector<float>* raw_bias, std::string* err) {
-        const std::size_t expected_weight =
-            static_cast<std::size_t>(out_channels) * in_channels * kernel_size;
-        if (raw_weight->size() != expected_weight ||
-            raw_bias->size() != static_cast<std::size_t>(out_channels)) {
-            if (err) *err = "conv encoder weight size mismatch";
-            return false;
-        }
-        weight.swap(*raw_weight);
-        bias.swap(*raw_bias);
-        packed_weight.assign(expected_weight, 0.0f);
-        for (int out = 0; out < out_channels; ++out) {
-            for (int k = 0; k < kernel_size; ++k) {
-                for (int in = 0; in < in_channels; ++in) {
-                    packed_weight[(out * kernel_size + k) * in_channels + in] =
-                        weight[(out * in_channels + in) * kernel_size + k];
-                }
-            }
-        }
-        return true;
-    }
-
-    void run(const float* input, int input_length, std::vector<float>* output) const {
-        const int out_length = output_length(input_length);
-        output->assign(static_cast<std::size_t>(out_length) * out_channels, 0.0f);
-        for (int t = 0; t < out_length; ++t) {
-            for (int out = 0; out < out_channels; ++out) {
-                float sum = bias[out];
-                for (int k = 0; k < kernel_size; ++k) {
-                    const int input_pos = t * stride + k - padding;
-                    if (input_pos < 0 || input_pos >= input_length) {
-                        continue;
-                    }
-                    const float* input_row = input + input_pos * in_channels;
-                    const float* weight_row = &packed_weight[(out * kernel_size + k) * in_channels];
-                    sum += dot_product(input_row, weight_row, in_channels);
-                }
-                (*output)[t * out_channels + out] = sum > 0.0f ? sum : 0.0f;
-            }
-        }
-    }
-};
-
-struct SileroWeights {
-    RecurrentWeights recurrent;
-    std::vector<Conv1dLayerWeights> encoder;
-    bool has_encoder = false;
-
-    bool load(const std::string& path, bool require_encoder, std::string* err) {
-        encoder.clear();
-        has_encoder = false;
-
+    bool load(const std::string& path, std::string* err) {
         std::ifstream file(path.c_str(), std::ios::binary);
         if (!file) {
             if (err) *err = "cannot open weights: " + path;
@@ -264,108 +198,13 @@ struct SileroWeights {
             return false;
         }
 
-        if (!read_float_array(file, &recurrent.lstm_W, "lstm_W", err) ||
-            !read_float_array(file, &recurrent.lstm_R, "lstm_R", err) ||
-            !read_float_array(file, &recurrent.lstm_B, "lstm_B", err) ||
-            !read_float_array(file, &recurrent.dec_weight, "decoder weight", err) ||
-            !read_pod(file, &recurrent.dec_bias, "decoder bias", err)) {
-            return false;
-        }
-
-        char extension_magic[4];
-        file.read(extension_magic, sizeof(extension_magic));
-        if (file.gcount() == 0) {
-            if (require_encoder && err) *err = "weights file does not contain CPU encoder weights";
-            return !require_encoder;
-        }
-        if (file.gcount() != static_cast<std::streamsize>(sizeof(extension_magic))) {
-            if (err) *err = "weights file has truncated extension magic";
-            return false;
-        }
-        if (std::memcmp(extension_magic, "SVCE", 4) != 0) {
-            if (err) *err = "unknown weights extension magic";
-            return false;
-        }
-        return load_encoder_extension(file, require_encoder, err);
-    }
-
-private:
-    bool load_encoder_extension(std::ifstream& file, bool require_encoder, std::string* err) {
-        uint32_t version = 0;
-        uint32_t layer_count = 0;
-        if (!read_pod(file, &version, "encoder extension version", err) ||
-            !read_pod(file, &layer_count, "encoder layer count", err)) {
-            return false;
-        }
-        if (version != 1 || layer_count != 4) {
-            if (err) *err = "unsupported CPU encoder weights extension";
-            return false;
-        }
-
-        encoder.assign(layer_count, Conv1dLayerWeights());
-        for (uint32_t i = 0; i < layer_count; ++i) {
-            uint32_t in_channels = 0;
-            uint32_t out_channels = 0;
-            uint32_t kernel_size = 0;
-            uint32_t stride = 0;
-            uint32_t padding = 0;
-            if (!read_pod(file, &in_channels, "conv in_channels", err) ||
-                !read_pod(file, &out_channels, "conv out_channels", err) ||
-                !read_pod(file, &kernel_size, "conv kernel_size", err) ||
-                !read_pod(file, &stride, "conv stride", err) ||
-                !read_pod(file, &padding, "conv padding", err)) {
-                return false;
-            }
-            Conv1dLayerWeights layer;
-            layer.in_channels = static_cast<int>(in_channels);
-            layer.out_channels = static_cast<int>(out_channels);
-            layer.kernel_size = static_cast<int>(kernel_size);
-            layer.stride = static_cast<int>(stride);
-            layer.padding = static_cast<int>(padding);
-            const std::size_t weight_count =
-                static_cast<std::size_t>(layer.out_channels) *
-                layer.in_channels *
-                layer.kernel_size;
-            std::vector<float> raw_weight(weight_count, 0.0f);
-            std::vector<float> raw_bias(layer.out_channels, 0.0f);
-            if (!read_float_array(file, &raw_weight, "conv weight", err) ||
-                !read_float_array(file, &raw_bias, "conv bias", err) ||
-                !layer.set_weights(&raw_weight, &raw_bias, err)) {
-                return false;
-            }
-            encoder[i] = layer;
-        }
-
-        has_encoder = true;
-        if (require_encoder && !validate_encoder_layout(err)) {
-            return false;
-        }
-        return true;
-    }
-
-    bool validate_encoder_layout(std::string* err) const {
-        const int expected[4][5] = {
-            {kSTFTBins, 128, 3, 1, 1},
-            {128, 64, 3, 2, 1},
-            {64, 64, 3, 2, 1},
-            {64, kHidden, 3, 1, 1},
-        };
-        if (encoder.size() != 4) {
-            if (err) *err = "CPU encoder layer count mismatch";
-            return false;
-        }
-        for (std::size_t i = 0; i < encoder.size(); ++i) {
-            const Conv1dLayerWeights& layer = encoder[i];
-            if (layer.in_channels != expected[i][0] ||
-                layer.out_channels != expected[i][1] ||
-                layer.kernel_size != expected[i][2] ||
-                layer.stride != expected[i][3] ||
-                layer.padding != expected[i][4]) {
-                if (err) *err = "CPU encoder layer layout mismatch at layer " + std::to_string(i);
-                return false;
-            }
-        }
-        return true;
+        // The encoder lives in the RKNN graph. Stop at the decoder bias even
+        // when an older bundle has additional convolution weights after it.
+        return read_float_array(file, &lstm_W, "lstm_W", err) &&
+               read_float_array(file, &lstm_R, "lstm_R", err) &&
+               read_float_array(file, &lstm_B, "lstm_B", err) &&
+               read_float_array(file, &dec_weight, "decoder weight", err) &&
+               read_pod(file, &dec_bias, "decoder bias", err);
     }
 };
 
@@ -425,58 +264,6 @@ private:
     std::vector<float> c_ = std::vector<float>(kHidden, 0.0f);
     std::vector<float> gates_ = std::vector<float>(kGates, 0.0f);
     std::vector<float> relu_h_ = std::vector<float>(kHidden, 0.0f);
-};
-
-class SileroConvEncoder {
-public:
-    bool init(const SileroWeights* weights, std::string* err) {
-        if (weights == nullptr || !weights->has_encoder) {
-            if (err) *err = "CPU encoder weights are missing";
-            return false;
-        }
-        layers_ = weights->encoder;
-        return true;
-    }
-
-    bool run(const float* features, float* encoder_out, std::string* err) {
-        if (layers_.size() != 4) {
-            if (err) *err = "CPU encoder is not initialized";
-            return false;
-        }
-
-        time_major_.assign(kFeatureFrames * kSTFTBins, 0.0f);
-        for (int t = 0; t < kFeatureFrames; ++t) {
-            for (int c = 0; c < kSTFTBins; ++c) {
-                time_major_[t * kSTFTBins + c] = features[c * kFeatureFrames + t];
-            }
-        }
-
-        const float* input = time_major_.data();
-        int input_length = kFeatureFrames;
-        buffer_a_.clear();
-        buffer_b_.clear();
-        for (std::size_t i = 0; i < layers_.size(); ++i) {
-            std::vector<float>* output = (i % 2 == 0) ? &buffer_a_ : &buffer_b_;
-            layers_[i].run(input, input_length, output);
-            input = output->data();
-            input_length = layers_[i].output_length(input_length);
-        }
-
-        if (input_length != 1) {
-            if (err) *err = "unexpected CPU encoder output length";
-            return false;
-        }
-        for (int i = 0; i < kHidden; ++i) {
-            encoder_out[i] = input[i];
-        }
-        return true;
-    }
-
-private:
-    std::vector<Conv1dLayerWeights> layers_;
-    std::vector<float> time_major_;
-    std::vector<float> buffer_a_;
-    std::vector<float> buffer_b_;
 };
 
 inline void fill_benchmark_frame(int index, std::vector<int16_t>* frame) {

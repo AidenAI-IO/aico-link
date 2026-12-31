@@ -232,7 +232,7 @@ func voiceConfig(cfg agent.Config) agent.Config {
 		ScreenStableTimeoutMs: cfg.ScreenStableTimeoutMs, ScreenStableMs: cfg.ScreenStableMs, ScreenStableDiffThreshold: cfg.ScreenStableDiffThreshold,
 		InputMode: cfg.InputMode, Audio: cfg.Audio, STT: cfg.STT, TTS: cfg.TTS, VoiceModel: cfg.VoiceModel,
 		Locale: cfg.Locale, Timezone: cfg.Timezone, Instruction: cfg.Instruction, Prompt: cfg.Prompt,
-		AudioArchive: cfg.AudioArchive, VADBackend: cfg.VADBackend, VADModelPath: cfg.VADModelPath, VADHelperPath: cfg.VADHelperPath,
+		AudioArchive: cfg.AudioArchive, VADModelPath: cfg.VADModelPath, VADHelperPath: cfg.VADHelperPath,
 		VADSpeechThreshold: cfg.VADSpeechThreshold, SilenceMs: cfg.SilenceMs, MinSpeechMs: cfg.MinSpeechMs,
 		TurnDetectionModelPath: cfg.TurnDetectionModelPath, TurnDetectionHelperPath: cfg.TurnDetectionHelperPath,
 		TurnDetectionThreshold: cfg.TurnDetectionThreshold, TurnDetectionAnalyzeSilenceMs: cfg.TurnDetectionAnalyzeSilenceMs,

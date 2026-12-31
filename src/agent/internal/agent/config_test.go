@@ -1910,39 +1910,19 @@ func TestProxyConfigFromEnvironmentPreservesRawWhitespace(t *testing.T) {
 	}
 }
 
-func TestConfigVADBackendDefaultsAndValidation(t *testing.T) {
-	cfg := Config{Model: ModelConfig{Provider: "fake"}}
-	if err := cfg.Validate(); err != nil {
-		t.Fatalf("Validate() error = %v", err)
-	}
-	if got := cfg.VADBackendOrDefault(); got != "rknn" {
-		t.Fatalf("VADBackendOrDefault() = %q, want rknn", got)
-	}
-
-	cfg.VADBackend = " cpu "
-	if err := cfg.Validate(); err != nil {
-		t.Fatalf("Validate() with cpu backend error = %v", err)
-	}
-	if got := cfg.VADBackendOrDefault(); got != "cpu" {
-		t.Fatalf("VADBackendOrDefault() = %q, want cpu", got)
-	}
-	if got := DefaultVADHelperPathForBackend("cpu"); got != "/usr/lib/aico/cpu_vad" {
-		t.Fatalf("DefaultVADHelperPathForBackend(cpu) = %q", got)
-	}
-	if got := ResolveVADHelperPath("cpu", DefaultVADHelperPath()); got != "/usr/lib/aico/cpu_vad" {
-		t.Fatalf("ResolveVADHelperPath(cpu, rknn default) = %q", got)
-	}
-	if got := ResolveVADHelperPath("cpu", "/custom/vad"); got != "/custom/vad" {
-		t.Fatalf("ResolveVADHelperPath(cpu, custom) = %q", got)
-	}
-
-	cfg.VADBackend = "npu"
-	err := cfg.Validate()
-	if err == nil {
-		t.Fatal("expected invalid vad_backend error")
-	}
-	if !strings.Contains(err.Error(), "invalid vad_backend") {
-		t.Fatalf("unexpected error: %v", err)
+func TestConfigMigratesRetiredVADHelper(t *testing.T) {
+	for _, tc := range []struct{ path, want string }{
+		{"/usr/lib/aico/cpu_vad", defaultVADHelperPath},
+		{"/custom/vad", "/custom/vad"},
+	} {
+		cfg := writeVoiceProviderConfig(t, `
+[voice_settings.classic.runtime]
+vad_backend = "cpu"
+vad_helper_path = "`+tc.path+`"
+`)
+		if cfg.VADHelperPath != tc.want {
+			t.Fatalf("helper %q resolved to %q, want %q", tc.path, cfg.VADHelperPath, tc.want)
+		}
 	}
 }
 

@@ -313,7 +313,6 @@ timezone = "UTC"
 input_mode = "stt"
 
 [voice_settings.classic.runtime]
-vad_backend = "rknn"
 vad_model_path = "/usr/lib/aico/models/silero_vad_6_2_encoder_rv1106_w8a8_v1.rknn"
 vad_helper_path = "/usr/lib/aico/rknn_vad"
 vad_speech_threshold = 0.5
@@ -419,9 +418,8 @@ frame_socket = "/run/frame_service/frame_service.sock"
 
 | 字段 | 默认值 | 说明 |
 | --- | --- | --- |
-| `vad_backend`                   | `rknn`                                                      | VAD 后端：`rknn` 使用 NPU 编码器 + CPU LSTM/解码器，`cpu` 使用纯 CPU 辅助程序 |
-| `vad_model_path`                | `/usr/lib/aico/models/silero_vad_6_2_encoder_rv1106_w8a8_v1.rknn` | Silero VAD RKNN 编码器模型路径；`vad_backend="cpu"` 时不使用 |
-| `vad_helper_path`               | `/usr/lib/aico/rknn_vad`                                     | VAD 辅助程序可执行文件路径；CPU 后端默认为 `/usr/lib/aico/cpu_vad` |
+| `vad_model_path`                | `/usr/lib/aico/models/silero_vad_6_2_encoder_rv1106_w8a8_v1.rknn` | Silero VAD RKNN 编码器模型路径 |
+| `vad_helper_path`               | `/usr/lib/aico/rknn_vad`                                     | 独立 VAD 辅助程序可执行文件路径 |
 | `vad_speech_threshold`          | `0.5`                                                       | Silero VAD 语音概率阈值 |
 | `silence_ms`                    | `550`                                                       | 未设置 Classic Smart Turn 路径时的纯静音端点检测；启用 Smart Turn 后不再使用 |
 | `min_speech_ms`                 | `300`                                                       | 最短有效语音时长 |
@@ -449,8 +447,11 @@ frame_socket = "/run/frame_service/frame_service.sock"
 
 Classic STT 的 Agent 轮次使用主模型的 `max_response_tokens` 输出限制；没有单独的语音输出 token 设置。升级后，已有的 `voice_max_response_tokens` 键会被忽略，因此如果需要控制语音输出限制，请设置 `model_settings.model.max_response_tokens`（默认不发送任何限制，原生 Anthropic 除外，它使用模型公布的输出上限）。语音回复仍应通过语音指令保持简短，而不是依赖第二个 token 上限。
 
-`vad_model_path` 指向的模型必须先在 PC 上使用 `silero-vad/convert_silero_vad_to_rknn.py` 从 Silero ONNX 转换为 RV1106 RKNN，然后放到设备上对应的路径。CPU 后端要求 `silero_vad_6_2_lstm_decoder_weights.bin` 包含 Conv1d 编码器扩展，可以使用 `silero-vad/export_silero_vad_v6_2_weights.py` 从仓库附带的 TorchScript 文件生成。
-当 `vad_helper_path` 仍为内置默认值时，切换 `vad_backend` 会自动切换辅助程序；只有设置为自定义路径时，才会运行该自定义路径。
+Classic 使用 NPU 运行 Silero 编码器，使用 CPU 运行 LSTM 和解码器。
+使用 `silero-vad/convert_silero_vad_to_rknn.py` 转换 RKNN 编码器，
+使用 `silero-vad/export_silero_vad_v6_2_weights.py` 导出解码器权重。
+旧 TOML 中的 `vad_backend` 已停用，加载时会忽略，可直接删除。
+原内置 CPU 辅助程序路径会在加载时映射到 RKNN 默认路径，自定义路径不变。
 
 ## `[conversation_settings.termination_policy]`
 

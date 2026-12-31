@@ -63,13 +63,13 @@ inline uint32_t tensor_storage_bytes(const rknn_tensor_attr& attr) {
     return bytes_per_elem == 0 ? 0 : attr.n_elems * bytes_per_elem;
 }
 
-// RKNN convolution encoder with the same CPU STFT and LSTM as SileroCPUVAD.
+// RKNN convolution encoder with CPU STFT and recurrent decoding.
 class SplitSileroVAD {
 public:
     bool init(const std::string& encoder_path, const std::string& weights_path, std::string* err) {
         encoder_path_ = encoder_path;
-        if (!weights_.load(weights_path, false, err)) return false;
-        if (!decoder_.init(&weights_.recurrent, err)) return false;
+        if (!weights_.load(weights_path, err)) return false;
+        if (!decoder_.init(&weights_, err)) return false;
         reset_cpu_state();
         return init_encoder(err);
     }
@@ -295,7 +295,7 @@ private:
     std::string encoder_path_;
     std::unique_ptr<Encoder> encoder_;
     bool encoder_used_ = false;
-    SileroWeights weights_;
+    RecurrentWeights weights_;
     STFTFeatureExtractor feature_extractor_;
     SileroLSTMDecoder decoder_;
     float features_[kSTFTBins * kFeatureFrames];

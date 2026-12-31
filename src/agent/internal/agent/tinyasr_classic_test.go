@@ -170,7 +170,7 @@ provider = "speech"
 func TestClassicSpeechBoundaries(t *testing.T) {
 	path := writeClassicSpeechPeer(t)
 	newDialog := func() *AudioDialog {
-		s := newHelperVADScorer("cpu", "", path)
+		s := newHelperVADScorer(defaultVADModelPath, path)
 		s.classic = &classicASR{}
 		v, err := newAudioVAD(AudioVADConfig{MinSpeechMs: 64, SilenceMs: 32}, s)
 		if err != nil {

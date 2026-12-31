@@ -40,11 +40,9 @@ echo '  你好  '
 	}
 }
 
-// Optional offline integration test: "1" uses portable CPU inference,
-// "rknn" uses the board encoder and weights. Both run one combined process.
+// Optional board test using the installed RKNN encoder and decoder weights.
 func TestTinyASRSilero(t *testing.T) {
-	mode := os.Getenv("AICO_TEST_TINYASR")
-	if mode != "1" && mode != "rknn" {
+	if os.Getenv("AICO_TEST_TINYASR") != "rknn" {
 		t.Skip("see tinyasr/README.md for the local model and helper builds")
 	}
 	const root = "../../../.."
@@ -69,9 +67,6 @@ type = "ltvox"
 [voice_settings.classic.tts]
 provider = "speech"
 `)
-	if mode == "1" {
-		cfg.VADBackend = "cpu"
-	}
 	cfg.AudioArchive.Enabled = false
 	dialog, err := NewAudioDialogWithConfig(nil, cfg)
 	if err != nil {
@@ -81,9 +76,6 @@ provider = "speech"
 	scorer := dialog.classicScorer()
 	if scorer == nil {
 		t.Fatal("TinyASR did not select integrated Silero")
-	}
-	if mode == "1" {
-		scorer.weightsPath = root + "/assets/business/models/silero_vad_6_2_lstm_decoder_weights.bin"
 	}
 	if err := dialog.PrepareInput(); err != nil {
 		t.Fatal(err)

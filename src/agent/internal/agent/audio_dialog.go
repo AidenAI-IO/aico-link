@@ -271,7 +271,6 @@ func NewAudioDialogWithConfig(runtime *Runtime, cfg Config) (*AudioDialog, error
 		SampleRate:        cfg.Audio.SampleRateOrDefault(),
 		SilenceMs:         silenceMs,
 		MinSpeechMs:       minSpeechMs,
-		Backend:           cfg.VADBackend,
 		ModelPath:         cfg.VADModelPath,
 		HelperPath:        cfg.VADHelperPath,
 		SpeechThreshold:   cfg.VADSpeechThreshold,
@@ -292,7 +291,7 @@ func NewAudioDialogWithConfig(runtime *Runtime, cfg Config) (*AudioDialog, error
 		// Explicit custom VAD executables own their own scoring semantics.
 		// Keep those on the separate VAD + one-shot transcription path.
 		scorer := vad.scorer.(*helperVADScorer)
-		if scorer.helperPath == DefaultVADHelperPathForBackend(scorer.backend) {
+		if scorer.helperPath == defaultVADHelperPath {
 			scorer.helperPath = local.helper
 			scorer.classic = &classicASR{}
 		}
@@ -362,7 +361,7 @@ func (d *AudioDialog) WarmInput() {
 	}()
 }
 
-// PrepareInputReplacement stages a new VAD when its backend or model changed
+// PrepareInputReplacement stages a new VAD when its helper or model changed
 // or the old helper exited. Otherwise the old dialog owns it until commit.
 func (d *AudioDialog) PrepareInputReplacement(previous *AudioDialog) (func(), error) {
 	if d == nil || d.vad == nil || previous == nil || previous == d || previous.vad == nil {

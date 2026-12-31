@@ -24,7 +24,7 @@ The Go Agent supports device-side voice interaction, primarily consisting of `in
 | Component | Files | Description |
 | --- | --- | --- |
 | Audio client | `audio_client.go` | Connects to `audio_service`, starts recording/playback sessions, reads/writes PCM chunks |
-| VAD | `vad.go` + `/usr/lib/aico/rknn_vad` or `/usr/lib/aico/cpu_vad` | Silero VAD speech activity; input is fixed at 16 kHz, 512 samples/32 ms, with `state` maintained in helper |
+| VAD | `vad.go` + `/usr/lib/aico/rknn_vad` or the combined TinyASR worker | Silero VAD speech activity; input is fixed at 16 kHz, 512 samples/32 ms, with `state` maintained in helper |
 | Smart Turn | `turn_detect.go` + `/usr/lib/aico/smart_turn_helper` | Opt-in on-device turn-complete probability; enabled only when Classic `turn_detection_*` paths are set. Otherwise Silero uses silence-only endpointing |
 | STT | `stt.go`, provider-specific clients | OpenAI Whisper, OpenRouter, Tencent Cloud ASR, Qwen ASR, Google Cloud STT, and optional local [TinyASR](../../tinyasr/README.md); `tencent` / `tencent_asr` remain compatibility aliases for `tencent-asr` |
 | TTS | `tts/`, `tts_helpers.go` | Pluggable TTS provider, outputs PCM for the configured playback backend; automatically resamples to the target playback sample rate when necessary |
@@ -48,7 +48,7 @@ keeps the separate VAD and one-shot ASR path. The worker stays loaded between
 sessions; disable UI Grounding before using resident RKNN on the 100 MiB
 CMA board.
 
-Classic (`stt`) preloads the selected Silero VAD backend. Smart Turn preloads
+Classic (`stt`) preloads the Silero RKNN encoder. Smart Turn preloads
 after VAD if either `turn_detection_model_path` or `turn_detection_helper_path`
 is set. A missing path uses its default. Switching to Realtime releases both
 Classic helpers. Changing detection thresholds or silence timings reuses the
@@ -177,7 +177,6 @@ Classic STT Agent turns share the main model's `max_response_tokens` output limi
 input_mode = "stt"
 
 [voice_settings.classic.runtime]
-vad_backend = "rknn"
 vad_model_path = "/usr/lib/aico/models/silero_vad_6_2_encoder_rv1106_w8a8_v1.rknn"
 vad_helper_path = "/usr/lib/aico/rknn_vad"
 vad_speech_threshold = 0.5
@@ -436,7 +435,7 @@ voice_id = "zh_female_vv_uranus_bigtts"
 - `audio.backend` selects both recording and playback. `auto` uses `audio_service` on the board and the local backend in desktop/PC Agent mode through the ADB input backend or environment bridge;
 - `audio_service` must be running when `audio.backend = "audio_service"`;
 - the local recording backend uses SoX `rec` or `ffmpeg` (AVFoundation) on macOS and `pw-record`, `parec`, `arecord`, SoX `rec`, or `ffmpeg` (PulseAudio) on Linux. Playback uses `afplay`/`ffplay` on macOS, `pw-play`/`paplay`/`aplay`/`ffplay` on Linux, and PowerShell on Windows. The first available command is selected. Local recording is not currently available on Windows;
-- `rknn_vad` / `cpu_vad` helper must be executable; when `vad_backend="rknn"`, `vad_model_path` points to a converted encoder RKNN; when `vad_backend="cpu"`, helper defaults to `/usr/lib/aico/cpu_vad`;
+- Classic requires the RKNN Silero encoder at `vad_model_path` and the decoder weights. The standalone `rknn_vad` helper must be executable when not using the combined TinyASR worker;
 - when Classic Smart Turn is enabled, `smart_turn_helper` must be executable and at least one of `turn_detection_model_path` and `turn_detection_helper_path` must be set; leave both empty to keep silence-only Silero endpointing;
 - cloud STT/TTS require external API keys; LtVox embeds its voice data and Ekho requires its executable and voice data;
 - In STT mode, double-tap the device button to start a continuous voice session. Set `tap_wakeup_enabled = false` to ignore that button only (Realtime `/api/chat` activation is unchanged).
@@ -445,7 +444,6 @@ VAD and Smart Turn helpers can be verified directly on the board:
 
 ```bash
 /usr/lib/aico/rknn_vad --model /usr/lib/aico/models/silero_vad_6_2_encoder_rv1106_w8a8_v1.rknn --weights /usr/lib/aico/models/silero_vad_6_2_lstm_decoder_weights.bin --self-test
-/usr/lib/aico/cpu_vad --weights /usr/lib/aico/models/silero_vad_6_2_lstm_decoder_weights.bin --self-test
 /usr/lib/aico/smart_turn_helper --model /usr/lib/aico/models/smart-turn-v3.2-dyt-4s-rv1106-int8-mmse.rknn --self-test
 ```
 

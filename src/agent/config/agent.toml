@@ -268,7 +268,6 @@ provider = "qwen"
 # RKNN Silero VAD parameters (for Classic Mode)
 # Only used when input_mode is "stt"
 [voice_settings.classic.runtime]
-# vad_backend = "rknn" # "rknn" (NPU encoder + CPU LSTM/decoder) or "cpu"
 # vad_model_path = "/usr/lib/aico/models/silero_vad_6_2_encoder_rv1106_w8a8_v1.rknn"
 # vad_helper_path = "/usr/lib/aico/rknn_vad"
 # vad_speech_threshold = 0.5
