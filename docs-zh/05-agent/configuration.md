@@ -924,7 +924,7 @@ Realtime 不支持内容审核，因此 OpenRouter 会跳过对该账号要求�
 | `type` | 全部 | 适配器类型：`qwen`、`speko`、`openai`、`openrouter`、`gemini`、`xai`、`moss`、`volcengine` 或 `stepfun`。 |
 | `api_key` | 全部 | 提供商凭据；支持 `$ENV_VAR` 展开。对于 Gemini Vertex，这里是 OAuth access token。 |
 | `model` / `voice` | 全部 | 提供商特定的模型和音色。Speko 要求显式指定模型；音色可以留空，以使用所选上游的默认值。Moss Live 使用其默认人设，忽略 `voice`。 |
-| `model` / `voice` | Qwen Live | 前台语音模型为 `qwen-audio-4.0-realtime-preview`（默认，双工）或 `qwen-audio-3.1-realtime-flash`。适配器默认音色为 `zhixia`。URL 始终选择 `qwen-audio-3.1-live` 服务。 |
+| `model` / `voice` | Qwen Live | 前台语音模型为 `qwen-audio-4.0-realtime-preview`（默认，双工）、`qwen-audio-3.1-realtime-flash` 或 `qwen-audio-4-live`（双工）。适配器默认音色为 `zhixia`。`qwen-audio-4-live` 使用同名 Live 服务及其 `beta` 前台模型，其他模型使用 `qwen-audio-3.1-live` 服务。 |
 | `workspace_id` / `region` | Qwen Live | 未通过 `endpoint` 指定路由时，必须填写北京地域的业务空间 ID。地域可留空或填 `cn-beijing`。 |
 | `auth_mode` | Gemini | `api_key`（默认）表示使用 Gemini Developer API，`vertex` 表示使用 Vertex OAuth。 |
 | `project_id` / `location` | Gemini Vertex | 必填的 Google Cloud 项目和 Vertex 区域，例如 `us-central1`。 |

@@ -458,6 +458,9 @@ interruption above it. The adapter never commits audio or requests a response.
 Typed messages use `session.item.create`. Qwen delegation requests are
 deduplicated by `event_id`. A supplement
 can update an existing task without changing its `delegation_id`.
+With `qwen-audio-4-live`, a change arrives as `session.delegation.update` with
+a new `delegation_id` that takes over the task named by `target_delegation_id`.
+A cancellation names one or more targets in the same way.
 
 Duplex inference needs a running input audio clock, even during a typed
 conversation. As in the [Qwen Audio Agent integration](https://qwenaudio.github.io/qwen-audio-agent/zh/voice-frontends/qwen-audio-live),

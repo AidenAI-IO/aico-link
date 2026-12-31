@@ -15,19 +15,66 @@ import (
 )
 
 func TestQwenLiveWorkspaceRouting(t *testing.T) {
-	endpoint, err := (QwenProvider{WorkspaceID: "ws-123"}).endpoint()
+	endpoint, err := (QwenProvider{WorkspaceID: "ws-123"}).endpoint("")
 	if err != nil || endpoint != "wss://ws-123.cn-beijing.maas.aliyuncs.com/api-ws/v1/live?model=qwen-audio-3.1-live" {
 		t.Fatalf("workspace route = %q, %v", endpoint, err)
 	}
 	for _, p := range []QwenProvider{{}, {WorkspaceID: "ws.bad/example"}, {WorkspaceID: "ws", Region: "ap-southeast-1"}} {
-		if _, err := p.endpoint(); err == nil {
+		if _, err := p.endpoint(""); err == nil {
 			t.Fatalf("accepted invalid routing: %+v", p)
 		}
 	}
-	endpoint, err = (QwenProvider{Endpoint: "wss://example.org/api-ws/v1/realtime?model=old&tenant=one"}).endpoint()
+	endpoint, err = (QwenProvider{Endpoint: "wss://example.org/api-ws/v1/realtime?model=old&tenant=one"}).endpoint(DefaultQwenLiveModel)
 	u, parseErr := url.Parse(endpoint)
 	if err != nil || parseErr != nil || u.Path != "/api-ws/v1/live" || u.Query().Get("tenant") != "one" || u.Query().Get("model") != qwenLiveService {
 		t.Fatalf("gateway route = %q, %v", endpoint, err)
+	}
+}
+
+// Each service rejects the other's foreground model.
+func TestQwenLiveServiceMatchesForegroundModel(t *testing.T) {
+	for _, tc := range []struct {
+		model, service, foreground string
+		duplex                     bool
+	}{
+		{"", "qwen-audio-3.1-live", "qwen-audio-4.0-realtime-preview", true},
+		{"qwen-audio-3.1-realtime-flash", "qwen-audio-3.1-live", "qwen-audio-3.1-realtime-flash", false},
+		{" qwen-audio-4-live ", "qwen-audio-4-live", "beta", true},
+	} {
+		endpoint, err := (QwenProvider{WorkspaceID: "ws-123"}).endpoint(tc.model)
+		if err != nil || !strings.HasSuffix(endpoint, "/api-ws/v1/live?model="+tc.service) {
+			t.Errorf("%q: endpoint = %q, %v", tc.model, endpoint, err)
+		}
+		cfg := SessionConfig{Model: tc.model}
+		session := buildQwenLiveUpdate(cfg)["session"].(map[string]any)
+		if session["model"] != tc.foreground || (session["turn_detection"] != nil) != tc.duplex || qwenDuplex(cfg) != tc.duplex {
+			t.Errorf("%q: session = %v", tc.model, session)
+		}
+	}
+}
+
+func TestQwenLive4DelegationTargets(t *testing.T) {
+	s := &qwenSession{seenEvents: make(map[string]bool), updates: make(map[string]string)}
+	update := s.translate([]byte(`{"type":"session.delegation.update","event_id":"e1","delegation_id":"call_2","target_delegation_id":"call_1","summary":"tomorrow instead"}`))
+	if len(update) != 1 || update[0].Kind != EventDelegationCreated || update[0].Delegation.ID != "call_2" || update[0].Delegation.Supplement ||
+		update[0].Delegation.Objective != "tomorrow instead" || !strings.Contains(update[0].Delegation.Reason, "call_1") {
+		t.Fatalf("update = %+v", update)
+	}
+	for _, tc := range []struct{ frame, want string }{
+		{`"delegation_id":"call_4","target_delegation_id":"call_3"`, "call_3"},
+		{`"delegation_id":"call_5","target_delegation_ids":["call_2","call_3"]`, "call_2 call_1 call_3"},
+		{`"delegation_id":"delegate_a"`, "delegate_a"}, // the 3.1 service names no target
+	} {
+		var got []string
+		for _, e := range s.translate([]byte(`{"type":"session.delegation.cancel",` + tc.frame + `}`)) {
+			if e.Kind != EventDelegationCancel {
+				t.Fatalf("%s: %+v", tc.frame, e)
+			}
+			got = append(got, e.Delegation.ID)
+		}
+		if strings.Join(got, " ") != tc.want {
+			t.Errorf("%s: cancelled %v, want %s", tc.frame, got, tc.want)
+		}
 	}
 }
 

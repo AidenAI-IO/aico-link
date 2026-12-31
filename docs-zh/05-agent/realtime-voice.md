@@ -331,6 +331,9 @@ Qwen Live 分别发送输入和输出转写流，不提供明确的回复边界�
 或主动请求回复。文字消息通过 `session.item.create` 发送。
 Qwen 委派请求按 `event_id` 去重，补充信息可以在不改变
 `delegation_id` 的情况下更新现有任务。
+使用 `qwen-audio-4-live` 时，修改请求以 `session.delegation.update` 事件到达，
+其新的 `delegation_id` 会接管 `target_delegation_id` 指向的任务。
+取消事件也以同样方式指定一个或多个目标。
 
 即使在文字会话中，双工推理也需要输入
 音频时钟持续推进。与 [Qwen Audio Agent 的接入方式](https://qwenaudio.github.io/qwen-audio-agent/zh/voice-frontends/qwen-audio-live)一样，
