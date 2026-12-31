@@ -730,12 +730,15 @@ input_mode = "realtime"
 type = "qwen"
 api_key = "$DASHSCOPE_API_KEY"
 workspace_id = "ws-example"
-model = "qwen-audio-4.0-realtime-preview"
+model = "qwen-audio-4-live"
 voice = "zhixia"
 
 [voice_settings.realtime]
 provider = "qwen-main"
 ```
+
+If you omit `model`, Qwen Live uses `qwen-audio-4-live`. To keep the previous
+default, set `model = "qwen-audio-4.0-realtime-preview"`.
 
 Provider-specific credentials and routing fields belong under
 `[voice_settings.realtime.providers.<name>]`; `[voice_settings.realtime]` selects

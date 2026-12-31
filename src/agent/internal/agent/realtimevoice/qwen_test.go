@@ -20,7 +20,7 @@ func TestQwenLiveWorkspaceRouting(t *testing.T) {
 		t.Fatal(err)
 	}
 	endpoint, err := (QwenProvider{WorkspaceID: "ws-123"}).endpoint(profile)
-	if err != nil || endpoint != "wss://ws-123.cn-beijing.maas.aliyuncs.com/api-ws/v1/live?model=qwen-audio-3.1-live" {
+	if err != nil || endpoint != "wss://ws-123.cn-beijing.maas.aliyuncs.com/api-ws/v1/live?model=qwen-audio-4-live" {
 		t.Fatalf("workspace route = %q, %v", endpoint, err)
 	}
 	for _, p := range []QwenProvider{{}, {WorkspaceID: "ws.bad/example"}, {WorkspaceID: "ws", Region: "ap-southeast-1"}} {
@@ -30,14 +30,14 @@ func TestQwenLiveWorkspaceRouting(t *testing.T) {
 	}
 	endpoint, err = (QwenProvider{Endpoint: "wss://example.org/api-ws/v1/realtime?model=old&tenant=one"}).endpoint(profile)
 	u, parseErr := url.Parse(endpoint)
-	if err != nil || parseErr != nil || u.Path != "/api-ws/v1/live" || u.Query().Get("tenant") != "one" || u.Query().Get("model") != qwenLiveService {
+	if err != nil || parseErr != nil || u.Path != "/api-ws/v1/live" || u.Query().Get("tenant") != "one" || u.Query().Get("model") != qwenLive4Service {
 		t.Fatalf("gateway route = %q, %v", endpoint, err)
 	}
 	if _, err := (QwenProvider{WorkspaceID: "ws-123"}).profile("unknown"); err == nil {
 		t.Fatal("unknown model silently selected a service")
 	}
 	custom, err := (QwenProvider{Endpoint: "wss://example.org/live"}).profile(" custom ")
-	if err != nil || custom.foreground != "custom" || custom.service != qwenLiveService || custom.duplex || custom.operationIDs {
+	if err != nil || custom.foreground != "custom" || custom.service != qwenLive31Service || custom.duplex || custom.operationIDs {
 		t.Fatalf("gateway model = %+v, %v", custom, err)
 	}
 }
@@ -48,9 +48,10 @@ func TestQwenLiveServiceMatchesForegroundModel(t *testing.T) {
 		model, service, foreground string
 		duplex                     bool
 	}{
-		{"", "qwen-audio-3.1-live", "qwen-audio-4.0-realtime-preview", true},
-		{"qwen-audio-3.1-realtime-flash", "qwen-audio-3.1-live", "qwen-audio-3.1-realtime-flash", false},
+		{"", "qwen-audio-4-live", "beta", true},
 		{" qwen-audio-4-live ", "qwen-audio-4-live", "beta", true},
+		{"qwen-audio-4.0-realtime-preview", "qwen-audio-3.1-live", "qwen-audio-4.0-realtime-preview", true},
+		{"qwen-audio-3.1-realtime-flash", "qwen-audio-3.1-live", "qwen-audio-3.1-realtime-flash", false},
 	} {
 		p := QwenProvider{WorkspaceID: "ws-123"}
 		profile, err := p.profile(tc.model)
@@ -113,7 +114,7 @@ func TestQwenLive4DelegationTargets(t *testing.T) {
 	}
 }
 
-func TestQwenLiveClientSession(t *testing.T) {
+func TestQwenLivePreviewClientSession(t *testing.T) {
 	connected := make(chan *websocket.Conn, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer test" || r.URL.Query().Get("model") != "qwen-audio-3.1-live" {
@@ -134,7 +135,7 @@ func TestQwenLiveClientSession(t *testing.T) {
 	errs := make(chan error, 1)
 	go func() {
 		c, err := DefaultProviderRegistry().Open(ctx, ProviderQwen, ProviderConfig{Endpoint: "ws" + strings.TrimPrefix(server.URL, "http")}, SessionConfig{
-			APIKey: "test", Instructions: "Use delegation.",
+			APIKey: "test", Model: qwenLivePreview, Instructions: "Use delegation.",
 		}, DeviceMediaConfig{})
 		if err != nil {
 			errs <- err

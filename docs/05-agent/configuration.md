@@ -1135,8 +1135,9 @@ base instruction; it does not replace it.
 | `input_audio_format` / `output_audio_format` | `pcm` | Audio formats accepted by the realtime API. |
 
 Existing `qwen` records now use [Qwen Live](https://help.aliyun.com/zh/model-studio/qwen-audio-live-api-reference).
-Known old model and voice defaults and Qwen VAD settings are removed on the
-next save. Check custom model, voice and gateway values for Live compatibility.
+Saving preserves explicit selections of 4.0 Realtime Preview and 3.1 Realtime Flash.
+It removes obsolete Qwen VAD settings and retired model and voice defaults from before Live.
+Check custom model, voice and gateway values for Live compatibility.
 Without a valid workspace ID or a custom endpoint, automatic mode skips Qwen.
 
 ## `[voice_settings.realtime.providers.<name>]`
@@ -1150,7 +1151,7 @@ Realtime provider records follow the same named-record pattern as
 type = "qwen"
 api_key = "$DASHSCOPE_API_KEY"
 workspace_id = "ws-example"
-model = "qwen-audio-4.0-realtime-preview"
+model = "qwen-audio-4-live"
 voice = "zhixia"
 
 [voice_settings.realtime.providers.speko-main]
@@ -1305,7 +1306,7 @@ recommendations when offline or before a key is saved.
 | `type` | all | Adapter type: `qwen`, `speko`, `openai`, `openrouter`, `gemini`, `xai`, `moss`, `volcengine`, or `stepfun`. |
 | `api_key` | all | Provider credential; supports `$ENV_VAR` expansion. For Gemini Vertex, this is an OAuth access token. |
 | `model` / `voice` | all | Provider-specific model and voice. Speko requires an explicit model; voice may stay empty for the selected upstream default. Moss Live uses its default persona and ignores `voice`. |
-| `model` / `voice` | Qwen Live | `qwen-audio-4.0-realtime-preview` (default, duplex) and `qwen-audio-3.1-realtime-flash` use the `qwen-audio-3.1-live` service. `qwen-audio-4-live` selects its own service with the `beta` foreground model and duplex audio. The default voice is `zhixia`. The adapter rejects unknown models before connecting unless you set a custom `endpoint`, which receives them as 3.1 foreground models. |
+| `model` / `voice` | Qwen Live | The default model, `qwen-audio-4-live`, uses its own service with the `beta` foreground model and duplex audio. Both `qwen-audio-4.0-realtime-preview` (duplex) and `qwen-audio-3.1-realtime-flash` use the `qwen-audio-3.1-live` service. The default voice is `zhixia`. The adapter rejects unknown models before connecting unless you set a custom `endpoint`, which receives them as 3.1 foreground models. |
 | `workspace_id` / `region` | Qwen Live | Beijing workspace ID required unless `endpoint` overrides routing. Leave region empty or use `cn-beijing`. |
 | `auth_mode` | Gemini | `api_key` (default) for the Gemini Developer API, or `vertex` for Vertex OAuth. |
 | `project_id` / `location` | Gemini Vertex | Required Google Cloud project and Vertex region, for example `us-central1`. |

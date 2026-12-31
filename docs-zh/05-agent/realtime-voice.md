@@ -541,12 +541,15 @@ input_mode = "realtime"
 type = "qwen"
 api_key = "$DASHSCOPE_API_KEY"
 workspace_id = "ws-example"
-model = "qwen-audio-4.0-realtime-preview"
+model = "qwen-audio-4-live"
 voice = "zhixia"
 
 [voice_settings.realtime]
 provider = "qwen-main"
 ```
+
+省略 `model` 时，Qwen Live 默认使用 `qwen-audio-4-live`。如需继续使用原来的默认模型，
+请设置 `model = "qwen-audio-4.0-realtime-preview"`。
 
 提供商专用的凭据和路由字段属于
 `[voice_settings.realtime.providers.<name>]`；`[voice_settings.realtime]` 用于选择记录。

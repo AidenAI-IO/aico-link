@@ -18,10 +18,11 @@ import (
 )
 
 const (
-	qwenLiveService      = "qwen-audio-3.1-live"
-	DefaultQwenLiveModel = "qwen-audio-4.0-realtime-preview"
-	qwenLiveFlash        = "qwen-audio-3.1-realtime-flash"
 	qwenLive4Service     = "qwen-audio-4-live"
+	qwenLive31Service    = "qwen-audio-3.1-live"
+	qwenLivePreview      = "qwen-audio-4.0-realtime-preview"
+	qwenLiveFlash        = "qwen-audio-3.1-realtime-flash"
+	DefaultQwenLiveModel = qwenLive4Service
 	DefaultQwenLiveVoice = "zhixia"
 	qwenLivePath         = "/api-ws/v1/live"
 )
@@ -36,9 +37,9 @@ type qwenLiveProfile struct {
 }
 
 var qwenLiveProfiles = map[string]qwenLiveProfile{
-	DefaultQwenLiveModel: {service: qwenLiveService, foreground: DefaultQwenLiveModel, duplex: true},
-	qwenLiveFlash:        {service: qwenLiveService, foreground: qwenLiveFlash},
-	qwenLive4Service:     {service: qwenLive4Service, foreground: "beta", duplex: true, operationIDs: true},
+	qwenLive4Service: {service: qwenLive4Service, foreground: "beta", duplex: true, operationIDs: true},
+	qwenLivePreview:  {service: qwenLive31Service, foreground: qwenLivePreview, duplex: true},
+	qwenLiveFlash:    {service: qwenLive31Service, foreground: qwenLiveFlash},
 }
 
 type QwenProvider struct {
@@ -75,7 +76,7 @@ func (p QwenProvider) profile(model string) (qwenLiveProfile, error) {
 	}
 	if strings.TrimSpace(p.Endpoint) != "" {
 		// Custom gateways may provide their own 3.1 foreground models.
-		return qwenLiveProfile{service: qwenLiveService, foreground: model}, nil
+		return qwenLiveProfile{service: qwenLive31Service, foreground: model}, nil
 	}
 	return qwenLiveProfile{}, fmt.Errorf("qwen live: unsupported model %q", model)
 }
