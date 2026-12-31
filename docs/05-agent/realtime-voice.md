@@ -467,12 +467,15 @@ by `target_delegation_id`, even when that task is waiting for user input.
 The new ID takes over its progress and result.
 
 A `session.delegation.get` requires a `target_delegation_ids` array. Only an
-explicit `[]` queries all tasks in the session. A `session.delegation.cancel`
-must specify either one `target_delegation_id` or at least two distinct IDs
-in `target_delegation_ids`. The adapter ignores malformed target fields.
+explicit `[]` queries all tasks in the session. A pending handoff still reports
+`waiting_for_user` after the completed task leaves the task history.
+A `session.delegation.cancel` must specify either one `target_delegation_id`
+or at least two distinct IDs in `target_delegation_ids`. The adapter ignores
+malformed target fields.
 Each valid query or cancellation receives one `session.commentary.append`
-on its own ID. The cancellation reply includes `error` if any stop remains
-unconfirmed after the shared two-second wait or a target could not be stopped.
+on its own ID. The shared two-second wait includes retries to record a
+queued task's cancellation. The reply includes `error` if any stop remains
+unconfirmed at the deadline or a target could not be stopped.
 
 Duplex inference needs a running input audio clock, even during a typed
 conversation. As in the [Qwen Audio Agent integration](https://qwenaudio.github.io/qwen-audio-agent/zh/voice-frontends/qwen-audio-live),

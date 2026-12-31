@@ -339,11 +339,14 @@ Qwen Live 分别发送输入和输出转写流，不提供明确的回复边界�
 即使该任务正在等待用户输入也是如此。后续进度和结果使用新的 ID 回传。
 
 `session.delegation.get` 必须提供 `target_delegation_ids` 数组。只有显式传入
-`[]` 才会查询本次会话中的所有任务。`session.delegation.cancel` 必须使用
-`target_delegation_id` 指定单个目标，或使用 `target_delegation_ids` 指定至少两个
+`[]` 才会查询本次会话中的所有任务。即使已完成的任务被移出历史记录，
+只要仍需用户响应，查询就会返回 `waiting_for_user`。
+`session.delegation.cancel` 必须使用 `target_delegation_id` 指定单个目标，
+或使用 `target_delegation_ids` 指定至少两个
 互不相同的目标，两个字段不能同时出现。适配器会忽略目标字段格式错误的请求。
 每次有效的查询或取消操作都以本次操作的 ID 接收一条 `session.commentary.append` 回执。
-同一批取消操作共用两秒的等待时间。只要有目标无法停止或超时仍未确认停止，回执就会包含 `error`。
+同一批取消操作共用两秒的等待时间。排队任务的取消结果若未能写入，客户端会在此期间等待重试。
+只要有目标无法停止或超时仍未确认停止，回执就会包含 `error`。
 
 即使在文字会话中，双工推理也需要输入
 音频时钟持续推进。与 [Qwen Audio Agent 的接入方式](https://qwenaudio.github.io/qwen-audio-agent/zh/voice-frontends/qwen-audio-live)一样，

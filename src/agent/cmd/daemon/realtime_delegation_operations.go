@@ -31,15 +31,22 @@ func (d *realtimeDelegations) replyToQuery(ctx context.Context, request *realtim
 			statuses[id] = "pending"
 		}
 	}
+	// A pending handoff can outlive the manager's terminal task history.
+	waiting := make(map[string]string)
+	for _, task := range d.executor.tasks.Takeovers() {
+		waiting[task.ID] = task.Takeover.Instruction
+	}
 	for taskID, id := range d.byTask {
 		if _, requested := statuses[id]; len(request.TargetIDs) != 0 && !requested {
 			continue
 		}
+		if question := waiting[taskID]; question != "" {
+			statuses[id] = "waiting_for_user: " + limitRealtimeTaskField(question, 500)
+			continue
+		}
 		if task, ok := d.executor.tasks.Query(taskID); ok {
 			statuses[id] = string(task.Status)
-			if question := pendingInstruction(d.executor.tasks, task); question != "" {
-				statuses[id] = "waiting_for_user: " + limitRealtimeTaskField(question, 500)
-			} else if task.Status == agenttask.StatusRunning && task.Progress != "" {
+			if task.Status == agenttask.StatusRunning && task.Progress != "" {
 				statuses[id] += ": " + limitRealtimeTaskField(task.Progress, 500)
 			}
 		}
@@ -128,7 +135,8 @@ func (d *realtimeDelegations) stopTargets(ctx context.Context, wg *sync.WaitGrou
 			}
 			d.closed[id] = true
 			stop.outcomes[target] = string(task.Status)
-			if task.Status == agenttask.StatusCancelling {
+			// Even queued work can await a retry of the terminal queue write.
+			if task.Status != agenttask.StatusCancelled {
 				wait[target] = taskID
 			}
 		}

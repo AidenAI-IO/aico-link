@@ -1652,14 +1652,59 @@ func TestRealtimeTargetedDelegationOperations(t *testing.T) {
 	}
 }
 
+func TestRealtimeQueryAfterTaskEviction(t *testing.T) {
+	// Only the handoff remains in the queue after delivery and task eviction.
+	q, err := eventqueue.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := agenttask.Task{
+		ID: "original", Status: agenttask.StatusCompleted,
+		Takeover: &agenttask.Takeover{Type: agenttask.TakeoverApproval, Instruction: "Approve?"},
+	}
+	payload, err := json.Marshal(agenttask.FinishedEvent{Task: task})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := q.Publish(eventqueue.Event{
+		ID: agenttask.TakeoverEventID(task.ID), Kind: agenttask.EventTakeover, Version: 1, Payload: payload,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tasks := agenttask.NewManager(staticTaskRunner{})
+	defer tasks.Close()
+	if err := tasks.SetDeliveryQueue(q); err != nil {
+		t.Fatal(err)
+	}
+	session := &delegationTestSession{}
+	d := newRealtimeDelegations(session, realtimeVoiceToolExecutor{tasks: tasks})
+	d.byTask[task.ID], d.seen["a"] = "a", true
+	if _, err := d.report(t.Context(), task, "en"); err != nil {
+		t.Fatal(err)
+	}
+	check := func(targets []string, want string) {
+		t.Helper()
+		if err := d.replyToQuery(t.Context(), &realtimevoice.Delegation{ID: "get", TargetIDs: targets}); err != nil || session.message != want {
+			t.Fatalf("query %v = %s, %v, want %s", targets, session.message, err, want)
+		}
+	}
+	check([]string{"a"}, `{"a":"waiting_for_user: Approve?"}`)
+	check([]string{"other"}, `{"other":"unknown"}`)
+	check([]string{}, `{"a":"waiting_for_user: Approve?"}`)
+	if _, err := tasks.ResolveTakeover(task.ID, agenttask.TakeoverReject, nil); err != nil {
+		t.Fatal(err)
+	}
+	check([]string{}, `{"a":"completed"}`)
+}
+
 func TestRealtimeTargetedStopWaitsForConfirmation(t *testing.T) {
-	for _, slow := range []bool{false, true} {
+	for _, mode := range []string{"running", "timeout", "queued retry"} {
 		synctest.Test(t, func(t *testing.T) {
 			started, release := make(chan struct{}), make(chan struct{})
 			tasks := agenttask.NewManager(userAgentRunnerFunc(func(ctx context.Context, _ string) (string, error) {
 				close(started)
 				<-ctx.Done()
-				if slow {
+				if mode == "timeout" {
 					<-release
 				}
 				return "", ctx.Err()
@@ -1671,6 +1716,26 @@ func TestRealtimeTargetedStopWaitsForConfirmation(t *testing.T) {
 				t.Fatal(err)
 			}
 			<-started
+			var path string
+			if mode == "queued retry" {
+				// Keep the GUI busy so the stop targets a queued task. Block
+				// the first write of its cancellation, then allow the retry.
+				path = filepath.Join(t.TempDir(), "events.json")
+				q, err := eventqueue.Open(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := tasks.SetDeliveryQueue(q); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Mkdir(path, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				task, err = tasks.Create("open Maps")
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
 			session := &liveCommentarySession{pushes: make(chan string, 2)}
 			d := newRealtimeDelegations(session, realtimeVoiceToolExecutor{tasks: tasks})
 			d.byTask[task.ID] = "lookup"
@@ -1678,16 +1743,24 @@ func TestRealtimeTargetedStopWaitsForConfirmation(t *testing.T) {
 			if err := d.stopTargets(t.Context(), &wg, &realtimevoice.Delegation{ID: "stop", TargetIDs: []string{"lookup"}}); err != nil {
 				t.Fatal(err)
 			}
+			if len(session.pushes) != 0 {
+				t.Fatalf("%s: replied before confirmation: %s", mode, <-session.pushes)
+			}
+			if mode == "queued retry" {
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if err := d.replyToStop(t.Context(), <-d.stopResults); err != nil {
 				t.Fatal(err)
 			}
 			wg.Wait()
 			want := `completed:stop:{"lookup":"cancelled"}`
-			if slow {
+			if mode == "timeout" {
 				want = `failed:stop:{"lookup":"cancelling"}`
 			}
 			if got := <-session.pushes; got != want || len(session.pushes) != 0 {
-				t.Fatalf("got %s, want a single reply %s", got, want)
+				t.Fatalf("%s: got %s, want a single reply %s", mode, got, want)
 			}
 		})
 	}
