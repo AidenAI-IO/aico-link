@@ -1,6 +1,7 @@
 #!/usr/bin/python3 -S
 """Check candidates before asking wpa_supplicant to reselect a Wi-Fi AP."""
 
+import os
 import socket
 import subprocess
 import sys
@@ -8,6 +9,7 @@ import time
 
 
 POLICY = "/run/aico/wifi-roaming.conf"
+SUSPEND_STATE = "/run/aico-suspend/state.json"
 NATIVE = b'"simple:30:-70:3600"'
 EMERGENCY = b'"simple:30:-86:3600"'
 # At or below this level a silent gateway means the link is unusable.
@@ -30,6 +32,10 @@ def fields(reply):
 
 
 def set_scanning(ctrl, policy):
+    # SAVE_CONFIG serializes SET values too. Fail closed if the live
+    # configuration differs from the one used to prepare the policy.
+    if request(ctrl, b"GET update_config") != b"0":
+        return
     if request(ctrl, b"SET bgscan " + policy) != b"OK":
         raise RuntimeError("supplicant rejected background scan policy")
 
@@ -48,7 +54,12 @@ def same_network(ctrl, status):
             yield address, freq, int(level)
 
 
-def survey(ctrl, frequencies):
+def same_ap(ctrl, status):
+    current = connection(ctrl)
+    return current and all(current[k] == status[k] for k in (b"id", b"bssid", b"ssid"))
+
+
+def survey(ctrl, status, frequencies):
     # A separate event socket avoids mixing replies with scan notifications.
     with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as events:
         events.bind("")
@@ -56,21 +67,27 @@ def survey(ctrl, frequencies):
         if request(events, b"ATTACH") != b"OK":
             return False
         try:
-            cmd = b"SCAN TYPE=ONLY use_id=1"
+            # A supplicant SCAN TYPE=ONLY can replace a pending reconnect
+            # scan if the link drops. nl80211 external scans refresh the BSS
+            # cache without taking the supplicant's scan timer or handler.
+            cmd = ["iw", "dev", "wlan0", "scan", "trigger"]
             if frequencies:
-                cmd += b" freq=" + b",".join(sorted(frequencies))
-            scan_id = request(ctrl, cmd)
-            if not scan_id.isdigit():
+                cmd.extend(["freq", *sorted(frequencies)])
+            if not same_ap(ctrl, status):
                 return False
+            subprocess.run(cmd, timeout=2, check=True)
             deadline = time.monotonic() + 6
+            started = False
             while (remaining := deadline - time.monotonic()) > 0:
                 events.settimeout(remaining)
                 event = events.recv(4096).strip()
-                if event.endswith(b"CTRL-EVENT-SCAN-RESULTS id=" + scan_id):
+                if event.endswith(b"CTRL-EVENT-SCAN-STARTED"):
+                    started = True
+                if started and event.endswith(b"CTRL-EVENT-SCAN-RESULTS"):
                     return True
                 if b"CTRL-EVENT-DISCONNECTED" in event or b"CTRL-EVENT-CONNECTED" in event:
                     return False
-        except TimeoutError:
+        except (OSError, subprocess.SubprocessError):
             return False
         finally:
             request(events, b"DETACH")
@@ -78,6 +95,9 @@ def survey(ctrl, frequencies):
 
 
 def connection(ctrl, previous=None, status=None):
+    # aico-power records its intent before asking the supplicant to disconnect.
+    if os.path.exists(SUSPEND_STATE):
+        return
     if status is None:
         status = fields(request(ctrl, b"STATUS"))
     if status.get(b"wpa_state") != b"COMPLETED" or not all(
@@ -185,36 +205,9 @@ class GatewayCheck:
         return result == b"OK"
 
 
-class ReconnectWatch:
-    """Resume a reconnect that a scan-only request has displaced.
-
-    The supplicant has one scan timer. A scan-only request sent just as the
-    link drops takes the slot of the reconnect scan, and its results never
-    select a network. A plain scan restores normal selection. It does not
-    undo an explicit DISCONNECT.
-    """
-
-    def __init__(self):
-        self.due = None
-
-    def poll(self, ctrl, status):
-        now = time.monotonic()
-        if status.get(b"wpa_state") != b"DISCONNECTED":
-            self.due = None
-        elif self.due is None:
-            self.due = now + 4
-        elif now >= self.due:
-            self.due = now + 10
-            result = request(ctrl, b"SCAN")
-            print(f"reconnect stalled, scan accepted={result == b'OK'}", flush=True)
-
-
 def evaluate(ctrl, status, frequencies, previous_ap=None, responds=lambda: True,
              observe=False):
-    if not survey(ctrl, frequencies):
-        return
-    now = connection(ctrl)
-    if not now or any(now[k] != status[k] for k in (b"id", b"bssid", b"ssid")):
+    if not survey(ctrl, status, frequencies) or not same_ap(ctrl, status):
         return
     # Judge the current AP by its live signal only. A scan often misses it,
     # and its old entry never expires while it is associated.
@@ -243,6 +236,8 @@ def evaluate(ctrl, status, frequencies, previous_ap=None, responds=lambda: True,
         return "confirm"
     # Recheck through normal supplicant selection, including security,
     # configured network constraints and the temporary BSSID ignore list.
+    if not same_ap(ctrl, status):
+        return
     result = request(ctrl, b"SCAN bssid=" + address + b" freq=" + freq)
     print(f"rescan rssi={current} candidate={level} freq={int(freq)} "
           f"same_band={bool(same_band)} "
@@ -250,12 +245,9 @@ def evaluate(ctrl, status, frequencies, previous_ap=None, responds=lambda: True,
     return "rescan" if result == b"OK" else None
 
 
-def monitor(ctrl):
-    # The stock scan interval is already running. Lower its threshold only
-    # after the control socket works and a suitable profile is connected.
+def monitor(ctrl, manage_bgscan):
     active = None
     health = GatewayCheck()
-    reconnect = ReconnectWatch()
     previous_ap = None
     channels = set()
     return_until = confirmed_until = 0
@@ -265,7 +257,6 @@ def monitor(ctrl):
     while True:
         now = time.monotonic()
         status = fields(request(ctrl, b"STATUS"))
-        reconnect.poll(ctrl, status)
         # Do not reset bgscan in the middle of a handshake. Recheck the
         # profile on completion, including overrides on a different network.
         if active and status.get(b"wpa_state") in (
@@ -283,7 +274,7 @@ def monitor(ctrl):
         if key != active or now >= recheck:
             recheck = now + 30
         if key != active:
-            if bool(active) != bool(key):
+            if manage_bgscan and bool(active) != bool(key):
                 set_scanning(ctrl, EMERGENCY if key else NATIVE)
             if key and active and key[0] == active[0] and key[2] == active[2]:
                 previous_ap = active[1]
@@ -352,23 +343,26 @@ def monitor(ctrl):
 
 
 def main():
-    # An explicit global override in the primary file omits this key from
-    # the rendered policy. A site-specific policy also opts out.
+    # The renderer omits the guard hint for user overrides and scan
+    # restrictions. A custom site policy also opts out.
     with open(POLICY, "rb") as policy:
-        if fields(policy.read()).get(b"bgscan") != NATIVE:
-            return
+        settings = fields(policy.read())
+    if settings.get(b"# guard bgscan") != NATIVE:
+        return
+    manage_bgscan = settings.get(b"bgscan") == NATIVE
     with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as ctrl:
         ctrl.bind("")
         ctrl.connect("/run/wpa_supplicant/wlan0")
         if sys.argv[1:] == ["--restore"]:
-            set_scanning(ctrl, NATIVE)
+            if manage_bgscan:
+                set_scanning(ctrl, NATIVE)
         elif sys.argv[1:] == ["--observe"]:
             status = connection(ctrl)
             if status:
                 channels = {freq for _, freq, _ in same_network(ctrl, status)}
                 print(evaluate(ctrl, status, channels, observe=True))
         else:
-            monitor(ctrl)
+            monitor(ctrl, manage_bgscan)
 
 
 if __name__ == "__main__":

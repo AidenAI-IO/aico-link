@@ -264,18 +264,21 @@ assert prepare[1] == start[start.index("-c") + 1] == "${AICO_WPA_SUPPLICANT_CONF
 assert prepare[3] == start[start.index("-I") + 1]
 runtime = root / Path(prepare[3]).name
 command = [overlay / prepare[0].lstrip("/"), primary, overlay / prepare[2].lstrip("/"), runtime]
-primary.write_text("")
-subprocess.run(command, check=True)
-defaults = runtime.read_text().splitlines()
-keys = [line.split("=", 1)[0] for line in defaults if line and not line.startswith("#")]
+
+def render(config):
+    primary.write_text(config)
+    subprocess.run(command, check=True)
+    return [line for line in runtime.read_text().splitlines() if line and not line.startswith("#")]
+
+defaults = render("")
+keys = [line.split("=", 1)[0] for line in defaults]
 assert keys and len(keys) == len(set(keys))
 profile = 'network={\n    ssid="private"\n    bgscan="simple:15:-65:600"\n}\n'
-primary.write_text("autoscan=periodic:8\n# bss_expiration_scan_count=2\n" + profile)
-subprocess.run(command, check=True)
-assert runtime.read_text().splitlines() == [line for line in defaults if not line.startswith("autoscan=")]
-primary.write_text(profile + 'bgscan="simple:30:-70:3600"\n')
-subprocess.run(command, check=True)
-assert runtime.read_text().splitlines() == [line for line in defaults if not line.startswith("bgscan=")]
+assert render("autoscan=periodic:8\n# bss_expiration_scan_count=2\n" + profile) == [
+    line for line in defaults if not line.startswith("autoscan=")]
+assert render(profile + 'bgscan="simple:30:-70:3600"\n') == [
+    line for line in defaults if not line.startswith("bgscan=")]
+assert not render(profile + "update_config=1 # writable\n")
 PY
 python3 "${REPO_ROOT}/scripts/test_wifi_roam_guard.py" \
     || fail "Wi-Fi roaming guard behaviour regressed"

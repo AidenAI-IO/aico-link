@@ -4,9 +4,11 @@
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
+import subprocess
 import sys
+import tempfile
 import unittest
-import unittest.mock
+from unittest import mock
 
 sys.dont_write_bytecode = True
 PATH = Path(__file__).parents[1] / "overlay-debian/usr/lib/aico/aico-wifi-roam-guard"
@@ -24,7 +26,12 @@ class Supplicant:
 
     def __init__(self, live, scanned, ages=None):
         self.live, self.scanned, self.ages = live, scanned, ages or {}
+        self.status = STATUS
+        self.update_config = b"1"
         self.actions = []
+
+    def getpeername(self):
+        return "wlan0"
 
     def settimeout(self, _):
         pass
@@ -32,7 +39,9 @@ class Supplicant:
     def send(self, command):
         verb = command.split()[0]
         if verb == b"STATUS":
-            self.reply = b"\n".join(k + b"=" + v for k, v in STATUS.items())
+            self.reply = b"\n".join(k + b"=" + v for k, v in self.status.items())
+        elif command == b"GET update_config":
+            self.reply = self.update_config
         elif verb == b"GET_NETWORK":
             self.reply = b"FAIL"
         elif verb == b"SIGNAL_POLL":
@@ -53,13 +62,41 @@ class Supplicant:
 
 class CandidateTest(unittest.TestCase):
     def setUp(self):
-        self.addCleanup(setattr, guard, "survey", guard.survey)
-        guard.survey = lambda ctrl, frequencies: True
+        self.trigger = self.enterContext(mock.patch.object(guard.subprocess, "run"))
+        sock = self.enterContext(mock.patch.object(guard.socket, "socket"))
+        self.events = sock.return_value.__enter__.return_value
+        self.events.recv.side_effect = self.scan_events()
+
+    @staticmethod
+    def scan_events():
+        while True:
+            yield b"OK"  # ATTACH
+            yield b"<3>CTRL-EVENT-SCAN-STARTED "
+            yield b"<3>CTRL-EVENT-SCAN-RESULTS "
+            yield b"OK"  # DETACH
 
     def test_live_signal_overrides_the_scan_entry_of_the_current_ap(self):
         ctrl = Supplicant(-90, {CURRENT: (b"5180", -74), OTHER: (b"2422", -72)})
-        self.assertEqual(guard.evaluate(ctrl, STATUS, None), "rescan")
+        self.assertEqual(guard.evaluate(ctrl, STATUS, {b"2422", b"5180"}), "rescan")
+        self.assertEqual(self.trigger.call_args.args[0][-3:], ["freq", b"2422", b"5180"])
         self.assertEqual(ctrl.actions, [b"SCAN bssid=" + OTHER + b" freq=2422"])
+
+    def test_disconnect_before_or_during_survey_leaves_reconnect_to_supplicant(self):
+        ctrl = Supplicant(-90, {OTHER: (b"2422", -60)})
+        self.events.recv.side_effect = [b"OK", b"OK"] * 2  # attach and detach only
+        ctrl.status = {b"wpa_state": b"DISCONNECTED"}
+        self.assertIsNone(guard.evaluate(ctrl, STATUS, None))
+        ctrl.status = STATUS
+        with mock.patch.object(guard, "SUSPEND_STATE", __file__):
+            self.assertIsNone(guard.evaluate(ctrl, STATUS, None))
+        self.trigger.assert_not_called()
+
+        self.events.recv.side_effect = [b"OK", b"<3>CTRL-EVENT-SCAN-STARTED",
+                                        b"<3>CTRL-EVENT-DISCONNECTED reason=3 locally_generated=1",
+                                        b"OK"]
+        self.assertIsNone(guard.evaluate(ctrl, STATUS, None))
+        self.trigger.assert_called_once()
+        self.assertEqual(ctrl.actions, [])
 
     def test_marginal_or_stale_candidates_are_not_requested(self):
         for level, age in ((-74, 0), (-60, 5)):
@@ -98,8 +135,7 @@ class GatewayTest(unittest.TestCase):
         ctrl = Supplicant(-82, {})
         self.check(ctrl, True)
         guard.reachable = lambda host: False
-        with unittest.mock.patch.object(guard.time, "monotonic",
-                                        return_value=guard.time.monotonic() + 2.1):
+        with mock.patch.object(guard.time, "monotonic", return_value=guard.time.monotonic() + 2.1):
             self.assertTrue(self.health.check(ctrl, STATUS, ctrl.live))
 
     def test_new_ap_must_pass_data_even_with_a_strong_signal(self):
@@ -127,24 +163,59 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(ctrl.actions, [])
 
 
-class ReconnectTest(unittest.TestCase):
-    def test_stalled_reconnect_is_resumed_without_flooding(self):
-        ctrl = Supplicant(0, {})
-        watch = guard.ReconnectWatch()
-        with unittest.mock.patch.object(guard.time, "monotonic") as clock:
-            for second in range(0, 16, 2):
-                clock.return_value = 100 + second
-                watch.poll(ctrl, {b"wpa_state": b"DISCONNECTED"})
-            self.assertEqual(ctrl.actions, [b"SCAN", b"SCAN"])  # after 4 and 14 s
+class MonitorTest(unittest.TestCase):
+    def test_idle_and_manual_disconnect_do_not_start_scans(self):
+        ctrl = Supplicant(-55, {})
+        offline = {b"wpa_state": b"DISCONNECTED"}
+        states = iter([offline] * 12 + [STATUS] + [offline] * 12)
+        ctrl.status = next(states)
 
-    def test_supplicant_progress_restarts_the_wait(self):
-        ctrl = Supplicant(0, {})
-        watch = guard.ReconnectWatch()
-        with unittest.mock.patch.object(guard.time, "monotonic") as clock:
-            for second, state in enumerate([b"DISCONNECTED", b"SCANNING", b"ASSOCIATING"] * 5):
-                clock.return_value = 100 + 2 * second
-                watch.poll(ctrl, {b"wpa_state": state})
-        self.assertEqual(ctrl.actions, [])
+        def advance(seconds):
+            clock.return_value += seconds
+            ctrl.status = next(states)
+
+        with mock.patch.object(guard.time, "monotonic", return_value=100) as clock, \
+                mock.patch.object(guard.time, "sleep", advance), \
+                mock.patch.object(guard, "gateway", return_value=None), \
+                mock.patch.object(guard.subprocess, "run") as trigger:
+            with self.assertRaises(StopIteration):
+                guard.monitor(ctrl, manage_bgscan=False)
+            trigger.assert_not_called()
+            self.assertEqual(ctrl.actions, [])
+
+    def test_guard_changes_bgscan_only_when_config_writes_are_disabled(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        primary, runtime = root / "primary.conf", root / "policy.conf"
+        policy = PATH.parents[3] / "etc/aico/wifi-roaming.conf"
+        ctrl = Supplicant(-55, {})
+        sock = self.enterContext(mock.patch.object(guard.socket, "socket"))
+        sock.return_value.__enter__.return_value = ctrl
+        ctrl.bind = ctrl.connect = mock.Mock()
+        self.enterContext(mock.patch.object(guard, "POLICY", runtime))
+        self.enterContext(mock.patch.object(guard, "gateway", return_value=None))
+        self.enterContext(mock.patch.object(guard.time, "sleep", side_effect=StopIteration))
+        def prepare(config):
+            primary.write_text(config)
+            subprocess.run([PATH.with_name("aico-wifi-roaming"), primary, policy, runtime], check=True)
+
+        for writable, live in ((True, b"1"), (True, b"0"), (False, b"1"), (False, b"FAIL"), (False, b"0")):
+            ctrl.actions.clear()
+            ctrl.update_config = live
+            prepare(f"update_config={int(writable)}\n")
+            with mock.patch.object(sys, "argv", ["guard"]), self.assertRaises(StopIteration):
+                guard.main()
+            with mock.patch.object(sys, "argv", ["guard", "--restore"]):
+                guard.main()
+            expected = []
+            if not writable and live == b"0":
+                expected = [b"SET bgscan " + guard.EMERGENCY, b"SET bgscan " + guard.NATIVE]
+            self.assertEqual(ctrl.actions, expected)
+
+        for override in ("freq_list=2412", "passive_scan=1", 'bgscan="simple:15:-65:600"'):
+            prepare(override + "\n")
+            sock.reset_mock()
+            guard.main()
+            sock.assert_not_called()
 
 
 if __name__ == "__main__":

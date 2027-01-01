@@ -7,16 +7,34 @@ primary=$1
 policy=$2
 output=$3
 awk -F= '
+    function enabled(value) {
+        sub(/#.*/, "", value)
+        gsub(/[[:space:]]/, "", value)
+        return value !~ /^[+-]?(0+|0[xX]0+)$/
+    }
     FILENAME == ARGV[1] {
         if (/^[[:space:]]*(network|cred|blob-base64-[^=]+)[[:space:]]*=[[:space:]]*\{/) block = 1
         if (/^[[:space:]]*\}/) block = 0
         if (block) next
         key = $1
         gsub(/^[[:space:]]+|[[:space:]]+$/, "", key)
+        if (key == "update_config") writable = enabled($2)
+        # An external iw scan would bypass these supplicant restrictions.
+        if (key == "freq_list" || (key ~ /^(passive_scan|scan_cur_freq)$/ && enabled($2)))
+            restricted = 1
         if (key ~ /^(autoscan|bss_expiration_scan_count|bgscan)$/)
             configured[key] = 1
         next
     }
-    !($1 in configured) { print }
+    $1 in configured { next }
+    # A comment lets the guard check eligibility even when SAVE_CONFIG
+    # would persist every active option in the supplemental file.
+    $1 == "bgscan" && !restricted { print "# guard " $0 }
+    writable { next }
+    !/^[[:space:]]*(#|$)/ { injected = 1 }
+    { print }
+    # RECONFIGURE rereads both files without rerunning this helper. Keep
+    # writes disabled until restart if the primary changes under this policy.
+    END { if (injected) print "update_config=0" }
 ' "${primary}" "${policy}" >"${output}.new"
 mv -f "${output}.new" "${output}"

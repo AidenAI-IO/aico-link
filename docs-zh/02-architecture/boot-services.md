@@ -244,9 +244,17 @@ sudo arping -c 3 -w 4 -I wlan0 <wifi-gateway>
 ### 漫游
 
 每次启动 `wpa_supplicant@wlan0` 前，`aico-wifi-roaming` 会读取 `/etc/aico/wifi-roaming.conf`
-和当前选用的主配置（通常为 `/userdata/debian/wifi/wpa_supplicant-wlan0.conf`），仅将适用的策略行写入
+和当前选用的主配置（通常为 `/userdata/debian/wifi/wpa_supplicant-wlan0.conf`），生成
 `/run/aico/wifi-roaming.conf`。supplicant 最后通过 `-I` 加载这个文件。
-主配置中明确指定的全局选项优先于对应默认值。网络配置块中的 `bgscan` 仅适用于该网络。
+
+Config Web 会设置 `update_config=1`。允许写回时，`wpa_cli save_config` 会把补充配置中的选项和
+`SET bgscan` 设置的当前值一并保存到主配置。为避免写入临时策略，辅助脚本不会向 supplicant
+传入扫描选项，守护服务也不会修改 `bgscan`。符合条件的连接仍会进行候选 AP 和网关检查。
+如需设置原生扫描选项，请直接写入主配置。
+
+当 `update_config=0` 或未指定该选项时，辅助脚本会为主配置中缺少的全局选项提供以下默认值。
+网络配置块中的 `bgscan` 仅适用于该网络。修改 `update_config` 后，请重启 `wpa_supplicant@wlan0`。
+仅执行 `reconfigure` 会复用补充配置文件，加载默认值期间仍会禁止写回。
 
 - `bgscan="simple:30:-70:3600"` 是原生后备策略。信号低于 -70 dBm 时，supplicant 每 30 秒扫描一次，
   否则每小时扫描一次。连续 121 次短间隔扫描后会退避，直到再次收到低信号事件或完成长间隔扫描。
@@ -261,7 +269,7 @@ sudo arping -c 3 -w 4 -I wlan0 <wifi-gateway>
 - `autoscan=exponential:2:5` 让设备断开且找不到匹配网络时，按 2 秒、4 秒、随后每 5 秒的间隔请求重扫。
   间隔不包含扫描和关联本身的时间。设备仍可选择其他已保存的网络。
 
-如需保存特定环境下的扫描阈值，请编辑 `/etc/aico/wifi-roaming.conf`，
+禁止写回时，如需调整后备扫描阈值，请编辑 `/etc/aico/wifi-roaming.conf`，
 再于维护时段重启 `wpa_supplicant@wlan0`。重启会中断 Wi-Fi。策略文件缺失时服务无法启动。
 
 2026-10-29，一块开发板在双 AP mesh 网络（5 GHz，信道 64）上以 -30 dBm 的测试阈值运行 `bgscan simple`。
@@ -314,12 +322,14 @@ sudo wpa_cli -i wlan0 log_level INFO
 
 `wpa_supplicant@wlan0` 自动启动 `aico-wifi-roam-guard.service`。
 原生选网可能因预估吞吐量较高而选择另一频段上信号较弱的 AP。
-在符合条件的连接上，服务会将原生阈值调到 -86 dBm，每两秒查询一次链路。
+服务每两秒查询一次符合条件的连接。如果辅助脚本提供了原生后备策略，服务会临时将阈值调低到 -86 dBm。
 它会跳过固定 BSSID 或指定了 `scan_freq`、`freq_list`、`bgscan` 的网络。
 在主配置中明确指定全局 `bgscan`，或在 `/etc/aico/wifi-roaming.conf` 中改用其他后台扫描策略，
-即可停用候选检查。
+即可停用候选检查。外部扫描不受 supplicant 扫描限制的约束，因此主配置指定全局 `freq_list`
+或启用 `passive_scan`、`scan_cur_freq` 时，守护服务也会停用。
 
-间隔 400 毫秒的两次信号读数都不高于 -75 dBm 时，服务会发起一次不自动选网的扫描。
+间隔 400 毫秒的两次信号读数都不高于 -75 dBm 时，服务会通过 `iw dev wlan0 scan trigger` 发起扫描。
+supplicant 会用这次外部扫描的结果更新 AP 缓存，不会自动选网，也不会替换已安排的重连扫描。
 它会记住当前网络的信道，在信号持续较弱时定期扫描所有信道。
 连续找不到更好的 AP 时会降低扫描频率。如果信号骤降 6 dB，可以提前扫描。扫描会占用无线信道时间。
 
@@ -336,8 +346,8 @@ IP 地址、AP、网络配置和信号，确认仍然异常才请求 supplicant 
 请求前会先把当前 AP 加入 supplicant 的临时忽略列表，至少持续十秒，避免扫描后再次选中它。
 没有其他可用 AP 时，supplicant 会清空该列表。
 每分钟最多请求一次，且下次请求前必须重新收到网关响应。没有已验证的网关时，
-常规扫描和重连仍然有效。如果 supplicant 断开后四秒内没有任何扫描，
-服务会请求一次普通扫描，此后每十秒重试。服务不会重置网卡或修改已保存的网络。
+常规扫描和重连仍然有效。断线重连由 supplicant 负责。服务在准备待机和断网期间会跳过扫描，
+包括用户主动断网的情况。服务不会重置网卡或修改已保存的网络。
 
 ```bash
 sudo systemctl status aico-wifi-roam-guard
@@ -349,7 +359,8 @@ sudo /usr/lib/aico/aico-wifi-roam-guard --observe
 实际切换结果请查看连接事件。分别测量网关、局域网客户端和上游连接的回包间隔。
 网关可达时，局域网连接仍可能停顿。
 
-执行 `sudo systemctl stop aico-wifi-roam-guard` 可暂停候选检查，停止钩子会请求恢复原生后备策略。
+执行 `sudo systemctl stop aico-wifi-roam-guard` 可暂停候选检查。
+仅当辅助脚本提供了原生后备策略时，停止钩子才会恢复该策略。
 服务会在 supplicant 重启时重新启动，也可通过 `sudo systemctl start aico-wifi-roam-guard` 启动。
 
 ### DNS 缓存

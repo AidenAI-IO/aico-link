@@ -306,11 +306,22 @@ there.
 
 Before each start of `wpa_supplicant@wlan0`, `aico-wifi-roaming` reads
 `/etc/aico/wifi-roaming.conf` and the selected primary configuration
-(normally `/userdata/debian/wifi/wpa_supplicant-wlan0.conf`). It writes only
-the applicable policy lines to `/run/aico/wifi-roaming.conf`. The supplicant
-reads this file last with `-I`. Each global option in the primary file
-takes precedence over the corresponding default. A per-network `bgscan`
-applies only to that profile.
+(normally `/userdata/debian/wifi/wpa_supplicant-wlan0.conf`). It prepares
+`/run/aico/wifi-roaming.conf`, which the supplicant reads last with `-I`.
+
+Config Web sets `update_config=1`. With writes enabled, `wpa_cli save_config`
+saves both the supplemental options and any live `SET bgscan` value to the
+primary file. To keep that file free of temporary settings, the helper
+passes no scan options to the supplicant and the guard leaves `bgscan`
+alone. Candidate and gateway checks still run on eligible connections.
+Set any desired native scan options directly in the primary file.
+
+With `update_config=0` or the option omitted, the helper supplies the
+following defaults for global options missing from the primary file.
+A per-network `bgscan` applies only to that profile. Restart
+`wpa_supplicant@wlan0` after changing `update_config`. A plain `reconfigure`
+reuses the supplemental file and keeps writes disabled while defaults
+are loaded.
 
 - `bgscan="simple:30:-70:3600"` is the native fallback. The supplicant
   scans every 30 seconds below -70 dBm and once an hour otherwise. After
@@ -332,9 +343,10 @@ applies only to that profile.
   of 2, 4 and then 5 seconds when no network matches. These intervals
   exclude scan and association time. Other saved networks remain eligible.
 
-To persist a site-specific threshold, edit `/etc/aico/wifi-roaming.conf`
-and restart `wpa_supplicant@wlan0` during a maintenance window. Restarting
-interrupts Wi-Fi. A missing policy file prevents startup.
+To change the fallback threshold when writes are disabled, edit
+`/etc/aico/wifi-roaming.conf` and restart `wpa_supplicant@wlan0` during a
+maintenance window. Restarting interrupts Wi-Fi. A missing policy file
+prevents startup.
 
 On 2026-10-29, a board on a two-AP mesh (5 GHz, channel 64) ran `bgscan simple`
 with a test threshold of -30 dBm. After being moved to the weaker AP (-38 to
@@ -402,14 +414,19 @@ sudo wpa_cli -i wlan0 log_level INFO
 
 `wpa_supplicant@wlan0` starts `aico-wifi-roam-guard.service` automatically.
 Native selection can prefer a weaker signal on another band because of
-higher estimated throughput. On eligible connections the guard sets the
-native threshold to -86 dBm and polls the link every two seconds. It
-skips profiles with a fixed BSSID, `scan_freq`, `freq_list` or `bgscan`.
-An explicit global `bgscan` in the primary file or a different background
-scan policy in `/etc/aico/wifi-roaming.conf` opts out.
+higher estimated throughput. The guard polls eligible connections every
+two seconds. When the helper supplies the native fallback, the guard
+temporarily lowers its threshold to -86 dBm. It skips profiles with a
+fixed BSSID, `scan_freq`, `freq_list` or `bgscan`. A global `bgscan` in
+the primary file or a different background scan policy in
+`/etc/aico/wifi-roaming.conf` opts out. The guard also stays off when
+the primary file sets a global `freq_list` or enables `passive_scan`
+or `scan_cur_freq`, since external surveys bypass those restrictions.
 
-Two readings at or below -75 dBm, 400 ms apart, trigger a survey without
-automatic network selection. The guard remembers channels for the current
+Two readings at or below -75 dBm, 400 ms apart, trigger a survey with
+`iw dev wlan0 scan trigger`. The supplicant updates its AP cache from
+this external scan without selecting a network or replacing a pending
+reconnect scan. The guard remembers channels for the current
 network and periodically checks all channels while the signal stays weak.
 It backs off repeated surveys when no better AP appears. A drop of 6 dB
 can bring the next survey forward. Scans cost airtime.
@@ -432,10 +449,10 @@ at least ten seconds, so the scan cannot select the same AP again. The
 supplicant clears the list when no other AP is available.
 It can request this recovery at most once per minute and must first see
 the gateway respond again before another attempt. Without a verified
-gateway the normal scan and reconnect paths still operate. If the
-supplicant stays disconnected without scanning for four seconds, the guard
-requests a normal scan and repeats it every ten seconds. The guard
-never cycles the interface or changes the saved networks.
+gateway the normal scan and reconnect paths still operate. The guard
+leaves reconnection to the supplicant. It skips surveys during suspend
+preparation and while disconnected, including after a manual disconnect.
+It never cycles the interface or changes the saved networks.
 
 ```bash
 sudo systemctl status aico-wifi-roam-guard
@@ -450,8 +467,9 @@ LAN client and upstream connection gaps separately. A reachable gateway
 can coexist with a stalled LAN connection.
 
 To pause the checks, run `sudo systemctl stop aico-wifi-roam-guard`.
-The stop hook requests the native fallback. The guard restarts with
-the supplicant or with `sudo systemctl start aico-wifi-roam-guard`.
+The stop hook restores the native fallback only when the helper supplied it.
+The guard restarts with the supplicant or with
+`sudo systemctl start aico-wifi-roam-guard`.
 
 ### DNS caching
 
