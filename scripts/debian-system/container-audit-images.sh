@@ -295,14 +295,10 @@ audit_rootfs() {
         || fail "wpa_supplicant does not define the persistent config fallback"
     cmp "${wifi_drop_in}" "${REPO_ROOT}/overlay-debian/etc/systemd/system/wpa_supplicant@wlan0.service.d/20-aico.conf" \
         || fail "wpa_supplicant drop-in differs from the overlay"
-    for helper in aico-wifi-roaming aico-wifi-roam-guard; do
-        test -x "${ROOTFS_MOUNT}/usr/lib/aico/${helper}" \
-            || fail "${helper} is missing or not executable"
-        cmp "${ROOTFS_MOUNT}/usr/lib/aico/${helper}" "${REPO_ROOT}/overlay-debian/usr/lib/aico/${helper}" \
-            || fail "${helper} differs from the overlay"
-    done
-    cmp "${ROOTFS_MOUNT}/etc/systemd/system/aico-wifi-roam-guard.service" "${REPO_ROOT}/overlay-debian/etc/systemd/system/aico-wifi-roam-guard.service" \
-        || fail "Wi-Fi roaming guard unit differs from the overlay"
+    test -x "${ROOTFS_MOUNT}/usr/lib/aico/aico-wifi-roaming" \
+        || fail "aico-wifi-roaming is missing or not executable"
+    cmp "${ROOTFS_MOUNT}/usr/lib/aico/aico-wifi-roaming" "${REPO_ROOT}/overlay-debian/usr/lib/aico/aico-wifi-roaming" \
+        || fail "Wi-Fi roaming helper differs from the overlay"
     cmp "${ROOTFS_MOUNT}/etc/aico/wifi-roaming.conf" "${REPO_ROOT}/overlay-debian/etc/aico/wifi-roaming.conf" \
         || fail "Wi-Fi roaming policy differs from the overlay"
     grep -Fqx 'IgnoreCarrierLoss=5min' "${ROOTFS_MOUNT}/etc/systemd/network/20-wlan0.network" \

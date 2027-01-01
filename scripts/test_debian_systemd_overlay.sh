@@ -268,28 +268,31 @@ command = [overlay / prepare[0].lstrip("/"), primary, overlay / prepare[2].lstri
 def render(config):
     primary.write_text(config)
     subprocess.run(command, check=True)
+    assert primary.read_text() == config
     return [line for line in runtime.read_text().splitlines() if line and not line.startswith("#")]
 
 defaults = render("")
-keys = [line.split("=", 1)[0] for line in defaults]
-assert keys and len(keys) == len(set(keys))
-profile = 'network={\n    ssid="private"\n    bgscan="simple:15:-65:600"\n}\n'
-assert render("autoscan=periodic:8\n# bss_expiration_scan_count=2\n" + profile) == [
-    line for line in defaults if not line.startswith("autoscan=")]
-assert render(profile + 'bgscan="simple:30:-70:3600"\n') == [
-    line for line in defaults if not line.startswith("bgscan=")]
-assert not render(profile + "update_config=1 # writable\n")
+# Keep disconnected scans on the normal retry path, including on first boot.
+assert not any(line.startswith("autoscan=") for line in defaults)
+profile = 'network={\n    ssid="private"\n    bgscan=""\n    scan_freq=2412\n}\n'
+assert render("update_config=0\n" + profile) == defaults
+writable = "update_config=1 # Config Web\n" + profile
+background = render(writable)
+assert background and background == [line for line in defaults if line.startswith("bgscan=")]
+assert render(writable + 'bgscan=""\n') == []
+assert render(writable + "passive_scan=0\nscan_cur_freq=0\n") == background
+for restriction in ("freq_list=2412", "passive_scan=1", "scan_cur_freq=1"):
+    assert render(writable + "  " + restriction + "\n") == []
+assert render("bss_expiration_scan_count=2\n" + profile) == background + ["update_config=0"]
 
-# Indented defaults must respect primary overrides without reformatting
-# the options that still apply.
+# Exercise explicit overrides with a site policy that supplies both keys.
 command[2] = root / "indented.conf"
 fallback = '\tbgscan="simple:15:-65:600"'
 command[2].write_text("    autoscan=periodic:30\n" + fallback + "\n")
+assert render(writable) == [fallback]
 assert render("autoscan=periodic:8\n") == [fallback, "update_config=0"]
 assert not render('autoscan=periodic:8\nbgscan="simple:20:-70:600"\n')
 PY
-python3 "${REPO_ROOT}/scripts/test_wifi_roam_guard.py" \
-    || fail "Wi-Fi roaming guard behaviour regressed"
 grep -q -- '/usr/lib/aico/agent config-web' \
     "${UNIT_DIR}/aico-config-web.service"
 grep -q -- '--wifi-config-environment=/run/aico/wpa_supplicant-config.env' \

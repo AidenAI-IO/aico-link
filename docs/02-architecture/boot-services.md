@@ -304,49 +304,57 @@ there.
 
 ### Roaming
 
-Before each start of `wpa_supplicant@wlan0`, `aico-wifi-roaming` reads
-`/etc/aico/wifi-roaming.conf` and the selected primary configuration
-(normally `/userdata/debian/wifi/wpa_supplicant-wlan0.conf`). It prepares
-`/run/aico/wifi-roaming.conf`, which the supplicant reads last with `-I`.
+The supplicant handles scans, AP selection and reconnection. At startup
+`aico-wifi-roaming` reads `/etc/aico/wifi-roaming.conf` and the selected
+primary configuration (normally
+`/userdata/debian/wifi/wpa_supplicant-wlan0.conf`). It writes missing
+defaults to `/run/aico/wifi-roaming.conf` for the supplicant's `-I`
+option and exits. The helper leaves the primary file unchanged.
 
-Config Web sets `update_config=1`. With writes enabled, `wpa_cli save_config`
-saves both the supplemental options and any live `SET bgscan` value to the
-primary file. To keep that file free of temporary settings, the helper
-passes no scan options to the supplicant and the guard leaves `bgscan`
-alone. Candidate and gateway checks still run on eligible connections.
-Set any desired native scan options directly in the primary file.
+- `bgscan="simple:30:-70:3600"` enables native background scans every
+  30 seconds below -70 dBm and hourly otherwise. The AIC8800 driver
+  reports threshold crossings via `NL80211_CMD_NOTIFY_CQM`. After 121
+  short scans the supplicant backs off until another low-signal event
+  or a long scan.
+- An explicit global `bgscan` takes precedence. A network block can set
+  its own policy or disable it with `bgscan=""`. The helper omits the
+  default when a global `freq_list`, enabled `passive_scan` or enabled
+  `scan_cur_freq` restricts scanning. In wpa_supplicant 2.10 the simple
+  module uses the profile's `scan_freq` directly and bypasses those
+  global restrictions.
+- Config Web sets `update_config=1`. In this mode the helper supplies
+  only the background scan default. An explicit `wpa_cli save_config`
+  also writes the active global `bgscan` to the selected primary file.
+  With writes disabled, the helper also supplies
+  `bss_expiration_scan_count=4` unless already configured. This retains
+  candidate channels across occasional scan misses. The age limit still
+  applies.
 
-With `update_config=0` or the option omitted, the helper supplies the
-following defaults for global options missing from the primary file.
-A per-network `bgscan` applies only to that profile. Restart
-`wpa_supplicant@wlan0` after changing `update_config`. A plain `reconfigure`
-reuses the supplemental file and keeps writes disabled while defaults
-are loaded.
+The supplicant ranks candidates from its internal scan results, which
+can include APs beyond the length limit of a `wpa_cli scan_results`
+reply. It considers estimated throughput as well as signal strength,
+so the strongest AP does not always win. The default image does not
+use gateway probes to force a network change. After a disconnect, the
+supplicant can select another eligible saved network.
 
-- `bgscan="simple:30:-70:3600"` is the native fallback. The supplicant
-  scans every 30 seconds below -70 dBm and once an hour otherwise. After
-  121 short scans it backs off until another low-signal event or a long
-  scan. The AIC8800 driver reports threshold crossings with
-  `NL80211_CMD_NOTIFY_CQM`. The default candidate checks described below
-  temporarily lower this threshold on eligible connections.
-- Optional protected management frames (PMF) stay at the supplicant default
-  (off). An AP that still holds a protected association rejects the board
-  with status 30 when it returns. On a two-AP mesh this delayed 5 of 14 roams
-  by about 1.5 seconds with `pmf=1` and none of 14 without it. Without PMF,
-  wpa_supplicant 2.10 can ignore 802.11v BSS transition requests on
-  multi-band operation (MBO) networks. A `pmf` or `ieee80211w` setting in
-  the primary file still applies.
-- `bss_expiration_scan_count=4` keeps a candidate until four scans covering
-  its channel miss it. The normal age limit still applies. The first scan
-  after a disconnect can use cached channels of the same network.
-- `autoscan=exponential:2:5` requests disconnected scan retries at intervals
-  of 2, 4 and then 5 seconds when no network matches. These intervals
-  exclude scan and association time. Other saved networks remain eligible.
+While disconnected, wpa_supplicant 2.10 normally waits five seconds
+after an empty scan and retries a busy driver after one second. The
+image leaves `autoscan` unset because it issues manual scan requests
+that can stop after a transient driver error. An explicit `autoscan`
+setting still applies.
 
-To change the fallback threshold when writes are disabled, edit
-`/etc/aico/wifi-roaming.conf` and restart `wpa_supplicant@wlan0` during a
-maintenance window. Restarting interrupts Wi-Fi. A missing policy file
-prevents startup.
+Restart `wpa_supplicant@wlan0` during a maintenance window after
+changing the scan policy or `update_config`. Restarting interrupts
+Wi-Fi. A plain `reconfigure` reuses the previous supplemental file.
+A missing policy file prevents startup.
+
+Optional protected management frames (PMF) stay at the supplicant
+default (off). On a two-AP mesh a returning station was rejected with
+status 30 on 5 of 14 roams with `pmf=1` and none of 14 without it.
+Each rejection added about 1.5 seconds. Without PMF, wpa_supplicant
+2.10 can ignore 802.11v BSS transition requests on multi-band operation
+(MBO) networks. A `pmf` or `ieee80211w` setting in the primary file
+still applies.
 
 On 2026-10-29, a board on a two-AP mesh (5 GHz, channel 64) ran `bgscan simple`
 with a test threshold of -30 dBm. After being moved to the weaker AP (-38 to
@@ -409,80 +417,6 @@ sudo grep -E 'WNM: BSS Transition|MBO: Disable|No suitable network|Setting scan 
     /var/log/wpa_supplicant/wlan0.log
 sudo wpa_cli -i wlan0 log_level INFO
 ```
-
-#### Candidate checks
-
-`wpa_supplicant@wlan0` starts `aico-wifi-roam-guard.service` automatically.
-Native selection can prefer a weaker signal on another band because of
-higher estimated throughput. The guard polls eligible connections every
-two seconds. When the helper supplies the native fallback, the guard
-temporarily lowers its threshold to -86 dBm. It skips profiles with a
-fixed BSSID, `scan_freq`, `freq_list` or `bgscan`. A global `bgscan` in
-the primary file or a different background scan policy in
-`/etc/aico/wifi-roaming.conf` opts out. The guard also stays off when
-the primary file sets a global `freq_list` or enables `passive_scan`
-or `scan_cur_freq`, since external surveys bypass those restrictions.
-Before each survey the guard rechecks the live `passive_scan` and
-`scan_cur_freq` settings. Debian's wpa_supplicant 2.10 cannot report a
-global `freq_list` over its control socket, so the guard checks the
-selected primary file for it. Set frequency limits in that file and
-reload it with `wpa_cli reconfigure`. A runtime-only `SET freq_list` is
-invisible to the guard on this version.
-
-Two readings at or below -75 dBm, 400 ms apart, trigger a survey with
-`iw dev wlan0 scan trigger`. The supplicant updates its AP cache from
-this external scan without selecting a network or replacing a pending
-reconnect scan. The guard remembers channels for the current
-network and periodically checks all channels while the signal stays weak.
-It backs off repeated surveys when no better AP appears. A drop of 6 dB
-can bring the next survey forward. Scans cost airtime.
-
-The guard requests a rescan on a candidate's channel only if the AP was
-recently seen on the same SSID, at -75 dBm or better and at least 8 dB
-stronger than the live signal. It prefers the current band when a qualifying
-AP is within 3 dB of the strongest candidate. For 15 seconds after a roam,
-returning to the previous AP requires a second survey about two seconds
-later. The guard skips this confirmation if the live signal is at or below
--86 dBm or both ICMP and ARP probes to the verified gateway time out.
-The supplicant makes the final choice and handles authentication, AP
-steering and reconnection. Other scans can still trigger a roam.
-
-On an eligible IPv4 connection the guard checks whether the Wi-Fi gateway
-responds to ICMP or ARP. Once verified, it probes about every two seconds
-at or below -80 dBm. After a roam it probes at any signal level until
-the new AP passes data. This includes a move to a different AP within
-30 seconds of detecting a disconnect, provided the network ID, SSID,
-IPv4 address and gateway still match. If both protocols time out, it
-checks the route, IP address, AP, profile and signal again before asking
-the supplicant to reassociate.
-It first adds the current AP to the supplicant's temporary ignore list for
-at least ten seconds, so the scan cannot select the same AP again. The
-supplicant clears the list when no other AP is available.
-It can request this recovery at most once per minute and must first see
-the gateway respond again before another attempt. Without a verified
-gateway the normal scan and reconnect paths still operate. The guard
-leaves reconnection to the supplicant. It skips surveys while Wi-Fi is
-quiesced for suspend and while disconnected, including after a manual
-disconnect. Once Wi-Fi reconnects, pending MCU cleanup alone does not
-block monitoring.
-It never cycles the interface or changes the saved networks.
-
-```bash
-sudo systemctl status aico-wifi-roam-guard
-sudo journalctl -fu aico-wifi-roam-guard
-sudo /usr/lib/aico/aico-wifi-roam-guard --observe
-```
-
-The last command surveys known channels without requesting a move.
-`accepted=True` in the journal means the supplicant accepted a rescan.
-Check its connection events to verify an actual change. Compare gateway,
-LAN client and upstream connection gaps separately. A reachable gateway
-can coexist with a stalled LAN connection.
-
-To pause the checks, run `sudo systemctl stop aico-wifi-roam-guard`.
-The stop hook restores the native fallback only when the helper supplied it.
-The guard restarts with the supplicant or with
-`sudo systemctl start aico-wifi-roam-guard`.
 
 ### DNS caching
 
