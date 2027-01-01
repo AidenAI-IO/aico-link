@@ -26,6 +26,7 @@ class Supplicant:
 
     def __init__(self, live, scanned, ages=None):
         self.live, self.scanned, self.ages = live, scanned, ages or {}
+        self.signal_replies = iter(())
         self.status = STATUS
         self.update_config = b"1"
         self.globals = {b"passive_scan": b"0", b"scan_cur_freq": b"0", b"freq_list": b"FAIL"}
@@ -48,7 +49,7 @@ class Supplicant:
         elif verb == b"GET_NETWORK":
             self.reply = b"FAIL"
         elif verb == b"SIGNAL_POLL":
-            self.reply = b"RSSI=%d" % self.live
+            self.reply = next(self.signal_replies, b"RSSI=%d" % self.live)
         elif verb == b"SCAN_RESULTS":
             self.reply = b"header\n" + b"\n".join(
                 b"%s\t%s\t%d\t[ESS]\tmesh" % (ap, freq, level)
@@ -224,19 +225,26 @@ class MonitorTest(unittest.TestCase):
         offline = {b"wpa_state": b"DISCONNECTED"}
         target = {**STATUS, b"bssid": OTHER}
         router = b"192.0.2.1"
-        for gap, changes, host, recover in (
-            (0, {}, router, True),
-            (2, {}, router, True),
-            (2, {b"bssid": CURRENT}, router, False),
-            (2, {b"id": b"2"}, router, False),
-            (2, {b"ssid": b"other"}, router, False),
-            (2, {b"ip_address": b"192.0.2.3"}, router, False),
-            (2, {}, b"192.0.2.254", False),
-            (60, {}, router, False),
+        for gap, missed_polls, changes, host, recover in (
+            (0, 0, {}, router, True),
+            (2, 0, {}, router, True),
+            (0, 1, {}, router, True),
+            (2, 1, {}, router, True),
+            (0, 16, {}, router, False),
+            (28, 2, {}, router, False),
+            (2, 0, {b"bssid": CURRENT}, router, False),
+            (2, 0, {b"id": b"2"}, router, False),
+            (2, 0, {b"ssid": b"other"}, router, False),
+            (2, 0, {b"ip_address": b"192.0.2.3"}, router, False),
+            (2, 0, {}, b"192.0.2.254", False),
+            (60, 0, {}, router, False),
         ):
-            with self.subTest(gap=gap, changes=changes, host=host):
+            with self.subTest(gap=gap, missed_polls=missed_polls, changes=changes, host=host):
                 ctrl = Supplicant(-57, {})
-                states = [STATUS] + [offline] * (gap // 2) + [{**target, **changes}] * 3
+                # The new AP can report COMPLETED before the driver has an RSSI.
+                ctrl.signal_replies = iter([b"RSSI=-57"] + [b"FAIL"] * missed_polls)
+                states = [STATUS] + [offline] * (gap // 2)
+                states += [{**target, **changes}] * (missed_polls + 3)
                 # Only the initial association passes data.
                 def gateway():
                     return router if ctrl.status is STATUS else host

@@ -327,25 +327,29 @@ def monitor(ctrl, manage_bgscan):
             time.sleep(0.5)
             continue
         status = connection(ctrl, active if now < recheck else None, status)
+        # Check eligibility before reading RSSI. A new AP can be COMPLETED
+        # before SIGNAL_POLL succeeds, so allow the same gap as a disconnect.
+        if last_link and state == b"COMPLETED":
+            network, _, ssid = last_link
+            if not status or status[b"id"] != network or status[b"ssid"] != ssid:
+                last_link = None
+        elif last_link and wifi_suspending():
+            last_link = None
         level = signal(ctrl) if status else 0
         if not -100 <= level < 0:
             status = None
         key = (status[b"id"], status[b"bssid"], status[b"ssid"]) if status else None
         # The supplicant can report DISCONNECTED or SCANNING mid-roam.
-        # Never carry a previous link through suspend or an excluded profile.
         if not key and active:
             reconnect_until = now + 30
         if last_link and not active and now >= reconnect_until:
-            last_link = None
-        if last_link and not key and (state == b"COMPLETED" or wifi_suspending()):
             last_link = None
         if key != active or now >= recheck:
             recheck = now + 30
         if key != active:
             if manage_bgscan and bool(active) != bool(key):
                 set_scanning(ctrl, EMERGENCY if key else NATIVE)
-            if (key and last_link and key[0] == last_link[0]
-                    and key[2] == last_link[2] and key[1] != last_link[1]):
+            if key and last_link and key[1] != last_link[1]:
                 previous_ap = last_link[1]
                 return_until = now + 15
                 health.roamed()
