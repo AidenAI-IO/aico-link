@@ -1,7 +1,7 @@
 #!/usr/bin/python3 -S
 """Check candidates before asking wpa_supplicant to reselect a Wi-Fi AP."""
 
-import os
+import json
 import socket
 import subprocess
 import sys
@@ -29,6 +29,11 @@ def request(ctrl, command):
 
 def fields(reply):
     return dict(line.split(b"=", 1) for line in reply.splitlines() if b"=" in line)
+
+
+def policy_settings():
+    with open(POLICY, "rb") as policy:
+        return {key.strip(): value for key, value in fields(policy.read()).items()}
 
 
 def set_scanning(ctrl, policy):
@@ -59,6 +64,36 @@ def same_ap(ctrl, status):
     return current and all(current[k] == status[k] for k in (b"id", b"bssid", b"ssid"))
 
 
+def survey_allowed(ctrl):
+    # RECONFIGURE reloads the primary file without rerunning the renderer.
+    if any(request(ctrl, b"GET " + key) != b"0" for key in (b"passive_scan", b"scan_cur_freq")):
+        return False
+    frequencies = request(ctrl, b"GET freq_list")
+    if frequencies != b"FAIL":
+        return not frequencies
+
+    # Debian 2.10 has no getter for the global frequency list. Check the
+    # actual -c file, which can be a Config Web candidate. Per-network
+    # limits are checked separately by connection() for the active profile.
+    settings = policy_settings()
+    primary = settings.get(b"# guard primary")
+    if not primary or b"freq_list" in settings:
+        return False
+    with open(primary, "rb") as config:
+        block = False
+        for line in config:
+            key, sep, value = line.strip().partition(b"=")
+            key = key.rstrip()
+            if key.startswith(b"}"):
+                block = False
+            elif not block and sep:
+                if key == b"freq_list":
+                    return False
+                if key in (b"network", b"cred") or key.startswith(b"blob-base64-"):
+                    block = value.lstrip().startswith(b"{")
+    return True
+
+
 def survey(ctrl, status, frequencies):
     # A separate event socket avoids mixing replies with scan notifications.
     with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as events:
@@ -73,7 +108,7 @@ def survey(ctrl, status, frequencies):
             cmd = ["iw", "dev", "wlan0", "scan", "trigger"]
             if frequencies:
                 cmd.extend(["freq", *sorted(frequencies)])
-            if not same_ap(ctrl, status):
+            if not survey_allowed(ctrl) or not same_ap(ctrl, status):
                 return False
             subprocess.run(cmd, timeout=2, check=True)
             deadline = time.monotonic() + 6
@@ -94,9 +129,20 @@ def survey(ctrl, status, frequencies):
     return False
 
 
+def wifi_suspending():
+    # aico-power clears the Wi-Fi flag on reconnect even if MCU cleanup fails.
+    try:
+        with open(SUSPEND_STATE, "rb") as record:
+            state = json.load(record)
+        return not isinstance(state, dict) or state.get("wifi") is not False
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError):
+        return True
+
+
 def connection(ctrl, previous=None, status=None):
-    # aico-power records its intent before asking the supplicant to disconnect.
-    if os.path.exists(SUSPEND_STATE):
+    if wifi_suspending():
         return
     if status is None:
         status = fields(request(ctrl, b"STATUS"))
@@ -124,10 +170,10 @@ PING = ["ping", "-q", "-c", "1", "-W", "1"]
 ARPING = ["arping", "-q", "-f", "-c", "2", "-w", "2"]
 
 
-def reachable(host, probes=(PING, ARPING)):
+def reachable(host):
     # ICMP can be filtered. Accept an ARP reply too, and treat tool failures
     # as unknown rather than evidence of a broken link.
-    for command in probes:
+    for command in (PING, ARPING):
         rc = subprocess.run(command + ["-I", "wlan0", host], timeout=4,
                             stdout=subprocess.DEVNULL).returncode
         if rc == 0:
@@ -141,9 +187,13 @@ class GatewayCheck:
     """Bound recovery when the radio still claims to be associated."""
 
     def __init__(self):
+        self.next_recovery = 0
+        self.reset()
+
+    def reset(self):
+        # Keep the recovery rate limit across network changes.
         self.verified = None
         self.next_check = 0
-        self.next_recovery = 0
         self.unproven = False
 
     def roamed(self):
@@ -153,20 +203,25 @@ class GatewayCheck:
         self.next_check = 0
 
     def responds(self):
-        # One quick probe. An unknown result counts as a working link.
+        # Only bypass confirmation if both probes time out on the same route.
         if not self.verified:
             return True
         try:
-            return reachable(self.verified[1], (PING,)) is not False
+            host = self.verified[1]
+            return gateway() != host or reachable(host) is not False
         except (OSError, subprocess.SubprocessError):
             return True
 
     def check(self, ctrl, status, level):
         now = time.monotonic()
-        if not status or not status.get(b"ip_address") or now < self.next_check:
+        if not status or not status.get(b"ip_address"):
             return False
         profile = (status[b"id"], status[b"ssid"], status[b"ip_address"])
-        known = self.verified and self.verified[0] == profile
+        if self.verified and self.verified[0] != profile:
+            self.reset()
+        if now < self.next_check:
+            return False
+        known = self.verified is not None
         limit = -1 if self.unproven else FRAGILE
         if known and level > limit:
             return False
@@ -175,6 +230,9 @@ class GatewayCheck:
             host = gateway()
             if not host:
                 return False
+            if known and self.verified[1] != host:
+                self.reset()
+                self.next_check = now + 30
             ok = reachable(host)
             if ok:
                 self.verified = (profile, host)
@@ -231,7 +289,8 @@ def evaluate(ctrl, status, frequencies, previous_ap=None, responds=lambda: True,
     level, freq, address = max(same_band or candidates)
     if observe:
         return "hold"
-    if address == previous_ap and current > -86 and responds():
+    if (address == previous_ap and current > -86
+            and (not status.get(b"ip_address") or responds())):
         print(f"confirm return rssi={current} candidate={level}", flush=True)
         return "confirm"
     # Recheck through normal supplicant selection, including security,
@@ -246,20 +305,21 @@ def evaluate(ctrl, status, frequencies, previous_ap=None, responds=lambda: True,
 
 
 def monitor(ctrl, manage_bgscan):
-    active = None
+    active = last_link = None
     health = GatewayCheck()
     previous_ap = None
     channels = set()
-    return_until = confirmed_until = 0
+    return_until = confirmed_until = reconnect_until = 0
     next_full = next_scan = recheck = 0
     last_scan_level = -100
     holds = 0
     while True:
         now = time.monotonic()
         status = fields(request(ctrl, b"STATUS"))
+        state = status.get(b"wpa_state")
         # Do not reset bgscan in the middle of a handshake. Recheck the
         # profile on completion, including overrides on a different network.
-        if active and status.get(b"wpa_state") in (
+        if active and state in (
             b"AUTHENTICATING", b"ASSOCIATING", b"ASSOCIATED",
             b"4WAY_HANDSHAKE", b"GROUP_HANDSHAKE",
         ):
@@ -271,25 +331,35 @@ def monitor(ctrl, manage_bgscan):
         if not -100 <= level < 0:
             status = None
         key = (status[b"id"], status[b"bssid"], status[b"ssid"]) if status else None
+        # The supplicant can report DISCONNECTED or SCANNING mid-roam.
+        # Never carry a previous link through suspend or an excluded profile.
+        if not key and active:
+            reconnect_until = now + 30
+        if last_link and not active and now >= reconnect_until:
+            last_link = None
+        if last_link and not key and (state == b"COMPLETED" or wifi_suspending()):
+            last_link = None
         if key != active or now >= recheck:
             recheck = now + 30
         if key != active:
             if manage_bgscan and bool(active) != bool(key):
                 set_scanning(ctrl, EMERGENCY if key else NATIVE)
-            if key and active and key[0] == active[0] and key[2] == active[2]:
-                previous_ap = active[1]
+            if (key and last_link and key[0] == last_link[0]
+                    and key[2] == last_link[2] and key[1] != last_link[1]):
+                previous_ap = last_link[1]
                 return_until = now + 15
                 health.roamed()
             else:
                 channels.clear()
                 previous_ap = None
+                if key:
+                    health.reset()
             confirmed_until = 0
             active = key
             holds = next_scan = 0
             next_full = now + 10
-            if not active:
-                health.verified = None
             if active:
+                last_link = active
                 # Cache channel hints before the BSS entries age out. Signal
                 # and eligibility always come from a fresh survey.
                 channels.update(freq for _, freq, _ in same_network(ctrl, status))
@@ -345,8 +415,7 @@ def monitor(ctrl, manage_bgscan):
 def main():
     # The renderer omits the guard hint for user overrides and scan
     # restrictions. A custom site policy also opts out.
-    with open(POLICY, "rb") as policy:
-        settings = fields(policy.read())
+    settings = policy_settings()
     if settings.get(b"# guard bgscan") != NATIVE:
         return
     manage_bgscan = settings.get(b"bgscan") == NATIVE

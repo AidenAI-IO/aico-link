@@ -28,6 +28,7 @@ class Supplicant:
         self.live, self.scanned, self.ages = live, scanned, ages or {}
         self.status = STATUS
         self.update_config = b"1"
+        self.globals = {b"passive_scan": b"0", b"scan_cur_freq": b"0", b"freq_list": b"FAIL"}
         self.actions = []
 
     def getpeername(self):
@@ -42,6 +43,8 @@ class Supplicant:
             self.reply = b"\n".join(k + b"=" + v for k, v in self.status.items())
         elif command == b"GET update_config":
             self.reply = self.update_config
+        elif verb == b"GET":
+            self.reply = self.globals[command.split()[1]]
         elif verb == b"GET_NETWORK":
             self.reply = b"FAIL"
         elif verb == b"SIGNAL_POLL":
@@ -62,6 +65,13 @@ class Supplicant:
 
 class CandidateTest(unittest.TestCase):
     def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.primary = root / "selected.conf"
+        self.primary.write_text("update_config=1\n")
+        runtime = root / "runtime.conf"
+        policy = PATH.parents[3] / "etc/aico/wifi-roaming.conf"
+        subprocess.run([PATH.with_name("aico-wifi-roaming"), self.primary, policy, runtime], check=True)
+        self.enterContext(mock.patch.object(guard, "POLICY", runtime))
         self.trigger = self.enterContext(mock.patch.object(guard.subprocess, "run"))
         sock = self.enterContext(mock.patch.object(guard.socket, "socket"))
         self.events = sock.return_value.__enter__.return_value
@@ -87,15 +97,21 @@ class CandidateTest(unittest.TestCase):
         ctrl.status = {b"wpa_state": b"DISCONNECTED"}
         self.assertIsNone(guard.evaluate(ctrl, STATUS, None))
         ctrl.status = STATUS
-        with mock.patch.object(guard, "SUSPEND_STATE", __file__):
-            self.assertIsNone(guard.evaluate(ctrl, STATUS, None))
+        state = Path(self.enterContext(tempfile.TemporaryDirectory())) / "state.json"
+        self.enterContext(mock.patch.object(guard, "SUSPEND_STATE", state))
+        state.write_text('{"wifi": true, "mcu": false}')
+        self.assertIsNone(guard.evaluate(ctrl, STATUS, None))
         self.trigger.assert_not_called()
 
+        # Power recovery can reconnect Wi-Fi while the MCU still needs cleanup.
+        pending = '{"wifi": false, "mcu": true}'
+        state.write_text(pending)
         self.events.recv.side_effect = [b"OK", b"<3>CTRL-EVENT-SCAN-STARTED",
                                         b"<3>CTRL-EVENT-DISCONNECTED reason=3 locally_generated=1",
                                         b"OK"]
         self.assertIsNone(guard.evaluate(ctrl, STATUS, None))
         self.trigger.assert_called_once()
+        self.assertEqual(state.read_text(), pending)
         self.assertEqual(ctrl.actions, [])
 
     def test_marginal_or_stale_candidates_are_not_requested(self):
@@ -104,11 +120,38 @@ class CandidateTest(unittest.TestCase):
             self.assertEqual(guard.evaluate(ctrl, STATUS, None), "hold")
             self.assertEqual(ctrl.actions, [])
 
-    def test_return_is_confirmed_only_while_the_link_works(self):
-        for works, action in ((True, "confirm"), (False, "rescan")):
-            ctrl = Supplicant(-82, {OTHER: (b"2422", -70)})
-            self.assertEqual(guard.evaluate(ctrl, STATUS, None, OTHER, lambda: works), action)
-            self.assertEqual(len(ctrl.actions), action == "rescan")
+    def test_reloaded_global_restrictions_block_external_surveys(self):
+        ctrl = Supplicant(-90, {OTHER: (b"2422", -60)})
+        for key, value in ((b"passive_scan", b"1"), (b"scan_cur_freq", b"1"),
+                           (b"freq_list", b"2412")):
+            with self.subTest(key=key), mock.patch.dict(ctrl.globals, {key: value}):
+                self.events.recv.side_effect = self.scan_events()
+                self.assertIsNone(guard.evaluate(ctrl, STATUS, None))
+        # Debian 2.10 returns FAIL for GET freq_list even with a global limit.
+        self.events.recv.side_effect = self.scan_events()
+        self.primary.write_text("  freq_list=2412\n")
+        self.assertIsNone(guard.evaluate(ctrl, STATUS, {b"5180"}))
+        self.trigger.assert_not_called()
+        self.assertEqual(ctrl.actions, [])
+        self.events.recv.side_effect = self.scan_events()
+        self.primary.write_text("# freq_list=2412\nnetwork={\n    freq_list=2412\n}\n")
+        self.assertEqual(guard.evaluate(ctrl, STATUS, None), "rescan")
+
+    @mock.patch.object(guard, "gateway", return_value=b"192.0.2.1")
+    def test_return_is_confirmed_only_while_the_link_works(self, _gateway):
+        for ping, arp, expected in ((0, 1, "confirm"), (1, 0, "confirm"),
+                                    (1, 2, "confirm"), (1, 1, "rescan")):
+            with self.subTest(ping=ping, arp=arp):
+                ctrl = Supplicant(-82, {OTHER: (b"2422", -70)})
+                health = guard.GatewayCheck()
+                # First verify a gateway that filters ICMP but replies to ARP.
+                results = {"ping": 1, "arping": 0, "iw": 0}
+                self.trigger.side_effect = lambda cmd, **kw: subprocess.CompletedProcess(
+                    cmd, results[cmd[0]])
+                health.check(ctrl, STATUS, ctrl.live)
+                results.update(ping=ping, arping=arp)
+                self.assertEqual(guard.evaluate(ctrl, STATUS, None, OTHER, health.responds), expected)
+                self.assertEqual(len(ctrl.actions), expected == "rescan")
 
 
 class GatewayTest(unittest.TestCase):
@@ -164,10 +207,8 @@ class GatewayTest(unittest.TestCase):
 
 
 class MonitorTest(unittest.TestCase):
-    def test_idle_and_manual_disconnect_do_not_start_scans(self):
-        ctrl = Supplicant(-55, {})
-        offline = {b"wpa_state": b"DISCONNECTED"}
-        states = iter([offline] * 12 + [STATUS] + [offline] * 12)
+    def run_monitor(self, ctrl, statuses):
+        states = iter(statuses)
         ctrl.status = next(states)
 
         def advance(seconds):
@@ -176,10 +217,42 @@ class MonitorTest(unittest.TestCase):
 
         with mock.patch.object(guard.time, "monotonic", return_value=100) as clock, \
                 mock.patch.object(guard.time, "sleep", advance), \
-                mock.patch.object(guard, "gateway", return_value=None), \
+                self.assertRaises(StopIteration):
+            guard.monitor(ctrl, manage_bgscan=False)
+
+    def test_post_roam_recovery_requires_the_same_verified_network(self):
+        offline = {b"wpa_state": b"DISCONNECTED"}
+        target = {**STATUS, b"bssid": OTHER}
+        router = b"192.0.2.1"
+        for gap, changes, host, recover in (
+            (0, {}, router, True),
+            (2, {}, router, True),
+            (2, {b"bssid": CURRENT}, router, False),
+            (2, {b"id": b"2"}, router, False),
+            (2, {b"ssid": b"other"}, router, False),
+            (2, {b"ip_address": b"192.0.2.3"}, router, False),
+            (2, {}, b"192.0.2.254", False),
+            (60, {}, router, False),
+        ):
+            with self.subTest(gap=gap, changes=changes, host=host):
+                ctrl = Supplicant(-57, {})
+                states = [STATUS] + [offline] * (gap // 2) + [{**target, **changes}] * 3
+                # Only the initial association passes data.
+                def gateway():
+                    return router if ctrl.status is STATUS else host
+
+                with mock.patch.object(guard, "gateway", gateway), \
+                        mock.patch.object(guard, "reachable", lambda _: ctrl.status is STATUS):
+                    self.run_monitor(ctrl, states)
+                expected = [b"BSSID_IGNORE " + OTHER, b"REASSOCIATE"] if recover else []
+                self.assertEqual(ctrl.actions, expected)
+
+    def test_idle_and_manual_disconnect_do_not_start_scans(self):
+        ctrl = Supplicant(-55, {})
+        offline = {b"wpa_state": b"DISCONNECTED"}
+        with mock.patch.object(guard, "gateway", return_value=None), \
                 mock.patch.object(guard.subprocess, "run") as trigger:
-            with self.assertRaises(StopIteration):
-                guard.monitor(ctrl, manage_bgscan=False)
+            self.run_monitor(ctrl, [offline] * 12 + [STATUS] + [offline] * 12)
             trigger.assert_not_called()
             self.assertEqual(ctrl.actions, [])
 

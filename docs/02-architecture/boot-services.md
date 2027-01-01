@@ -422,6 +422,12 @@ the primary file or a different background scan policy in
 `/etc/aico/wifi-roaming.conf` opts out. The guard also stays off when
 the primary file sets a global `freq_list` or enables `passive_scan`
 or `scan_cur_freq`, since external surveys bypass those restrictions.
+Before each survey the guard rechecks the live `passive_scan` and
+`scan_cur_freq` settings. Debian's wpa_supplicant 2.10 cannot report a
+global `freq_list` over its control socket, so the guard checks the
+selected primary file for it. Set frequency limits in that file and
+reload it with `wpa_cli reconfigure`. A runtime-only `SET freq_list` is
+invisible to the guard on this version.
 
 Two readings at or below -75 dBm, 400 ms apart, trigger a survey with
 `iw dev wlan0 scan trigger`. The supplicant updates its AP cache from
@@ -433,25 +439,32 @@ can bring the next survey forward. Scans cost airtime.
 
 The guard requests a rescan on a candidate's channel only if the AP was
 recently seen on the same SSID, at -75 dBm or better and at least 8 dB
-stronger than the live signal. It prefers the current band when a qualifying AP is within 3 dB
-of the strongest candidate. For 15 seconds after a roam, returning to the
-previous AP requires a second survey about two seconds later unless the
-live signal is already at or below -86 dBm or the gateway stops responding. The supplicant makes the
-final choice and handles authentication, AP steering and reconnection.
-Other scans can still trigger a roam.
+stronger than the live signal. It prefers the current band when a qualifying
+AP is within 3 dB of the strongest candidate. For 15 seconds after a roam,
+returning to the previous AP requires a second survey about two seconds
+later. The guard skips this confirmation if the live signal is at or below
+-86 dBm or both ICMP and ARP probes to the verified gateway time out.
+The supplicant makes the final choice and handles authentication, AP
+steering and reconnection. Other scans can still trigger a roam.
 
 On an eligible IPv4 connection the guard checks whether the Wi-Fi gateway
-responds to ICMP or ARP. Once verified, it probes again only at or below
--80 dBm, about every two seconds, or after a roam until the new AP passes data. If both protocols time out, it checks the route, IP address, AP,
-profile and signal again before asking the supplicant to reassociate.
+responds to ICMP or ARP. Once verified, it probes about every two seconds
+at or below -80 dBm. After a roam it probes at any signal level until
+the new AP passes data. This includes a move to a different AP within
+30 seconds of detecting a disconnect, provided the network ID, SSID,
+IPv4 address and gateway still match. If both protocols time out, it
+checks the route, IP address, AP, profile and signal again before asking
+the supplicant to reassociate.
 It first adds the current AP to the supplicant's temporary ignore list for
 at least ten seconds, so the scan cannot select the same AP again. The
 supplicant clears the list when no other AP is available.
 It can request this recovery at most once per minute and must first see
 the gateway respond again before another attempt. Without a verified
 gateway the normal scan and reconnect paths still operate. The guard
-leaves reconnection to the supplicant. It skips surveys during suspend
-preparation and while disconnected, including after a manual disconnect.
+leaves reconnection to the supplicant. It skips surveys while Wi-Fi is
+quiesced for suspend and while disconnected, including after a manual
+disconnect. Once Wi-Fi reconnects, pending MCU cleanup alone does not
+block monitoring.
 It never cycles the interface or changes the saved networks.
 
 ```bash

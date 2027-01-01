@@ -279,6 +279,14 @@ assert render("autoscan=periodic:8\n# bss_expiration_scan_count=2\n" + profile) 
 assert render(profile + 'bgscan="simple:30:-70:3600"\n') == [
     line for line in defaults if not line.startswith("bgscan=")]
 assert not render(profile + "update_config=1 # writable\n")
+
+# Indented defaults must respect primary overrides without reformatting
+# the options that still apply.
+command[2] = root / "indented.conf"
+fallback = '\tbgscan="simple:15:-65:600"'
+command[2].write_text("    autoscan=periodic:30\n" + fallback + "\n")
+assert render("autoscan=periodic:8\n") == [fallback, "update_config=0"]
+assert not render('autoscan=periodic:8\nbgscan="simple:20:-70:600"\n')
 PY
 python3 "${REPO_ROOT}/scripts/test_wifi_roam_guard.py" \
     || fail "Wi-Fi roaming guard behaviour regressed"
