@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -225,7 +226,10 @@ func (m *SkillManager) promptSkills(preload string, headless bool) (summary, ins
 			hidden++
 			continue
 		}
-		desc := strings.TrimSpace(skill.Description)
+		// Keep each description on one prompt line without changing the indexed text.
+		desc := strings.Join(strings.FieldsFunc(skill.Description, func(r rune) bool {
+			return unicode.IsSpace(r) || unicode.IsControl(r)
+		}), " ")
 		if desc == "" {
 			desc = "(no description)"
 		}

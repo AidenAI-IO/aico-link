@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,6 +35,34 @@ func TestSkillDescriptionWarningOnlyWhenIndexing(t *testing.T) {
 	}
 	if logs.String() != warning {
 		t.Fatal("rendering or listing the catalog repeated the warning")
+	}
+}
+
+func TestSkillDescriptionSingleLineOnlyInPrompt(t *testing.T) {
+	dir := t.TempDir()
+	const raw = "第一行\r\n- extra:\t details\x00here\u2028结尾"
+	writeSKILL(t, dir, "multi", "---\nname: multi\ndescription: "+jsonString(raw)+"\n---\nBody")
+	index, err := LoadSkillsFromDirs([]string{dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := NewSkillManager(index).CatalogSummary(); got != "- multi: 第一行 - extra: details here 结尾" {
+		t.Errorf("expected one complete catalog entry, got %q", got)
+	}
+	if skill, ok := index.Get("multi"); !ok || skill.Description != raw {
+		t.Errorf("expected original description in the index, got %+v", skill)
+	}
+
+	result, err := NewSkillListTool(dir).Call(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listed []struct{ Description string }
+	if err := json.Unmarshal([]byte(result), &listed); err != nil {
+		t.Fatal(err)
+	}
+	if len(listed) != 1 || listed[0].Description != raw {
+		t.Errorf("expected original description from skill_list, got %s", result)
 	}
 }
 

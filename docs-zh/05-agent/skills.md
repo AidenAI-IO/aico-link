@@ -6,7 +6,9 @@ sidebar_position: 4
 
 Agent 会自动从配置目录中发现 `SKILL.md` 文件，在系统提示词中展示 Available skills 目录，并通过 `skill_read` 按需加载相关 Skill 的完整说明。被激活的 Skill 会注入 Agent 的 `RoleProfile`，其中包含系统提示词、Skill 说明和可用工具。
 
-提示词按名称排序，最多列出 30 个 Skill，并完整展示每条描述。预加载的 Skill 不占用目录名额。Agent 在建立或刷新 Skill 索引时，会为每条超过 1,024 个 Unicode 字符的描述记录一条 `[WARN][agent][skill_loader]` 警告。默认日志文件为 `/userdata/agent/log/agent.log`。
+提示词按名称排序，最多列出 30 个 Skill。预加载的 Skill 不占用目录名额。提示词将描述中连续的空白字符和控制字符合并为一个空格，在一行内完整展示每条描述。索引和 `skill_list` 保留原始描述。
+
+Agent 在建立或刷新 Skill 索引时，会为每条超过 1,024 个 Unicode 字符的描述记录一条 `[WARN][agent][skill_loader]` 警告。默认日志文件为 `/userdata/agent/log/agent.log`。
 
 ## 目录结构
 

@@ -6,7 +6,9 @@ sidebar_position: 4
 
 The Agent automatically discovers `SKILL.md` files from the config directory, displays an Available skills catalog in the system prompt, and loads the complete instructions of relevant skills on demand via `skill_read`. Activated skills are injected into the Agent's `RoleProfile`, which contains the system prompt, skill instructions, and available tools.
 
-The prompt lists up to 30 skills in name order, each with its full description. Preloaded skills do not count toward this limit. When the Agent builds or refreshes the skill index, it logs a `[WARN][agent][skill_loader]` entry for each description longer than 1,024 Unicode characters. The default log file is `/userdata/agent/log/agent.log`.
+The prompt lists up to 30 skills in name order. Preloaded skills do not count toward this limit. The prompt displays each full description on one line, replacing runs of whitespace and control characters with a single space. The index and `skill_list` preserve the original description.
+
+When the Agent builds or refreshes the skill index, it logs a `[WARN][agent][skill_loader]` entry for each description longer than 1,024 Unicode characters. The default log file is `/userdata/agent/log/agent.log`.
 
 ## Directory Structure
 
