@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -213,5 +214,38 @@ func TestBenchmarkHeadlessToolsExcludeDeviceServices(t *testing.T) {
 	cfg.Benchmark.Headless = false
 	if len(benchmarkHeadlessTools(cfg, tools)) != len(tools) {
 		t.Fatal("normal catalog changed")
+	}
+}
+
+func TestHeadlessBenchmarkGuidanceKeepsLocalImagesAndShellSessions(t *testing.T) {
+	cfg := Config{Instruction: defaultInstruction, Benchmark: BenchmarkConfig{Token: "fixture", Headless: true}}
+	index := NewSkillIndex()
+	index.skills["device-cli"] = &SkillDefinition{Name: "device-cli", Description: "Control a device", Instructions: "Tap a button."}
+	index.skills["charts"] = &SkillDefinition{Name: "charts", Description: "Draw a chart"}
+	tools := &ToolSet{tools: map[string]langtools.Tool{"shell": &ShellTool{}, toolReadImage: NewReadImageTool()}}
+	rt := NewRuntimeWithDeps(cfg, nil, nil, tools, index)
+	t.Cleanup(func() { _ = rt.Close() })
+	profile := rt.buildAgentProfile(rt.skills, rt.AvailableTools(), "")
+	for _, prompt := range []string{profile.SystemPrompt, rt.WorkerSystemPrompt()} {
+		if strings.Contains(prompt, "device-cli") || !strings.Contains(prompt, "charts") || !strings.Contains(prompt, toolReadImage) {
+			t.Fatalf("headless prompt does not match the available tools:\n%s", prompt)
+		}
+	}
+	if strings.Contains(rt.buildAgentProfile(rt.skills, nil, "").SystemPrompt, toolReadImage) {
+		t.Error("prompt recommends an unavailable image tool")
+	}
+	specs := NewToolSpecs(profile.Tools)
+	for _, name := range []string{"shell", toolReadImage} {
+		spec, ok := specs.Lookup(name)
+		if !ok {
+			t.Fatalf("lost local tool %q", name)
+		}
+		schema := jsonString(spec.Tool.(structuredInputTool).ArgsSchema())
+		if strings.Contains(spec.Description+schema, "device-cli") || strings.Contains(spec.Description, "AICO_SCREENSHOT") {
+			t.Errorf("%s still advertises device control", name)
+		}
+		if name == "shell" && !strings.Contains(schema, "session_id") {
+			t.Error("headless shell lost session support")
+		}
 	}
 }

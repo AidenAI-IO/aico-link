@@ -72,28 +72,32 @@ func (t *ShellTool) Description() string {
 	}
 	device := ""
 	if t.deviceCLI {
-		device = ` To operate the target UI, call THIS shell tool in the foreground with a command such as {"command":"device-cli swipe 500 800 500 300"}; inspect the attached screenshot state. device-cli is not a tool name. Read phone data with these commands instead of opening an app: the user's current location is "device-cli app location get" (add --accuracy coarse for city or district); health data is "device-cli app health query --metric steps --metric sleep --from TIME --to TIME" (RFC3339, in the phone time zone from state app_time_zone); clipboard, calendar, contacts and notification commands are listed by "device-cli app --help". State app_connected_apps lists the phone data the user connected; if the app is not listed, ask the user to connect it in Aico App under Connected Apps instead of trying. `
+		device = `To operate the target UI, call THIS shell tool in the foreground with a command such as {"command":"device-cli swipe 500 800 500 300"}; inspect the attached screenshot state. Use normalized coordinates from 0 to 1000 on each axis of the full screenshot. device-cli is not a tool name. Read phone data with these commands instead of opening an app: the user's current location is "device-cli app location get" (add --accuracy coarse for city or district); health data is "device-cli app health query --metric steps --metric sleep --from TIME --to TIME" (RFC3339, in the phone time zone from state app_time_zone); clipboard, calendar, contacts and notification commands are listed by "device-cli app --help". State app_connected_apps lists the phone data the user connected; if the app is not listed, ask the user to connect it in Aico App under Connected Apps instead of trying. ` +
+			`When a screenshot has been taken, commands get the latest one the model saw: $AICO_SCREENSHOT_JPEG, and $AICO_SCREENSHOT_PPM as uncompressed binary PPM (header "P6\n<width> <height>\n255\n", then RGB bytes row by row from the top left; readable with the Python standard library), with $AICO_SCREENSHOT_WIDTH and $AICO_SCREENSHOT_HEIGHT. Measurements in these files are in image pixels. The export happens when a command or background session starts, so a running session's size variables can be stale and its files may already hold a later screen: read each new screenshot with a new one-shot command. `
 	}
 	return `Execute a shell command or manage a running shell session on the Aico Link hardware controller. ` +
 		device +
-		`For one-shot commands, pass "command" and read the returned output. Shell can also inspect the controller's precise clock or timezone and perform deterministic calculations with available command-line utilities; these results describe the controller, not the target device shown in screenshots. ` +
-		`When a screenshot has been taken, commands get the latest one the model saw: $AICO_SCREENSHOT_JPEG, and $AICO_SCREENSHOT_PPM as uncompressed binary PPM (header "P6\n<width> <height>\n255\n", then RGB bytes row by row from the top left; readable with the Python standard library), with $AICO_SCREENSHOT_WIDTH and $AICO_SCREENSHOT_HEIGHT. Their pixel coordinates are the screenshot's own: pass a measured point in the units the coordinate tool declares (pixels as measured, or normalized with this width and height). The export happens when a command or background session starts, so a running session's size variables can be stale and its files may already hold a later screen: read each new screenshot with a new one-shot command. ` +
+		`For one-shot commands, pass "command" and read the returned output. Shell can also inspect the controller's precise clock or timezone and perform deterministic calculations with available command-line utilities on the controller. ` +
 		shellNotificationRecordsHint +
 		`For interactive or long-running programs, set "background" (or an "action") to start a session that returns a session_id, then drive it with follow-up "action" calls ("poll", "write", "submit", "send_keys", "resize", "stop") carrying that session_id.`
 }
 
 func (t *ShellTool) ArgsSchema() map[string]any {
+	timeout := "Execution timeout in seconds (default 30; max 300)."
+	if t.deviceCLI {
+		timeout = "Execution timeout in seconds (default 30, or 120 for device-cli commands; max 300)."
+	}
 	if t.execution.deviceCLIDisabled != "" {
 		return objectArgsSchema(map[string]any{
 			"command": stringArgSchema("Shell command to run."),
-			"timeout": numberArgSchema("Execution timeout in seconds (default 30; max 300)."),
+			"timeout": numberArgSchema(timeout),
 			"workdir": stringArgSchema("Working directory for the command (default: current directory)."),
 			"pty":     boolArgSchema("Run the command in a pseudo-terminal."),
 		}, "command")
 	}
 	return objectArgsSchema(map[string]any{
 		"command":    stringArgSchema("Shell command to run for foreground execution or background start. Required unless driving an existing session."),
-		"timeout":    numberArgSchema("Execution timeout in seconds (default 30, or 120 for device-cli commands; max 300)."),
+		"timeout":    numberArgSchema(timeout),
 		"workdir":    stringArgSchema("Working directory for the command (default: current directory)."),
 		"background": boolArgSchema("Start a long-running shell session and return a session_id immediately."),
 		"pty":        boolArgSchema("Run the command in a pseudo-terminal."),

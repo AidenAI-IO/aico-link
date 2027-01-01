@@ -260,6 +260,8 @@ func newScreenshotGrounding(elements []uiGroundingElement, groundingErr error) *
 	return grounding
 }
 
+const deviceCLIGroundingCoordinates = "normalized device-cli coordinates (0–1000)"
+
 // screenshotGroundingCaption is the grounding text added to the state
 // message that carries a grounded screenshot, so the element list travels
 // with the image it describes and leaves the tool result unchanged.

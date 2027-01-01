@@ -132,7 +132,7 @@ func TestVisualCoordinatesLive(t *testing.T) {
 						t.Fatal(err)
 					}
 					input := []messages.Message{
-						{Role: messages.MessageRoleSystem, Content: defaultAgentBehavior() + "\nThis is a single-frame perception evaluation. Locate the requested target in the attached screenshot and make exactly one touch_gesture tap. No screenshot, skill lookup, probing, or retry is available in this evaluation."},
+						{Role: messages.MessageRoleSystem, Content: defaultAgentBehavior(false, nil) + "\nThis is a single-frame perception evaluation. Locate the requested target in the attached screenshot and make exactly one touch_gesture tap. No screenshot, skill lookup, probing, or retry is available in this evaluation."},
 						{Role: messages.MessageRoleUser, Content: suite.PromptPrefix + "\n" + task.Prompt, Attachments: []messages.Attachment{{FilePath: imagePath, MIMEType: "image/jpeg", Source: messages.AttachmentSourceScreenshotObservation}}},
 					}
 					manager, err := contextmanager.NewContextManagerFromMessageList(t.TempDir(), input)

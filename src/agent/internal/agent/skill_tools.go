@@ -15,6 +15,28 @@ import (
 
 const maxSkillReadBytes = 64 * 1024
 
+// External writes can change which definition wins without removing the
+// indexed file. Use the same on-disk discovery order for every skill tool.
+func skillsOnDisk(dir, onlyName string) (*SkillIndex, error) {
+	index := NewSkillIndex()
+	if err := index.scanDirectory(dir, onlyName, false); err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	return index, nil
+}
+
+func lookupSkillOnDisk(dir, name string) (*SkillDefinition, error) {
+	index, err := skillsOnDisk(dir, name)
+	if err != nil {
+		return nil, err
+	}
+	skill, ok := index.Get(name)
+	if !ok {
+		return nil, fmt.Errorf("skill %q not found", name)
+	}
+	return skill, nil
+}
+
 type SkillListTool struct {
 	skillsDir    string
 	usagePath    string
@@ -37,7 +59,7 @@ func (t *SkillListTool) Name() string { return "skill_list" }
 
 func (t *SkillListTool) Description() string {
 	return strings.Join([]string{
-		"List available skills by name and description, similar to Hermes skills_list.",
+		"List available skills and their full descriptions.",
 		"Use when the user asks what skills exist, when you need to browse/search skills, or when the Available skills catalog is insufficient.",
 		"For ordinary task execution, prefer the Available skills catalog and call skill_read directly for the matching skill.",
 	}, " ")
@@ -56,11 +78,11 @@ func (t *SkillListTool) ArgsSchema() map[string]any {
 func (t *SkillListTool) Call(_ context.Context, input string) (string, error) {
 	req := parseSkillListInput(input)
 	query := strings.ToLower(req.Query)
-	applyAutomaticSkillLifecycle(t.skillsDir, t.usagePath, time.Now())
-	entries, err := os.ReadDir(t.skillsDir)
+	index, err := skillsOnDisk(t.skillsDir, "")
 	if err != nil {
-		return "[]", nil
+		return "", err
 	}
+	applyAutomaticSkillLifecycle(index, t.usagePath, time.Now())
 	usage := loadSkillUsage(t.usagePath)
 	deviceType := t.deviceType()
 
@@ -74,16 +96,8 @@ func (t *SkillListTool) Call(_ context.Context, input string) (string, error) {
 		DeviceTypes []string `json:"device_types,omitempty"`
 	}
 
-	var results []skillInfo
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		path := filepath.Join(t.skillsDir, e.Name(), "SKILL.md")
-		skill, err := loadSkillMetadata(path)
-		if err != nil {
-			continue
-		}
+	results := []skillInfo{}
+	for _, skill := range index.All() {
 		skillUsage := usage[skill.Name]
 		state := normalizeSkillUsageState(skillUsage.State)
 		if req.State != "" && state != req.State {
@@ -193,8 +207,8 @@ func (t *SkillMarkUsedTool) Call(_ context.Context, input string) (string, error
 	if !isValidSkillName(name) {
 		return "", fmt.Errorf("invalid skill name %q", name)
 	}
-	if !fileExists(filepath.Join(t.skillsDir, name, "SKILL.md")) {
-		return "", fmt.Errorf("skill %q not found", name)
+	if _, err := lookupSkillOnDisk(t.skillsDir, name); err != nil {
+		return "", err
 	}
 	recordSkillUsed(t.usagePath, name)
 	return fmt.Sprintf("Marked skill %q as used", name), nil
@@ -222,9 +236,9 @@ func (t *SkillReadTool) Name() string { return "skill_read" }
 
 func (t *SkillReadTool) Description() string {
 	return strings.Join([]string{
-		"Load the full SKILL.md instructions for an available skill, similar to Hermes skill_view.",
+		"Load the full SKILL.md instructions for an available skill.",
 		"Use this before acting when the user's task matches an Available skills entry and the skill is not already fully active.",
-		"Also use it when the user explicitly asks to inspect a skill, or before patching a skill with skill_manage.",
+		"Also use it to inspect a skill on request or to read its current contents before editing.",
 		"Do not read every skill; choose only relevant skills. Reads UTF-8 text files only; binary assets are rejected.",
 	}, " ")
 }
@@ -252,15 +266,8 @@ func (t *SkillReadTool) Call(_ context.Context, input string) (string, error) {
 	if !isValidSkillName(name) {
 		return "", fmt.Errorf("invalid skill name %q", name)
 	}
-	skillPath, err := safeSkillReadPath(t.skillsDir, name, "SKILL.md")
+	skill, err := lookupSkillOnDisk(t.skillsDir, name)
 	if err != nil {
-		return "", err
-	}
-	skill, err := loadSkillMetadata(skillPath)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return "", fmt.Errorf("skill %q not found", name)
-		}
 		return "", err
 	}
 	deviceType := t.deviceType()
@@ -271,7 +278,7 @@ func (t *SkillReadTool) Call(_ context.Context, input string) (string, error) {
 	if filePath == "" {
 		filePath = "SKILL.md"
 	}
-	path, err := safeSkillReadPath(t.skillsDir, name, filePath)
+	path, err := safeSkillReadPath(t.skillsDir, skill.FilePath, filePath)
 	if err != nil {
 		return "", err
 	}
@@ -288,7 +295,7 @@ func (t *SkillReadTool) Call(_ context.Context, input string) (string, error) {
 	recordSkillViewed(t.usagePath, name)
 	content := string(data)
 	if filePath == "SKILL.md" {
-		content = appendLinkedFilesSection(content, t.skillsDir, name)
+		content = appendLinkedFilesSection(content, filepath.Dir(skill.FilePath), name)
 	}
 	return content, nil
 }
@@ -300,8 +307,8 @@ func (t *SkillReadTool) deviceType() string {
 	return t.deviceTypeFn()
 }
 
-func appendLinkedFilesSection(content, skillsDir, name string) string {
-	files := listSkillLinkedFiles(skillsDir, name)
+func appendLinkedFilesSection(content, skillDir, name string) string {
+	files := listSkillLinkedFiles(skillDir)
 	if len(files) == 0 {
 		return content
 	}
@@ -310,7 +317,7 @@ func appendLinkedFilesSection(content, skillsDir, name string) string {
 	b.WriteString("\n\n---\n")
 	// The location differs between the board and benchmark containers, so
 	// skills that run their scripts from shell cannot hard-code it.
-	if dir, err := filepath.Abs(filepath.Join(skillsDir, name)); err == nil {
+	if dir, err := filepath.Abs(skillDir); err == nil {
 		b.WriteString("Skill directory: ")
 		b.WriteString(dir)
 		b.WriteByte('\n')
@@ -326,8 +333,7 @@ func appendLinkedFilesSection(content, skillsDir, name string) string {
 	return b.String()
 }
 
-func listSkillLinkedFiles(skillsDir, name string) []string {
-	skillDir := filepath.Join(skillsDir, name)
+func listSkillLinkedFiles(skillDir string) []string {
 	var files []string
 	for dir := range allowedSubDirs {
 		root := filepath.Join(skillDir, dir)
@@ -381,10 +387,10 @@ func parseSkillReadInput(input string) skillReadInput {
 	return skillReadInput{Name: trimmed}
 }
 
-func safeSkillReadPath(skillsDir, name, filePath string) (string, error) {
-	skillDir := filepath.Join(skillsDir, name)
+func safeSkillReadPath(skillsDir, skillPath, filePath string) (string, error) {
+	skillDir := filepath.Dir(skillPath)
 	if filePath == "SKILL.md" {
-		return safeResolvedSkillPath(skillsDir, skillDir, "SKILL.md")
+		return safeResolvedSkillPath(skillsDir, skillDir, filepath.Base(skillPath))
 	}
 	clean := filepath.Clean(filePath)
 	if clean == "." || filepath.IsAbs(clean) || strings.HasPrefix(clean, "..") || strings.Contains(clean, string(filepath.Separator)+".."+string(filepath.Separator)) {
@@ -513,6 +519,11 @@ func (t *SkillManageTool) Call(ctx context.Context, input string) (string, error
 	if req.Name != "" && !isValidSkillName(req.Name) {
 		return "", fmt.Errorf("invalid skill name %q: must not contain path separators or '..'", req.Name)
 	}
+	if req.Action != "install" {
+		if err := t.checkManagedSkillPath(req.Name); err != nil {
+			return "", err
+		}
+	}
 
 	switch req.Action {
 	case "create":
@@ -538,6 +549,19 @@ func (t *SkillManageTool) Call(ctx context.Context, input string) (string, error
 	default:
 		return "", fmt.Errorf("unknown action %q", req.Action)
 	}
+}
+
+// Management writes and the bundled manifest use top-level names. Do not
+// change or create a different file when a nested definition won discovery.
+func (t *SkillManageTool) checkManagedSkillPath(name string) error {
+	index, err := skillsOnDisk(t.skillsDir, name)
+	if err != nil {
+		return err
+	}
+	if skill, ok := index.Get(name); ok && skill.FilePath != filepath.Join(t.skillsDir, name, "SKILL.md") {
+		return fmt.Errorf("skill %q is read-only here. skill_manage requires skills/<name>/SKILL.md", name)
+	}
+	return nil
 }
 
 var allowedSubDirs = map[string]bool{

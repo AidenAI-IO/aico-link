@@ -1,11 +1,70 @@
 package agent
 
 import (
+	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"aico-agent/internal/logging"
 )
+
+func TestSkillDescriptionWarningOnlyWhenIndexing(t *testing.T) {
+	dir := t.TempDir()
+	desc := strings.Repeat("长", 1024)
+	writeSKILL(t, dir, "boundary", "---\nname: boundary\ndescription: "+desc+"\n---\nBody")
+	writeSKILL(t, dir, "oversized", "---\nname: oversized\ndescription: "+desc+"!\n---\nBody")
+
+	var logs bytes.Buffer
+	defer logging.SetOutput(&logs)()
+	index, err := LoadSkillsFromDirs([]string{dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	warning := logs.String()
+	if !strings.Contains(warning, "oversized") || strings.Contains(warning, "boundary") || strings.Contains(warning, desc) {
+		t.Fatalf("unexpected skill warnings: %q", warning)
+	}
+	if !strings.Contains(NewSkillManager(index).CatalogSummary(), desc+"!") {
+		t.Fatal("warning should leave the full description available")
+	}
+	if _, err := NewSkillListTool(dir).Call(t.Context(), ""); err != nil {
+		t.Fatal(err)
+	}
+	if logs.String() != warning {
+		t.Fatal("rendering or listing the catalog repeated the warning")
+	}
+}
+
+func TestSkillDescriptionSingleLineOnlyInPrompt(t *testing.T) {
+	dir := t.TempDir()
+	const raw = "第一行\r\n- extra:\t details\x00here\u2028结尾"
+	writeSKILL(t, dir, "multi", "---\nname: multi\ndescription: "+jsonString(raw)+"\n---\nBody")
+	index, err := LoadSkillsFromDirs([]string{dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := NewSkillManager(index).CatalogSummary(); got != "- multi: 第一行 - extra: details here 结尾" {
+		t.Errorf("expected one complete catalog entry, got %q", got)
+	}
+	if skill, ok := index.Get("multi"); !ok || skill.Description != raw {
+		t.Errorf("expected original description in the index, got %+v", skill)
+	}
+
+	result, err := NewSkillListTool(dir).Call(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listed []struct{ Description string }
+	if err := json.Unmarshal([]byte(result), &listed); err != nil {
+		t.Fatal(err)
+	}
+	if len(listed) != 1 || listed[0].Description != raw {
+		t.Errorf("expected original description from skill_list, got %s", result)
+	}
+}
 
 func TestLoadSkillsFromDirsSkipsMalformedSkills(t *testing.T) {
 	dir := t.TempDir()

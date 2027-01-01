@@ -266,6 +266,9 @@ func (t *SkillManageTool) install(ctx context.Context, req skillManageInput) (st
 	if err := validateSkillDefinition(skill, name); err != nil {
 		return "", err
 	}
+	if err := t.checkManagedSkillPath(name); err != nil {
+		return "", err
+	}
 
 	finalDir := filepath.Join(t.skillsDir, name)
 	if fileExists(filepath.Join(finalDir, "SKILL.md")) {

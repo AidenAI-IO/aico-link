@@ -6,6 +6,10 @@ sidebar_position: 4
 
 The Agent automatically discovers `SKILL.md` files from the config directory, displays an Available skills catalog in the system prompt, and loads the complete instructions of relevant skills on demand via `skill_read`. Activated skills are injected into the Agent's `RoleProfile`, which contains the system prompt, skill instructions, and available tools.
 
+The prompt lists up to 30 skills in name order. Preloaded skills do not count toward this limit. The prompt displays each full description on one line, replacing runs of whitespace and control characters with a single space. The index and `skill_list` preserve the original description.
+
+When the Agent builds or refreshes the skill index, it logs a `[WARN][agent][skill_loader]` entry for each description longer than 1,024 Unicode characters. The default log file is `/userdata/agent/log/agent.log`.
+
 ## Directory Structure
 
 ```text
@@ -21,6 +25,17 @@ Scan rules:
 configDir/skills/**/SKILL.md
 ```
 
+The catalog, `skill_list`, `skill_read`, and `skill_mark_used` identify a skill
+by its frontmatter `name`. For example, use `name: quotes` to read
+`skills/finance/quotes/SKILL.md` and its supporting files. When several
+definitions share a name, the first one found in lexical traversal order wins.
+Keep skills that need editing through `skill_manage` at `skills/<name>/SKILL.md`.
+
+`skill_list`, `skill_read`, and `skill_mark_used` check the directory on each
+call. A newly added definition that sorts first takes effect immediately,
+including for supporting files. After changing files outside `skill_manage`, use
+`POST /api/skills/reload` to refresh the prompt index on the next run.
+
 ## Example
 
 ```markdown
@@ -29,10 +44,10 @@ name: ui-operator
 description: Prefer screenshot-driven UI inspection before clicking.
 metadata:
   device_types: [iOS, Android]
-  allowed_tools: [screenshot, touch_gesture, keyboard_tap, enter_text]
+  allowed_tools: [shell]
 ---
 
-Take a screenshot before interacting with an unfamiliar UI.
+Run device-cli look through shell before interacting with an unfamiliar UI.
 Prefer describing what you see before clicking.
 ```
 
@@ -66,6 +81,10 @@ The default GUI Worker system prompt includes the full instructions from the
 installed `device-cli` skill. The Worker can operate the device without first
 calling `skill_read`. Other skills load on demand. Archived or incompatible
 skills are not preloaded.
+
+Headless benchmarks omit the device command reference and the `device-cli`
+skill from the system prompt. They can still read local images with
+`read_image` and run shell sessions.
 
 `device-cli` includes the app launch and URL instructions previously provided
 by `deeplink`. The package no longer includes `deeplink` or `device-operator`.
@@ -104,7 +123,7 @@ name: wechat-login-android
 description: WeChat login flow for Android.
 metadata:
   device_types: [Android]
-  allowed_tools: [screenshot, touch_gesture, enter_text, quick_action]
+  allowed_tools: [shell]
 ---
 
 Follow the Android-specific login flow.
@@ -118,7 +137,7 @@ Rules:
 - `Available skills` only shows skills compatible with the current global `device_type`;
 - `skill_list` and `skill_read` also hide incompatible skills by default;
 - For explicit inspection or maintenance, pass `include_incompatible: true` to `skill_list` or `skill_read`;
-- `skill_manage` validates `metadata.device_types` on create/edit/patch, but can still manage any skill file under `configDir/skills`.
+- `skill_manage` validates `metadata.device_types` on create/edit/patch and can manage top-level skills for other device types.
 
 For platform-specific workflows, prefer separate skills such as `wechat-login-android` and `wechat-login-ios` when the instructions differ substantially. Use a single skill with multiple `device_types` only when most of the flow is shared and the body can branch cleanly on the global `device_type`.
 

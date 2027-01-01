@@ -500,7 +500,7 @@ func TestSkillMarkUsedToolUpdatesUsage(t *testing.T) {
 	configDir := t.TempDir()
 	skillsDir := filepath.Join(configDir, "skills")
 	usagePath := filepath.Join(configDir, "skill-state", "usage.json")
-	writeSKILL(t, skillsDir, "alpha", testSkillA)
+	writeSKILL(t, filepath.Join(skillsDir, "group"), "alpha", testSkillA)
 
 	tool := NewSkillMarkUsedTool(skillsDir, usagePath)
 	if _, err := tool.Call(context.Background(), "alpha"); err != nil {
@@ -535,7 +535,7 @@ func TestSkillListToolAutoMarksAgentSkillStale(t *testing.T) {
 	configDir := t.TempDir()
 	skillsDir := filepath.Join(configDir, "skills")
 	usagePath := filepath.Join(configDir, "skill-state", "usage.json")
-	writeSKILL(t, skillsDir, "alpha", testAgentCreatedSkill("alpha"))
+	writeSKILL(t, filepath.Join(skillsDir, "group"), "alpha", testAgentCreatedSkill("alpha"))
 	saveSkillUsage(usagePath, map[string]SkillUsageEntry{
 		"alpha": {
 			State:      SkillUsageStateActive,
@@ -586,6 +586,15 @@ func TestSkillListToolAutoArchivesOldAgentSkill(t *testing.T) {
 	}
 }
 
+func testSkillIndex(t *testing.T, dir string) *SkillIndex {
+	t.Helper()
+	index, err := LoadSkillsFromDirs([]string{dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return index
+}
+
 func TestSkillListToolArchivesByLastActivityNotStateChange(t *testing.T) {
 	configDir := t.TempDir()
 	skillsDir := filepath.Join(configDir, "skills")
@@ -600,7 +609,7 @@ func TestSkillListToolArchivesByLastActivityNotStateChange(t *testing.T) {
 		},
 	})
 
-	applyAutomaticSkillLifecycle(skillsDir, usagePath, now)
+	applyAutomaticSkillLifecycle(testSkillIndex(t, skillsDir), usagePath, now)
 	usage := loadSkillUsage(usagePath)
 	if usage["alpha"].State != SkillUsageStateArchived {
 		t.Fatalf("expected archive based on last activity, got %+v", usage["alpha"])
@@ -618,7 +627,8 @@ func TestAutomaticSkillLifecycleSkipsWhenRecentlyEvaluated(t *testing.T) {
 		"alpha": {State: SkillUsageStateActive, LastUsedAt: oldUsedAt},
 	})
 
-	applyAutomaticSkillLifecycle(skillsDir, usagePath, now)
+	index := testSkillIndex(t, skillsDir)
+	applyAutomaticSkillLifecycle(index, usagePath, now)
 	usage := loadSkillUsage(usagePath)
 	if usage["alpha"].State != SkillUsageStateStale {
 		t.Fatalf("expected first evaluation to mark stale, got %+v", usage["alpha"])
@@ -629,7 +639,7 @@ func TestAutomaticSkillLifecycleSkipsWhenRecentlyEvaluated(t *testing.T) {
 	saveSkillUsage(usagePath, map[string]SkillUsageEntry{
 		"alpha": {State: SkillUsageStateActive, LastUsedAt: oldUsedAt},
 	})
-	applyAutomaticSkillLifecycle(skillsDir, usagePath, now.Add(time.Hour))
+	applyAutomaticSkillLifecycle(index, usagePath, now.Add(time.Hour))
 	usage = loadSkillUsage(usagePath)
 	if usage["alpha"].State != SkillUsageStateActive {
 		t.Fatalf("expected lifecycle scan to be throttled, got %+v", usage["alpha"])
@@ -647,11 +657,12 @@ func TestAutomaticSkillLifecycleRunsAfterThrottleWindow(t *testing.T) {
 		"alpha": {State: SkillUsageStateActive, LastUsedAt: oldUsedAt},
 	})
 
-	applyAutomaticSkillLifecycle(skillsDir, usagePath, now)
+	index := testSkillIndex(t, skillsDir)
+	applyAutomaticSkillLifecycle(index, usagePath, now)
 	saveSkillUsage(usagePath, map[string]SkillUsageEntry{
 		"alpha": {State: SkillUsageStateActive, LastUsedAt: oldUsedAt},
 	})
-	applyAutomaticSkillLifecycle(skillsDir, usagePath, now.Add(25*time.Hour))
+	applyAutomaticSkillLifecycle(index, usagePath, now.Add(25*time.Hour))
 	usage := loadSkillUsage(usagePath)
 	if usage["alpha"].State != SkillUsageStateStale {
 		t.Fatalf("expected lifecycle scan after throttle window, got %+v", usage["alpha"])
@@ -685,26 +696,44 @@ func testAgentCreatedSkill(name string) string {
 }
 
 func TestSkillReadToolReadsLinkedFiles(t *testing.T) {
-	dir := t.TempDir()
-	writeSKILL(t, dir, "alpha", testSkillA)
-	refDir := filepath.Join(dir, "alpha", "references")
+	cfg := withTestConfigDir(t, Config{Model: ModelConfig{Provider: "fake"}})
+	dir := filepath.Join(cfg.ConfigDir, "skills")
+	writeSKILL(t, dir, "alpha", testSkillAv2)
+	rt, err := NewRuntime(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+	listTool, _ := rt.tools.Get("skill_list")
+	tool, _ := rt.tools.Get("skill_read")
+	if got, err := tool.Call(t.Context(), "alpha"); err != nil || got != testSkillAv2 {
+		t.Fatalf("initial read = %q, %v", got, err)
+	}
+
+	// A new earlier definition takes precedence even while the original
+	// file remains on disk and the prompt index has not been refreshed.
+	skillDir := filepath.Join(dir, "a-group", "nested")
+	writeSKILL(t, dir, "a-group/nested", testSkillA)
+	list, err := listTool.Call(t.Context(), `{"query":"Alpha skill"}`)
+	if err != nil || strings.Count(list, `"name":"alpha"`) != 1 || strings.Contains(list, "v2") {
+		t.Fatalf("list did not select the first definition: %s, %v", list, err)
+	}
+	refDir := filepath.Join(skillDir, "references")
 	if err := os.MkdirAll(refDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(refDir, "notes.md"), []byte("reference notes"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	tool := NewSkillReadTool(dir)
-
 	mainContent, err := tool.Call(context.Background(), `{"name":"alpha"}`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(mainContent, "Linked files available") || !strings.Contains(mainContent, "references/notes.md") {
+	if !strings.HasPrefix(mainContent, testSkillA) || !strings.Contains(mainContent, "references/notes.md") {
 		t.Fatalf("expected main SKILL.md read to list linked files, got:\n%s", mainContent)
 	}
 	// Scripts run from shell, which needs the directory the skill was loaded from.
-	if !strings.Contains(mainContent, "Skill directory: "+filepath.Join(dir, "alpha")+"\n") {
+	if !strings.Contains(mainContent, "Skill directory: "+skillDir+"\n") || !strings.Contains(mainContent, `{"name":"alpha"`) {
 		t.Fatalf("expected main SKILL.md read to name the skill directory, got:\n%s", mainContent)
 	}
 
@@ -718,6 +747,22 @@ func TestSkillReadToolReadsLinkedFiles(t *testing.T) {
 
 	if _, err := tool.Call(context.Background(), `{"name":"alpha","file_path":"../secret"}`); err == nil {
 		t.Fatalf("expected traversal path to be rejected")
+	}
+}
+
+func TestSkillManageCannotShadowOrModifyNestedSkill(t *testing.T) {
+	dir := t.TempDir()
+	writeSKILL(t, dir, "a-group/nested", testSkillA)
+	manage := NewSkillManageTool(dir, "")
+	if _, err := manage.Call(t.Context(), jsonString(skillManageInput{Action: "create", Name: "alpha", Content: testSkillAv2})); err == nil {
+		t.Fatal("created a second definition for an existing nested skill")
+	}
+	writeSKILL(t, dir, "alpha", testSkillAv2)
+	if _, err := manage.Call(t.Context(), `{"action":"delete","name":"alpha"}`); err == nil {
+		t.Fatal("deleted a different skill than the one selected by discovery")
+	}
+	if readSKILL(t, dir, "alpha") != testSkillAv2 || readSKILL(t, dir, "a-group/nested") != testSkillA {
+		t.Fatal("a rejected action changed skill files")
 	}
 }
 
@@ -749,8 +794,8 @@ func TestSkillReadToolRejectsSymlinkEscape(t *testing.T) {
 		t.Skip("symlink permissions vary on Windows")
 	}
 	dir := t.TempDir()
-	writeSKILL(t, dir, "alpha", testSkillA)
-	refDir := filepath.Join(dir, "alpha", "references")
+	writeSKILL(t, dir, "group/alpha", testSkillA)
+	refDir := filepath.Join(dir, "group", "alpha", "references")
 	if err := os.MkdirAll(refDir, 0o755); err != nil {
 		t.Fatal(err)
 	}

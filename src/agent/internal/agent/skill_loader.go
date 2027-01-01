@@ -6,9 +6,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
 )
+
+// Treat the Agent Skills description limit as guidance when indexing.
+const recommendedSkillDescriptionRunes = 1024
 
 // SkillMetadata represents the frontmatter of a SKILL.md file
 type SkillMetadata struct {
@@ -51,7 +55,7 @@ func LoadSkillsFromDirs(dirs []string) (*SkillIndex, error) {
 	index := NewSkillIndex()
 
 	for _, dir := range dirs {
-		if err := index.scanDirectory(dir); err != nil {
+		if err := index.scanDirectory(dir, "", true); err != nil {
 			return nil, fmt.Errorf("scan directory %q: %w", dir, err)
 		}
 	}
@@ -59,34 +63,56 @@ func LoadSkillsFromDirs(dirs []string) (*SkillIndex, error) {
 	return index, nil
 }
 
-// scanDirectory walks through a directory and loads all SKILL.md files
-func (idx *SkillIndex) scanDirectory(dir string) error {
+// An empty onlyName builds the full index. Named lookups stop at the first
+// valid match in the same lexical order used for the catalog.
+func (idx *SkillIndex) scanDirectory(dir, onlyName string, warn bool) error {
 	return filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
 
-		if info.IsDir() {
+		// Only process SKILL.md files (case-insensitive)
+		if !strings.EqualFold(info.Name(), "SKILL.md") {
 			return nil
 		}
-
-		// Only process SKILL.md files (case-insensitive)
-		if strings.ToUpper(filepath.Base(path)) != "SKILL.MD" {
+		if info.Mode()&os.ModeSymlink != 0 {
+			if _, err := safeResolvedSkillPath(dir, filepath.Dir(path), info.Name()); err != nil {
+				if warn {
+					logging.Warnf("agent", "skill_loader", "skipping %q: %v", path, err)
+				}
+				return nil
+			}
+			info, err = os.Stat(path)
+		}
+		if err != nil || !info.Mode().IsRegular() {
 			return nil
 		}
 
 		skill, err := loadSkillMetadata(path)
 		if err != nil {
-			logging.Warnf("agent", "skill_loader", "skipping %q: %v", path, err)
+			if warn {
+				logging.Warnf("agent", "skill_loader", "skipping %q: %v", path, err)
+			}
 			return nil
 		}
 
+		if onlyName != "" && skill.Name != onlyName {
+			return nil
+		}
 		if _, exists := idx.skills[skill.Name]; exists {
-			logging.Warnf("agent", "skill_loader", "duplicate skill name %q in %q, keeping first", skill.Name, path)
+			if warn {
+				logging.Warnf("agent", "skill_loader", "duplicate skill name %q in %q, keeping first", skill.Name, path)
+			}
 			return nil
 		}
 
+		if n := utf8.RuneCountInString(strings.TrimSpace(skill.Description)); warn && n > recommendedSkillDescriptionRunes {
+			logging.Warnf("agent", "skill_loader", "skill %q in %q has a %d-character description (recommended maximum %d)", skill.Name, path, n, recommendedSkillDescriptionRunes)
+		}
 		idx.skills[skill.Name] = skill
+		if onlyName != "" {
+			return filepath.SkipAll
+		}
 		return nil
 	})
 }

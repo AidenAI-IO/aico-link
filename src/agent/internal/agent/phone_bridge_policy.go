@@ -10,7 +10,7 @@ import (
 const phoneBridgeBackgroundStateMaxAge = 15 * time.Second
 
 const (
-	phoneBridgeDisconnectedRecoveryGuidance = "If Phone Bridge recovery is unavailable, do not stop the task: call screenshot first to inspect the current phone state, then use visible app search or suitable HID/touch tools. Stop with a final answer explaining what the user must do only after observation or input fallback is also unavailable, or the next step truly requires user action."
+	phoneBridgeDisconnectedRecoveryGuidance = "If Phone Bridge recovery is unavailable, inspect the current screen and try visible app search or other on-screen controls. Explain what the user must do only if you cannot see or operate the screen or the next step requires user action."
 	phoneBridgeIOSOpenAppRecoveryGuidance   = "If a Dynamic Island entry is visible, tap it to reopen the companion app, wait for Phone Bridge to reconnect, then retry. " + phoneBridgeDisconnectedRecoveryGuidance
 )
 
@@ -271,15 +271,15 @@ func phoneBridgeHasReturnEntry(status PhoneBridgeStatus) bool {
 
 func phoneBridgeRecoveryGuidance(status PhoneBridgeStatus) string {
 	if phoneBridgeCanRestoreFromReturnEntry(status) {
-		return "Retry the companion app tool; it can reopen the companion app through the Dynamic Island entry, wait for Phone Bridge to reconnect, then send the command. Use home-screen search or HID fallback only if restore fails."
+		return "Retry the companion app operation. It can reopen the companion app through the Dynamic Island entry, wait for Phone Bridge to reconnect, then send the command. Use home-screen search or HID fallback only if restore fails."
 	}
 	if phoneBridgeIsAndroid(status) {
-		return "Use screenshot plus HID/touch fallback; Android FGS Bridge mode only supports background-safe data tools."
+		return "Inspect the current screen and use the visible controls. Android FGS Bridge mode only supports background-safe data tools."
 	}
 	if phoneBridgeIsIOS(status) {
-		return "Use screenshot plus HID/touch fallback; only visible Dynamic Island return entries are auto-tapped, and lock-screen Live Activity entries need visual confirmation."
+		return "Inspect the current screen and use the visible controls. Only visible Dynamic Island return entries are auto-tapped, and lock-screen Live Activity entries need visual confirmation."
 	}
-	return "Use screenshot plus HID/touch fallback; retry companion app tools only after Phone Bridge reconnects or a visible platform return entry is confirmed."
+	return "Inspect the current screen and use the visible controls. Retry companion app operations only after Phone Bridge reconnects or a visible platform return entry is confirmed."
 }
 
 func phoneBridgeOpenAppRecoveryGuidance(status PhoneBridgeStatus) string {

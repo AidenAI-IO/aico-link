@@ -60,6 +60,9 @@ func buildProfile(
 	tools []langtools.Tool,
 	roleRules []string,
 ) RoleProfile {
+	if cfg.Headless && cfg.Instruction == defaultInstruction {
+		cfg.Instruction = "Keep the tone natural and concise."
+	}
 	var output, coverage string
 	if cfg.Worker {
 		if cfg.Instruction == defaultInstruction {
@@ -81,17 +84,17 @@ func buildProfile(
 		deviceMemoryRecallGuidance(),
 		"",
 		"## Environment",
-		agentEnvironmentGuidance(),
+		agentEnvironmentGuidance(cfg.Headless),
 		"",
 		"## Default behavior",
 		output,
-		defaultAgentBehavior(),
-		"",
-		"## Screen Information Persistence Rule",
-		screenInformationPersistenceGuidance(),
+		defaultAgentBehavior(cfg.Headless, toolNamesFromTools(tools)),
+	}
+	if !cfg.Headless {
+		promptParts = append(promptParts, "", "## Screen Information Persistence Rule", screenInformationPersistenceGuidance())
 	}
 
-	catalog, instructions := skills.promptSkills(cfg.PreloadSkill)
+	catalog, instructions := skills.promptSkills(cfg.PreloadSkill, cfg.Headless)
 	if instructions != "" {
 		promptParts = append(promptParts, "", "## Preloaded skill: "+cfg.PreloadSkill,
 			"These instructions are already active. Use them directly without calling skill_read again.", instructions)

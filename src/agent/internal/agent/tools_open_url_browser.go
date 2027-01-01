@@ -231,7 +231,7 @@ func (f *openURLBrowserFallback) fail(ctx context.Context, url, message string, 
 		map[string]any{
 			"target":   url,
 			"steps":    steps,
-			"fallback": "Inspect the latest screenshot, then open the browser and enter the URL with touch_gesture and enter_text.",
+			"fallback": "Inspect the current screen, open the browser, tap the address bar and enter the URL.",
 		})
 	SetToolError(ctx, te)
 	return toolErrorString(te)

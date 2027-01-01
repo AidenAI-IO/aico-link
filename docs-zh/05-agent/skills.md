@@ -6,6 +6,10 @@ sidebar_position: 4
 
 Agent 会自动从配置目录中发现 `SKILL.md` 文件，在系统提示词中展示 Available skills 目录，并通过 `skill_read` 按需加载相关 Skill 的完整说明。被激活的 Skill 会注入 Agent 的 `RoleProfile`，其中包含系统提示词、Skill 说明和可用工具。
 
+提示词按名称排序，最多列出 30 个 Skill。预加载的 Skill 不占用目录名额。提示词将描述中连续的空白字符和控制字符合并为一个空格，在一行内完整展示每条描述。索引和 `skill_list` 保留原始描述。
+
+Agent 在建立或刷新 Skill 索引时，会为每条超过 1,024 个 Unicode 字符的描述记录一条 `[WARN][agent][skill_loader]` 警告。默认日志文件为 `/userdata/agent/log/agent.log`。
+
 ## 目录结构
 
 ```text
@@ -21,6 +25,15 @@ Agent 会自动从配置目录中发现 `SKILL.md` 文件，在系统提示词�
 configDir/skills/**/SKILL.md
 ```
 
+目录、`skill_list`、`skill_read` 和 `skill_mark_used` 都使用文件头中的 `name`
+识别 Skill。例如，使用 `name: quotes` 即可读取 `skills/finance/quotes/SKILL.md`
+及其配套文件。多个 Skill 同名时，按目录字典序遍历，取最先发现的定义。
+需要通过 `skill_manage` 编辑的 Skill 请放在 `skills/<name>/SKILL.md`。
+
+`skill_list`、`skill_read` 和 `skill_mark_used` 每次调用都会检查目录。
+如果新增的同名 Skill 排在最前，它的定义和配套文件会立即生效。通过 `skill_manage` 以外的方式
+修改文件后，可调用 `POST /api/skills/reload`，让 Agent 在下次运行时刷新提示词中的 Skill 索引。
+
 ## 示例
 
 ```markdown
@@ -29,10 +42,10 @@ name: ui-operator
 description: Prefer screenshot-driven UI inspection before clicking.
 metadata:
   device_types: [iOS, Android]
-  allowed_tools: [screenshot, touch_gesture, keyboard_tap, enter_text]
+  allowed_tools: [shell]
 ---
 
-Take a screenshot before interacting with an unfamiliar UI.
+Run device-cli look through shell before interacting with an unfamiliar UI.
 Prefer describing what you see before clicking.
 ```
 
@@ -60,6 +73,9 @@ Prefer describing what you see before clicking.
 GUI Worker 的默认系统提示词包含已安装的 `device-cli` Skill 的完整指令，可直接操作设备，
 无需先调用 `skill_read`。其他 Skill 按需加载。已归档或与当前设备不兼容的 Skill 不会被预加载。
 
+Headless 基准测试的系统提示词会略去设备命令参考和 `device-cli` Skill。
+此模式仍可使用 `read_image` 读取本地图片，也可以运行 Shell 会话。
+
 `device-cli` 已包含原 `deeplink` 中的应用启动和 URL 打开说明。软件包不再内置
 `deeplink` 和 `device-operator`。升级后，启动同步仅在旧版 `SKILL.md` 仍与上次安装的
 内置版本一致时移除相应文件，保留本地修改。
@@ -86,7 +102,7 @@ name: wechat-login-android
 description: WeChat login flow for Android.
 metadata:
   device_types: [Android]
-  allowed_tools: [screenshot, touch_gesture, enter_text, quick_action]
+  allowed_tools: [shell]
 ---
 
 Follow the Android-specific login flow.
@@ -100,7 +116,7 @@ Follow the Android-specific login flow.
 - `Available skills` 只显示与当前全局 `device_type` 兼容的 Skill；
 - `skill_list` 和 `skill_read` 默认也会隐藏不兼容的 Skill；
 - 如需显式查看或维护，可向 `skill_list` 或 `skill_read` 传入 `include_incompatible: true`；
-- `skill_manage` 会在 create/edit/patch 时校验 `metadata.device_types`，但仍可管理 `configDir/skills` 下的任意 Skill 文件。
+- `skill_manage` 会在 create/edit/patch 时校验 `metadata.device_types`，也能管理适用于其他设备类型的顶层 Skill。
 
 对于平台专用的工作流，如果说明差异较大，优先使用独立的 Skill，例如 `wechat-login-android` 和 `wechat-login-ios`。只有当大部分流程相同、且正文可以根据全局 `device_type` 清晰分支时，才使用一个带多个 `device_types` 的 Skill。
 

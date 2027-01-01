@@ -783,7 +783,7 @@ func (p *HIDProvider) Move(ctx context.Context, x, y float64) error {
 		}
 
 		if p.touchscreen {
-			return InvalidArguments("move is unsupported in direct-touch mode (touchscreen or touchpad have no hover); use touch_gesture")
+			return InvalidArguments("Direct touch does not support pointer hover. Use a tap or swipe instead")
 		}
 
 		absX, absY, err := p.normalizedToAbsoluteInContext(ctx, x, y)
@@ -951,7 +951,7 @@ func (p *HIDProvider) Scroll(ctx context.Context, scrollX, scrollY int) error {
 		return InvalidArguments("horizontal scroll is unsupported by the absolute mouse HID descriptor; use scroll_y")
 	}
 	if p.touchscreen {
-		return InvalidArguments("mouse_scroll is unsupported in direct-touch mode (touchscreen or touchpad); swipe with touch_gesture instead")
+		return InvalidArguments("Direct touch does not support wheel scrolling. Swipe instead")
 	}
 
 	return runPointerGate(p.gate, ctx, func() error {

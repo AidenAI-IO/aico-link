@@ -985,7 +985,8 @@ func TestEnterTextToolIOSLocalPathRequiresIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Call() error = %v", err)
 	}
-	if out != jsonString(enterTextToolResult{OK: false, Suggestion: "Enable iOS keyboard isolation, then retry enter_text."}) {
+	var result enterTextToolResult
+	if json.Unmarshal([]byte(out), &result) != nil || result.OK || !strings.Contains(result.Suggestion, "isolation") {
 		t.Fatalf("output = %s", out)
 	}
 	if len(keyboard.calls) != 0 {

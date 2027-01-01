@@ -1511,7 +1511,7 @@ func (p *ADBProvider) Move(ctx context.Context, x, y float64) error {
 	_ = ctx
 	_ = x
 	_ = y
-	return ModuleUnavailable("adb mouse_move is unsupported because adb input has no hover/pointer move primitive; use touch_gesture for taps or swipes")
+	return ModuleUnavailable("ADB does not support pointer hover. Use a tap or swipe instead")
 }
 
 // Scroll converts scroll to swipe gestures (ADB has no wheel/scroll primitive).
