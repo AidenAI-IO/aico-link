@@ -391,7 +391,7 @@ frame_socket = "/run/frame_service/frame_service.sock"
 | `prompt`                    | -                           | 运行时追加在内置 Agent 指令之后的提示词。内置指令不可配置。 |
 | `max_iterations`            | `-1`                        | 设为 `-1` 或 `0` 时，直接对话不限轮数，Worker 默认最多执行 120 轮。任务单独指定的正数上限优先。 |
 | `mcp_enabled`               | `true`                      | 开启时，Agent 在 8080 端口的 `POST /mcp` 上提供 Streamable HTTP MCP。Config Web 在高级设置中暴露此项。参见 [MCP](mcp.md)。 |
-| `ui_grounding_enabled`      | `true`                      | 开启时，Agent 自行截取的截图（随每条用户消息，以及在输入、文本输入和启动类工具之后）会用编号框标记检测到的界面组件，其状态消息会以 `touch_gesture` 坐标列出每个元素的中心点。`screenshot` 工具只有在其 `grounding` 参数为 true 时才会执行 grounding。实时生效。Config Web 在“对话与工具”下将其显示为“Mark tappable elements automatically”。参见 [UI Grounding](ui-grounding.md)。 |
+| `ui_grounding_enabled`      | 已忽略                      | 旧版设置。板端固件不再包含 [UI Grounding](ui-grounding.md) 检测模型，截图不带标注。 |
 | `mcp_shell_enabled`         | `false`                     | 开启时，MCP 允许列表包含 `shell` 工具。在此版本中仅限 TOML（不在 Config Web 高级页面上）。 |
 | `mcp_config_web_base_url`   | `http://127.0.0.1`          | MCP `device_status` / `support_bundle` 使用的回环 HTTP Base URL。非回环值会被拒绝。 |
 | `context_prune_threshold`   | `0.5`                       | 可用模型输入预算的比例，达到时触发对过期状态快照和较早工具交换的确定性清理，包括在一个长时间运行的工具循环仍在执行时。它会清理到触发值的 6/7（因此默认从 50% 清理到约 43%）。必须为 `0` 或位于 `(0, 1)` 之内；`0`（或省略）表示使用 `0.5`。有效值的上限为 `context_compaction_threshold`，因此这一廉价的确定性清理总能在 LLM 摘要运行之前有机会释放 token。`1` 或更大的值会被拒绝，`nan` 和 `inf` 同样会被拒绝；旧版的绝对 token 数（例如 `12000`）会在加载时被检测出来、记录日志并替换为默认值。 |
@@ -1084,7 +1084,7 @@ STT、TTS 和 Realtime 分别按上述规则清理。如果当前语音模式依
 
 STT：
 
-- `provider = "tinyasr"`：实验性本地简体中文语音识别。需单独安装[辅助进程和权重](../../tinyasr/README.md)，不需要 API key 或服务地址；
+- `provider = "tinyasr"`：[板端固件内置](../../tinyasr/README.md)的本地简体中文语音识别。请选择中文（`zh`），无需 API key 或服务地址；
 - `provider = "openai-whisper"`：当前可用；
 - `provider = "openrouter"`：当前可用，默认端点为 `https://openrouter.ai/api/v1/audio/transcriptions`，请求体使用 base64 WAV；
 - `provider = "tencent-asr"`：腾讯云一句话识别（SentenceRecognition），使用 `secret_id` / `secret_key`，不需要 `base_url`；旧值 `tencent` / `tencent_asr` 仅作为兼容别名保留；

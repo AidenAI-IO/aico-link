@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -82,43 +83,53 @@ func TestScreenshotToolSkipsStartupWaitForBackgroundCapture(t *testing.T) {
 	}
 }
 
-// The screenshot attached to a user turn follows the ui_grounding_enabled
-// setting passed by the caller, never the model's input, and stays silent on
-// a device without the detector.
-func TestScreenshotToolBackgroundCaptureFollowsGroundingSetting(t *testing.T) {
+// The screenshot attached to a user turn stays plain in the shipped tool: no
+// injected detector means no grounding request even when the model input or a
+// caller asks for one.
+func TestScreenshotToolWithoutDetectorNeverGrounds(t *testing.T) {
 	jpegData, err := encodeJPEG(bytes.Repeat([]byte{240, 240, 240}, 60*120), 60, 120, screenshotJPEGQuality)
 	if err != nil {
 		t.Fatalf("encodeJPEG() error = %v", err)
 	}
-	capture := func(grounder uiGrounder, ground bool) postActionScreenshotResult {
-		t.Helper()
-		tool := &ScreenshotTool{
-			client:       &fakeScreenshotFrameClient{meta: frameMetadata{Width: 60, Height: 120, PixelFormat: "jpeg", Bytes: uint64(len(jpegData))}, data: jpegData},
-			screen:       &screen.ScreenState{},
-			grounder:     grounder,
-			deviceTypeFn: func() string { return "macos" },
-		}
-		output, err := tool.CallWithoutStartupWait(context.Background(), ground)
+	client := &inlineScreenshotClient{
+		fakeScreenshotFrameClient: &fakeScreenshotFrameClient{
+			meta: frameMetadata{Width: 60, Height: 120, PixelFormat: "jpeg", Bytes: uint64(len(jpegData))},
+			data: jpegData,
+		},
+		pair: &screenprovider.GroundedFrame{JPEG: []byte("marked"), Elements: []uiGroundingElement{{ID: 1}}},
+	}
+	tool := NewScreenshotTool(client, &screen.ScreenState{})
+	tool.deviceTypeFn = func() string { return "macos" }
+	for _, input := range []string{`{}`, `{"grounding":true}`, `{"grounding":false}`} {
+		output, err := tool.Call(context.Background(), input)
 		if err != nil {
-			t.Fatalf("CallWithoutStartupWait() error = %v", err)
+			t.Fatalf("Call(%s) error = %v", input, err)
 		}
 		var result postActionScreenshotResult
 		if err := json.Unmarshal([]byte(output), &result); err != nil {
 			t.Fatalf("decode %q: %v", output, err)
 		}
-		return result
+		if result.Grounding != nil || client.requests != 0 {
+			t.Fatalf("Call(%s) grounded=%+v requests=%d", input, result.Grounding, client.requests)
+		}
 	}
-	box := []uiElementBox{{X1: 10, Y1: 20, X2: 50, Y2: 40, Score: 0.9}}
+	if output, err := tool.CallWithoutStartupWait(context.Background(), true); err != nil {
+		t.Fatalf("CallWithoutStartupWait(true) error = %v", err)
+	} else {
+		var result postActionScreenshotResult
+		if err := json.Unmarshal([]byte(output), &result); err != nil || result.Grounding != nil || client.requests != 0 {
+			t.Fatalf("background capture grounded=%+v requests=%d err=%v", result.Grounding, client.requests, err)
+		}
+	}
+}
 
-	off := &fakeUIGrounder{boxes: box}
-	if result := capture(off, false); result.Grounding != nil || off.width != 0 {
-		t.Fatalf("grounding off: result grounding = %+v, detector ran = %v", result.Grounding, off.width != 0)
+func TestScreenshotToolSchemaOmitsGrounding(t *testing.T) {
+	tool := NewScreenshotTool(nil, nil)
+	if strings.Contains(tool.Description(), "grounding") || strings.Contains(tool.Description(), "numbered") {
+		t.Fatalf("screenshot description advertises grounding: %s", tool.Description())
 	}
-	if result := capture(&fakeUIGrounder{boxes: box}, true); result.Grounding == nil || len(result.Grounding.Elements) != 1 {
-		t.Fatalf("grounding on: result grounding = %+v, want one element", result.Grounding)
-	}
-	if result := capture(nil, true); result.Grounding != nil {
-		t.Fatalf("grounding on without a detector: grounding = %+v, want none", result.Grounding)
+	if props, _ := tool.ArgsSchema()["properties"].(map[string]any); len(props) != 0 {
+		t.Fatalf("screenshot schema properties = %#v, want none", props)
 	}
 }
 

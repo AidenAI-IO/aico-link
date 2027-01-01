@@ -95,13 +95,16 @@ async function chooseRecord(
   }
   return saver.apply(KINDS[kind].ref, { [KINDS[kind].ref]: ref });
 }
+function voiceTypes(schema: import('../lib/schema').Schema | null | undefined, kind: VoiceKind) {
+  const field = sectionFields(schema, KINDS[kind].records).find((field) => field.key === 'type');
+  return field?.enum || [];
+}
 function voiceLabel(
   schema: import('../lib/schema').Schema | null | undefined,
   kind: VoiceKind,
   type: string,
 ) {
-  const field = sectionFields(schema, KINDS[kind].records).find((field) => field.key === 'type');
-  const option = field?.enum?.find((option) => option.value === type);
+  const option = voiceTypes(schema, kind).find((option) => option.value === type);
   const names: Record<string, import('../types').TextSpec> = {
     'openai-whisper': 'OpenAI Whisper',
     'tencent-asr': msg('voice.type_tencent_asr', '腾讯云 ASR'),
@@ -316,8 +319,7 @@ export function VoiceProviders(props: PageProps) {
   const schema = useSchema(props.model);
   const records = recordsOf(saver.config, spec.records),
     current = String(section(saver.config, spec.ref).provider || '');
-  const options =
-    sectionFields(schema.data, spec.records).find((field) => field.key === 'type')?.enum || [];
+  const options = voiceTypes(schema.data, kind);
   return (
     <div className="ds-screen">
       <QueryError {...schema} />
@@ -388,6 +390,42 @@ export function VoiceProviderEdit(props: PageProps) {
   const existing = props.route.query?.name;
   const record = recordsOf(config, spec.records)[existing || ''];
   const type = record?.type || props.route.query?.type || (kind === 'realtime' ? 'qwen' : '');
+  const schema = useSchema(props.model);
+  const back = `/voice/providers?kind=${kind}`;
+  // A saved record or bookmark can outlive the optional installation.
+  const missingTinyASR =
+    kind === 'stt' &&
+    type === 'tinyasr' &&
+    !voiceTypes(schema.data, kind).some((option) => option.value === type);
+  usePageHeader(props, 'TinyASR', false, undefined, 'live', back, missingTinyASR);
+  const deleteButton = existing && record && section(config, spec.ref).provider !== existing && (
+    <Button
+      variant="danger-text"
+      block
+      action="delete-provider"
+      onClick={async () => {
+        await deleteProvider(saver, spec.records, existing);
+        if (!recordsOf(props.model.store.get(props.model.config) || {}, spec.records)[existing])
+          props.navigate(back);
+      }}
+    >
+      <Text value={msg('model.delete_config', '删除配置')} />
+    </Button>
+  );
+  if (missingTinyASR) {
+    return (
+      <div className="ds-screen">
+        <QueryError {...schema} />
+        {schema.loading && <Loading block />}
+        {schema.data && (
+          <p className="page__note">
+            <Text value={msg('voice.tinyasr_unavailable')} />
+          </p>
+        )}
+        {deleteButton}
+      </div>
+    );
+  }
   return (
     <ProviderForm
       props={props}
@@ -395,7 +433,7 @@ export function VoiceProviderEdit(props: PageProps) {
       type={type}
       mode={mode}
       existingName={existing}
-      back={`/voice/providers?kind=${kind}`}
+      back={back}
       actions={
         existing &&
         record &&
@@ -411,24 +449,7 @@ export function VoiceProviderEdit(props: PageProps) {
               >
                 <Text value={msg('voice.use_provider', '设为当前提供商')} />
               </Button>
-              {section(config, spec.ref).provider !== existing && (
-                <Button
-                  variant="danger-text"
-                  block
-                  action="delete-provider"
-                  onClick={async () => {
-                    await deleteProvider(saver, spec.records, existing);
-                    if (
-                      !recordsOf(props.model.store.get(props.model.config) || {}, spec.records)[
-                        existing
-                      ]
-                    )
-                      props.navigate(`/voice/providers?kind=${kind}`);
-                  }}
-                >
-                  <Text value={msg('model.delete_config', '删除配置')} />
-                </Button>
-              )}
+              {deleteButton}
             </div>
           </>
         ) : undefined

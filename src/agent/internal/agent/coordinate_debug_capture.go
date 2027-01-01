@@ -12,36 +12,11 @@ import (
 )
 
 type coordinateDebugScreenshotOptions struct {
-	CropBlackBars bool     `json:"crop_black_bars"`
-	Grounding     bool     `json:"grounding"`
-	Confidence    *float64 `json:"confidence,omitempty"`
-}
-
-func (o coordinateDebugScreenshotOptions) validConfidence() bool {
-	return o.Confidence == nil || (*o.Confidence >= 0 && *o.Confidence <= 1)
-}
-
-func (o coordinateDebugScreenshotOptions) groundingContext(ctx context.Context) context.Context {
-	if !o.Grounding || o.Confidence == nil {
-		return ctx
-	}
-	return context.WithValue(ctx, groundingConfidenceKey{}, float32(*o.Confidence))
-}
-
-func (o coordinateDebugScreenshotOptions) previewConfidence() *float64 {
-	if !o.Grounding {
-		return nil
-	}
-	if o.Confidence != nil {
-		return o.Confidence
-	}
-	confidence := uiGroundingConfidence
-	return &confidence
+	CropBlackBars bool `json:"crop_black_bars"`
 }
 
 type coordinateDebugScreenshotResult struct {
 	screenshotResult
-	Confidence                 *float64                 `json:"confidence,omitempty"`
 	SourceWidth                int                      `json:"source_width"`
 	SourceHeight               int                      `json:"source_height"`
 	SourceActiveArea           *screen.ScreenActiveArea `json:"source_active_area,omitempty"`
@@ -192,8 +167,7 @@ func (s *Server) captureCoordinateDebugScreenshot(ctx context.Context, options c
 		return nil, fmt.Errorf("screen capture client not configured")
 	}
 	tool := NewScreenshotTool(client, s.coordinateDebugScreen())
-	ctx = options.groundingContext(ctx)
-	meta, jpegData, captureInfo, err := tool.captureJPEG(ctx, false, options.CropBlackBars, options.Grounding, nil)
+	meta, jpegData, captureInfo, err := tool.captureJPEG(ctx, false, options.CropBlackBars, false, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -211,15 +185,7 @@ func (s *Server) captureCoordinateDebugScreenshot(ctx context.Context, options c
 	}
 	display := coordinateDebugDisplayScreenshot(jpegData, int(meta.Width), int(meta.Height))
 	applyScreenCaptureInfo(&display, captureInfo)
-	if options.Grounding {
-		// Use the live crop hint, but never replace the Agent's observation
-		// or touch mapping with a debug preview.
-		tool.screen = nil
-		tool.groundCapture(ctx, &display, meta, jpegData, nil, true)
-	}
-	result := s.newCoordinateDebugScreenshotResult(display, sourceWidth, sourceHeight, sourceActive)
-	result.Confidence = options.previewConfidence()
-	return result, nil
+	return s.newCoordinateDebugScreenshotResult(display, sourceWidth, sourceHeight, sourceActive), nil
 }
 
 func preferredPhoneScreenPixels(screen screen.PhoneScreenInfo) (int, int, bool) {

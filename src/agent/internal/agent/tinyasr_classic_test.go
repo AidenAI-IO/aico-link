@@ -93,6 +93,7 @@ func TestClassicCloudSTTDoesNotKeepTinyASR(t *testing.T) {
 	// Both records stay configured and the local executable is available.
 	// Only changing the selected record should change what gets preloaded.
 	local := writeClassicSpeechPeer(t)
+	writeTinyASRTestModel(t, filepath.Dir(local))
 	t.Setenv("PATH", filepath.Dir(local)+string(os.PathListSeparator)+os.Getenv("PATH"))
 	standalone := writeReloadVADHelper(t)
 	dialog := func(provider string) *AudioDialog {

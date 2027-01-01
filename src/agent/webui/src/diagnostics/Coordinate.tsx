@@ -25,8 +25,6 @@ const coordinateAtom = atom({
   y: "",
   action: "tap",
   crop: true,
-  grounding: false,
-  confidence: "",
   auto: false,
   marker: null as Point | null,
   clicked: null as Point | null,
@@ -34,32 +32,8 @@ const coordinateAtom = atom({
 const pointLabel = (point: Point | null) =>
   point ? `X: ${point.x}, Y: ${point.y}` : "-";
 
-function captureOptions(
-  state: { crop: boolean; grounding: boolean; confidence: string },
-  grounding = state.grounding,
-) {
-  const confidence =
-    grounding && state.confidence.trim() !== ""
-      ? Number(state.confidence)
-      : undefined;
-  if (confidence !== undefined && !(confidence >= 0 && confidence <= 1))
-    return null;
-  return { crop_black_bars: state.crop, grounding, confidence };
-}
-
-function captureStatus(message: string, result: ScreenshotResult) {
-  const grounding = result.grounding;
-  if (!grounding) return message;
-  if (grounding.error) return `Plain screenshot. ${grounding.error}`;
-  const count = grounding.elements.length;
-  const threshold =
-    result.confidence === undefined ? "" : ` at ${result.confidence}`;
-  return `${message} · ${count} ${count === 1 ? "box" : "boxes"}${threshold}`;
-}
-
 export function CoordinatePanel({ active }: { active: boolean }) {
   const [state, setState] = useAtom(coordinateAtom);
-  const options = captureOptions(state);
   const [frame, setFrame] = useState<{
     image: HTMLImageElement;
     meta: ScreenshotMeta;
@@ -124,53 +98,48 @@ export function CoordinatePanel({ active }: { active: boolean }) {
     },
     [patch],
   );
-  const capture = useCallback(
-    async (enabled?: boolean) => {
-      if (operation.current || !current.current.active || document.hidden)
-        return;
-      const options = captureOptions(current.current.state, enabled);
-      if (!options) return;
-      const controller = new AbortController();
-      operation.current = { controller, kind: "capture" };
-      setBusy("capture");
-      setStatus("Capturing...");
-      const timeout = setTimeout(
-        () => controller.abort(new Error("Capture timed out")),
-        options.grounding ? 45000 : 10000,
+  const capture = useCallback(async () => {
+    if (operation.current || !current.current.active || document.hidden) return;
+    const controller = new AbortController();
+    operation.current = { controller, kind: "capture" };
+    setBusy("capture");
+    setStatus("Capturing...");
+    const options = { crop_black_bars: current.current.state.crop };
+    const timeout = setTimeout(
+      () => controller.abort(new Error("Capture timed out")),
+      10000,
+    );
+    operation.current.timeout = timeout;
+    try {
+      const result = await readJSON<ScreenshotResult>(
+        "/api/debug/coordinate/screenshot",
+        controller.signal,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(options),
+        },
       );
-      operation.current.timeout = timeout;
-      try {
-        const result = await readJSON<ScreenshotResult>(
-          "/api/debug/coordinate/screenshot",
-          controller.signal,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(options),
-          },
+      await load(
+        `data:image/${result.format || "jpeg"};base64,${result.data}`,
+        result,
+        controller.signal,
+      );
+      if (operation.current?.controller === controller)
+        setStatus("Device screen loaded");
+    } catch (error) {
+      if (operation.current?.controller === controller && mounted.current)
+        setStatus(
+          `Capture failed: ${error instanceof Error ? error.message : error}`,
         );
-        await load(
-          `data:image/${result.format || "jpeg"};base64,${result.data}`,
-          result,
-          controller.signal,
-        );
-        if (operation.current?.controller === controller)
-          setStatus(captureStatus("Device screen loaded", result));
-      } catch (error) {
-        if (operation.current?.controller === controller && mounted.current)
-          setStatus(
-            `Capture failed: ${error instanceof Error ? error.message : error}`,
-          );
-      } finally {
-        clearTimeout(timeout);
-        if (operation.current?.controller === controller) {
-          operation.current = null;
-          if (mounted.current) setBusy("");
-        }
+    } finally {
+      clearTimeout(timeout);
+      if (operation.current?.controller === controller) {
+        operation.current = null;
+        if (mounted.current) setBusy("");
       }
-    },
-    [load],
-  );
+    }
+  }, [load]);
   useEffect(() => {
     if (!active) cancel();
     const visibility = () => {
@@ -297,7 +266,7 @@ export function CoordinatePanel({ active }: { active: boolean }) {
   }
   async function action() {
     const value = show();
-    if (!value || !options || busy === "action") return;
+    if (!value || busy === "action") return;
     cancel();
     const controller = new AbortController();
     operation.current = { controller, kind: "action" };
@@ -305,7 +274,7 @@ export function CoordinatePanel({ active }: { active: boolean }) {
     setTapStatus("Sending action...");
     const timeout = setTimeout(
       () => controller.abort(new Error("Action timed out")),
-      state.grounding ? 55000 : 20000,
+      20000,
     );
     operation.current.timeout = timeout;
     let acknowledged = false;
@@ -321,7 +290,7 @@ export function CoordinatePanel({ active }: { active: boolean }) {
         body: JSON.stringify({
           ...value,
           type: state.action,
-          ...options,
+          crop_black_bars: state.crop,
         }),
       });
       rejected = !data.ok;
@@ -334,9 +303,7 @@ export function CoordinatePanel({ active }: { active: boolean }) {
         controller.signal,
       );
       if (operation.current?.controller === controller) {
-        setStatus(
-          captureStatus("Screen refreshed after action", data.screenshot),
-        );
+        setStatus("Screen refreshed after action");
         setTapStatus(
           `${({ tap: "Tap", double_tap: "Double tap", long_press: "Long press" } as Record<string, string>)[state.action]} sent; screen refreshed`,
         );
@@ -372,7 +339,7 @@ export function CoordinatePanel({ active }: { active: boolean }) {
           <button
             type="button"
             className="debug-button primary"
-            disabled={Boolean(busy) || !options}
+            disabled={Boolean(busy)}
             onClick={() => void capture()}
           >
             Capture device screen
@@ -389,49 +356,6 @@ export function CoordinatePanel({ active }: { active: boolean }) {
             />{" "}
             Crop black bars
           </label>
-          <label className="debug-check">
-            <input
-              type="checkbox"
-              checked={state.grounding}
-              disabled={busy === "action"}
-              onChange={(event) => {
-                const grounding = event.currentTarget.checked;
-                cancel();
-                patch({ grounding });
-                if (frame?.meta.source_width) void capture(grounding);
-              }}
-            />{" "}
-            Grounding (numbered boxes)
-          </label>
-          {state.grounding && (
-            <div className="debug-field">
-              <label htmlFor="groundingConfidence">
-                Confidence threshold (0–1)
-              </label>
-              <input
-                id="groundingConfidence"
-                type="number"
-                min="0"
-                max="1"
-                step="0.01"
-                placeholder="Agent default"
-                disabled={busy === "action"}
-                value={state.confidence}
-                aria-invalid={!options}
-                onChange={(event) =>
-                  patch({ confidence: event.currentTarget.value })
-                }
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") void capture();
-                }}
-              />
-              {!options && (
-                <div className="debug-status" role="alert">
-                  Enter a value from 0 to 1, or clear it for the default.
-                </div>
-              )}
-            </div>
-          )}
           <label className="debug-check">
             <input
               type="checkbox"
@@ -525,7 +449,7 @@ export function CoordinatePanel({ active }: { active: boolean }) {
           </button>
           <button
             className="debug-button primary"
-            disabled={!frame || busy === "action" || !options}
+            disabled={!frame || busy === "action"}
             onClick={() => void action()}
           >
             Send action

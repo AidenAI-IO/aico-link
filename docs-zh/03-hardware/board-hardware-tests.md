@@ -126,7 +126,7 @@ ssh -t aico@192.168.42.1 'sudo sh /tmp/board/board_hw_test.sh --interactive \
 | usb | 存在 `/dev/hidg0..2`；gadget 已绑定到 UDC；主机已完成配置；`usb0` 有地址 |
 | storage | `/userdata` 可写；写入 32 MiB 并完整读回；写入 >= 5 MB/s、读取 >= 10 MB/s（警告）；无 MMC I/O 错误 |
 | TF 卡 | 通过 `/sys/block/mmcblk*/device/type` 检测到 SD 卡；在其挂载点上写入并读回 4 MiB |
-| npu | 存在 NPU、RGA 和 MPP 设备节点；`rknn_vad --self-test` 和 `ui_grounding_helper --self-test`（警告，因为 Agent 常驻的辅助程序可能占用 CMA） |
+| npu | 存在 NPU、RGA 和 MPP 设备节点；`rknn_vad --self-test`（常驻的 TinyASR 可能占用 CMA，因此失败时仅警告）。标准固件跳过可选的 UI 检测器检查。 |
 | rtc | `/dev/rtc0` 在走时，且与系统时钟相差在 5 s 以内。断电保持需要在主机上运行 `board_rtc_test.sh` |
 
 `--only` 和 `--skip` 接受逗号分隔的检查组。`--ble-pair` 会新增一个已绑定设备，而 `--modes`

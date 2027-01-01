@@ -112,16 +112,11 @@ type postActionScreenshotTool struct {
 	// turned between portrait and landscape after the screenshot the model
 	// chose its coordinates on.
 	screen *screen.ScreenState
-	// grounding reports the live ui_grounding_enabled setting. When it is on,
-	// the final screenshot is marked with Set-of-Mark boxes so the model can
-	// tap a detected element's center. Nil means off.
+	// grounding is an optional development hook for post-action screenshot
+	// tests. The shipped Agent never installs it, so every shipped post-action
+	// screenshot is plain.
 	grounding func() bool
 }
-
-// postActionGroundingDescription tells the model how to read a grounded
-// post-action screenshot. It stays in the description whatever the setting,
-// so the tool list does not change when UI Grounding is toggled.
-const postActionGroundingDescription = " When UI Grounding is on, the final screenshot carries numbered boxes around detected interface components, and the state message with it lists each element's id, center and box in touch_gesture coordinates."
 
 // screenshotResultGrounder grounds an already captured screenshot result.
 // The screenshot tool implements it; stand-ins without a detector do not.
@@ -156,14 +151,15 @@ func newPostActionStableScreenshotTool(inner langtools.Tool, waitStable langtool
 	return t
 }
 
-// SetUIGroundingFunc installs the live ui_grounding_enabled setting.
+// SetUIGroundingFunc installs an optional development hook for tests.
 func (t *postActionScreenshotTool) SetUIGroundingFunc(enabled func() bool) {
 	if t != nil {
 		t.grounding = enabled
 	}
 }
 
-// groundingEnabled reports the live setting; false when none is installed.
+// groundingEnabled reports the optional development hook; false when none is
+// installed, which is always the case in the shipped Agent.
 func (t *postActionScreenshotTool) groundingEnabled() bool {
 	return t != nil && t.grounding != nil && t.grounding()
 }
@@ -175,13 +171,13 @@ func (t *postActionScreenshotTool) Name() string {
 func (t *postActionScreenshotTool) Description() string {
 	if t.waitStable != nil {
 		description := t.inner.Description() + " On successful execution, captures a pre-action baseline, waits for the screen to become stable (or until the configured timeout), and returns the final screenshot observation. screen_changed compares the pre-action baseline with the final stable screenshot using meaningful structural change detection; it ignores the top status area and minor image noise. When screen_changed=false and the action was expected to change the UI, do not assume success and inspect the screenshot before answering or repeating. screen_stable=false means the screen was still changing (for example during video playback) but the screenshot was still captured."
-		return description + postActionGroundingDescription
+		return description
 	}
 	return fmt.Sprintf(
 		"%s Captures a pre-action baseline and, on successful execution, waits %s before returning the final screenshot observation. screen_changed reports meaningful structural change between those screenshots while ignoring the top status area and minor image noise.",
 		t.inner.Description(),
 		t.delay,
-	) + postActionGroundingDescription
+	)
 }
 
 func (t *postActionScreenshotTool) ReturnsVisualObservation() bool {
@@ -205,8 +201,8 @@ func (t *postActionScreenshotTool) Call(ctx context.Context, input string) (stri
 	seenWidth, seenHeight, seenOK := t.screen.ScreenshotDimensions()
 	// An unconfirmed landscape touch is observed as early as possible: its
 	// reaction shows the turn direction and can fade within seconds, so the
-	// baseline comparison and grounding are skipped and the screen is read
-	// shortly after the touch instead of after a stable-screen wait.
+	// baseline comparison is skipped and the screen is read shortly after
+	// the touch instead of after a stable-screen wait.
 	turnPending := false
 	if reporter, ok := t.inner.(landscapeTurnChecker); ok {
 		turnPending = reporter.landscapeTurnCheck(input)

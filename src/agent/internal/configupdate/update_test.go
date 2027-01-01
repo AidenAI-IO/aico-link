@@ -1792,6 +1792,7 @@ func TestUpdateRejectsObsoleteRequestFields(t *testing.T) {
 		`{"agent":{"instruction":"ignored"}}`,
 		`{"agent":{"custom_instruction":"ignored"}}`,
 		`{"agent":{"additional_prompt":"ignored"}}`,
+		`{"agent":{"ui_grounding_enabled":true}}`,
 		`{"tts_providers":{"voice":{"provider":"fish-audio"}}}`,
 		`{"audio":{"playback_backend":"alsa"}}`,
 	} {
@@ -1832,9 +1833,8 @@ func TestResolvedWebConfigOmitsLegacyModelCredential(t *testing.T) {
 }
 
 // TestResolvedWebConfigOmitsCustomInstruction covers the removed
-// custom_instruction setting: the wire DTO has no such field even when the
-// runtime config carries a non-default Instruction, and prompt is
-// the only prompt field that round trips.
+// custom_instruction and ui_grounding_enabled settings: the wire DTO has no
+// fields for them, and prompt is the only prompt field that round trips.
 func TestResolvedWebConfigOmitsCustomInstruction(t *testing.T) {
 	cfg := agent.DefaultConfig()
 	cfg.Instruction = "Deployment persona."
@@ -1849,13 +1849,54 @@ func TestResolvedWebConfigOmitsCustomInstruction(t *testing.T) {
 	if err := json.Unmarshal(encoded, &sections); err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"custom_instruction", "instruction"} {
+	for _, key := range []string{"custom_instruction", "instruction", "ui_grounding_enabled"} {
 		if _, ok := sections["agent"][key]; ok {
 			t.Fatalf("resolved web config exposed agent.%s: %s", key, encoded)
 		}
 	}
 	if got := dto.ToAgentConfig().Prompt; got != cfg.Prompt {
 		t.Fatalf("round-trip prompt = %q, want %q", got, cfg.Prompt)
+	}
+}
+
+// TestUpdateIgnoresLegacyUIGroundingSettingInFile proves that a leftover
+// ui_grounding_enabled line is inert: an unrelated save leaves it untouched,
+// the DTO does not expose it, and the loader still accepts the file.
+func TestUpdateIgnoresLegacyUIGroundingSettingInFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "agent.toml")
+	source := `[conversation_settings.agent]
+ui_grounding_enabled = true
+
+[model_settings.model]
+provider = "fake"
+`
+	if err := os.WriteFile(path, []byte(source), 0o640); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := NewService().Update(path, []byte(`{"config":{"agent":{"prompt":"Be concise."}}}`))
+	if err != nil {
+		t.Fatalf("update with a legacy ui_grounding_enabled present failed: %v", err)
+	}
+	updated, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(updated), "ui_grounding_enabled") != 1 {
+		t.Fatalf("update rewrote the legacy ui_grounding_enabled line:\n%s", updated)
+	}
+	if !strings.Contains(string(updated), `prompt = "Be concise."`) {
+		t.Fatalf("update did not persist prompt:\n%s", updated)
+	}
+	encoded, err := json.Marshal(result.Config.Agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "ui_grounding_enabled") {
+		t.Fatalf("result exposed ui_grounding_enabled: %s", encoded)
+	}
+	if _, err := agent.LoadResolvedConfig(path); err != nil {
+		t.Fatalf("resolved config no longer loads: %v", err)
 	}
 }
 

@@ -43,8 +43,7 @@ Coordinates are normalized to 0–1000 on both axes. The CLI checks the range
 before rounding decimals to the nearest integer (ties up): `493 766.5` becomes
 `493 767`. Durations still require integer milliseconds. A foreground shell can
 run up to 64 device operations and attaches one final screenshot, without a
-collage. Outside a direction check, when UI Grounding is enabled and the detector is
-available, that screenshot carries numbered UI boxes and normalized coordinates.
+collage. Board firmware returns this screenshot without numbered UI boxes.
 
 For ordinary UI actions, the Agent checks screen stability
 once, just before taking the final screenshot. It uses the same frame comparison

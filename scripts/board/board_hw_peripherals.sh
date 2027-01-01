@@ -45,7 +45,7 @@ Usage:
   - usb: HID gadget nodes, UDC binding, USB network (usb0)
   - storage: /userdata space and read/write throughput, TF card detection and
     a write/read-back check (insert a card first; --interactive prompts for it)
-  - npu: RKNPU/RGA/MPP device nodes and the VAD and UI-grounding self-tests
+  - npu: RKNPU/RGA/MPP device nodes, VAD and optional detector self-tests
   - rtc: /dev/rtc0 ticking and matching the system clock
 
 Options:
@@ -75,8 +75,8 @@ Options:
   -h, --help            Show this help
 
 The storage test writes and deletes one temporary file; nothing else on the
-board is changed. The NPU self-tests need the Agent's resident UI-grounding
-helper to leave enough CMA memory; a failure there is reported as a warning.
+board is changed. Resident models such as TinyASR can limit free CMA memory;
+NPU self-test failures are reported as warnings.
 USAGE
 }
 

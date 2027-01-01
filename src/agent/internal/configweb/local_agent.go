@@ -30,7 +30,6 @@ var localConfigFields = map[string]map[string]bool{
 		"locale": true, "timezone": true, "prompt": true, "input_mode": true,
 		"max_iterations": true, "context_prune_threshold": true,
 		"context_prune_state_limit": true, "context_compaction_threshold": true,
-		"ui_grounding_enabled": true,
 	},
 	"voice_model":           jsonFields(configupdate.VoiceModel{}),
 	"voice_model_providers": jsonFields(configupdate.VoiceModelProvider{}),

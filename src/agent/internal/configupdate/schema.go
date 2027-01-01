@@ -490,7 +490,6 @@ type Agent struct {
 	KeepWakeup                     bool    `json:"keep_wakeup"`
 	SleepIdleMinutes               *int    `json:"sleep_idle_minutes"`
 	MCPEnabled                     bool    `json:"mcp_enabled"`
-	UIGroundingEnabled             bool    `json:"ui_grounding_enabled"`
 	VoiceStreamingTTSEnabled       bool    `json:"voice_streaming_tts_enabled"`
 	VoiceToolCallSpeech            bool    `json:"voice_tool_call_speech"`
 	VoiceProgressSpeechEnabled     bool    `json:"voice_progress_speech_enabled"`
@@ -737,7 +736,6 @@ func (d Config) ToAgentConfig() agent.Config {
 		KeepWakeup:                     d.Agent.KeepWakeup,
 		SleepIdleMinutes:               d.Agent.SleepIdleMinutes,
 		MCPEnabled:                     boolPtr(d.Agent.MCPEnabled),
-		UIGroundingEnabled:             boolPtr(d.Agent.UIGroundingEnabled),
 		VoiceStreamingTTSEnabled:       boolPtr(d.Agent.VoiceStreamingTTSEnabled),
 		VoiceToolCallSpeech:            boolPtr(d.Agent.VoiceToolCallSpeech),
 		VoiceProgressSpeechEnabled:     boolPtr(d.Agent.VoiceProgressSpeechEnabled),
@@ -1158,7 +1156,6 @@ func FromAgentConfig(cfg agent.Config) Config {
 			KeepWakeup:                     cfg.KeepWakeup,
 			SleepIdleMinutes:               new(cfg.SleepIdleMinutesOrDefault()),
 			MCPEnabled:                     cfg.MCPEnabledOrDefault(),
-			UIGroundingEnabled:             cfg.UIGroundingEnabledOrDefault(),
 			VoiceStreamingTTSEnabled:       cfg.VoiceStreamingTTSEnabledOrDefault(),
 			VoiceToolCallSpeech:            cfg.VoiceToolCallSpeechOrDefault(),
 			VoiceProgressSpeechEnabled:     cfg.VoiceProgressSpeechEnabledOrDefault(),

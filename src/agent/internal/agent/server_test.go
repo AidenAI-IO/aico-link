@@ -1043,7 +1043,7 @@ func TestHandleCoordinateDebugTap(t *testing.T) {
 	}
 }
 
-func TestHandleCoordinateDebugTapGroundingOverridesOnlyThisRequest(t *testing.T) {
+func TestHandleCoordinateDebugTapNeverGrounds(t *testing.T) {
 	state := &screen.ScreenState{}
 	state.UpdateActiveArea(60, 120, screen.ScreenActiveArea{Width: 60, Height: 120, Valid: true})
 	plain, err := encodeJPEG(make([]byte, 60*120*3), 60, 120, screenshotJPEGQuality)
@@ -1059,32 +1059,24 @@ func TestHandleCoordinateDebugTapGroundingOverridesOnlyThisRequest(t *testing.T)
 		screen: state, grounder: detector, deviceTypeFn: func() string { return "macos" },
 	}
 	action := newPostActionScreenshotTool(&stubTool{name: "touch_gesture", output: "ok"}, screenshot, 0).(*postActionScreenshotTool)
+	action.SetUIGroundingFunc(func() bool { return true })
 	server := newServerForTest(&Runtime{tools: &ToolSet{
 		screen: state,
 		tools:  map[string]langtools.Tool{"touch_gesture": action},
 	}})
-	for _, enabled := range []bool{true, false} {
-		action.SetUIGroundingFunc(func() bool { return !enabled })
-		body := fmt.Sprintf(`{"x":123,"y":456,"grounding":%t,"confidence":0.65}`, enabled)
-		req := httptest.NewRequest(http.MethodPost, "/api/debug/coordinate/tap", strings.NewReader(body))
-		req.Header.Set("Content-Type", "application/json")
-		rec := httptest.NewRecorder()
-		server.handleCoordinateDebugTap(rec, req)
-		var resp coordinateDebugTapResponse
-		if json.Unmarshal(rec.Body.Bytes(), &resp) != nil || !resp.OK || resp.Screenshot == nil {
-			t.Fatalf("tap: %d %s", rec.Code, rec.Body)
-		}
-		g := resp.Screenshot.Grounding
-		confidence := resp.Screenshot.Confidence
-		if enabled && (confidence == nil || *confidence != 0.65) || !enabled && confidence != nil {
-			t.Fatalf("preview=%t confidence=%v", enabled, confidence)
-		}
-		if enabled && (g == nil || len(g.Elements) != 1) || !enabled && g != nil || action.groundingEnabled() == enabled {
-			t.Fatalf("preview=%t global=%t grounding=%+v", enabled, action.groundingEnabled(), g)
-		}
+	req := httptest.NewRequest(http.MethodPost, "/api/debug/coordinate/tap", strings.NewReader(`{"x":123,"y":456}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	server.handleCoordinateDebugTap(rec, req)
+	var resp coordinateDebugTapResponse
+	if json.Unmarshal(rec.Body.Bytes(), &resp) != nil || !resp.OK || resp.Screenshot == nil {
+		t.Fatalf("tap: %d %s", rec.Code, rec.Body)
 	}
-	if detector.calls != 1 {
-		t.Fatalf("detector calls = %d, want 1", detector.calls)
+	if resp.Screenshot.Grounding != nil || detector.calls != 0 {
+		t.Fatalf("debug tap ground: grounding=%+v detector calls=%d", resp.Screenshot.Grounding, detector.calls)
+	}
+	if !action.groundingEnabled() {
+		t.Fatal("debug tap modified the shared action hook")
 	}
 }
 
@@ -1093,8 +1085,8 @@ func TestHandleCoordinateDebugTapRejectsUnknownFieldsAndTrailingJSON(t *testing.
 	for _, body := range []string{
 		`{"x":123,"y":456,"coord_space":"pixel"}`,
 		`{"x":123,"y":456} {"x":1,"y":2}`,
-		`{"x":123,"y":456,"grounding":true,"confidence":1.01}`,
-		`{"x":123,"y":456,"grounding":true,"confidence":-0.01}`,
+		`{"x":123,"y":456,"grounding":true}`,
+		`{"x":123,"y":456,"confidence":0.65}`,
 	} {
 		req := httptest.NewRequest(http.MethodPost, "/api/coordinate-debug/tap", bytes.NewBufferString(body))
 		req.Header.Set("Content-Type", "application/json")

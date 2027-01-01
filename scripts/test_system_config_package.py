@@ -296,6 +296,11 @@ class RuntimeConfigTests(unittest.TestCase):
         (apps / "metadata/ekho-files.sha256").write_text("".join(
             f"{hashlib.sha256((apps / relative).read_bytes()).hexdigest()}  {relative}\n"
             for relative in ["bin/ekho", *ekho_files]))
+        decoder = apps / "share/tinyasr/zh.tzf"
+        decoder.parent.mkdir(parents=True)
+        decoder.write_bytes(b"Chinese decoder fixture")
+        (apps / "metadata/tinyasr-files.sha256").write_text(
+            f"{hashlib.sha256(decoder.read_bytes()).hexdigest()}  share/tinyasr/zh.tzf\n")
         config_web = self.root / "config-web"
         (config_web / "assets").mkdir(parents=True)
         (config_web / "index.html").write_text("<!doctype html><title>Config Web fixture</title>\n")
@@ -324,6 +329,13 @@ class RuntimeConfigTests(unittest.TestCase):
             installed = relative.replace("share/doc/", "usr/share/doc/aico-business/")
             self.assertEqual((extracted / installed).read_text(), content)
         self.assertTrue((extracted / "usr/lib/aico/ekho").stat().st_mode & 0o111)
+        runtime = extracted / "usr/lib/aico"
+        self.assertTrue((runtime / "tinyasr_helper").stat().st_mode & 0o111)
+        self.assertEqual((runtime / "models/zh.tzf").read_bytes(), decoder.read_bytes())
+        self.assertFalse((runtime / "models/ui-detr").exists())
+        self.assertFalse((runtime / "ui_grounding_helper").exists())
+        subprocess.run(["sha256sum", "--strict", "--check", str(ROOT / "assets/business/tinyasr/SHA256SUMS")],
+                       cwd=runtime, check=True, stdout=subprocess.DEVNULL)
         self.assertTrue((extracted / "usr/lib/aico/device-cli").stat().st_mode & 0o111)
         for name in ("tailscale", "tailscaled"):
             installed = extracted / "usr/lib/aico" / name

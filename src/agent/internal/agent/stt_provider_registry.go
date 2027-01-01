@@ -10,6 +10,7 @@ type sttProviderFactory func(Config, ProxyConfig, *http.Client, string) (STTClie
 type sttProviderDefinition struct {
 	providerType string
 	aliases      []string
+	available    func() bool
 	build        sttProviderFactory
 }
 
@@ -52,6 +53,10 @@ var sttProviderDefinitions = []sttProviderDefinition{
 	},
 	{
 		providerType: "tinyasr",
+		available: func() bool {
+			_, err := tinyASRHelper()
+			return err == nil
+		},
 		build: func(_ Config, _ ProxyConfig, _ *http.Client, language string) (STTClient, error) {
 			return newTinyASRSTT(language)
 		},
@@ -94,9 +99,14 @@ func sttProviderNamesForCanonical(providerType string) []string {
 	return nil
 }
 
+// Only advertise installed providers. Keep uninstalled types recognizable
+// so users can still load and change saved configurations.
 func sttProviderTypes() []string {
 	types := make([]string, 0, len(sttProviderDefinitions))
 	for _, definition := range sttProviderDefinitions {
+		if definition.available != nil && !definition.available() {
+			continue
+		}
 		types = append(types, definition.providerType)
 	}
 	return types

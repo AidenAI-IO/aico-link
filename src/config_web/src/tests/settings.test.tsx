@@ -161,6 +161,11 @@ it('saves only microphone sensitivity from the conversation page, defaulting to 
     { audio },
   );
   mount(<ConversationPage {...props} />);
+  expect(
+    screen.queryByRole('switch', {
+      name: 'Auto-Label Tappable Elements',
+    }),
+  ).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Microphone sensitivity Low' }));
   fireEvent.click(screen.getByRole('button', { name: 'Medium' }));
   await act(flush);

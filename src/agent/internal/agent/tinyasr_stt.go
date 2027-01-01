@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -38,14 +40,31 @@ func newTinyASRSTT(language string) (*tinyASRSTT, error) {
 	default:
 		return nil, fmt.Errorf("tinyasr: expected Simplified Chinese (zh), got %q", language)
 	}
+	helper, err := tinyASRHelper()
+	if err != nil {
+		return nil, err
+	}
+	return &tinyASRSTT{helper: helper}, nil
+}
+
+// Probe the optional bundle without starting a worker or loading the model.
+func tinyASRHelper() (string, error) {
 	helper, err := exec.LookPath("/usr/lib/aico/tinyasr_helper")
 	if err != nil {
 		helper, err = exec.LookPath("tinyasr_helper")
 		if err != nil {
-			return nil, fmt.Errorf("tinyasr: install tinyasr_helper and models/zh.tzf: %w", err)
+			return "", fmt.Errorf("tinyasr: tinyasr_helper not found; update the board firmware or select another STT provider")
 		}
 	}
-	return &tinyASRSTT{helper: helper}, nil
+	helper, err = filepath.EvalSymlinks(helper)
+	if err != nil {
+		return "", fmt.Errorf("tinyasr: resolve helper: %w", err)
+	}
+	model := filepath.Join(filepath.Dir(helper), "models", "zh.tzf")
+	if info, err := os.Stat(model); err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+		return "", fmt.Errorf("tinyasr: missing or invalid %s; install the complete TinyASR bundle or select another STT provider", model)
+	}
+	return helper, nil
 }
 
 func (*tinyASRSTT) Capabilities() STTCapabilities { return STTCapabilities{} }
