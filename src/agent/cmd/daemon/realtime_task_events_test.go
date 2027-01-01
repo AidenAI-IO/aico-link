@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"aico-agent/internal/agent"
@@ -740,7 +741,7 @@ func testLiveTaskDelivery(t *testing.T, provider string) {
 		}
 		switch provider {
 		case "qwen":
-			send("session.delegation.created", map[string]any{"delegation_id": "launch-id", "summary": "在当前设备上打开短信。"})
+			send("session.delegation.created", map[string]any{"event_id": "launch", "delegation_id": "launch-id", "summary": "在当前设备上打开短信。"})
 		case "openai":
 			send("session.delegation.created", map[string]any{"delegation": map[string]string{"id": "launch-id", "target": "client"}, "offset_ms": 4500})
 		}
@@ -1581,6 +1582,187 @@ func TestUserAgentMossRoutesCorrectionsAndCancellationInOrder(t *testing.T) {
 	apply()
 	if len(tasks.Active()) != 0 || len(d.byTask) != 0 || !d.closed["weather"] || !d.closed["note"] || !d.closed["both"] {
 		t.Fatalf("batch cancellation left active work or bindings: %+v, %+v", tasks.Active(), d.byTask)
+	}
+}
+
+func TestRealtimeTargetedDelegationOperations(t *testing.T) {
+	tasks := agenttask.NewManager(staticTaskRunner{})
+	defer tasks.Close()
+	tasks.Suspend()
+	original, err := tasks.Create("open Maps")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := tasks.Create("unrelated goal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := delegationTestModel{answer: func(string) string {
+		return `{"actions":[{"action":"update","task_id":"` + original.ID + `","task":"open Settings"}]}`
+	}}
+	cfg := agent.DefaultConfig()
+	cfg.ConfigDir = t.TempDir()
+	rt := agent.NewRuntimeWithDeps(cfg, model, nil, nil, agent.NewSkillIndex())
+	defer rt.Close()
+	session := &liveCommentarySession{pushes: make(chan string, 8)}
+	d := newRealtimeDelegations(session, realtimeVoiceToolExecutor{tasks: tasks, runtime: rt})
+	d.byTask[original.ID], d.seen["a"] = "a", true
+	ctx := t.Context()
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	correct := func(id, target string) {
+		d.enqueue(ctx, &wg, realtimevoice.Event{Kind: realtimevoice.EventDelegationCreated,
+			Delegation: &realtimevoice.Delegation{ID: id, TargetID: target, Objective: "open Settings"}})
+	}
+	checkReply := func(err error, want string) {
+		t.Helper()
+		if err != nil || len(session.pushes) != 1 {
+			t.Fatalf("expected one reply, got %d, err=%v", len(session.pushes), err)
+		}
+		if got := <-session.pushes; got != want {
+			t.Fatalf("got %s, want %s", got, want)
+		}
+	}
+	correct("b", "a")
+	result := <-d.results
+	if _, _, err := d.apply(&wg, result); err != nil || d.boundTaskID("b") != original.ID || d.boundTaskID("a") != "" {
+		t.Fatalf("correction did not take over the original task: %v, %v", d.byTask, err)
+	}
+	checkReply(d.replyToQuery(ctx, &realtimevoice.Delegation{ID: "get", TargetIDs: []string{}}),
+		`completed:get:{"a":"closed","b":"queued"}`)
+
+	// Withdraw both the in-flight correction and its queued successor.
+	// Even a decision already returned by the helper must be discarded.
+	correct("c", "b")
+	correct("d", "c")
+	result = <-d.results
+	checkReply(d.stopTargets(ctx, &wg, &realtimevoice.Delegation{ID: "stop", TargetIDs: []string{"d", "b", "missing"}}),
+		`failed:stop:{"b":"cancelled","d":"cancelled","missing":"no active task"}`)
+	if _, _, err := d.apply(&wg, result); err != nil || len(d.pending) != 0 {
+		t.Fatalf("withdrawn work still pending: %v", err)
+	}
+	stopped, _ := tasks.Query(original.ID)
+	if _, err := d.report(ctx, stopped, "en"); err != nil || len(session.pushes) != 0 {
+		t.Fatalf("unexpected second cancellation reply: %v", err)
+	}
+	checkReply(d.replyToQuery(ctx, &realtimevoice.Delegation{ID: "status", TargetIDs: []string{"b", "d"}}),
+		`completed:status:{"b":"cancelled","d":"cancelled"}`)
+	if active := tasks.Active(); len(active) != 1 || active[0].ID != other.ID || active[0].Prompt != other.Prompt {
+		t.Fatalf("changed unrelated work: %+v", active)
+	}
+}
+
+func TestRealtimeQueryAfterTaskEviction(t *testing.T) {
+	// Only the handoff remains in the queue after delivery and task eviction.
+	q, err := eventqueue.Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := agenttask.Task{
+		ID: "original", Status: agenttask.StatusCompleted,
+		Takeover: &agenttask.Takeover{Type: agenttask.TakeoverApproval, Instruction: "Approve?"},
+	}
+	payload, err := json.Marshal(agenttask.FinishedEvent{Task: task})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := q.Publish(eventqueue.Event{
+		ID: agenttask.TakeoverEventID(task.ID), Kind: agenttask.EventTakeover, Version: 1, Payload: payload,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tasks := agenttask.NewManager(staticTaskRunner{})
+	defer tasks.Close()
+	if err := tasks.SetDeliveryQueue(q); err != nil {
+		t.Fatal(err)
+	}
+	session := &delegationTestSession{}
+	d := newRealtimeDelegations(session, realtimeVoiceToolExecutor{tasks: tasks})
+	d.byTask[task.ID], d.seen["a"] = "a", true
+	if _, err := d.report(t.Context(), task, "en"); err != nil {
+		t.Fatal(err)
+	}
+	check := func(targets []string, want string) {
+		t.Helper()
+		if err := d.replyToQuery(t.Context(), &realtimevoice.Delegation{ID: "get", TargetIDs: targets}); err != nil || session.message != want {
+			t.Fatalf("query %v = %s, %v, want %s", targets, session.message, err, want)
+		}
+	}
+	check([]string{"a"}, `{"a":"waiting_for_user: Approve?"}`)
+	check([]string{"other"}, `{"other":"unknown"}`)
+	check([]string{}, `{"a":"waiting_for_user: Approve?"}`)
+	if _, err := tasks.ResolveTakeover(task.ID, agenttask.TakeoverReject, nil); err != nil {
+		t.Fatal(err)
+	}
+	check([]string{}, `{"a":"completed"}`)
+}
+
+func TestRealtimeTargetedStopWaitsForConfirmation(t *testing.T) {
+	for _, mode := range []string{"running", "timeout", "queued retry"} {
+		synctest.Test(t, func(t *testing.T) {
+			started, release := make(chan struct{}), make(chan struct{})
+			tasks := agenttask.NewManager(userAgentRunnerFunc(func(ctx context.Context, _ string) (string, error) {
+				close(started)
+				<-ctx.Done()
+				if mode == "timeout" {
+					<-release
+				}
+				return "", ctx.Err()
+			}))
+			defer tasks.Close()
+			defer close(release)
+			task, err := tasks.Create("check stock")
+			if err != nil {
+				t.Fatal(err)
+			}
+			<-started
+			var path string
+			if mode == "queued retry" {
+				// Keep the GUI busy so the stop targets a queued task. Block
+				// the first write of its cancellation, then allow the retry.
+				path = filepath.Join(t.TempDir(), "events.json")
+				q, err := eventqueue.Open(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := tasks.SetDeliveryQueue(q); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Mkdir(path, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				task, err = tasks.Create("open Maps")
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			session := &liveCommentarySession{pushes: make(chan string, 2)}
+			d := newRealtimeDelegations(session, realtimeVoiceToolExecutor{tasks: tasks})
+			d.byTask[task.ID] = "lookup"
+			var wg sync.WaitGroup
+			if err := d.stopTargets(t.Context(), &wg, &realtimevoice.Delegation{ID: "stop", TargetIDs: []string{"lookup"}}); err != nil {
+				t.Fatal(err)
+			}
+			if len(session.pushes) != 0 {
+				t.Fatalf("%s: replied before confirmation: %s", mode, <-session.pushes)
+			}
+			if mode == "queued retry" {
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := d.replyToStop(t.Context(), <-d.stopResults); err != nil {
+				t.Fatal(err)
+			}
+			wg.Wait()
+			want := `completed:stop:{"lookup":"cancelled"}`
+			if mode == "timeout" {
+				want = `failed:stop:{"lookup":"cancelling"}`
+			}
+			if got := <-session.pushes; got != want || len(session.pushes) != 0 {
+				t.Fatalf("%s: got %s, want a single reply %s", mode, got, want)
+			}
+		})
 	}
 }
 

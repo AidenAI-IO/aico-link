@@ -329,8 +329,24 @@ Qwen Live 分别发送输入和输出转写流，不提供明确的回复边界�
 静默间隔在本地划分回复。双工音频中的静音帧不会开启或延长回复。转写滞后时，Web UI
 会把先说的内容放在对应回复之前，而不会把后来的插话提前。适配器不会提交音频缓冲区
 或主动请求回复。文字消息通过 `session.item.create` 发送。
-Qwen 委派请求按 `event_id` 去重，补充信息可以在不改变
-`delegation_id` 的情况下更新现有任务。
+使用 `qwen-audio-3.1-live` 服务时，补充信息复用原有的
+`delegation_id`，因此客户端按 `event_id` 对请求去重。
+
+使用 `qwen-audio-4-live` 时，只要当前连接已受理过相同的 `event_id` 或
+`delegation_id`，客户端就会忽略重复的
+[操作](https://www.alibabacloud.com/help/en/model-studio/qwen-audio-live-server-events#session-delegation-created)。
+`session.delegation.update` 只修改、恢复或替换 `target_delegation_id` 指向的任务，
+即使该任务正在等待用户输入也是如此。后续进度和结果使用新的 ID 回传。
+
+`session.delegation.get` 必须提供 `target_delegation_ids` 数组。只有显式传入
+`[]` 才会查询本次会话中的所有任务。即使已完成的任务被移出历史记录，
+只要仍需用户响应，查询就会返回 `waiting_for_user`。
+`session.delegation.cancel` 必须使用 `target_delegation_id` 指定单个目标，
+或使用 `target_delegation_ids` 指定至少两个
+互不相同的目标，两个字段不能同时出现。适配器会忽略目标字段格式错误的请求。
+每次有效的查询或取消操作都以本次操作的 ID 接收一条 `session.commentary.append` 回执。
+同一批取消操作共用两秒的等待时间。排队任务的取消结果若未能写入，客户端会在此期间等待重试。
+只要有目标无法停止或超时仍未确认停止，回执就会包含 `error`。
 
 即使在文字会话中，双工推理也需要输入
 音频时钟持续推进。与 [Qwen Audio Agent 的接入方式](https://qwenaudio.github.io/qwen-audio-agent/zh/voice-frontends/qwen-audio-live)一样，
@@ -340,6 +356,27 @@ Qwen 委派请求按 `event_id` 去重，补充信息可以在不改变
 `session.commentary.append` 的 `event_id` 匹配 `session.commentary.appended`
 的 `client_event_id`。回执只表示 Qwen 已受理结果，不表示已播报。可对照回执的
 `start_ms` 和同一会话时间线上后续的 `Qwen Live output transcript` 日志。
+
+排查 Qwen Live 限流时，在设备上查看 Agent 日志。时间戳使用 UTC。
+
+```sh
+grep -E 'qwen_live_(upgrade_error|error|usage|closed)|session ended:' /userdata/agent/log/agent.log | tail -30
+```
+
+WebSocket 握手被拒绝时，`qwen_live_upgrade_error` 记录 HTTP 状态码以及服务端返回的
+重试和限流响应头。连接建立后，将 `qwen_live_error` 与原有的 `session ended`
+报错对照，查看服务端是否提供了 `error_code`、`error_param`、`error_metric` 和
+`error_limit`。可用会话、请求和事件 ID 与百炼侧记录核对。仅凭通用的
+`Throttling` 无法确定触发了哪项限制。
+
+收到首个用量快照时记录 `qwen_live_usage`，之后每分钟最多记录一次。
+报错和 `qwen_live_closed` 也会附上最近一次收到的累计用量及距今时间（如有）。
+仅在服务端提供时记录 `usage_*_tokens`。`context_usage_ratio` 表示上下文占用比例，
+`context_age_ms` 单独记录该样本距今的毫秒数。后缀为 `_60s` 的字段按秒统计当前连接
+最近一分钟的数据。音频传输时长包含上行补发的静音帧和播放前被滤除的下行静音帧。
+`sent_text_tokens_est_60s` 仅估算已发送的文字消息、任务进度和回传结果的 Token 数，
+`instructions_tokens_est` 单独估算初始指令。账号级 RPM、TPM 和并发数需在
+百炼侧按同一时间段核对。
 
 在同一个回复中，语音和工具或后台任务的执行可能重叠，因此实时指令要求一道结果声明
 门槛：在能体现实际结果的结果可用之前，模型只能确认自己正在处理请求；之后必须依据该
@@ -525,12 +562,15 @@ input_mode = "realtime"
 type = "qwen"
 api_key = "$DASHSCOPE_API_KEY"
 workspace_id = "ws-example"
-model = "qwen-audio-4.0-realtime-preview"
+model = "qwen-audio-4-live"
 voice = "zhixia"
 
 [voice_settings.realtime]
 provider = "qwen-main"
 ```
+
+省略 `model` 时，Qwen Live 默认使用 `qwen-audio-4-live`。如需继续使用原来的默认模型，
+请设置 `model = "qwen-audio-4.0-realtime-preview"`。
 
 提供商专用的凭据和路由字段属于
 `[voice_settings.realtime.providers.<name>]`；`[voice_settings.realtime]` 用于选择记录。

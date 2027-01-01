@@ -2928,6 +2928,10 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 			if err := tryInjectTaskUpdates(); err != nil {
 				return err
 			}
+		case stop := <-delegations.stopResults:
+			if err := delegations.replyToStop(ctx, stop); err != nil {
+				return markRealtimeProviderFailure(fmt.Errorf("report delegation cancellation: %w", err))
+			}
 		case result := <-delegations.results:
 			pending, callCtx := delegations.pending[0].Event, delegations.pending[0].ctx
 			endConversation, receipt, err := delegations.apply(&foregroundToolCalls, result)
@@ -3544,8 +3548,20 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 						map[string]string{"client_event_id": event.ItemID},
 						&streamcontract.Collaboration{Version: 1, ProviderSessionID: info.ID})
 				}
-			case realtimevoice.EventDelegationCreated, realtimevoice.EventDelegationCancel:
+			case realtimevoice.EventDelegationCreated, realtimevoice.EventDelegationGet, realtimevoice.EventDelegationCancel:
 				if !toolExecutor.clientDelegation || event.Delegation == nil || activeNotificationToken != "" || suppressedNotificationResponsePending || responseSuppressed {
+					continue
+				}
+				if event.Kind == realtimevoice.EventDelegationGet {
+					if err := delegations.replyToQuery(ctx, event.Delegation); err != nil {
+						return markRealtimeProviderFailure(fmt.Errorf("report delegation status: %w", err))
+					}
+					continue
+				}
+				if event.Kind == realtimevoice.EventDelegationCancel && len(event.Delegation.TargetIDs) > 0 {
+					if err := delegations.stopTargets(ctx, &foregroundToolCalls, event.Delegation); err != nil {
+						return markRealtimeProviderFailure(fmt.Errorf("report delegation cancellation: %w", err))
+					}
 					continue
 				}
 				event.Delegation.TurnID = currentTurnID

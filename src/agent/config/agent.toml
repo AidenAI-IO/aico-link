@@ -247,7 +247,8 @@ model = "gpt-5.5"
 type = "qwen"
 api_key = "$DASHSCOPE_API_KEY"
 workspace_id = "$DASHSCOPE_WORKSPACE_ID"
-# model = "qwen-audio-4.0-realtime-preview" # duplex; or qwen-audio-3.1-realtime-flash
+# model = "qwen-audio-4-live" # default, duplex
+# Other models: qwen-audio-4.0-realtime-preview (duplex), qwen-audio-3.1-realtime-flash
 # endpoint = "" # optional Live WebSocket gateway override
 # voice = "zhixia"
 

@@ -453,9 +453,27 @@ The adapter uses caption timestamps and quiet gaps to group local replies.
 Silent duplex audio does not start a reply or hold one open. When transcription
 lags, the Web UI places earlier speech above its reply without moving a later
 interruption above it. The adapter never commits audio or requests a response.
-Typed messages use `session.item.create`. Qwen delegation requests are
-deduplicated by `event_id`. A supplement
-can update an existing task without changing its `delegation_id`.
+Typed messages use `session.item.create`. For `qwen-audio-3.1-live`, the client
+deduplicates requests by `event_id` because supplements reuse the original
+`delegation_id`.
+
+With `qwen-audio-4-live`, the client ignores a repeated
+[operation](https://www.alibabacloud.com/help/en/model-studio/qwen-audio-live-server-events#session-delegation-created)
+if either `event_id` or `delegation_id` has already been accepted on this connection.
+A `session.delegation.update` revises, resumes or replaces only the task named
+by `target_delegation_id`, even when that task is waiting for user input.
+The new ID takes over its progress and result.
+
+A `session.delegation.get` requires a `target_delegation_ids` array. Only an
+explicit `[]` queries all tasks in the session. A pending handoff still reports
+`waiting_for_user` after the completed task leaves the task history.
+A `session.delegation.cancel` must specify either one `target_delegation_id`
+or at least two distinct IDs in `target_delegation_ids`. The adapter ignores
+malformed target fields.
+Each valid query or cancellation receives one `session.commentary.append`
+on its own ID. The shared two-second wait includes retries to record a
+queued task's cancellation. The reply includes `error` if any stop remains
+unconfirmed at the deadline or a target could not be stopped.
 
 Duplex inference needs a running input audio clock, even during a typed
 conversation. As in the [Qwen Audio Agent integration](https://qwenaudio.github.io/qwen-audio-agent/zh/voice-frontends/qwen-audio-live),
@@ -467,6 +485,31 @@ to the `client_event_id` of `session.commentary.appended` in `agent.log`.
 A receipt means Qwen accepted the result, not that it spoke. Compare the
 receipt's `start_ms` with subsequent `Qwen Live output transcript` entries
 on the session timeline.
+
+To investigate Qwen Live throttling, check the Agent log on the device.
+Timestamps are UTC.
+
+```sh
+grep -E 'qwen_live_(upgrade_error|error|usage|closed)|session ended:' /userdata/agent/log/agent.log | tail -30
+```
+
+`qwen_live_upgrade_error` records the HTTP status and any retry or rate
+limit headers on a rejected WebSocket upgrade. For an established connection,
+match `qwen_live_error` to the original `session ended` message. Check
+`error_code`, `error_param`, `error_metric` and `error_limit` when supplied.
+Use the session, request and event IDs to correlate the incident with
+Model Studio. A generic `Throttling` response alone cannot identify the limit.
+
+The first usage snapshot and at most one per minute thereafter appear as
+`qwen_live_usage`. Errors and `qwen_live_closed` also include the latest
+cumulative usage and its age, when available. `usage_*_tokens` appears only
+when supplied by the provider. `context_usage_ratio` measures context occupancy
+and has its own sample age, `context_age_ms`. The `_60s` fields cover the current
+connection in one-second buckets. Audio duration includes input clock fill
+and quiet output frames before playback filtering. `sent_text_tokens_est_60s`
+estimates only text items, progress and commentary sent to the provider.
+`instructions_tokens_est` covers the initial instructions separately.
+Check account-wide RPM, TPM and concurrency in Model Studio at the same time.
 
 Speech and tool or background-task execution can overlap in one response, so
 the realtime instructions require an outcome-claim gate: before a result showing
@@ -710,12 +753,15 @@ input_mode = "realtime"
 type = "qwen"
 api_key = "$DASHSCOPE_API_KEY"
 workspace_id = "ws-example"
-model = "qwen-audio-4.0-realtime-preview"
+model = "qwen-audio-4-live"
 voice = "zhixia"
 
 [voice_settings.realtime]
 provider = "qwen-main"
 ```
+
+If you omit `model`, Qwen Live uses `qwen-audio-4-live`. To keep the previous
+default, set `model = "qwen-audio-4.0-realtime-preview"`.
 
 Provider-specific credentials and routing fields belong under
 `[voice_settings.realtime.providers.<name>]`; `[voice_settings.realtime]` selects

@@ -240,7 +240,7 @@ func TestOpenAILiveAppendPreservesLongMultilingualResult(t *testing.T) {
 
 func TestTextOutputOnlyRequestsTextModality(t *testing.T) {
 	cfg := SessionConfig{TextOutputOnly: true}
-	for name, update := range map[string]any{"qwen": buildQwenLiveUpdate(cfg), "xai": buildXAISessionUpdate(cfg, "grok")} {
+	for name, update := range map[string]any{"qwen": qwenLiveProfiles[DefaultQwenLiveModel].sessionUpdate(cfg), "xai": buildXAISessionUpdate(cfg, "grok")} {
 		body, err := json.Marshal(update)
 		if err != nil || !strings.Contains(string(body), `odalities":["text"]`) {
 			t.Errorf("%s: text-only session still requests audio output: %s, %v", name, body, err)

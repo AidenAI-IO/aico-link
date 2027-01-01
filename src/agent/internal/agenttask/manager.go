@@ -932,9 +932,11 @@ func (m *Manager) CancelUnfinished(taskID string) (Task, error) {
 // ApplyTaskChanges stops selected unfinished tasks and optionally submits or
 // revises one goal. Check the whole plan before releasing any queue slots: a
 // stale target must not cancel half a batch, or let a queued target start.
+// Settle any named handoffs in the same transaction. New work always gets
+// its own task, even when another GUI Worker is active.
 // Returns the new/revised task, or the last cancelled task for a stop-only plan.
-func (m *Manager) ApplyTaskChanges(stopIDs []string, updateID string, next *Request) (Task, error) {
-	return m.applyTaskChanges(stopIDs, updateID, next, submitNew)
+func (m *Manager) ApplyTaskChanges(stopIDs []string, updateID string, next *Request, settled ...string) (Task, error) {
+	return m.applyTaskChanges(stopIDs, updateID, next, submitNew, settled...)
 }
 
 // ApplyDelegation uses the current GUI Worker for additional Realtime goals.

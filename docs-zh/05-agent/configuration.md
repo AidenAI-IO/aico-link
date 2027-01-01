@@ -789,7 +789,8 @@ SkillOpt 样本分类器（`--sample-classifier typesafe`）可以离线使用 J
 | `input_audio_format` / `output_audio_format` | `pcm` | 实时语音 API 接受的音频格式。 |
 
 原有 `qwen` 记录现使用 [Qwen Live](https://help.aliyun.com/zh/model-studio/qwen-audio-live-api-reference)。
-下次保存会清除已知的旧版默认模型、音色及 Qwen 轮次检测设置。请检查自定义模型、音色和网关是否兼容 Live。
+保存配置时，系统会保留显式指定的 4.0 Realtime Preview 和 3.1 Realtime Flash 模型，清除已废弃的 Qwen 轮次检测设置
+以及 Live 之前的旧版默认模型和音色。请检查自定义模型、音色和网关是否兼容 Live。
 缺少有效的业务空间 ID 且未指定自定义接入地址时，自动模式会跳过 Qwen。
 
 ## `[voice_settings.realtime.providers.<name>]`
@@ -801,7 +802,7 @@ SkillOpt 样本分类器（`--sample-classifier typesafe`）可以离线使用 J
 type = "qwen"
 api_key = "$DASHSCOPE_API_KEY"
 workspace_id = "ws-example"
-model = "qwen-audio-4.0-realtime-preview"
+model = "qwen-audio-4-live"
 voice = "zhixia"
 
 [voice_settings.realtime.providers.speko-main]
@@ -924,7 +925,7 @@ Realtime 不支持内容审核，因此 OpenRouter 会跳过对该账号要求�
 | `type` | 全部 | 适配器类型：`qwen`、`speko`、`openai`、`openrouter`、`gemini`、`xai`、`moss`、`volcengine` 或 `stepfun`。 |
 | `api_key` | 全部 | 提供商凭据；支持 `$ENV_VAR` 展开。对于 Gemini Vertex，这里是 OAuth access token。 |
 | `model` / `voice` | 全部 | 提供商特定的模型和音色。Speko 要求显式指定模型；音色可以留空，以使用所选上游的默认值。Moss Live 使用其默认人设，忽略 `voice`。 |
-| `model` / `voice` | Qwen Live | 前台语音模型为 `qwen-audio-4.0-realtime-preview`（默认，双工）或 `qwen-audio-3.1-realtime-flash`。适配器默认音色为 `zhixia`。URL 始终选择 `qwen-audio-3.1-live` 服务。 |
+| `model` / `voice` | Qwen Live | 默认模型 `qwen-audio-4-live` 使用同名服务及其 `beta` 前台模型，启用双工音频。`qwen-audio-4.0-realtime-preview`（双工）和 `qwen-audio-3.1-realtime-flash` 使用 `qwen-audio-3.1-live` 服务。默认音色为 `zhixia`。适配器会在连接前拒绝未知模型。若设置了自定义 `endpoint`，则会将未知模型作为 3.1 服务的前台模型传给该端点。 |
 | `workspace_id` / `region` | Qwen Live | 未通过 `endpoint` 指定路由时，必须填写北京地域的业务空间 ID。地域可留空或填 `cn-beijing`。 |
 | `auth_mode` | Gemini | `api_key`（默认）表示使用 Gemini Developer API，`vertex` 表示使用 Vertex OAuth。 |
 | `project_id` / `location` | Gemini Vertex | 必填的 Google Cloud 项目和 Vertex 区域，例如 `us-central1`。 |
