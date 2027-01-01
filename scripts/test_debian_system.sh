@@ -167,6 +167,31 @@ if grep -Eq '^(net-tools|dhcpcd|dhcpcd-base|isc-dhcp-client|flash-kernel|initram
 fi
 grep -q 'Pin-Priority: -1' "${SYSTEM_DIR}/aico-production.pref"
 
+# Exercise the final image audit on the actual ARM pair. Stub only the
+# platform library names: the host running this test need not have armhf libc.
+(
+    source <(sed -n '/^audit_elf_closure() {$/,/^}$/p' "${SYSTEM_DIR}/container-audit-images.sh")
+    OUTPUT_DIR=${TEST_ROOT}/elf-audit
+    ROOTFS_MOUNT=${OUTPUT_DIR}/rootfs
+    runtime=${ROOTFS_MOUNT}/usr/lib/aico
+    mkdir -p "${runtime}" "${ROOTFS_MOUNT}/lib"
+    cp "${REPO_ROOT}/assets/business/tinyasr/"{tinyasr_helper,librknnmrt.so} "${runtime}/"
+    while read -r soname; do
+        [ "${soname}" = librknnmrt.so ] || touch "${ROOTFS_MOUNT}/lib/${soname}"
+    done < <(readelf -dW "${runtime}/"{tinyasr_helper,librknnmrt.so} |
+        sed -n 's/.*(NEEDED).*[[]\([^]]*\)[]].*/\1/p')
+    audit_elf_closure
+    mv "${runtime}/tinyasr_helper" "${runtime}/other_helper"
+    if (audit_elf_closure) >"${OUTPUT_DIR}/error" 2>&1; then
+        fail 'image audit accepted $ORIGIN for an unrelated executable'
+    fi
+    mv "${runtime}/other_helper" "${runtime}/tinyasr_helper"
+    mv "${runtime}/librknnmrt.so" "${ROOTFS_MOUNT}/lib/"
+    if (audit_elf_closure) >"${OUTPUT_DIR}/error" 2>&1; then
+        fail "image audit accepted a misplaced TinyASR runtime"
+    fi
+)
+
 # Exercise the image audit against an enabled PAM stack and broken variants.
 # Merely having libpam-systemd in the package manifest is not sufficient.
 source <(sed -n '/^audit_login_sessions() {$/,/^}$/p' \
