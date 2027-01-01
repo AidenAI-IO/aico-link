@@ -304,6 +304,10 @@ struct rwnx_vif {
 	struct rwnx_key key[6];
 	unsigned long drv_flags;
 	atomic_t drv_conn_state;
+	/* Kept outside the mode-specific union for the netdev's lifetime. */
+	struct delayed_work neigh_work;
+	unsigned long neigh_cutoff;
+	u8 arp_retries_left;
 	u8 drv_vif_index; /* Identifier of the VIF in driver */
 	u8 vif_index; /* Identifier of the station in FW */
 	u8 ch_index; /* Channel context identifier */

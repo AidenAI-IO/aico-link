@@ -375,11 +375,28 @@ seconds of carrier loss.
 Carrier loss also clears dynamic neighbour entries. If Linux tries to resolve
 the gateway during a handover, the first probe can miss the AP and leave
 traffic queued until the next retry. When the new AP's controlled port is
-authorized, the AIC8800 station driver sends an extra ARP or IPv6 neighbour
-solicitation for up to eight unresolved neighbours with traffic already queued
-at association. The kernel keeps its regular retry timers and probe limits.
-This works with WPA2-PSK without 802.11r. It does not shorten radio association
-or prevent packet loss on a weak link.
+first authorized, the AIC8800 station driver immediately requests an extra
+ARP or IPv6 neighbour solicitation for up to eight unresolved neighbours
+with traffic already queued at association. The kernel keeps its regular
+retry timers and probe limits. This works with WPA2-PSK without 802.11r.
+It cannot shorten radio association or guarantee immediate AP forwarding.
+
+For development tests, the `roam_arp_retry` module parameter (off by
+default) enables additional IPv4 ARP requests after the first probe.
+The driver checks pending entries every 30 ms plus scheduling delay.
+All entries share a budget of nine additional requests per association.
+Retries stop when no entries qualify, the connection changes or 500 ms
+have elapsed since association. The driver retains no neighbour addresses
+across the handover. IPv6 and radio calibration stay unchanged. Compare
+both settings on the same board, allowing the link to settle between
+trials. The setting resets on module reload.
+
+```bash
+cat /sys/module/aic8800_fdrv/parameters/roam_arp_retry
+echo Y | sudo tee /sys/module/aic8800_fdrv/parameters/roam_arp_retry
+# After the test, restore the default.
+echo N | sudo tee /sys/module/aic8800_fdrv/parameters/roam_arp_retry
+```
 
 On Linux 5.10 the driver keeps the requested channels and SSID when
 scanning for one BSSID. It matches the BSSID in the host driver because
@@ -394,7 +411,7 @@ guarantee that the data path works.
 
 To check recovery, run these commands in separate terminals during a roam.
 Compare the last gateway reply before carrier loss with the first one after
-recovery. The kernel log records how many extra probes the driver requested.
+recovery. The kernel log counts only the probes requested at authorization.
 
 ```bash
 sudo ping -I wlan0 -D -O -i 0.05 -c 400 <wifi-gateway>

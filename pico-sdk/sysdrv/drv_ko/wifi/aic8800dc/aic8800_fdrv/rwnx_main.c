@@ -68,6 +68,8 @@
 
 extern char country_code[];
 
+static void rwnx_neigh_work(struct work_struct *work);
+
 #define RWNX_HT_CAPABILITIES                                                   \
 	{                                                                      \
 		.ht_supported   = true,                                     \
@@ -1198,6 +1200,7 @@ static int rwnx_close(struct net_device *dev)
 
 	RWNX_DBG(RWNX_FN_ENTRY_STR);
 
+	cancel_delayed_work_sync(&rwnx_vif->neigh_work);
 	test_counter = waiting_counter;
 	while (atomic_read(&rwnx_vif->drv_conn_state) ==
 		       (int)RWNX_DRV_STATUS_DISCONNECTING ||
@@ -1616,6 +1619,7 @@ static struct rwnx_vif *rwnx_interface_add(struct rwnx_hw *rwnx_hw,
 	vif->wdev.wiphy = rwnx_hw->wiphy;
 	vif->rwnx_hw = rwnx_hw;
 	vif->ndev = ndev;
+	INIT_DELAYED_WORK(&vif->neigh_work, rwnx_neigh_work);
 	vif->drv_vif_index = vif_idx;
 	SET_NETDEV_DEV(ndev, wiphy_dev(vif->wdev.wiphy));
 	vif->wdev.netdev = ndev;
@@ -2059,6 +2063,7 @@ static int rwnx_cfg80211_change_iface(struct wiphy *wiphy,
 	}
 #endif
 
+	cancel_delayed_work_sync(&vif->neigh_work);
 	// Reset to default case (i.e. not monitor)
 	dev->type = ARPHRD_ETHER;
 	dev->netdev_ops = &rwnx_netdev_ops;
@@ -3267,6 +3272,14 @@ void apm_probe_sta_work_process(struct work_struct *work)
 	rwnx_vif->sta_probe.probe_id++;
 }
 
+/* Opt in while testing on D80 networks with slow post-roam ARP. */
+static bool roam_arp_retry;
+module_param(roam_arp_retry, bool, 0644);
+MODULE_PARM_DESC(roam_arp_retry, "Retry pending ARP after station authorization");
+
+#define RWNX_ARP_RETRY_MS 30
+#define RWNX_ARP_RETRY_BUDGET 9
+
 struct rwnx_neigh_retry {
 	struct net_device *dev;
 	unsigned long associated_at;
@@ -3296,20 +3309,24 @@ static void rwnx_collect_pending_neigh(struct neighbour *n, void *data)
 	read_unlock(&n->lock);
 }
 
-static void rwnx_retry_link_neighbours(struct rwnx_vif *vif)
+static unsigned int rwnx_probe_link_neighbours(struct rwnx_vif *vif,
+					       unsigned long cutoff,
+					       bool initial)
 {
 	struct rwnx_neigh_retry retry = {
 		.dev = vif->ndev,
-		/* Only the first port authorization after association qualifies. */
-		.associated_at = xchg(&vif->sta.associated_at, 0UL),
+		.associated_at = cutoff,
 	};
-	unsigned int i, probes = 0;
+	unsigned int i, arp_count, probes = 0, arp_probes = 0;
 
-	if (!retry.associated_at || !netif_carrier_ok(vif->ndev))
-		return;
+	if (!cutoff || cutoff != READ_ONCE(vif->sta.associated_at) ||
+	    !netif_carrier_ok(vif->ndev))
+		return 0;
 	neigh_for_each(&arp_tbl, rwnx_collect_pending_neigh, &retry);
+	arp_count = retry.count;
 #if IS_BUILTIN(CONFIG_IPV6)
-	neigh_for_each(&nd_tbl, rwnx_collect_pending_neigh, &retry);
+	if (initial)
+		neigh_for_each(&nd_tbl, rwnx_collect_pending_neigh, &retry);
 #endif
 
 	/* Use the protocol's normal source address selection. Keep the
@@ -3318,15 +3335,62 @@ static void rwnx_retry_link_neighbours(struct rwnx_vif *vif)
 	for (i = 0; i < retry.count; i++) {
 		struct neighbour *n = retry.pending[i];
 
-		if (READ_ONCE(n->nud_state) == NUD_INCOMPLETE) {
+		if ((initial || probes < vif->arp_retries_left) &&
+		    READ_ONCE(n->nud_state) == NUD_INCOMPLETE &&
+		    READ_ONCE(vif->sta.associated_at) == cutoff) {
 			n->ops->solicit(n, NULL);
 			probes++;
+			if (i < arp_count)
+				arp_probes++;
 		}
 		neigh_release(n);
 	}
-	if (probes)
+	if (initial && probes)
 		netdev_info(vif->ndev, "neighbour probes after association: %u\n",
 			    probes);
+	return arp_probes;
+}
+
+/* Limit the total number of extra requests across all IPv4 neighbours.
+ * Never carry a neighbour reference, a MAC address or an skb across a delay.
+ */
+static void rwnx_neigh_work(struct work_struct *work)
+{
+	struct rwnx_vif *vif = container_of(to_delayed_work(work),
+					    struct rwnx_vif, neigh_work);
+	unsigned long cutoff = vif->neigh_cutoff;
+	unsigned int probes;
+
+	if (!READ_ONCE(roam_arp_retry) ||
+	    time_after_eq(jiffies, cutoff + msecs_to_jiffies(500)) ||
+	    atomic_read(&vif->drv_conn_state) != RWNX_DRV_STATUS_CONNECTED)
+		return;
+	probes = rwnx_probe_link_neighbours(vif, cutoff, false);
+	vif->arp_retries_left -= probes;
+	if (probes && vif->arp_retries_left)
+		schedule_delayed_work(&vif->neigh_work,
+				      msecs_to_jiffies(RWNX_ARP_RETRY_MS));
+}
+
+static void rwnx_retry_link_neighbours(struct rwnx_vif *vif,
+				       unsigned long cutoff)
+{
+	unsigned int probes;
+
+	/* Only the first authorization for this association qualifies.
+	 * RX owns associated_at. Never overwrite an intervening disconnect
+	 * or let an old worker pick up the next association's timestamp.
+	 */
+	if (!cutoff || cutoff == vif->neigh_cutoff)
+		return;
+	cancel_delayed_work_sync(&vif->neigh_work);
+	vif->neigh_cutoff = cutoff;
+	probes = rwnx_probe_link_neighbours(vif, cutoff, true);
+	if (probes && READ_ONCE(roam_arp_retry)) {
+		vif->arp_retries_left = RWNX_ARP_RETRY_BUDGET;
+		schedule_delayed_work(&vif->neigh_work,
+				      msecs_to_jiffies(RWNX_ARP_RETRY_MS));
+	}
 }
 
 /**
@@ -3465,12 +3529,19 @@ static int rwnx_cfg80211_change_station(struct wiphy *wiphy,
 
 	if (params->sta_flags_mask & BIT(NL80211_STA_FLAG_AUTHORIZED)) {
 		bool opened = params->sta_flags_set & BIT(NL80211_STA_FLAG_AUTHORIZED);
+		unsigned long cutoff = 0;
 		int ret;
 
+		if (opened && vif->wdev.iftype == NL80211_IFTYPE_STATION)
+			cutoff = READ_ONCE(vif->sta.associated_at);
 		ret = rwnx_send_me_set_control_port_req(rwnx_hw, opened, sta->sta_idx);
-		if (!ret && opened && vif->wdev.iftype == NL80211_IFTYPE_STATION &&
-		    sta == vif->sta.ap)
-			rwnx_retry_link_neighbours(vif);
+		if (!ret && vif->wdev.iftype == NL80211_IFTYPE_STATION &&
+		    sta == vif->sta.ap) {
+			if (opened)
+				rwnx_retry_link_neighbours(vif, cutoff);
+			else
+				cancel_delayed_work_sync(&vif->neigh_work);
+		}
 	}
 
 	if (RWNX_VIF_TYPE(vif) == NL80211_IFTYPE_MESH_POINT) {

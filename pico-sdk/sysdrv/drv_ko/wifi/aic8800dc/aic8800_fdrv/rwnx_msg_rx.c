@@ -1162,6 +1162,7 @@ static inline int rwnx_rx_sm_disconnect_ind(struct rwnx_hw *rwnx_hw,
 		return 0;
 	dev = rwnx_vif->ndev;
 
+	WRITE_ONCE(rwnx_vif->sta.associated_at, 0UL);
 	if (rwnx_vif->sta.is_roam == false) {
 		rwnx_cfg80211_unlink_bss(rwnx_hw, rwnx_vif);
 	} else {
