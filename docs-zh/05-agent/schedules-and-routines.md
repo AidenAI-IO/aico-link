@@ -8,6 +8,8 @@ Agent 的 `schedule` 工具用于创建一次性任务和重复执行的例行�
 
 如果用户要求创建多个提醒、同时处理其他工作，或任务范围不明确，Worker 会按正常流程继续执行。用户修改目标或同轮还有未执行的工具调用时，Worker 也会继续处理。保存请求被拒绝后可以纠正。该标记只用于委派，不改变 `schedule` 工具接口。
 
+如果后台 Worker 只保存了一个一次性任务，完成时却没有生成创建回执，可在 Agent 日志中查找 `schedule_receipt_missing`。该事件将创建者的 `task_id` 与已保存任务的 `routine_id` 关联起来。INFO 级别的 `reason=missing_scope` 表示 Worker 未收到 `single_schedule` 标记。WARN 级别的 `reason=missing_receipt` 表示 Worker 收到了标记却未生成回执。自检会跳过混合任务、有未执行工具调用的任务和目标发生变化的任务。自检日志不包含任务正文或答案，也不改变交付流程。
+
 ## 工具接口
 
 创建任务前，先用 `action: "list"` 检查是否已有相关任务。该工具接受以下操作：

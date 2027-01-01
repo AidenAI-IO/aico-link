@@ -699,6 +699,9 @@ func (l *AgentLoop) runIteration(ctx context.Context, iteration int, callOptions
 		l.verifyOnly = true
 	}
 	name := toolExecution.Call.Spec.Name
+	if l.Profile.Worker && (unexecuted > 0 || (name != "schedule" && name != toolFinish)) {
+		agenttask.ExcludeFromScheduleReceiptCheck(ctx)
+	}
 	// Evaluate the raw device frame before assembling the model's screenshot caption.
 	var decision TerminationDecision
 	if reviewRejected {

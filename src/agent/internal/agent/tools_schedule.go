@@ -199,6 +199,15 @@ func (t *ScheduleTool) Call(ctx context.Context, input string) (string, error) {
 	default:
 		return "", errors.New("action must be create, list, update, pause, resume, stop, or cancel")
 	}
+	// Listing schedules is part of setting a reminder. Other mutations
+	// make a missing setup receipt ambiguous.
+	if saved, ok := result.(routines.Routine); ok {
+		if args.Action == "create" && saved.IntervalS == 0 {
+			agenttask.RecordOneShotCreation(ctx, saved.ID)
+		} else {
+			agenttask.ExcludeFromScheduleReceiptCheck(ctx)
+		}
+	}
 	_, timerErr := t.manager.List()
 	return encodeToolJSON(map[string]any{"result": result, "timer_error": timerErr})
 }

@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"aico-agent/internal/eventqueue"
+	"aico-agent/internal/logging"
 	"aico-agent/internal/stream"
 )
 
@@ -109,6 +110,46 @@ func RecordScheduleReceipt(ctx context.Context, receipt ScheduleReceipt) {
 	if dest, ok := ctx.Value(scheduleReceiptKey{}).(*ScheduleReceipt); ok {
 		*dest = receipt
 	}
+}
+
+type scheduleCheckKey struct{}
+
+// Observe saves independently of the delegation scope. The ID is diagnostic
+// only and never becomes part of the task or the delivery payload.
+type scheduleCheck struct {
+	routineID string
+	excluded  bool
+}
+
+func RecordOneShotCreation(ctx context.Context, routineID string) {
+	if check, ok := ctx.Value(scheduleCheckKey{}).(*scheduleCheck); ok {
+		if check.routineID != "" {
+			check.excluded = true
+		}
+		check.routineID = routineID
+	}
+}
+
+// A mixed goal may legitimately finish without a setup receipt.
+func ExcludeFromScheduleReceiptCheck(ctx context.Context) {
+	if check, ok := ctx.Value(scheduleCheckKey{}).(*scheduleCheck); ok {
+		check.excluded = true
+	}
+}
+
+func (check *scheduleCheck) report(task Task, singleSchedule bool) {
+	if check.routineID == "" || check.excluded || task.ScheduleReceipt != nil || task.GoalRevision != 1 || task.Takeover != nil {
+		return
+	}
+	level, scope, reason := logging.Info, "unspecified", "missing_scope"
+	if singleSchedule {
+		level, scope, reason = logging.Warn, "single_schedule", "missing_receipt"
+	}
+	_ = logging.LogEvent(level, "agent", "tasks", "schedule_receipt_missing",
+		logging.Field{Key: "task_id", Value: task.ID},
+		logging.Field{Key: "routine_id", Value: check.routineID},
+		logging.Field{Key: "scope", Value: scope},
+		logging.Field{Key: "reason", Value: reason})
 }
 
 type Task struct {
@@ -1547,6 +1588,10 @@ func (m *Manager) runTask(taskID string) {
 		if task.SingleSchedule {
 			runCtx = context.WithValue(runCtx, scheduleReceiptKey{}, &receipt)
 		}
+		var check scheduleCheck
+		if task.Kind == KindBackground && !task.Silent && task.Resume == nil {
+			runCtx = context.WithValue(runCtx, scheduleCheckKey{}, &check)
+		}
 		result, err := runner.Run(runCtx, task, prompt)
 		cancel()
 
@@ -1592,6 +1637,7 @@ func (m *Manager) runTask(taskID string) {
 		if !receipt.RunAt.IsZero() {
 			item.task.ScheduleReceipt = &receipt
 		}
+		check.report(item.task, task.SingleSchedule)
 		m.finishLocked(item, StatusCompleted, limitText(result, maxResultRunes), "")
 		m.mu.Unlock()
 		return

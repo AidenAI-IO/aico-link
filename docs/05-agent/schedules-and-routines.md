@@ -19,6 +19,14 @@ immediate work, or unclear scope. A goal change or an unexecuted tool call
 also keeps the Worker running. A rejected save can be corrected. The scope
 belongs to the delegation and does not change the `schedule` tool interface.
 
+If a background Worker saves a single one-off schedule and finishes without
+a setup receipt, look for `schedule_receipt_missing` in the Agent log. The
+event links the creator's `task_id` to the saved `routine_id`. INFO with
+`reason=missing_scope` means the Worker received no `single_schedule` flag.
+WARN with `reason=missing_receipt` means the Worker received the flag but
+produced no receipt. The check skips mixed work, skipped tool calls and
+goal changes. It records no task text or answers and leaves delivery unchanged.
+
 ## Tool interface
 
 Use `action: "list"` before creating a task to check for existing work. The

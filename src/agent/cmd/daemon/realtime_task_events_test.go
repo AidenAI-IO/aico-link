@@ -71,9 +71,10 @@ func TestRealtimeScheduleDelegation(t *testing.T) {
 			cfg.ConfigDir = t.TempDir()
 			rt := agent.NewRuntimeWithDeps(cfg, model, nil, agent.NewBuiltinToolSetFromConfig(cfg, agent.ProxyConfig{}), agent.NewSkillIndex())
 			defer rt.Close()
+			due := time.Now().Add(30 * time.Second)
 			tasks := agenttask.NewManager(fnTaskRunner(func(ctx context.Context, task agenttask.Task, _ string) (string, error) {
 				if task.SingleSchedule {
-					agenttask.RecordScheduleReceipt(ctx, agenttask.ScheduleReceipt{RunAt: time.Now().Add(30 * time.Second), TimerConfirmed: true})
+					agenttask.RecordScheduleReceipt(ctx, agenttask.ScheduleReceipt{RunAt: due, TimerConfirmed: true})
 					return "Reminder set.", nil
 				}
 				return "Ordinary result.", nil
@@ -95,7 +96,8 @@ func TestRealtimeScheduleDelegation(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			q, err := eventqueue.Open("")
+			path := filepath.Join(cfg.ConfigDir, "events.json")
+			q, err := eventqueue.Open(path)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -105,10 +107,22 @@ func TestRealtimeScheduleDelegation(t *testing.T) {
 			if _, err := tasks.Wait(ctx, task.ID); err != nil {
 				t.Fatal(err)
 			}
+			// Replay the persisted update without the original delegation scope.
+			tasks.Suspend()
+			reopened, err := eventqueue.Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := tasks.SetDeliveryQueue(reopened); err != nil {
+				t.Fatal(err)
+			}
 			batch := newRealtimeTaskEvents(tasks)
 			updates := batch.pending()
-			if len(updates) != 1 || (updates[0].ScheduleReceipt != nil) != tc.wantReceipt {
+			if len(updates) != 1 || updates[0].ID != task.ID || (updates[0].ScheduleReceipt != nil) != tc.wantReceipt {
 				t.Fatalf("updates=%+v", updates)
+			}
+			if receipt := updates[0].ScheduleReceipt; receipt != nil && (!receipt.TimerConfirmed || !receipt.RunAt.Equal(due)) {
+				t.Fatalf("replayed receipt=%+v, expected a confirmed timer for %v", receipt, due)
 			}
 			message := formatRealtimeTaskUpdates(tasks, updates, nil)
 			if !strings.Contains(message, updates[0].Result) || strings.Contains(message, "QA1895AC") == tc.wantReceipt || strings.Contains(message, "product of 674") == tc.wantReceipt {

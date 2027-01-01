@@ -20,6 +20,7 @@ import (
 	"aico-agent/internal/agent/messages"
 	"aico-agent/internal/agenttask"
 	"aico-agent/internal/eventqueue"
+	"aico-agent/internal/logging"
 	"aico-agent/internal/routines"
 	"aico-agent/internal/useragent"
 	"github.com/tmc/langchaingo/llms"
@@ -933,6 +934,51 @@ func TestUserAgentOneShotScheduleDelivery(t *testing.T) {
 	}
 }
 
+func runScheduleWorker(t *testing.T, r *Runtime, req agenttask.Request) (agenttask.Task, []string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	var logs strings.Builder
+	restore := logging.SetOutput(&logs)
+	tasks := r.TaskManager()
+	task, err := tasks.Submit(req)
+	if err == nil {
+		task, err = tasks.Wait(ctx, task.ID)
+	}
+	restore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var checks []string
+	for line := range strings.Lines(logs.String()) {
+		if strings.Contains(line, " schedule_receipt_missing ") {
+			checks = append(checks, line)
+		}
+	}
+	return task, checks
+}
+
+func TestUserAgentOneShotScheduleReceiptCheck(t *testing.T) {
+	const answer = "Setup complete."
+	model := &scriptedModel{responses: []*llms.ContentResponse{
+		toolCallResponse("list", "schedule", `{"action":"list"}`),
+		toolCallResponse("create", "schedule", `{"action":"create","kind":"background","task":"Private reminder","delay_s":30}`),
+		contentResponse(answer),
+	}}
+	r, manager, _ := newScheduleWorkerTest(t, model, &ToolSet{tools: map[string]langtools.Tool{}}, &scheduleTestMCU{})
+	task, checks := runScheduleWorker(t, r, r.BackgroundWorkerRequest("Set a private reminder."))
+	items, _ := manager.List()
+	if len(items) != 1 || task.Result != answer || task.ScheduleReceipt != nil {
+		t.Fatalf("task=%+v schedules=%+v", task, items)
+	}
+	if len(checks) != 1 || !strings.Contains(checks[0], "task_id="+task.ID) ||
+		!strings.Contains(checks[0], "routine_id="+items[0].ID) ||
+		!strings.Contains(checks[0], "scope=unspecified") || !strings.Contains(checks[0], "reason=missing_scope") ||
+		strings.Contains(checks[0], items[0].Task) || strings.Contains(checks[0], task.Prompt) || strings.Contains(checks[0], answer) {
+		t.Fatalf("unexpected receipt diagnostics: %q", checks)
+	}
+}
+
 func TestUserAgentOneShotScheduleUnconfirmed(t *testing.T) {
 	model := &scriptedModel{responses: []*llms.ContentResponse{
 		// Missing kind must allow the Worker to correct the rejected call.
@@ -942,14 +988,10 @@ func TestUserAgentOneShotScheduleUnconfirmed(t *testing.T) {
 	r, manager, _ := newScheduleWorkerTest(t, model, &ToolSet{tools: map[string]langtools.Tool{}}, &scheduleTestMCU{armErr: errors.New("MCU timeout")})
 	req := r.BackgroundWorkerRequest("Set one reminder.")
 	req.SingleSchedule = true
-	task, err := r.TaskManager().Submit(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	done, err := r.TaskManager().Wait(t.Context(), task.ID)
+	done, checks := runScheduleWorker(t, r, req)
 	items, _ := manager.List()
-	if err != nil || len(items) != 1 || done.ScheduleReceipt == nil || done.ScheduleReceipt.TimerConfirmed || !strings.Contains(done.Result, "couldn't confirm") {
-		t.Fatalf("result=%+v err=%v schedules=%+v", done, err, items)
+	if len(checks) != 0 || len(items) != 1 || done.ScheduleReceipt == nil || done.ScheduleReceipt.TimerConfirmed || !strings.Contains(done.Result, "couldn't confirm") {
+		t.Fatalf("result=%+v checks=%q schedules=%+v", done, checks, items)
 	}
 }
 
@@ -966,6 +1008,7 @@ func TestUserAgentOneShotScheduleOtherWork(t *testing.T) {
 		{"two reminders", "Set two reminders.", "Both set.", false, false, []*llms.ContentResponse{first, second}},
 		// The loop runs just one call per turn. The next turn retries the skipped call.
 		{"parallel calls", "Set two reminders.", "Both set.", true, false, []*llms.ContentResponse{both, second}},
+		{"skipped sibling", "Set two reminders.", "Only one set.", true, false, []*llms.ContentResponse{both}},
 		{"lookup after", "Set a reminder and check the weather.", "Set. It is sunny.", false, false, []*llms.ContentResponse{first, weather}},
 		{"lookup before", "Check the weather and set a reminder.", "It is sunny. Reminder set.", true, false, []*llms.ContentResponse{weather, first}},
 		{"updated goal", "Set a reminder.", "Both set. It is sunny.", true, true, []*llms.ContentResponse{first, second, weather}},
@@ -976,8 +1019,9 @@ func TestUserAgentOneShotScheduleOtherWork(t *testing.T) {
 			r, manager, _ := newScheduleWorkerTest(t, model, tools, &scheduleTestMCU{})
 			req := r.BackgroundWorkerRequest(tc.goal)
 			req.SingleSchedule = tc.single
-			run := RunRequest{Input: req.Prompt, Worker: &req}
+			var answer string
 			if tc.steer {
+				run := RunRequest{Input: req.Prompt, Worker: &req}
 				var sent bool
 				run.FinalSteerProvider = func(context.Context) (RunSteerMessage, bool) {
 					if sent {
@@ -986,11 +1030,21 @@ func TestUserAgentOneShotScheduleOtherWork(t *testing.T) {
 					sent = true
 					return RunSteerMessage{Content: "Also set a second reminder and check the weather.", Timestamp: time.Now()}, true
 				}
+				result, err := r.RunWorker(t.Context(), "mixed", run)
+				if err != nil {
+					t.Fatal(err)
+				}
+				answer = result.Output
+			} else {
+				done, checks := runScheduleWorker(t, r, req)
+				if len(checks) != 0 || done.ScheduleReceipt != nil {
+					t.Fatalf("unexpected receipt or diagnostic: %+v %q", done, checks)
+				}
+				answer = done.Result
 			}
-			result, err := r.RunWorker(t.Context(), "mixed", run)
 			items, _ := manager.List()
-			if err != nil || result.Output != tc.answer {
-				t.Fatalf("result=%q err=%v schedules=%+v", result.Output, err, items)
+			if answer != tc.answer {
+				t.Fatalf("result=%q schedules=%+v", answer, items)
 			}
 			if slices.Contains(tc.calls, weather) && !runtimeModelCallToolResponseContains(model.messages[len(model.messages)-1], "sunny") {
 				t.Fatal("missing weather observation")
