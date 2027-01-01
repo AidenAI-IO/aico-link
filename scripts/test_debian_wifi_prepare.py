@@ -86,6 +86,7 @@ if module == os.environ.get("FAIL_MODULE"):
     sys.exit(1)
 (root / "sys/module" / module).mkdir(parents=True, exist_ok=True)
 if module == "aic8800_fdrv":
+    (root / "fdrv_args").write_text("\\n".join(sys.argv[2:]))
     params = root / "sys/module/aic8800_fdrv/parameters"
     params.mkdir(parents=True, exist_ok=True)
     (params / "custregd").write_text("Y\\n")
@@ -239,7 +240,8 @@ class WifiDriverTest(StartupFixture):
 
     def test_invalid_options_do_not_touch_hardware(self):
         for option, reason in (("AICO_WIFI_HE", "invalid-he_on"),
-                               ("AICO_WIFI_LOW_POWER", "invalid-lp_on")):
+                               ("AICO_WIFI_LOW_POWER", "invalid-lp_on"),
+                               ("AICO_WIFI_20MHZ_ONLY", "invalid-20mhz-only")):
             with self.subTest(option=option):
                 before = self.sysfs_snapshot()
                 result = self.run_helper("aico-wifi-driver", **{option: "invalid"})
@@ -248,10 +250,22 @@ class WifiDriverTest(StartupFixture):
                 self.assertEqual(self.sysfs_snapshot(), before)
                 self.assertEqual(self.load_names(), [])
 
-    def test_low_power_option_reaches_module_loader(self):
+    def test_low_power_preserves_default_width(self):
         result = self.run_helper("aico-wifi-driver", AICO_WIFI_LOW_POWER="1")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("params=he_on=1 custregd=1 lp_on=1", result.stderr)
+        args = (self.root / "fdrv_args").read_text().splitlines()
+        self.assertIn("lp_on=1", args)
+        self.assertIn("use_2040=1", args)
+        self.assertIn("custregd=1", args)
+
+    def test_narrow_channel_preserves_he_and_low_power(self):
+        result = self.run_helper("aico-wifi-driver", AICO_WIFI_20MHZ_ONLY="1",
+                                 AICO_WIFI_LOW_POWER="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = (self.root / "fdrv_args").read_text().splitlines()
+        self.assertIn("use_2040=0", args)
+        self.assertIn("he_on=1", args)
+        self.assertIn("lp_on=1", args)
 
 
 class BluetoothPrepareTest(StartupFixture):

@@ -485,8 +485,6 @@ grep -q 'networkctl reconfigure' "${OVERLAY}/usr/lib/aico/aico-wlan-guard"
 if grep -qE 'dhcpcd|dhclient' "${OVERLAY}/usr/lib/aico/aico-wlan-guard"; then
     fail "Wi-Fi guard takes DHCP ownership from networkd"
 fi
-grep -Fqx 'insert_if_present aic8800_fdrv.ko he_on="${he_on}" custregd=1 lp_on="${lp_on}"' \
-    "${OVERLAY}/usr/lib/aico/aico-wifi-driver"
 grep -Fqx 'he_on=${AICO_WIFI_HE:-1}' "${OVERLAY}/usr/lib/aico/aico-wifi-driver"
 grep -Fq 'stage=begin he_on=${he_on}' "${OVERLAY}/usr/lib/aico/aico-wifi-driver"
 grep -Fq 'result=failed reason=wlan0-missing' "${OVERLAY}/usr/lib/aico/aico-wifi-driver"

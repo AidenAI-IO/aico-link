@@ -219,6 +219,16 @@ Set `AICO_WIFI_HE=0` in `/etc/aico_boot.conf` to fall back to HT/VHT for an
 incompatible AP. The parameter applies on module load, so reboot to apply it;
 restarting the driver service alone does not reload an already loaded module.
 
+For a weak link that loses downlink traffic while uplink traffic continues,
+try `AICO_WIFI_20MHZ_ONLY=1` in `/etc/aico_boot.conf` and reboot. Use the
+matching driver and loader. This passes `use_2040=0` to cap the station at
+20 MHz on both bands, including its advertised HE capabilities and the
+firmware bandwidth request. It leaves Wi-Fi 6 and power settings unchanged.
+The narrower channel reduces peak throughput and cannot prevent association
+failures. Check the negotiated width with `iw dev wlan0 info` and compare
+traffic in both directions. Set the option back to `0` and reboot to allow
+the D80 to use up to 80 MHz again.
+
 The Aico Link image sets `AICO_WIFI_LOW_POWER=1`. The matching AIC8800D80 driver
 receives `lp_on=1` and requests firmware low-power level 1 when a station
 interface opens, after firmware startup. Normal packet delivery stays enabled;

@@ -2702,11 +2702,6 @@ int rwnx_send_me_config_req(struct rwnx_hw *rwnx_hw)
 	uint8_t *ht_mcs;
 	int i;
 
-	if (rwnx_hw->sdiodev->chipid == PRODUCT_ID_AIC8800D80 ||
-	    rwnx_hw->sdiodev->chipid == PRODUCT_ID_AIC8800D80X2) {
-		rwnx_hw->mod_params->use_80 = true;
-	}
-
 	if (rwnx_hw->band_5g_support) {
 		ht_cap = &wiphy->bands[NL80211_BAND_5GHZ]->ht_cap;
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 6, 0) ||                           \

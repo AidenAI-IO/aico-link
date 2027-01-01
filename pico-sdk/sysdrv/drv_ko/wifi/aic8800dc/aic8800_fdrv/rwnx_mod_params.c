@@ -191,7 +191,7 @@ MODULE_PARM_DESC(
 	sgi80, "Advertise Short Guard Interval support for 80MHz (Default: 1)");
 
 module_param_named(use_2040, rwnx_mod_params.use_2040, bool, S_IRUGO);
-MODULE_PARM_DESC(use_2040, "Use tweaked 20-40MHz mode (Default: 1)");
+MODULE_PARM_DESC(use_2040, "Allow channels wider than 20 MHz (Default: 1)");
 
 module_param_named(use_80, rwnx_mod_params.use_80, bool, S_IRUGO);
 MODULE_PARM_DESC(use_80, "Enable 80MHz (Default: 1)");
@@ -1288,7 +1288,8 @@ static void rwnx_set_he_capa(struct rwnx_hw *rwnx_hw, struct wiphy *wiphy)
 	he_cap->he_cap_elem.mac_cap_info[2] |= IEEE80211_HE_MAC_CAP2_ALL_ACK;
 	if (rwnx_hw->mod_params->use_2040) {
 		he_cap->he_cap_elem.phy_cap_info[0] |=
-			IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_40MHZ_IN_2G;
+			IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_40MHZ_IN_2G |
+			IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_40MHZ_80MHZ_IN_5G;
 		he_cap->ppe_thres[0] |= 0x10;
 	}
 	if (rwnx_hw->mod_params->use_80) {
@@ -1301,11 +1302,6 @@ static void rwnx_set_he_capa(struct rwnx_hw *rwnx_hw, struct wiphy *wiphy)
 		he_cap->ppe_thres[3] |= 0x70;
 		he_cap->ppe_thres[4] |= 0x1c;
 		he_cap->ppe_thres[5] |= 0x07;
-	}
-	//if (rwnx_hw->mod_params->use_80)
-	{
-		he_cap->he_cap_elem.phy_cap_info[0] |=
-			IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_40MHZ_80MHZ_IN_5G;
 	}
 	if (rwnx_hw->mod_params->ldpc_on) {
 		he_cap->he_cap_elem.phy_cap_info[1] |=
@@ -1436,7 +1432,8 @@ static void rwnx_set_he_capa(struct rwnx_hw *rwnx_hw, struct wiphy *wiphy)
 	he_cap->he_cap_elem.mac_cap_info[2] |= IEEE80211_HE_MAC_CAP2_ALL_ACK;
 	if (rwnx_hw->mod_params->use_2040) {
 		he_cap->he_cap_elem.phy_cap_info[0] |=
-			IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_40MHZ_IN_2G;
+			IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_40MHZ_IN_2G |
+			IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_40MHZ_80MHZ_IN_5G;
 		he_cap->ppe_thres[0] |= 0x10;
 	}
 	if (rwnx_hw->mod_params->use_80) {
@@ -1449,11 +1446,6 @@ static void rwnx_set_he_capa(struct rwnx_hw *rwnx_hw, struct wiphy *wiphy)
 		he_cap->ppe_thres[3] |= 0x70;
 		he_cap->ppe_thres[4] |= 0x1c;
 		he_cap->ppe_thres[5] |= 0x07;
-	}
-	//if (rwnx_hw->mod_params->use_80)
-	{
-		he_cap->he_cap_elem.phy_cap_info[0] |=
-			IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_40MHZ_80MHZ_IN_5G;
 	}
 	if (rwnx_hw->mod_params->ldpc_on) {
 		he_cap->he_cap_elem.phy_cap_info[1] |=
@@ -1585,7 +1577,8 @@ static void rwnx_set_he_capa(struct rwnx_hw *rwnx_hw, struct wiphy *wiphy)
 			IEEE80211_HE_MAC_CAP2_ALL_ACK;
 		if (rwnx_hw->mod_params->use_2040) {
 			he_cap->he_cap_elem.phy_cap_info[0] |=
-				IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_40MHZ_IN_2G;
+				IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_40MHZ_IN_2G |
+				IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_40MHZ_80MHZ_IN_5G;
 			he_cap->ppe_thres[0] |= 0x10;
 		}
 		if (rwnx_hw->mod_params->use_80) {
@@ -1598,11 +1591,6 @@ static void rwnx_set_he_capa(struct rwnx_hw *rwnx_hw, struct wiphy *wiphy)
 			he_cap->ppe_thres[3] |= 0x70;
 			he_cap->ppe_thres[4] |= 0x1c;
 			he_cap->ppe_thres[5] |= 0x07;
-		}
-		//if (rwnx_hw->mod_params->use_80)
-		{
-			he_cap->he_cap_elem.phy_cap_info[0] |=
-				IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_40MHZ_80MHZ_IN_5G;
 		}
 		if (rwnx_hw->mod_params->ldpc_on) {
 			he_cap->he_cap_elem.phy_cap_info[1] |=
@@ -1915,13 +1903,9 @@ int rwnx_handle_dynparams(struct rwnx_hw *rwnx_hw, struct wiphy *wiphy)
 
 	if (rwnx_hw->sdiodev->chipid == PRODUCT_ID_AIC8800D80 ||
 	    rwnx_hw->sdiodev->chipid == PRODUCT_ID_AIC8800D80X2) {
-		rwnx_hw->mod_params->sgi80 = true;
-		rwnx_hw->mod_params->use_80 = true;
-	}
-
-	if (rwnx_hw->sdiodev->chipid == PRODUCT_ID_AIC8800D80 ||
-	    rwnx_hw->sdiodev->chipid == PRODUCT_ID_AIC8800D80X2) {
-		rwnx_hw->mod_params->use_80 = true;
+		/* D80 defaults to 80 MHz unless 20 MHz only was requested. */
+		rwnx_hw->mod_params->use_80 = rwnx_hw->mod_params->use_2040;
+		rwnx_hw->mod_params->sgi80 = rwnx_hw->mod_params->use_80;
 	}
 
 	if (rwnx_hw->sdiodev->chipid != PRODUCT_ID_AIC8800D80 &&
