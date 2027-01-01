@@ -276,22 +276,25 @@ defaults = render("")
 assert not any(line.startswith("autoscan=") for line in defaults)
 profile = 'network={\n    ssid="private"\n    bgscan=""\n    scan_freq=2412\n}\n'
 assert render("update_config=0\n" + profile) == defaults
-writable = "update_config=1 # Config Web\n" + profile
-background = render(writable)
-assert background and background == [line for line in defaults if line.startswith("bgscan=")]
-assert render(writable + 'bgscan=""\n') == []
-assert render(writable + "passive_scan=0\nscan_cur_freq=0\n") == background
-for restriction in ("freq_list=2412", "passive_scan=1", "scan_cur_freq=1"):
-    assert render(writable + "  " + restriction + "\n") == []
-assert render("bss_expiration_scan_count=2\n" + profile) == background + ["update_config=0"]
 
-# Exercise explicit overrides with a site policy that supplies both keys.
+# Use a site policy to exercise precedence independently of the image defaults.
 command[2] = root / "indented.conf"
-fallback = '\tbgscan="simple:15:-65:600"'
-command[2].write_text("    autoscan=periodic:30\n" + fallback + "\n")
-assert render(writable) == [fallback]
-assert render("autoscan=periodic:8\n") == [fallback, "update_config=0"]
-assert not render('autoscan=periodic:8\nbgscan="simple:20:-70:600"\n')
+background = '\tbgscan="simple:15:-65:600"'
+freshness = "  ignore_old_scan_res=1"
+command[2].write_text(f"    autoscan=periodic:30\n{background}\n{freshness}\nbss_expiration_scan_count=3\n")
+writable = "update_config=1 # Config Web\n" + profile
+assert render(writable) == [background, freshness]
+assert render(writable + 'bgscan=""\n') == [freshness]
+assert render(writable + "passive_scan=0\nscan_cur_freq=0\n") == [background, freshness]
+for restriction in ("freq_list=2412", "passive_scan=1", "scan_cur_freq=1"):
+    assert render(writable + "  " + restriction + "\n") == [freshness]
+readonly = "autoscan=periodic:8\nbss_expiration_scan_count=2\n" + profile
+assert render(readonly) == [background, freshness, "update_config=0"]
+for value in (0, 1):
+    override = f"  ignore_old_scan_res={value} # explicit\n"
+    assert render(writable + override) == [background]
+    assert render(readonly + override) == [background, "update_config=0"]
+    assert not render(readonly + override + 'bgscan="simple:20:-70:600"\n')
 PY
 grep -q -- '/usr/lib/aico/agent config-web' \
     "${UNIT_DIR}/aico-config-web.service"

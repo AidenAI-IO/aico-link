@@ -25,15 +25,13 @@ awk -F= '
         # skips the global restrictions applied to normal scans.
         if (key == "freq_list" || (key ~ /^(passive_scan|scan_cur_freq)$/ && enabled($2)))
             restricted = 1
-        if (key ~ /^(autoscan|bss_expiration_scan_count|bgscan)$/)
-            configured[key] = 1
+        configured[key] = 1
         next
     }
     /^[[:space:]]*(#|$)/ || key in configured { next }
     key == "bgscan" && restricted { next }
-    # SAVE_CONFIG serializes global options. Only the permanent background
-    # scan policy belongs in a writable network list.
-    writable && key != "bgscan" { next }
+    # SAVE_CONFIG can persist both the scan schedule and the result filter.
+    writable && key !~ /^(bgscan|ignore_old_scan_res)$/ { next }
     { print; injected = 1 }
     # RECONFIGURE rereads both files without rerunning this helper. Keep
     # writes disabled until restart if the primary changes under this policy.

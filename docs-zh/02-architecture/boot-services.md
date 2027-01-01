@@ -254,8 +254,15 @@ sudo arping -c 3 -w 4 -I wlan0 <wifi-gateway>
 - 主配置显式设置的全局 `bgscan` 优先。单个网络可以单独设置扫描策略，也可用 `bgscan=""` 禁用。
   主配置指定了全局 `freq_list`，或启用了 `passive_scan`、`scan_cur_freq` 时，辅助脚本会跳过默认后台扫描策略。
   这是因为 wpa_supplicant 2.10 的 simple 模块直接使用网络配置中的 `scan_freq`，会绕过这些全局限制。
-- Config Web 设置 `update_config=1`，此时辅助脚本只补充默认后台扫描策略。
-  手动执行 `wpa_cli save_config` 会将当前生效的全局 `bgscan` 一并写入选用的主配置。
+- `ignore_old_scan_res=1` 使早于扫描请求的驱动缓存结果不参与本轮选网，
+  避免 cfg80211 为当前关联 AP 保留的历史强信号阻碍漫游。
+  扫描受限时该过滤仍然生效，且不会改变请求的信道。若本轮漏扫了当前 AP 或未扫描其信道，
+  wpa_supplicant 2.10 可能跳过信号比较，漫游到更弱的 AP。
+  主配置中显式设置的全局 `ignore_old_scan_res` 优先。
+- Config Web 设置 `update_config=1`，此时 `wpa_cli save_config` 会将当前生效的全局
+  `bgscan` 和已启用的 `ignore_old_scan_res` 写入主配置。2.10 版保存时会省略
+  `ignore_old_scan_res=0`，因此下次启动服务时过滤可能重新启用。若希望保存后仍保持关闭，
+  请在 `/etc/aico/wifi-roaming.conf` 中也将其设为 `0`。
 
 supplicant 使用内部扫描结果为候选 AP 排序，可以选择超出 `wpa_cli scan_results` 单次回复长度限制的 AP。
 选网时会同时考虑信号强度和预估吞吐量，因此信号最强的 AP 不一定排在首位。
@@ -287,9 +294,8 @@ AIC8800 固件无法做到无缝切换。一次手动的 `wpa_cli roam` 用时�
 
 在 Linux 5.10 上，驱动扫描特定 BSSID 时保留请求指定的信道和 SSID。
 由于 D80 芯片固件直接按单播地址过滤时可能漏掉目标，BSSID 匹配由主机驱动完成。
-驱动分别上报 AP 时间戳和本地接收时间。提交扫描失败后会清除忙碌状态，允许后续扫描。
-每次扫描前，驱动会用实时信号刷新当前 AP 的条目。cfg80211 不会淘汰该条目，而弱信号下扫描经常漏掉当前 AP。
-否则旧的信号值可能一直排在所有候选之前，使设备停留在已不可用的连接上。
+驱动为每条收到的扫描结果分别上报 AP 时间戳和本地接收时间。发起扫描时，驱动保留当前关联 AP
+的上次接收时间，无需额外查询站点信息。提交扫描失败后会清除忙碌状态，允许后续扫描。
 芯片固件发出连接丢失通知时，驱动会将其作为 CQM 信标丢失事件上报，并按每次关联分别计数。
 计数为零也不能保证数据链路可用。
 
@@ -311,7 +317,8 @@ ip -ts monitor neigh dev wlan0
 
 ```bash
 sudo wpa_cli -i wlan0 log_level DEBUG
-sudo grep -E 'RSSI (low|high)|bgscan simple|within-ESS|Trying to associate' \
+sudo wpa_cli -i wlan0 get ignore_old_scan_res
+sudo grep -E 'RSSI (low|high)|bgscan simple|Ignore driver BSS|within-ESS|Trying to associate' \
   /var/log/wpa_supplicant/wlan0.log
 sudo wpa_cli -i wlan0 status | grep -E '^(freq|pmf|mgmt_group_cipher|wpa_state)='
 sudo grep -E 'WNM: BSS Transition|MBO: Disable|No suitable network|Setting scan request' \

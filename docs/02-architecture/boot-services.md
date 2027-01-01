@@ -322,9 +322,18 @@ option and exits. The helper leaves the primary file unchanged.
   `scan_cur_freq` restricts scanning. In wpa_supplicant 2.10 the simple
   module uses the profile's `scan_freq` directly and bypasses those
   global restrictions.
-- Config Web sets `update_config=1`. In this mode the helper supplies
-  only the background scan default. An explicit `wpa_cli save_config`
-  also writes the active global `bgscan` to the selected primary file.
+- `ignore_old_scan_res=1` excludes driver results older than the scan
+  request from that round of network selection. This keeps a strong
+  signal cached by cfg80211 for the associated AP from blocking a roam.
+  The filter applies even with restricted scans and leaves the requested
+  channels unchanged. If a scan misses the current AP or skips its channel,
+  wpa_supplicant 2.10 can roam to a weaker AP without comparing signals.
+  An explicit global `ignore_old_scan_res` in the primary file takes precedence.
+- Config Web sets `update_config=1`. In this mode `wpa_cli save_config`
+  saves the active global `bgscan` and an enabled `ignore_old_scan_res`
+  to the primary file. Version 2.10 omits `ignore_old_scan_res=0` on save,
+  so the filter can return at the next service start. To keep it off across
+  saves, set it to `0` in `/etc/aico/wifi-roaming.conf` as well.
 
 The supplicant ranks candidates from its internal scan results, which
 can include APs beyond the length limit of a `wpa_cli scan_results`
@@ -375,12 +384,10 @@ or prevent packet loss on a weak link.
 On Linux 5.10 the driver keeps the requested channels and SSID when
 scanning for one BSSID. It matches the BSSID in the host driver because
 the D80 firmware can miss the target with its own unicast filter. The AP
-timestamp and local reception time are reported separately. A rejected
+timestamp and local reception time are reported separately for each
+received scan result. Starting a scan leaves the associated AP's last
+reception time intact and requires no extra station query. A rejected
 scan submission releases the busy state so a later scan can run.
-Before each scan the driver refreshes the connected AP's entry with its live
-signal. cfg80211 never expires that entry, and a scan often misses the AP
-on a weak link. The old level could otherwise outrank every candidate and
-keep the board on a dead link.
 The driver forwards firmware connection loss indications as CQM beacon
 loss events and counts them per association. A zero count does not
 guarantee that the data path works.
@@ -406,7 +413,8 @@ To observe roaming decisions, raise the supplicant log level temporarily:
 
 ```bash
 sudo wpa_cli -i wlan0 log_level DEBUG
-sudo grep -E 'RSSI (low|high)|bgscan simple|within-ESS|Trying to associate' \
+sudo wpa_cli -i wlan0 get ignore_old_scan_res
+sudo grep -E 'RSSI (low|high)|bgscan simple|Ignore driver BSS|within-ESS|Trying to associate' \
   /var/log/wpa_supplicant/wlan0.log
 sudo wpa_cli -i wlan0 status | grep -E '^(freq|pmf|mgmt_group_cipher|wpa_state)='
 sudo grep -E 'WNM: BSS Transition|MBO: Disable|No suitable network|Setting scan request' \

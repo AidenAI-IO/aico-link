@@ -2227,58 +2227,6 @@ static void rwnx_cfgp2p_stop_p2p_device(struct wiphy *wiphy,
 	return;
 }
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
-/*
- * cfg80211 never expires the entry of the associated AP, and a scan often
- * misses that AP on a weak link. Its last good level then outranks every
- * other AP and blocks roaming. mac80211 updates the entry on each beacon.
- * This firmware keeps beacons to itself, so refresh the entry before a scan.
- * A frame received during the scan still replaces this value.
- */
-static void rwnx_refresh_connected_bss(struct rwnx_hw *rwnx_hw,
-				       struct rwnx_vif *vif)
-{
-	struct cfg80211_inform_bss data = {
-		.scan_width = NL80211_BSS_CHAN_WIDTH_20,
-	};
-	struct mm_get_sta_info_cfm cfm = {};
-	const struct cfg80211_bss_ies *ies;
-	struct cfg80211_bss *bss, *updated = NULL;
-	struct rwnx_sta *ap = vif->sta.ap;
-
-	if (vif->wdev.iftype != NL80211_IFTYPE_STATION || !ap ||
-	    atomic_read(&vif->drv_conn_state) != RWNX_DRV_STATUS_CONNECTED)
-		return;
-	if (rwnx_send_get_sta_info_req(rwnx_hw, ap->sta_idx, &cfm) ||
-	    (s8)cfm.rssi >= 0)
-		return;
-
-	bss = cfg80211_get_bss(rwnx_hw->wiphy, NULL, ap->mac_addr,
-			       vif->sta.ssid, vif->sta.ssid_len,
-			       IEEE80211_BSS_TYPE_ESS, IEEE80211_PRIVACY_ANY);
-	if (!bss)
-		return;
-
-	data.chan = bss->channel;
-	data.signal = (s8)cfm.rssi * 100;
-	data.boottime_ns = ktime_get_boottime_ns();
-	rcu_read_lock();
-	ies = rcu_dereference(bss->ies);
-	if (ies)
-		updated = cfg80211_inform_bss_data(rwnx_hw->wiphy, &data,
-						   CFG80211_BSS_FTYPE_UNKNOWN,
-						   bss->bssid, ies->tsf,
-						   bss->capability,
-						   bss->beacon_interval,
-						   ies->data, ies->len,
-						   GFP_ATOMIC);
-	rcu_read_unlock();
-	if (updated)
-		cfg80211_put_bss(rwnx_hw->wiphy, updated);
-	cfg80211_put_bss(rwnx_hw->wiphy, bss);
-}
-#endif
-
 /**
  * @scan: Request to do a scan. If returning zero, the scan request is given
  *	the driver, and will be valid until passed to cfg80211_scan_done().
@@ -2324,9 +2272,6 @@ static int rwnx_cfg80211_scan(struct wiphy *wiphy,
 		return -EBUSY;
 	}
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
-	rwnx_refresh_connected_bss(rwnx_hw, rwnx_vif);
-#endif
 	rwnx_hw->scan_request = request;
 	error = rwnx_send_scanu_req(rwnx_hw, rwnx_vif, request);
 	if (error) {
