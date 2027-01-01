@@ -101,9 +101,10 @@ leave less space in the usable input budget.
 
 The summary model may be a separate helper. Each attempt reserves space
 for its prompt and a safety margin and respects known output limits.
-An explicit thinking budget shares the generation allowance. When the
-model exhausts that allowance, a retry can request room for one more
-summary target. A blank reply alone does not increase the allowance.
+For models with a numeric thinking budget, the Agent accounts for both
+explicit budgets and those derived from the selected reasoning effort.
+If the model exhausts the allowance, a retry can request room for one
+more summary target. A blank reply alone does not increase the allowance.
 
 Before archiving or activating a revision, the Agent estimates both message
 lists the same way. The wrapped summary must reduce the token count and

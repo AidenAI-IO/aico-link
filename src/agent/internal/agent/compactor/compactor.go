@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -69,7 +70,7 @@ type SummaryBudget struct {
 	MainContextWindow int
 	MessageLimit      int // Usable input after tool schemas. Zero means unknown.
 	MaxResponseTokens int
-	ReasoningTokens   int // Explicit thinking budget shared with the reply.
+	ThinkingBudget    func(*model.ReasoningSpec, int) int
 }
 
 type Compactor struct {
@@ -792,19 +793,38 @@ func (c *Compactor) summaryTarget(middleTokens, keptTokens int) int {
 }
 
 // Apply the summary model's own limits on every attempt, including the first.
-func (b SummaryBudget) generationLimit(spec model.ModelSpec, requested, inputTokens int) int {
-	limit := requested
+func (b SummaryBudget) generationLimit(spec model.ModelSpec, target, inputTokens, retryLimit int) int {
+	room := math.MaxInt
 	if b.MaxResponseTokens > 0 {
-		limit = min(limit, b.MaxResponseTokens)
+		room = min(room, b.MaxResponseTokens)
 	}
 	if spec.MaxOutput > 0 {
-		limit = min(limit, spec.MaxOutput)
+		room = min(room, spec.MaxOutput)
 	}
 	if spec.ContextWindow > 0 {
-		room := spec.ContextWindow - tokencounter.ContextSafetyMargin(spec.ContextWindow) - inputTokens
-		limit = min(limit, room)
+		room = min(room, spec.ContextWindow-tokencounter.ContextSafetyMargin(spec.ContextWindow)-inputTokens)
 	}
-	return limit
+	if retryLimit > 0 {
+		room = min(room, retryLimit)
+	}
+	if room <= 0 {
+		return 0
+	}
+	// Resolve thinking at the available ceiling first. Starting with only
+	// the text target can clamp an effort preset to all but one token.
+	thinking := 0
+	if b.ThinkingBudget != nil {
+		thinking = b.ThinkingBudget(spec.Reasoning, room)
+		if thinking > 0 && room-thinking <= 1 {
+			// The adapter can clamp a preset to room-1. A single token
+			// cannot hold a useful conversation summary.
+			return 0
+		}
+	}
+	if retryLimit > 0 {
+		return room
+	}
+	return min(room, target+thinking)
 }
 
 // Retry only the summary, never the turn that may already have used tools.
@@ -816,7 +836,7 @@ func (c *Compactor) generateSummary(ctx context.Context, messageList []messages.
 	prefix := c.summaryPromptPrefix(target)
 	prompt := prefix + transcript
 	spec := c.Model.Spec()
-	requested := target + c.Budget.ReasoningTokens
+	var retryLimit int
 	inputTokens := tokencounter.EstimateTextTokens(prompt)
 	var lastErr error
 	const maxAttempts = 3
@@ -835,8 +855,8 @@ func (c *Compactor) generateSummary(ctx context.Context, messageList []messages.
 				inputTokens += tokencounter.EstimateTextTokens(hint)
 			}
 		}
-		limit := c.Budget.generationLimit(spec, requested, inputTokens)
-		if limit <= c.Budget.ReasoningTokens {
+		limit := c.Budget.generationLimit(spec, target, inputTokens, retryLimit)
+		if limit <= 0 {
 			if attempt == 0 {
 				continue // Try a smaller prompt before giving up on this helper.
 			}
@@ -864,16 +884,16 @@ func (c *Compactor) generateSummary(ctx context.Context, messageList []messages.
 			// Reasoning may have consumed the entire allowance. Leave room
 			// for one complete summary beyond the exhausted limit.
 			lastErr = ErrTruncatedSummary
-			requested = limit + target
+			retryLimit = limit + target
 		case summary == "":
 			lastErr = ErrEmptySummary
-			requested = limit
+			retryLimit = limit
 		default:
 			return summary, nil
 		}
 		logging.Warnf("agent", "compactor", "%v: model=%q attempt=%d max_tokens=%d finish_reason=%q completion_tokens=%v reasoning_tokens=%v",
 			lastErr, spec.Name, attempt+1, limit, choice.StopReason, choice.GenerationInfo["completion_tokens"], choice.GenerationInfo["reasoning_tokens"])
-		if attempt > 0 && lastErr == ErrTruncatedSummary && c.Budget.generationLimit(spec, requested, inputTokens) <= limit {
+		if attempt > 0 && lastErr == ErrTruncatedSummary && c.Budget.generationLimit(spec, target, inputTokens, retryLimit) <= limit {
 			// The prompt is already shortened and no larger reply can fit.
 			break
 		}

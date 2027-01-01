@@ -533,8 +533,15 @@ func newRunCompactor(cfg Config, main, tracked model.Model, metrics *RunMetrics,
 	}
 	c := compactor.NewCompactor(compactor.DefaultProtectRule, tracked)
 	c.Budget.MaxResponseTokens = cfg.Model.MaxResponseTokens
-	if cfg.modelProviderType() == "anthropic" && normalizeAnthropicReasoningEffort(cfg.Model.ReasoningEffort) != "none" {
-		c.Budget.ReasoningTokens = cfg.Model.ReasoningBudgetTokens
+	if cfg.modelProviderType() == "anthropic" {
+		effort, budget := cfg.Model.ReasoningEffort, cfg.Model.ReasoningBudgetTokens
+		c.Budget.ThinkingBudget = func(spec *model.ReasoningSpec, limit int) int {
+			thinking, _, _ := anthropicThinkingRequest(spec, effort, budget, limit)
+			if thinking == nil {
+				return 0
+			}
+			return thinking.BudgetTokens
+		}
 	}
 	if location, _, err := loadConfiguredTimezone(cfg.TimezoneOrDefault()); err == nil {
 		c.Location = location

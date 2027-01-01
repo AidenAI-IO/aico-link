@@ -1974,23 +1974,48 @@ func TestUnusableSummaryDefersOnlyThresholdCompaction(t *testing.T) {
 }
 
 func TestSummaryReservesReasoningAndMainToolSchemas(t *testing.T) {
-	cfg := Config{Model: ModelConfig{Provider: "anthropic", ReasoningBudgetTokens: 1_024}}
-	helper := &scriptedModel{responses: []*llms.ContentResponse{contentResponse("summary")}}
-	c := newRunCompactor(cfg, helper, helper, nil, nil)
-	budget := newRunContextBudget(&Runtime{}, cfg, c, nil, 1_000, 32_000)
-	budget.ephemeral = true
-	manager := summaryTestContext(t, 2_000)
-	opts := llms.CallOptions{Tools: []llms.Tool{{Function: &llms.FunctionDefinition{Name: "echo", Description: strings.Repeat("tool", 300)}}}}
-	_, changed, err := budget.guard(t.Context(), manager, opts)
-	if err != nil || !changed || len(helper.messages) != 1 {
-		t.Fatalf("changed=%t calls=%d err=%v", changed, len(helper.messages), err)
-	}
-	// The visible share should fill the available space after reserving
-	// the main request's tools, protected messages and summary wrapper.
-	visible := helper.maxTokens[0] - cfg.Model.ReasoningBudgetTokens
-	used := activePromptTokens(manager, opts) - tokencounter.EstimateTextTokens("summary")
-	if visible <= 0 || visible+used != budget.usableInputBudget {
-		t.Fatalf("visible=%d retained=%d budget=%d", visible, used, budget.usableInputBudget)
+	for _, tc := range []struct {
+		name         string
+		explicit     int
+		maxOutput    int
+		wantThinking int
+	}{
+		{"explicit budget", 2_048, 16_384, 2_048},
+		{"high effort preset", 0, 16_384, 8_192},
+		{"preset leaves only one token", 0, 8_192, 8_191},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := Config{Model: ModelConfig{Provider: "anthropic", ReasoningEffort: "high", ReasoningBudgetTokens: tc.explicit}}
+			helper := &scriptedModel{responses: []*llms.ContentResponse{contentResponse("summary")}}
+			// A budget-only model translates effort into a numeric thinking
+			// allowance even when the user has not set reasoning_budget_tokens.
+			resolver := &testModelResolver{model: helper, spec: model.ModelSpec{
+				ContextWindow: 32_000, MaxOutput: tc.maxOutput,
+				Reasoning: &model.ReasoningSpec{Supported: true, Mode: "budget_tokens", BudgetTokensMin: 1_024},
+			}}
+			c := newRunCompactor(cfg, resolver, resolver, nil, nil)
+			budget := newRunContextBudget(&Runtime{}, cfg, c, nil, 1_000, 32_000)
+			budget.ephemeral = true
+			manager := summaryTestContext(t, 2_000)
+			opts := llms.CallOptions{Tools: []llms.Tool{{Function: &llms.FunctionDefinition{Name: "echo", Description: strings.Repeat("tool", 300)}}}}
+			_, changed, err := budget.guard(t.Context(), manager, opts)
+			if tc.wantThinking == tc.maxOutput-1 {
+				if !errors.Is(err, compactor.ErrSummaryBudget) || changed || len(helper.messages) != 0 {
+					t.Fatalf("no usable reply space: changed=%t calls=%d err=%v", changed, len(helper.messages), err)
+				}
+				return
+			}
+			if err != nil || !changed || len(helper.messages) != 1 {
+				t.Fatalf("changed=%t calls=%d err=%v", changed, len(helper.messages), err)
+			}
+			// The visible share should fill the available space after reserving
+			// the main request's tools, protected messages and summary wrapper.
+			visible := helper.maxTokens[0] - tc.wantThinking
+			used := activePromptTokens(manager, opts) - tokencounter.EstimateTextTokens("summary")
+			if visible <= 0 || visible+used != budget.usableInputBudget {
+				t.Fatalf("visible=%d retained=%d budget=%d", visible, used, budget.usableInputBudget)
+			}
+		})
 	}
 }
 

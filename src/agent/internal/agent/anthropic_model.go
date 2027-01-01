@@ -301,7 +301,8 @@ func (m *anthropicModel) generateContent(ctx context.Context, messages []llms.Me
 	} else if callOpts.Temperature != 0 {
 		request.Temperature = &callOpts.Temperature
 	}
-	if thinking, outputConfig, enabled := m.anthropicThinkingRequest(request.MaxTokens); enabled && (len(request.Tools) == 0 || m.reasoningSupportsTools()) {
+	thinking, outputConfig, enabled := anthropicThinkingRequest(m.reasoningSpecValue(), m.reasoningEffort, m.reasoningBudget, request.MaxTokens)
+	if enabled && (len(request.Tools) == 0 || m.reasoningSupportsTools()) {
 		if err := validateAnthropicThinkingLimit(request.MaxTokens, thinking); err != nil {
 			return nil, err
 		}
@@ -465,12 +466,13 @@ func validateAnthropicThinkingLimit(maxTokens int, thinking *anthropicThinking) 
 	return nil
 }
 
-func (m *anthropicModel) anthropicThinkingRequest(maxTokens int) (*anthropicThinking, *anthropicOutputConfig, bool) {
-	effort := normalizeAnthropicReasoningEffort(m.reasoningEffort)
+// Both the request adapter and the compactor need the effective thinking
+// budget, including effort presets on models with numeric budgets only.
+func anthropicThinkingRequest(spec *model.ReasoningSpec, effort string, explicitBudget, maxTokens int) (*anthropicThinking, *anthropicOutputConfig, bool) {
+	effort = normalizeAnthropicReasoningEffort(effort)
 	if effort == "none" {
 		return nil, nil, false
 	}
-	spec := m.reasoningSpecValue()
 	// An explicit unsupported declaration is authoritative: never send thinking
 	// to a model the catalog says has no reasoning controls. A nil spec only
 	// means unknown, which still falls through to the adaptive fallback below.
@@ -480,8 +482,8 @@ func (m *anthropicModel) anthropicThinkingRequest(maxTokens int) (*anthropicThin
 	// An explicit token budget is an advanced override. Models.dev may publish
 	// both effort and budget_tokens for newer Claude models; the effort selector
 	// remains the normal UI control, but an entered budget must still be honored.
-	if m.reasoningBudget > 0 && (spec == nil || spec.BudgetTokensMin > 0 || spec.Mode == "budget_tokens") {
-		budget := m.reasoningBudget
+	if explicitBudget > 0 && (spec == nil || spec.BudgetTokensMin > 0 || spec.Mode == "budget_tokens") {
+		budget := explicitBudget
 		if spec != nil {
 			if spec.BudgetTokensMin > 0 && budget < spec.BudgetTokensMin {
 				budget = spec.BudgetTokensMin
