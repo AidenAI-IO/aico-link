@@ -175,6 +175,20 @@ the last three messages (extended to cover the whole current turn and complete
 tool-call pairs) and replaces the middle with one LLM summary message. See
 [Configuration](configuration.md#grouped-runtime-fields) for the thresholds.
 
+The Agent retries a blank or truncated summary up to twice. It requests
+more output space only when the model hits its output limit. If the initial
+prompt cannot fit, the Agent tries the shorter prompt first. Shortening
+affects only historical tool arguments and results in the summary prompt.
+Tool errors, results that must remain complete, and existing placeholders
+are preserved. The original messages remain available for archiving.
+
+If the summary still fails these checks, cannot fit, or would not reduce
+the context, the Agent keeps the current history while the request fits
+the usable input budget. It skips further threshold summaries for that run.
+Retries never replay GUI actions. Local pruning, the hard input limit and
+provider overflow recovery still apply. See [Session Memory Compaction](session-memory.md#compaction)
+for the summary budget.
+
 The active context window comes from `ModelResolver.Spec()` when available.
 Unknown models fall back to `context_window` in `memory/extraction.yaml`.
 

@@ -92,7 +92,7 @@ func TestGenerateSummaryIncludesToolPayloads(t *testing.T) {
 				Content:    `{"output":"world"}`,
 			}},
 		},
-	})
+	}, 100)
 	if err != nil {
 		t.Fatalf("generateSummary() error = %v", err)
 	}
@@ -127,7 +127,7 @@ func TestGenerateSummaryAsksForDatedUserPlans(t *testing.T) {
 	if _, err := compactor.generateSummary(context.Background(), []messages.Message{
 		{Role: messages.MessageRoleUser, Content: "明天上午我要去医院复查", Timestamp: sentAt},
 		{Role: messages.MessageRoleAssistant, Content: "好的"},
-	}); err != nil {
+	}, 100); err != nil {
 		t.Fatalf("generateSummary() error = %v", err)
 	}
 	prompt := model.prompts[0]
@@ -147,7 +147,7 @@ func TestCompactPreservesLLMFailureSource(t *testing.T) {
 	manager, err := contextmanager.NewContextManagerFromMessageList(t.TempDir(), []messages.Message{
 		{Role: messages.MessageRoleUser, Content: "one"},
 		{Role: messages.MessageRoleAssistant, Content: "two"},
-		{Role: messages.MessageRoleUser, Content: "three"},
+		{Role: messages.MessageRoleUser, Content: strings.Repeat("three", 100)},
 		{Role: messages.MessageRoleAssistant, Content: "four"},
 		{Role: messages.MessageRoleUser, Content: "five"},
 		{Role: messages.MessageRoleAssistant, Content: "six"},

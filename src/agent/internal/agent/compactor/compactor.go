@@ -9,13 +9,23 @@ import (
 	"aico-agent/internal/logging"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/tmc/langchaingo/llms"
+)
+
+// Optional compaction may keep the original history for these failures.
+// Provider, storage and cancellation errors still propagate.
+var (
+	ErrEmptySummary     = errors.New("LLM returned an empty summary")
+	ErrTruncatedSummary = errors.New("LLM returned a truncated summary")
+	ErrSummaryBudget    = errors.New("no output space for a context summary")
 )
 
 // ChunkWriter handles writing conversation chunks during compaction.
@@ -54,7 +64,17 @@ type HistoricalPruneStats struct {
 	TokensAfter                    int
 }
 
+// SummaryBudget separates the space for the retained text in the main request
+// from the generation limits of the model that writes the summary.
+type SummaryBudget struct {
+	MainContextWindow int
+	MessageLimit      int // Usable input after tool schemas. Zero means unknown.
+	MaxResponseTokens int
+	ThinkingBudget    func(*model.ReasoningSpec, int) int
+}
+
 type Compactor struct {
+	Budget      SummaryBudget
 	ProtectRule ProtectRule
 	Model       model.Model
 	// Location is the user's configured timezone. Summaries resolve relative
@@ -102,7 +122,9 @@ func (c *Compactor) Compact(ctx context.Context, session *contextmanager.Context
 		return nil, false, nil
 	}
 	messageList, sourceVersion := session.MessageSnapshot()
-	tokensBefore := session.TokenCount()
+	// Measured usage may include tool schemas and provider overhead. Compare
+	// both revisions with the same estimator on the same snapshot.
+	tokensBefore := estimateMessageListTokenUsage(messageList)
 	c.lastCompactionStats = CompactionStats{TokensBefore: tokensBefore, TokensAfter: tokensBefore}
 
 	HeadN := c.ProtectRule.HeadN
@@ -140,32 +162,36 @@ func (c *Compactor) Compact(ctx context.Context, session *contextmanager.Context
 	heads := messageList[:HeadN]
 	tails := messageList[len(messageList)-TailN:]
 	mids := messageList[HeadN : len(messageList)-TailN]
-	// compact mids into one single user message
+	middleTokens := estimateMessageListTokenUsage(mids)
+	keptTokens := tokensBefore - middleTokens
+	target := c.summaryTarget(middleTokens, keptTokens)
+	if target <= 0 {
+		return nil, false, nil
+	}
 	c.lastCompactionStats.ConversationSummaryRequired = true
-	summary, err := c.generateSummary(ctx, mids)
+	summary, err := c.generateSummary(ctx, mids, target)
 	if err != nil {
 		return nil, false, err
 	}
-	if summary == "" {
-		return nil, false, fmt.Errorf("failed to generate summary")
-	}
 
-	// Write chunk for the compacted messages before creating revision
+	formattedSummary := c.formatSummary(summary)
+	after := keptTokens + tokencounter.EstimateTextTokens(formattedSummary)
+	c.lastCompactionStats.TokensAfter = after
+	if after >= tokensBefore || (c.Budget.MessageLimit > 0 && after > c.Budget.MessageLimit) {
+		// Never archive a rejected span or replace history with a larger request.
+		return nil, false, nil
+	}
 	if chunkWriter != nil {
 		if err := chunkWriter.WriteChunk(ctx, session.GetSessionID(), mids, summary); err != nil {
 			return nil, false, fmt.Errorf("write chunk: %w", err)
 		}
 	}
-
-	// assemble
-	formattedSummary := c.formatSummary(summary)
 	newMessageList := append(append([]messages.Message(nil), heads...), messages.Message{
 		Role:              messages.MessageRoleUser,
 		Content:           formattedSummary,
 		CompactionSummary: true,
 	})
 	newMessageList = append(newMessageList, tails...)
-	c.lastCompactionStats.TokensAfter = estimateMessageListTokenUsage(newMessageList)
 	return newContextRevision(session, newMessageList, sourceVersion)
 }
 
@@ -627,7 +653,7 @@ func historicalToolResultPlaceholder(result messages.ToolResult, call messages.T
 	if summary == "" {
 		summary = compactHistoricalSummary(result.Content)
 	} else {
-		summary = truncateRunes(summary, 512)
+		summary = truncateRunes(summary, historicalSummaryRunes)
 	}
 
 	reference := historicalToolResultReference{
@@ -643,15 +669,16 @@ func historicalToolResultPlaceholder(result messages.ToolResult, call messages.T
 	return string(data), summary
 }
 
+const historicalSummaryRunes = 512
+
 func compactHistoricalSummary(content string) string {
-	const maxRunes = 512
 	runes := []rune(strings.TrimSpace(content))
-	if len(runes) <= maxRunes {
+	if len(runes) <= historicalSummaryRunes {
 		return string(runes)
 	}
-	head := maxRunes / 2
-	tail := maxRunes - head
-	return fmt.Sprintf("%s\n... %d chars omitted ...\n%s", string(runes[:head]), len(runes)-maxRunes, string(runes[len(runes)-tail:]))
+	head := historicalSummaryRunes / 2
+	tail := historicalSummaryRunes - head
+	return fmt.Sprintf("%s\n... %d chars omitted ...\n%s", string(runes[:head]), len(runes)-historicalSummaryRunes, string(runes[len(runes)-tail:]))
 }
 
 func truncateRunes(value string, maxRunes int) string {
@@ -662,29 +689,60 @@ func truncateRunes(value string, maxRunes int) string {
 	return string(runes[:maxRunes])
 }
 
-func (c *Compactor) generateSummary(ctx context.Context, messageList []messages.Message) (string, error) {
+// Only shorten the text sent to the summary model. The same messages are
+// needed intact for chunk storage on success and continued execution on failure.
+func (c *Compactor) summaryTranscript(messageList []messages.Message, retry bool) string {
 	var transcript strings.Builder
 	for _, msg := range messageList {
 		label := c.transcriptLabel(msg)
 		switch msg.Role {
 		case messages.MessageRoleToolCall:
 			for _, call := range msg.ToolCalls {
-				fmt.Fprintf(&transcript, "[%s] tool_call_id: %s\n tool_call_name: %s\n tool_call_arguments: %s\n", label, call.ID, call.Name, call.Arguments)
+				args := call.Arguments
+				if retry && utf8.RuneCountInString(args) > historicalSummaryRunes {
+					args = shorterToolText(args, compactHistoricalSummary(args))
+				}
+				fmt.Fprintf(&transcript, "[%s] tool_call_id: %s\n tool_call_name: %s\n tool_call_arguments: %s\n", label, call.ID, call.Name, args)
 			}
 		case messages.MessageRoleToolResult:
 			for _, result := range msg.ToolResults {
-				fmt.Fprintf(&transcript, "[%s] tool_call_id: %s\n tool_call_name: %s\n tool_call_result: %s\n", label, result.ToolCallID, result.Name, result.Content)
+				content := result.Content
+				if retry {
+					content = summaryRetryToolResult(result)
+				}
+				fmt.Fprintf(&transcript, "[%s] tool_call_id: %s\n tool_call_name: %s\n tool_call_result: %s\n", label, result.ToolCallID, result.Name, content)
 			}
 		default:
 			fmt.Fprintf(&transcript, "[%s] %s\n", label, msg.Content)
 		}
 	}
-	if transcript.Len() == 0 {
-		return "", nil
-	}
+	return transcript.String()
+}
 
-	prompt := `
-Please summarize the conversation in a concised summary. Template:
+func summaryRetryToolResult(result messages.ToolResult) string {
+	if meta := result.Meta; meta != nil {
+		if meta.IsError || meta.RequiresComplete ||
+			meta.Reason == historicalToolResultPruneReason || meta.Reason == currentTurnToolExchangePruneReason {
+			return result.Content
+		}
+	}
+	if utf8.RuneCountInString(result.Content) <= historicalSummaryRunes {
+		return result.Content
+	}
+	preview, _ := historicalToolResultPlaceholder(result, messages.ToolCall{})
+	return shorterToolText(result.Content, preview)
+}
+
+func shorterToolText(original, preview string) string {
+	if tokencounter.EstimateTextTokens(preview) < tokencounter.EstimateTextTokens(original) {
+		return preview
+	}
+	return original
+}
+
+func (c *Compactor) summaryPromptPrefix(target int) string {
+	return `
+Summarize the conversation concisely. Aim for at most ` + fmt.Sprint(target) + ` tokens of summary text. Use this template.
 ## Goal
 [What the user is trying to accomplish]
  
@@ -712,17 +770,138 @@ The summary is written at ` + c.now().Format(time.RFC3339) + `. Message labels s
 
 And here are the conversation details:
 
-` + transcript.String()
-	// TODO: dynamic token budget for summary
-	result, err := llms.GenerateFromSinglePrompt(ctx, c.Model, prompt, llms.WithMaxTokens(800))
-	if err != nil {
-		return "", executor.MarkLLMCallError(err)
+`
+}
+
+// Keep the summary small relative to the main context even when the helper
+// has a larger window. A shorter span must still shrink after wrapping.
+func (c *Compactor) summaryTarget(middleTokens, keptTokens int) int {
+	const summaryWindowPercent = 5
+	room := middleTokens - 1
+	if c.Budget.MessageLimit > 0 {
+		room = min(room, c.Budget.MessageLimit-keptTokens)
 	}
-	result = strings.TrimSpace(result)
-	if result == "" {
-		return "", executor.MarkLLMCallError(fmt.Errorf("LLM returned an empty summary"))
+	target := room - tokencounter.EstimateTextTokens(c.formatSummary(""))
+	window := c.Budget.MainContextWindow
+	if window <= 0 {
+		window = c.Model.Spec().ContextWindow
 	}
-	return result, nil
+	if window > 0 {
+		target = min(target, window*summaryWindowPercent/100)
+	}
+	return target
+}
+
+// Apply the summary model's own limits on every attempt, including the first.
+func (b SummaryBudget) generationLimit(spec model.ModelSpec, target, inputTokens, retryLimit int) int {
+	room := math.MaxInt
+	if b.MaxResponseTokens > 0 {
+		room = min(room, b.MaxResponseTokens)
+	}
+	if spec.MaxOutput > 0 {
+		room = min(room, spec.MaxOutput)
+	}
+	if spec.ContextWindow > 0 {
+		room = min(room, spec.ContextWindow-tokencounter.ContextSafetyMargin(spec.ContextWindow)-inputTokens)
+	}
+	if retryLimit > 0 {
+		room = min(room, retryLimit)
+	}
+	if room <= 0 {
+		return 0
+	}
+	// Resolve thinking at the available ceiling first. Starting with only
+	// the text target can clamp an effort preset to all but one token.
+	thinking := 0
+	if b.ThinkingBudget != nil {
+		thinking = b.ThinkingBudget(spec.Reasoning, room)
+		if thinking > 0 && room-thinking <= 1 {
+			// The adapter can clamp a preset to room-1. A single token
+			// cannot hold a useful conversation summary.
+			return 0
+		}
+	}
+	if retryLimit > 0 {
+		return room
+	}
+	return min(room, target+thinking)
+}
+
+// Retry only the summary, never the turn that may already have used tools.
+func (c *Compactor) generateSummary(ctx context.Context, messageList []messages.Message, target int) (string, error) {
+	transcript := c.summaryTranscript(messageList, false)
+	if transcript == "" {
+		return "", executor.MarkLLMCallError(ErrEmptySummary)
+	}
+	prefix := c.summaryPromptPrefix(target)
+	prompt := prefix + transcript
+	spec := c.Model.Spec()
+	var retryLimit int
+	inputTokens := tokencounter.EstimateTextTokens(prompt)
+	var lastErr error
+	const maxAttempts = 3
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		if attempt == 1 {
+			const hint = "\n\nReturn the summary directly. Keep each section brief and omit empty sections."
+			retry := c.summaryTranscript(messageList, true)
+			prompt = prefix + retry + hint
+			if retry != transcript {
+				// Measured usage belonged to a different transcript.
+				inputTokens = tokencounter.EstimateTextTokens(prompt)
+			} else {
+				inputTokens += tokencounter.EstimateTextTokens(hint)
+			}
+		}
+		limit := c.Budget.generationLimit(spec, target, inputTokens, retryLimit)
+		if limit <= 0 {
+			if attempt == 0 {
+				continue // Try a smaller prompt before giving up on this helper.
+			}
+			if lastErr == nil {
+				return "", ErrSummaryBudget
+			}
+			break
+		}
+		input := []llms.MessageContent{llms.TextParts(llms.ChatMessageTypeHuman, prompt)}
+		response, err := c.Model.GenerateContent(ctx, input, llms.WithMaxTokens(limit))
+		if err != nil {
+			return "", executor.MarkLLMCallError(err)
+		}
+		if response == nil || len(response.Choices) == 0 || response.Choices[0] == nil {
+			return "", executor.MarkLLMCallError(errors.New("empty response from model"))
+		}
+		choice := response.Choices[0]
+		usage := messages.UsageFromGenerationInfo(choice.GenerationInfo)
+		if usage != nil && usage.InputTokens > 0 {
+			inputTokens = usage.InputTokens
+		}
+		summary := strings.TrimSpace(choice.Content)
+		switch {
+		case model.IsOutputTruncatedStopReason(choice.StopReason) || (usage != nil && usage.OutputTokens >= limit):
+			// Reasoning may have consumed the entire allowance. Leave room
+			// for one complete summary beyond the exhausted limit.
+			lastErr = ErrTruncatedSummary
+			retryLimit = limit + target
+		case summary == "":
+			lastErr = ErrEmptySummary
+			retryLimit = limit
+		default:
+			return summary, nil
+		}
+		logging.Warnf("agent", "compactor", "%v: model=%q attempt=%d max_tokens=%d finish_reason=%q completion_tokens=%v reasoning_tokens=%v",
+			lastErr, spec.Name, attempt+1, limit, choice.StopReason, choice.GenerationInfo["completion_tokens"], choice.GenerationInfo["reasoning_tokens"])
+		if attempt > 0 && lastErr == ErrTruncatedSummary && c.Budget.generationLimit(spec, target, inputTokens, retryLimit) <= limit {
+			// The prompt is already shortened and no larger reply can fit.
+			break
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	return "", executor.MarkLLMCallError(lastErr)
 }
 
 // transcriptLabel names a message's role and, when known, the time it was

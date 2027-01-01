@@ -145,6 +145,10 @@ sessions/backend/<session_id>/           # attachments/ and tool-results/
 
 压缩在执行循环内部、针对模型可用的输入预算进行，而不是在运行结束后作为维护任务执行。在每次模型请求之前，Agent 会先裁剪过期的 `<state>` 快照和较早的工具交互（`context_prune_threshold`、`context_prune_state_limit`）。当上下文达到 `context_compaction_threshold` 时，压缩器保留最前面两条和最后三条消息（并扩展到覆盖整个当前轮次以及完整的工具调用对），把中间部分替换为一条 LLM 摘要消息。阈值参见 [配置](configuration.md#分组的运行时字段)。
 
+如果摘要为空白或被截断，Agent 最多重试两次。只有模型触及输出上限时，才会尝试增加输出额度。如果初始提示超出窗口，Agent 会先尝试缩短后的提示。缩短操作只影响摘要提示中的历史工具参数和结果，保留工具错误、必须完整保留的结果和已有占位内容。原始消息仍可用于归档。
+
+如果摘要仍未通过检查、空间不足或无法缩减上下文，只要请求仍在可用输入预算内，Agent 就会保留当前历史，并在本次运行中跳过后续由阈值触发的摘要。重试不会重复执行 GUI 操作。本地裁剪、输入硬上限和模型服务商的上下文溢出恢复仍然生效。摘要预算详见[会话记忆压缩](session-memory.md#压缩)。
+
 当前上下文窗口在可用时来自 `ModelResolver.Spec()`。未知模型回退到 `memory/extraction.yaml` 中的 `context_window`。
 
 被压缩的消息会写成一个分块：
