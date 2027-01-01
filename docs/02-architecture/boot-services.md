@@ -325,10 +325,6 @@ option and exits. The helper leaves the primary file unchanged.
 - Config Web sets `update_config=1`. In this mode the helper supplies
   only the background scan default. An explicit `wpa_cli save_config`
   also writes the active global `bgscan` to the selected primary file.
-  With writes disabled, the helper also supplies
-  `bss_expiration_scan_count=4` unless already configured. This retains
-  candidate channels across occasional scan misses. The age limit still
-  applies.
 
 The supplicant ranks candidates from its internal scan results, which
 can include APs beyond the length limit of a `wpa_cli scan_results`

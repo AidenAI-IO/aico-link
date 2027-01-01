@@ -256,8 +256,6 @@ sudo arping -c 3 -w 4 -I wlan0 <wifi-gateway>
   这是因为 wpa_supplicant 2.10 的 simple 模块直接使用网络配置中的 `scan_freq`，会绕过这些全局限制。
 - Config Web 设置 `update_config=1`，此时辅助脚本只补充默认后台扫描策略。
   手动执行 `wpa_cli save_config` 会将当前生效的全局 `bgscan` 一并写入选用的主配置。
-  禁止写回时，如果主配置未指定 `bss_expiration_scan_count`，辅助脚本还会补充
-  `bss_expiration_scan_count=4`，使偶尔漏扫时仍能保留候选信道。原有的缓存时限仍然生效。
 
 supplicant 使用内部扫描结果为候选 AP 排序，可以选择超出 `wpa_cli scan_results` 单次回复长度限制的 AP。
 选网时会同时考虑信号强度和预估吞吐量，因此信号最强的 AP 不一定排在首位。
