@@ -348,6 +348,19 @@ image leaves `autoscan` unset because it issues manual scan requests
 that can stop after a transient driver error. An explicit `autoscan`
 setting still applies.
 
+The image uses Debian's standard supplicant. The development build in
+[`scripts/debian-system/wifi-roaming/`](../../scripts/debian-system/wifi-roaming/README.md)
+tests faster scans of recent channels during signal drops and a second
+observation for small gains between weak APs. With `ignore_old_scan_res=1`,
+it also distinguishes losing an established link from a failed association
+when another AP is available. After link loss it can shorten the wait
+following an empty scan to one second, up to four times in 12 seconds.
+Its fourth `bgscan simple` parameter requires the patched binary. Together
+with old-result filtering, it samples station counters on weak links.
+Sustained outgoing traffic without incoming packets can bring forward
+a survey of known channels. The ordinary selection rules still apply.
+Keep the experiment separate from saved network profiles.
+
 Restart `wpa_supplicant@wlan0` during a maintenance window after
 changing the scan policy or `update_config`. Restarting interrupts
 Wi-Fi. A plain `reconfigure` reuses the previous supplemental file.

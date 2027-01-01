@@ -272,6 +272,15 @@ supplicant 使用内部扫描结果为候选 AP 排序，可以选择超出 `wpa
 镜像默认不设置 `autoscan`，因为它使用手动扫描请求，遇到临时驱动错误后可能停止重试。
 用户明确设置的 `autoscan` 仍然生效。
 
+镜像使用 Debian 标准版 supplicant。
+[`scripts/debian-system/wifi-roaming/`](../../scripts/debian-system/wifi-roaming/README.md)
+中的开发版本用于试验信号下降时加快扫描近期信道，以及在两个弱信号 AP 差距较小时再次确认。
+启用 `ignore_old_scan_res=1` 且有其他 AP 可选时，它还会区分已建立连接的断开和关联尝试失败。
+掉线后的 12 秒内，扫描未找到匹配网络时可将等待时间缩短至 1 秒，最多四次。
+`bgscan simple` 的第四个参数需要配合打过补丁的程序使用。配合过期结果过滤时，
+程序会在信号弱时采样收发计数。持续有发送却没有接收时，可提前扫描已知信道，
+仍按原有规则选网。请将实验配置与已保存的网络配置分开。
+
 修改扫描策略或 `update_config` 后，请在维护时段重启 `wpa_supplicant@wlan0`。重启会中断 Wi-Fi。
 仅执行 `reconfigure` 会复用上次生成的补充配置。策略文件缺失时服务无法启动。
 
