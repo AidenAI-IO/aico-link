@@ -884,6 +884,10 @@ func (d *realtimeDelegations) dispatch(ctx context.Context, event realtimevoice.
 			if err != nil {
 				return agenttask.Task{}, errInvalidDelegationPlan
 			}
+			// Only a fresh, unambiguous delegation can finish at the first save.
+			req.SingleSchedule = op.Scope == "single_schedule" && req.Kind == agenttask.KindBackground &&
+				len(result.actions) == 1 && !request.Supplement && !request.CallerPartial &&
+				!request.CallerTooLong && len(request.Attachments) == 0
 			if len(result.actions) == 1 && !request.Supplement && req.Kind == agenttask.KindGUI && op.CanStart(result.candidates) {
 				req.FirstStep = op.Step
 			}

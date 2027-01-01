@@ -18,7 +18,10 @@ import (
 	langtools "github.com/tmc/langchaingo/tools"
 )
 
-type scheduleTestMCU struct{ timer *mcu.Timer }
+type scheduleTestMCU struct {
+	timer  *mcu.Timer
+	armErr error
+}
 
 func (f *scheduleTestMCU) GetState(context.Context) (*mcu.State, error) {
 	return &mcu.State{Generation: "g"}, nil
@@ -30,6 +33,9 @@ func (f *scheduleTestMCU) GetWakeupTimer(context.Context) (*mcu.Timer, error) {
 	return f.timer, nil
 }
 func (f *scheduleTestMCU) SetWakeupTimer(_ context.Context, s int64, _, _ string) (*mcu.Timer, error) {
+	if f.armErr != nil {
+		return nil, f.armErr
+	}
 	f.timer = &mcu.Timer{Active: true, RemainingS: uint32(s)}
 	return f.timer, nil
 }

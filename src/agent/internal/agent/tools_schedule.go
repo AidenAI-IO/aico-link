@@ -199,6 +199,50 @@ func (t *ScheduleTool) Call(ctx context.Context, input string) (string, error) {
 	default:
 		return "", errors.New("action must be create, list, update, pause, resume, stop, or cancel")
 	}
+	// Listing schedules is part of setting a reminder. Other mutations
+	// make a missing setup receipt ambiguous.
+	if saved, ok := result.(routines.Routine); ok {
+		if args.Action == "create" && saved.IntervalS == 0 {
+			agenttask.RecordOneShotCreation(ctx, saved.ID)
+		} else {
+			agenttask.ExcludeFromScheduleReceiptCheck(ctx)
+		}
+	}
 	_, timerErr := t.manager.List()
 	return encodeToolJSON(map[string]any{"result": result, "timer_error": timerErr})
+}
+
+// Only a successful one-off creation can close a single-schedule delegation.
+// Use the unabridged tool result so the wakeup status survives context trimming.
+func scheduleCreationReceipt(execution *ToolCallExecutionResult) *agenttask.ScheduleReceipt {
+	if execution.Result.IsError() || !execution.ActionCompleted {
+		return nil
+	}
+	var args struct {
+		Action string `json:"action"`
+	}
+	var saved struct {
+		Result     routines.Routine `json:"result"`
+		TimerError string           `json:"timer_error"`
+	}
+	if json.Unmarshal([]byte(execution.Call.Input), &args) != nil || args.Action != "create" ||
+		json.Unmarshal([]byte(execution.Result.Output), &saved) != nil ||
+		saved.Result.ID == "" || saved.Result.RunAt.IsZero() || saved.Result.IntervalS != 0 {
+		return nil
+	}
+	return &agenttask.ScheduleReceipt{RunAt: saved.Result.RunAt, TimerConfirmed: saved.TimerError == ""}
+}
+
+func (t *ScheduleTool) confirmation(receipt *agenttask.ScheduleReceipt) string {
+	zh := strings.HasPrefix(strings.ToLower(t.runtime.ConfigSnapshot().LocaleOrDefault()), "zh")
+	if !receipt.TimerConfirmed {
+		if zh {
+			return "任务已保存，但尚未确认能否按时唤醒。"
+		}
+		return "Task saved, but I couldn't confirm the wakeup timer."
+	}
+	if zh {
+		return "已创建一次性定时任务。"
+	}
+	return "One-time task scheduled."
 }

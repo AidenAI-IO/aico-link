@@ -253,6 +253,7 @@ func (r *Runtime) runWorker(ctx context.Context, req RunRequest) (result RunResu
 	loop := AgentLoop{
 		Model:             tracked,
 		Profile:           RoleProfile{SystemPrompt: systemPrompt, Tools: tools, Worker: visible},
+		singleSchedule:    visible && task.Kind == agenttask.KindBackground && task.SingleSchedule && task.Resume == nil,
 		MaxIterations:     effectiveWorkerMaxIterations(task.MaxIterations, cfg.MaxIterations),
 		TerminationPolicy: NewTerminationPolicy(effectiveWorkerTerminationPolicy(cfg.TerminationPolicy, task.Timeout)),
 		contextManager:    cm,

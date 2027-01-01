@@ -2899,7 +2899,11 @@ func runRealtimeSessionWithRegistryAndSink(cfg agent.Config, sigChan chan os.Sig
 			} else if err != nil {
 				requeueSpokenTaskUpdates(err, realtimeRequeueFailed)
 			} else if len(spokenTaskUpdates) > 0 {
-				logging.Infof("agent", "realtime", "Task update heard: tasks=%d playback_wait_ms=%d", len(spokenTaskUpdates), time.Since(taskDrainStarted).Milliseconds())
+				ids := make([]string, 0, len(spokenTaskUpdates))
+				for _, update := range spokenTaskUpdates {
+					ids = append(ids, update.ID)
+				}
+				logging.Infof("agent", "realtime", "Task update heard: tasks=%d playback_wait_ms=%d task_ids=%s", len(spokenTaskUpdates), time.Since(taskDrainStarted).Milliseconds(), strings.Join(ids, ","))
 				delivery.delivered(spokenTaskUpdates)
 				taskUpdatePolicy.forget(spokenTaskUpdates)
 				resetSpokenTaskUpdates()
@@ -4692,6 +4696,10 @@ var decideRealtimeInterruptedResult = func(ctx context.Context, runtime *agent.R
 
 // formatRealtimeTaskLine renders one task as a work update states it.
 func formatRealtimeTaskLine(manager *agenttask.Manager, task agenttask.Task) string {
+	if receipt := task.ScheduleReceipt; receipt != nil {
+		return fmt.Sprintf("task_id=%s schedule_created=true run_at=%s timer_confirmed=%t result=%q (confirm setup only, leave the future answer for the due update)",
+			task.ID, receipt.RunAt.Format(time.RFC3339), receipt.TimerConfirmed, task.Result)
+	}
 	line := fmt.Sprintf("task_id=%s status=%s task=%q", task.ID, task.Status, limitRealtimeTaskField(task.Prompt, 300))
 	if task.Result != "" {
 		line += fmt.Sprintf(" result=%q", limitRealtimeTaskField(task.Result, 2000))

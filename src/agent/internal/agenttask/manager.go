@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"aico-agent/internal/eventqueue"
+	"aico-agent/internal/logging"
 	"aico-agent/internal/stream"
 )
 
@@ -96,6 +97,61 @@ func normalizeKind(kind Kind) (Kind, error) {
 	}
 }
 
+// ScheduleReceipt is produced only when saving one schedule completes the goal.
+// Keep it with the terminal result so a replay can omit the future instruction.
+type ScheduleReceipt struct {
+	RunAt          time.Time `json:"run_at"`
+	TimerConfirmed bool      `json:"timer_confirmed"`
+}
+
+type scheduleReceiptKey struct{}
+
+func RecordScheduleReceipt(ctx context.Context, receipt ScheduleReceipt) {
+	if dest, ok := ctx.Value(scheduleReceiptKey{}).(*ScheduleReceipt); ok {
+		*dest = receipt
+	}
+}
+
+type scheduleCheckKey struct{}
+
+// Observe saves independently of the delegation scope. The ID is diagnostic
+// only and never becomes part of the task or the delivery payload.
+type scheduleCheck struct {
+	routineID string
+	excluded  bool
+}
+
+func RecordOneShotCreation(ctx context.Context, routineID string) {
+	if check, ok := ctx.Value(scheduleCheckKey{}).(*scheduleCheck); ok {
+		if check.routineID != "" {
+			check.excluded = true
+		}
+		check.routineID = routineID
+	}
+}
+
+// A mixed goal may legitimately finish without a setup receipt.
+func ExcludeFromScheduleReceiptCheck(ctx context.Context) {
+	if check, ok := ctx.Value(scheduleCheckKey{}).(*scheduleCheck); ok {
+		check.excluded = true
+	}
+}
+
+func (check *scheduleCheck) report(task Task, singleSchedule bool) {
+	if check.routineID == "" || check.excluded || task.ScheduleReceipt != nil || task.GoalRevision != 1 || task.Takeover != nil {
+		return
+	}
+	level, scope, reason := logging.Info, "unspecified", "missing_scope"
+	if singleSchedule {
+		level, scope, reason = logging.Warn, "single_schedule", "missing_receipt"
+	}
+	_ = logging.LogEvent(level, "agent", "tasks", "schedule_receipt_missing",
+		logging.Field{Key: "task_id", Value: task.ID},
+		logging.Field{Key: "routine_id", Value: check.routineID},
+		logging.Field{Key: "scope", Value: scope},
+		logging.Field{Key: "reason", Value: reason})
+}
+
 type Task struct {
 	Request
 	ID       string `json:"id"`
@@ -106,7 +162,8 @@ type Task struct {
 	// AnnounceProgress distinguishes a spoken milestone from quiet context.
 	AnnounceProgress bool `json:"-"`
 	// Takeover is set when the run completed by handing over to the user.
-	Takeover *Takeover `json:"takeover,omitempty"`
+	Takeover        *Takeover        `json:"takeover,omitempty"`
+	ScheduleReceipt *ScheduleReceipt `json:"schedule_receipt,omitempty"`
 	// Err keeps the runner's error so in-process producers can classify a
 	// failure. Error is its text for observers.
 	Err          error      `json:"-"`
@@ -475,6 +532,7 @@ type DeviceStep struct {
 // SystemPrompt and Tools are the agent definition. Prompt is the task description.
 type Request struct {
 	FirstStep       *DeviceStep   `json:"-"`
+	SingleSchedule  bool          `json:"-"` // The entire goal is one one-off schedule creation.
 	Kind            Kind          `json:"kind,omitempty"`
 	Material        string        `json:"-"`
 	MaxIterations   int           `json:"-"`
@@ -1489,6 +1547,7 @@ func (m *Manager) runTask(taskID string) {
 		task := item.task
 		// Consume the proposed input on this run only, even on restart.
 		item.task.FirstStep = nil
+		item.task.SingleSchedule = false
 		prompt := task.Prompt
 		if alreadyStarted {
 			prompt = formatUpdatedTaskPrompt("", task.Prompt)
@@ -1525,6 +1584,14 @@ func (m *Manager) runTask(taskID string) {
 		runCtx = context.WithValue(runCtx, takeoverRecorderContextKey{}, func(declared Takeover) {
 			takeover = &declared
 		})
+		var receipt ScheduleReceipt
+		if task.SingleSchedule {
+			runCtx = context.WithValue(runCtx, scheduleReceiptKey{}, &receipt)
+		}
+		var check scheduleCheck
+		if task.Kind == KindBackground && !task.Silent && task.Resume == nil {
+			runCtx = context.WithValue(runCtx, scheduleCheckKey{}, &check)
+		}
 		result, err := runner.Run(runCtx, task, prompt)
 		cancel()
 
@@ -1567,6 +1634,10 @@ func (m *Manager) runTask(taskID string) {
 			item.previews = previews.snapshot()
 		}
 		item.task.Takeover = takeover
+		if !receipt.RunAt.IsZero() {
+			item.task.ScheduleReceipt = &receipt
+		}
+		check.report(item.task, task.SingleSchedule)
 		m.finishLocked(item, StatusCompleted, limitText(result, maxResultRunes), "")
 		m.mu.Unlock()
 		return
@@ -1697,6 +1768,7 @@ func (m *Manager) acknowledgeSteer(taskID string, message SteerMessage) {
 func (m *Manager) updateGoalLocked(item *entry, prompt, addition string) {
 	item.task.Prompt = prompt
 	item.task.FirstStep = nil
+	item.task.SingleSchedule = false
 	if resume := item.task.Resume; resume != nil && item.task.StartedAt == nil {
 		// The first run reads the answer instead of the goal. Only an
 		// explicit replacement supersedes the user's reply.
