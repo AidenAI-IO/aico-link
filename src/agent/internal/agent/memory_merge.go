@@ -25,16 +25,8 @@ var (
 	errMemoryMergeModelCall = errors.New("memory merge model call")
 )
 
-// isOutputTruncatedStopReason reports whether a finish reason means the
-// model hit its output ceiling. OpenAI-compatible APIs report "length",
-// Anthropic reports "max_tokens", and the Responses API reports "incomplete".
 func isOutputTruncatedStopReason(reason string) bool {
-	switch strings.ToLower(strings.TrimSpace(reason)) {
-	case "length", "max_tokens", "max_output_tokens", "incomplete":
-		return true
-	default:
-		return false
-	}
+	return model.IsOutputTruncatedStopReason(reason)
 }
 
 // memoryMergeTokenBudget sizes the output budget for a batch of itemCount items.

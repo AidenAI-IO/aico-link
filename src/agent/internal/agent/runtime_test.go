@@ -1791,39 +1791,70 @@ func TestRunContextBudgetPruneDecisions(t *testing.T) {
 	}
 }
 
-func summaryTestContext(t *testing.T) *contextmanager.ContextManager {
+func summaryTestContext(t *testing.T, middleTokens int) *contextmanager.ContextManager {
 	t.Helper()
-	var history []messages.Message
-	for range 3 {
-		history = append(history, messages.Message{Role: messages.MessageRoleUser, Content: "question"},
-			messages.Message{Role: messages.MessageRoleAssistant, Content: "answer"})
-	}
-	manager, err := contextmanager.NewContextManagerFromMessageList(t.TempDir(), history)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return manager
+	return contextmanager.NewInMemory([]messages.Message{
+		{Role: messages.MessageRoleSystem, Content: "system"},
+		{Role: messages.MessageRoleUser, Content: "question"},
+		{Role: messages.MessageRoleAssistant, Content: strings.Repeat("work", middleTokens)},
+		{Role: messages.MessageRoleUser, Content: "latest question"},
+		{Role: messages.MessageRoleAssistant, Content: "latest answer"},
+		{Role: messages.MessageRoleAssistant, Content: "more details"},
+	})
 }
 
 func TestSummaryRetryRespectsModelLimits(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		spec     model.ModelSpec
-		maxRetry int
+		name       string
+		mainWindow int
+		spec       model.ModelSpec
+		first      *llms.ContentResponse
+		wantLimits []int
 	}{
-		{"output cap", model.ModelSpec{MaxOutput: 1000}, 1000},
-		{"window", model.ModelSpec{ContextWindow: 5000}, 1000},
+		{"blank preserves allowance", 32_000, model.ModelSpec{ContextWindow: 32_000}, contentResponse(" "), []int{1_600, 1_600}},
+		{"reasoning exhausted reply", 32_000, model.ModelSpec{ContextWindow: 32_000}, contentResponseWithInfo("", map[string]any{"completion_tokens": 1_600, "reasoning_tokens": 1_600}), []int{1_600, 3_200}},
+		{"truncated text", 400_000, model.ModelSpec{ContextWindow: 100_000}, &llms.ContentResponse{Choices: []*llms.ContentChoice{{Content: "unfinished", StopReason: "length"}}}, []int{20_000, 40_000}},
+		{"helper output cap", 400_000, model.ModelSpec{ContextWindow: 100_000, MaxOutput: 8_192}, contentResponse(""), []int{8_192, 8_192}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			helper := &scriptedModel{responses: []*llms.ContentResponse{
-				contentResponseWithInfo("", map[string]any{"prompt_tokens": 4000}), contentResponse("summary"),
-			}}
+			helper := &scriptedModel{responses: []*llms.ContentResponse{tc.first, contentResponse("summary")}}
 			c := compactor.NewCompactor(compactor.DefaultProtectRule, &testModelResolver{model: helper, spec: tc.spec})
-			_, changed, err := c.Compact(t.Context(), summaryTestContext(t), nil)
-			if err != nil || !changed || len(helper.maxTokens) != 2 || helper.maxTokens[1] <= helper.maxTokens[0] || helper.maxTokens[1] > tc.maxRetry {
-				t.Fatalf("retry limits=%v changed=%t err=%v", helper.maxTokens, changed, err)
+			newRunContextBudget(&Runtime{}, Config{}, c, nil, toolResultUsableInputBudget(tc.mainWindow, 0), tc.mainWindow)
+			var chunk pendingSessionChunk
+			_, changed, err := c.Compact(t.Context(), summaryTestContext(t, 25_000), &chunk)
+			if err != nil || !changed || !slices.Equal(helper.maxTokens, tc.wantLimits) || chunk.summary != "summary" {
+				t.Fatalf("limits=%v changed=%t archived=%q err=%v", helper.maxTokens, changed, chunk.summary, err)
 			}
 		})
+	}
+}
+
+func TestSummaryUsesHelperRoomOnFirstCallAndMeasuredRetry(t *testing.T) {
+	helper := &scriptedModel{responses: []*llms.ContentResponse{
+		contentResponseWithInfo("", map[string]any{"prompt_tokens": 4_500}), contentResponse("summary"),
+	}}
+	const window = 6_000
+	c := compactor.NewCompactor(compactor.DefaultProtectRule, &testModelResolver{model: helper, spec: model.ModelSpec{ContextWindow: window}})
+	c.Budget.MainContextWindow = 400_000
+	_, changed, err := c.Compact(t.Context(), summaryTestContext(t, 3_000), nil)
+	if err != nil || !changed || len(helper.messages) != 2 {
+		t.Fatalf("calls=%d changed=%t err=%v", len(helper.messages), changed, err)
+	}
+	available := toolResultUsableInputBudget(window, 0)
+	if helper.maxTokens[0] != available-tokencounter.EstimateLLMMessageListTokens(helper.messages[0]) || helper.maxTokens[1] <= 0 || helper.maxTokens[1] >= available-4_500 {
+		t.Fatalf("helper input was not reserved on both requests: %v", helper.maxTokens)
+	}
+}
+
+func TestSummaryRejectsNonShrinkingRevisionBeforeArchive(t *testing.T) {
+	manager := summaryTestContext(t, 100)
+	// The text alone is shorter, but adding <summary> makes it larger.
+	helper := &scriptedModel{responses: []*llms.ContentResponse{contentResponse(strings.Repeat("work", 99))}}
+	c := compactor.NewCompactor(compactor.DefaultProtectRule, helper)
+	var chunk pendingSessionChunk
+	got, changed, err := c.Compact(t.Context(), manager, &chunk)
+	if err != nil || changed || got != nil || len(chunk.messages) != 0 || len(helper.messages) != 1 {
+		t.Fatalf("changed=%t archived=%d calls=%d err=%v", changed, len(chunk.messages), len(helper.messages), err)
 	}
 }
 
@@ -1859,10 +1890,11 @@ func TestSummaryRetryShortensOnlyHistoricalToolPayloads(t *testing.T) {
 	original := manager.CloneMessageList()
 	// The first prompt's measured usage would cap both retries if reused after trimming.
 	helper := &scriptedModel{responses: []*llms.ContentResponse{
-		contentResponseWithInfo("", map[string]any{"prompt_tokens": 4000}),
+		contentResponseWithInfo("", map[string]any{"prompt_tokens": 6_600, "completion_tokens": 1_600}),
 		contentResponse(" "), contentResponse("summary"),
 	}}
-	c := compactor.NewCompactor(compactor.DefaultProtectRule, &testModelResolver{model: helper, spec: model.ModelSpec{ContextWindow: 5000}})
+	c := compactor.NewCompactor(compactor.DefaultProtectRule, &testModelResolver{model: helper, spec: model.ModelSpec{ContextWindow: 7_000}})
+	c.Budget.MainContextWindow = 32_000
 	var chunk pendingSessionChunk
 	_, changed, err := c.Compact(t.Context(), manager, &chunk)
 	if err != nil || !changed || len(helper.messages) != 3 {
@@ -1893,29 +1925,72 @@ func TestSummaryRetryShortensOnlyHistoricalToolPayloads(t *testing.T) {
 	}
 }
 
-func TestEmptySummaryDefersOnlyThresholdCompaction(t *testing.T) {
-	manager := summaryTestContext(t)
-	before := manager.GetSessionID()
-	helper := &scriptedModel{} // Always returns empty content.
-	budget := newRunContextBudget(&Runtime{}, Config{}, compactor.NewCompactor(compactor.DefaultProtectRule, helper), nil, manager.TokenCount()+1, 100)
+func TestUnusableSummaryDefersOnlyThresholdCompaction(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		helperWindow int
+		stopReason   string
+		wantCalls    int
+		wantErr      error
+	}{
+		{"empty", 32_000, "", 3, compactor.ErrEmptySummary},
+		{"truncated at helper cap", 32_000, "max_tokens", 2, compactor.ErrTruncatedSummary},
+		{"prompt cannot fit helper", 8_000, "", 0, compactor.ErrSummaryBudget},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			manager := summaryTestContext(t, 25_000)
+			before := manager.GetSessionID()
+			helper := &scriptedModel{}
+			if tc.stopReason != "" {
+				for range 6 {
+					partial := contentResponse("incomplete")
+					partial.Choices[0].StopReason = tc.stopReason
+					helper.responses = append(helper.responses, partial)
+				}
+			}
+			c := compactor.NewCompactor(compactor.DefaultProtectRule, &testModelResolver{model: helper, spec: model.ModelSpec{ContextWindow: tc.helperWindow, MaxOutput: 1_600}})
+			budget := newRunContextBudget(&Runtime{}, Config{}, c, nil, toolResultUsableInputBudget(32_000, 0), 32_000)
+			budget.ephemeral = true
+			for range 2 {
+				got, changed, err := budget.compactAtThreshold(t.Context(), manager)
+				if err != nil || changed || got != manager || manager.GetSessionID() != before {
+					t.Fatalf("threshold fallback changed=%t err=%v", changed, err)
+				}
+			}
+			if len(helper.messages) != tc.wantCalls || budget.thresholdCompactionEnabled() {
+				t.Fatalf("threshold attempts=%d enabled=%t", len(helper.messages), budget.thresholdCompactionEnabled())
+			}
+			if _, _, err := budget.recoverOverflow(t.Context(), manager); !errors.Is(err, tc.wantErr) {
+				t.Fatalf("provider overflow after threshold fallback: %v", err)
+			}
+			if err := manager.AppendMessage(messages.Message{Role: messages.MessageRoleUser, Content: strings.Repeat("more than the remaining budget", 1_000)}); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := budget.guard(t.Context(), manager, llms.CallOptions{}); !errors.Is(err, tc.wantErr) {
+				t.Fatalf("over-budget request after threshold fallback: %v", err)
+			}
+		})
+	}
+}
+
+func TestSummaryReservesReasoningAndMainToolSchemas(t *testing.T) {
+	cfg := Config{Model: ModelConfig{Provider: "anthropic", ReasoningBudgetTokens: 1_024}}
+	helper := &scriptedModel{responses: []*llms.ContentResponse{contentResponse("summary")}}
+	c := newRunCompactor(cfg, helper, helper, nil, nil)
+	budget := newRunContextBudget(&Runtime{}, cfg, c, nil, 1_000, 32_000)
 	budget.ephemeral = true
-	for range 2 {
-		got, changed, err := budget.compactAtThreshold(t.Context(), manager)
-		if err != nil || changed || got != manager || manager.GetSessionID() != before {
-			t.Fatalf("threshold fallback changed=%t err=%v", changed, err)
-		}
+	manager := summaryTestContext(t, 2_000)
+	opts := llms.CallOptions{Tools: []llms.Tool{{Function: &llms.FunctionDefinition{Name: "echo", Description: strings.Repeat("tool", 300)}}}}
+	_, changed, err := budget.guard(t.Context(), manager, opts)
+	if err != nil || !changed || len(helper.messages) != 1 {
+		t.Fatalf("changed=%t calls=%d err=%v", changed, len(helper.messages), err)
 	}
-	if len(helper.messages) != 3 {
-		t.Fatalf("repeated threshold attempts, got %d calls", len(helper.messages))
-	}
-	if _, _, err := budget.recoverOverflow(t.Context(), manager); !errors.Is(err, compactor.ErrEmptySummary) {
-		t.Fatal("ignored provider context overflow after threshold fallback")
-	}
-	if err := manager.AppendMessage(messages.Message{Role: messages.MessageRoleUser, Content: "more than the remaining budget"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := budget.guard(t.Context(), manager, llms.CallOptions{}); !errors.Is(err, compactor.ErrEmptySummary) {
-		t.Fatal("allowed over-budget request after threshold fallback")
+	// The visible share should fill the available space after reserving
+	// the main request's tools, protected messages and summary wrapper.
+	visible := helper.maxTokens[0] - cfg.Model.ReasoningBudgetTokens
+	used := activePromptTokens(manager, opts) - tokencounter.EstimateTextTokens("summary")
+	if visible <= 0 || visible+used != budget.usableInputBudget {
+		t.Fatalf("visible=%d retained=%d budget=%d", visible, used, budget.usableInputBudget)
 	}
 }
 
@@ -2813,8 +2888,8 @@ func TestRuntimeRunCompactsWithoutLogger(t *testing.T) {
 	if result.Output != "ok" {
 		t.Fatalf("output = %q, want ok", result.Output)
 	}
-	if len(helper.messages) != 2 || helper.maxTokens[1] <= helper.maxTokens[0] {
-		t.Fatalf("expected a retry with more output space, got %v", helper.maxTokens)
+	if len(helper.messages) != 2 || helper.maxTokens[1] != helper.maxTokens[0] {
+		t.Fatalf("expected a blank retry without increasing the output limit, got %v", helper.maxTokens)
 	}
 	if len(main.messages) != 1 || !runtimeModelCallContains(main.messages[0], "compacted summary") {
 		t.Fatal("expected a helper summary followed by a main-model agent turn using it")

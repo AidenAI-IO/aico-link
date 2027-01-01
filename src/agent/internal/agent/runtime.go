@@ -523,9 +523,19 @@ func newTrackedFastHelperModel(main model.Model, metrics *RunMetrics, capture *t
 // capture, but use the helper's prices. The loop still budgets for its own model.
 func newRunCompactor(cfg Config, main, tracked model.Model, metrics *RunMetrics, capture *telemetryPromptCapture) *compactor.Compactor {
 	if helper := configuredHelper(main); helper != nil {
-		tracked = newTrackedModel(helper, helper.config, metrics, capture)
+		cfg.Model = helper.config
+		tracked = newTrackedModel(helper, cfg.Model, metrics, capture)
+	} else if manager, ok := main.(*ModelManager); ok {
+		if current := manager.replacement.Load(); current != nil {
+			manager = current
+		}
+		cfg.Model = manager.config
 	}
 	c := compactor.NewCompactor(compactor.DefaultProtectRule, tracked)
+	c.Budget.MaxResponseTokens = cfg.Model.MaxResponseTokens
+	if cfg.modelProviderType() == "anthropic" && normalizeAnthropicReasoningEffort(cfg.Model.ReasoningEffort) != "none" {
+		c.Budget.ReasoningTokens = cfg.Model.ReasoningBudgetTokens
+	}
 	if location, _, err := loadConfiguredTimezone(cfg.TimezoneOrDefault()); err == nil {
 		c.Location = location
 	}
@@ -1595,7 +1605,7 @@ func (r *Runtime) run(ctx context.Context, req RunRequest) (result RunResult, ru
 	usableInputBudget := toolResultUsableInputBudget(budgetContextWindow, maxResponseTokens)
 	contextBudgetOptions := chains.GetLLMCallOptions(callOptions...)
 	contextBudgetOptions = append(contextBudgetOptions, llms.WithTools((&FunctionAgent{Tools: profile.Tools}).toolsAsLLM()))
-	contextBudget := newRunContextBudget(r, cfg, contextCompactor, episodeRecorder, usableInputBudget, contextWindow)
+	contextBudget := newRunContextBudget(r, cfg, contextCompactor, episodeRecorder, usableInputBudget, budgetContextWindow)
 	if err := contextBudget.prepare(ctx, cm, contextBudgetOptions); err != nil {
 		return RunResult{}, err
 	}

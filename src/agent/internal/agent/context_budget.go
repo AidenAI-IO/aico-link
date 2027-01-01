@@ -47,6 +47,8 @@ func (b *runContextBudget) chunkWriter() compactor.ChunkWriter {
 func newRunContextBudget(r *Runtime, cfg Config, contextCompactor *compactor.Compactor, recorder *EpisodeRecorder, usableInputBudget, contextWindow int) *runContextBudget {
 	pruneTrigger, pruneTarget, pruneEnabled := historicalPruneBudgets(usableInputBudget, cfg.ContextPruneThresholdOrDefault())
 	compactionTrigger, compactionEnabled := conversationCompactionTrigger(usableInputBudget, cfg.ContextCompactionThresholdOrDefault())
+	contextCompactor.Budget.MainContextWindow = contextWindow
+	contextCompactor.Budget.MessageLimit = usableInputBudget
 	return &runContextBudget{
 		runtime:            r,
 		compactor:          contextCompactor,
@@ -97,6 +99,14 @@ func (b *runContextBudget) thresholdCompactionEnabled() bool {
 	return !b.providerCompaction && b.compactionEnabled
 }
 
+// The guard runs before both in-loop compaction and provider recovery.
+// Each context budget owns its compactor for the duration of this run.
+func (b *runContextBudget) reserveToolSchema(tokens int) {
+	if b.usableInputBudget > 0 {
+		b.compactor.Budget.MessageLimit = max(1, b.usableInputBudget-tokens)
+	}
+}
+
 func (b *runContextBudget) prepare(ctx context.Context, manager *contextmanager.ContextManager, options []llms.CallOption) error {
 	var resolved llms.CallOptions
 	for _, option := range options {
@@ -133,8 +143,9 @@ func (b *runContextBudget) prepare(ctx context.Context, manager *contextmanager.
 		if b.runtime.logger != nil {
 			b.runtime.logger.Info("Compaction: token usage reached the threshold, summarizing conversation... tokenUsage: %d, trigger: %d, contextWindow: %d", tokenUsage, b.compactionTrigger, b.contextWindow)
 		}
+		b.reserveToolSchema(tokencounter.EstimateToolSchemaTokens(resolved))
 		_, _, err := b.compact(ctx, manager, "threshold")
-		if tokenUsage <= b.usableInputBudget && b.deferEmptySummary(err) {
+		if tokenUsage <= b.usableInputBudget && b.deferUnusableSummary(err) {
 			return nil
 		}
 		return err
@@ -148,6 +159,7 @@ func (b *runContextBudget) guard(ctx context.Context, manager *contextmanager.Co
 	}
 	messageTokens := activeMessageTokens(manager, options)
 	toolSchemaTokens := tokencounter.EstimateToolSchemaTokens(options)
+	b.reserveToolSchema(toolSchemaTokens)
 	decision := b.activePruneDecision(messageTokens, manager.ScreenshotStateCount(), activePromptTokens(manager, options), toolSchemaTokens)
 	if decision.target == 0 {
 		return manager, false, nil
@@ -224,6 +236,10 @@ func (b *runContextBudget) compact(ctx context.Context, manager *contextmanager.
 		return nil, false, compactErr
 	}
 	if !compacted {
+		if b.compactor.LastCompactionStats().ConversationSummaryRequired {
+			// A generated summary failed the size check. Avoid repeating it.
+			b.compactionEnabled = false
+		}
 		return manager, false, nil
 	}
 	if switchErr := manager.Activate(newManager); switchErr != nil {
@@ -234,13 +250,13 @@ func (b *runContextBudget) compact(ctx context.Context, manager *contextmanager.
 
 // Suppress further optional summaries for this run. The hard input guard and
 // provider overflow recovery still require a usable, smaller context.
-func (b *runContextBudget) deferEmptySummary(err error) bool {
-	if !errors.Is(err, compactor.ErrEmptySummary) {
+func (b *runContextBudget) deferUnusableSummary(err error) bool {
+	if !errors.Is(err, compactor.ErrEmptySummary) && !errors.Is(err, compactor.ErrTruncatedSummary) && !errors.Is(err, compactor.ErrSummaryBudget) {
 		return false
 	}
 	b.compactionEnabled = false
 	if b.runtime.logger != nil {
-		b.runtime.logger.Warn("Compaction: empty summary after retries, keeping history and skipping threshold summaries for this run")
+		b.runtime.logger.Warn("Compaction: %v, keeping history and skipping threshold summaries for this run", err)
 	}
 	return true
 }
@@ -254,7 +270,7 @@ func (b *runContextBudget) compactAtThreshold(ctx context.Context, manager *cont
 	}
 	// The loop has already checked the full request (including tool schemas) in guard.
 	current, changed, err := b.compact(ctx, manager, "agent_loop_threshold")
-	if b.deferEmptySummary(err) {
+	if b.deferUnusableSummary(err) {
 		return manager, false, nil
 	}
 	return current, changed, err

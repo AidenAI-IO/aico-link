@@ -14,6 +14,11 @@ import (
 // EstimateImageTokens is the number of tokens estimated for a single image, because in our agent, we usally use fixed size image, so we can use a constant value to estimate the tokens.
 const EstimateImageTokens = 1000
 
+// ContextSafetyMargin reserves room for token estimation and provider overhead.
+func ContextSafetyMargin(contextWindow int) int {
+	return max(1_024, contextWindow*2/100)
+}
+
 func EstimateTextTokens(content string) int {
 	if len(content) == 0 {
 		return 0

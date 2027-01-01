@@ -427,7 +427,7 @@ func toolResultUsableInputBudget(contextWindow, maxResponseTokens int) int {
 	if inputBudget <= 0 {
 		return 0
 	}
-	safetyMargin := max(1_024, contextWindow*2/100)
+	safetyMargin := tokencounter.ContextSafetyMargin(contextWindow)
 	return max(0, inputBudget-safetyMargin)
 }
 
@@ -440,10 +440,6 @@ func toolResultSoftInputLimit(contextWindow, maxResponseTokens int) int {
 // fraction comes from agent.context_compaction_threshold; callers should pass
 // Config.ContextCompactionThresholdOrDefault so an unset value still gets the
 // default.
-//
-// Compaction has no token target: Compactor.Compact reduces the transcript
-// structurally via ProtectRule (head/tail retention plus an LLM summary of the
-// middle), so the resulting size follows from the summary rather than a budget.
 func conversationCompactionTrigger(usableInputBudget int, threshold float64) (trigger int, enabled bool) {
 	if usableInputBudget <= 0 {
 		return 0, false
