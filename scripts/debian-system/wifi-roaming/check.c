@@ -419,11 +419,15 @@ static void check_width_hint(void)
     assert(!wpas_width_select(&w, &ssid, &bss, &now));
     w.width.started = now;
     assert(wpas_width_hint(&w, "", cmd + 1, sizeof(cmd) - 1, &now) > 0);
-    now.sec += 3;
+    now.sec += 23;
     assert(wpas_width_hint(&w, "", reply, sizeof(reply), &now) < 0);
     assert(wpas_width_hint(&w, " CHECK", reply, sizeof(reply), &now) > 0);
     assert(!strcmp(cmd + 1, reply));
     w.width.serial++;
+    assert(wpas_width_hint(&w, cmd, reply, sizeof(reply), &now) < 0);
+    w.width.serial--;
+    now.sec += 3;
+    assert(wpas_width_hint(&w, " CHECK", reply, sizeof(reply), &now) < 0);
     assert(wpas_width_hint(&w, cmd, reply, sizeof(reply), &now) < 0);
 
     for (unsigned int i = 0; i < 8; i++) {

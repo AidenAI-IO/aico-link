@@ -697,8 +697,8 @@
 +#endif /* CONFIG_HT_OVERRIDES */
 +
 +
-+/* A monitor may echo the current token once. No arbitrary network,
-+ * frequency, threshold or lifetime can be supplied by the monitor. */
++/* A monitor may echo the current token once. Allow 7 s of probes,
++ * 16 s for a delayed peer report and 2 s for startup and checks. */
 +int wpas_width_hint(struct wpa_supplicant *wpa_s, const char *cmd,
 +		    char *reply, size_t len, struct os_reltime *now)
 +{
@@ -717,7 +717,7 @@
 +	    wpa_s->width.freq != bss->freq || (unsigned int) bss->freq != wpa_s->assoc_freq ||
 +	    os_memcmp(bss->bssid, wpa_s->bssid, ETH_ALEN) != 0 ||
 +	    os_reltime_before(now, &wpa_s->width.started) ||
-+	    os_reltime_expired(now, &wpa_s->width.started, 9))
++	    os_reltime_expired(now, &wpa_s->width.started, 25))
 +		return -1;
 +
 +	n = os_snprintf(reply, len, "%u %d %u %d %d %d",

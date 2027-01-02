@@ -225,6 +225,59 @@ sudo python3 adaptive.py --auto
   Compare independent downlink traffic before drawing conclusions about
   a particular deployment. The policy does not learn across reboots.
 
+### Check the two directions separately
+
+Use an optional second machine on the same trusted IPv4 LAN to distinguish
+an interruption toward the board from an interruption in the other
+direction. A wired peer helps isolate the board's wireless hop. Use a
+stable board IP and allow UDP port 42147 between the two machines.
+The same Python file runs on both ends. Start the peer with the board's
+Wi-Fi address (example addresses below).
+
+```sh
+python3 adaptive.py --serve 192.0.2.10
+```
+
+On the board, supply the peer's LAN address. The first command runs one
+measurement with the existing connection. The second waits for future
+connections and requires the experimental supplicant and driver.
+
+```sh
+sudo python3 adaptive.py --peer 192.0.2.20
+sudo python3 adaptive.py --peer 192.0.2.20 --auto
+```
+
+* Peer mode replaces gateway pings. The board still checks its default
+  route before and after measuring. The sockets use a fixed peer IP and
+  port, a TTL of one and a random visit identifier. The identifier
+  separates measurements and provides no authentication. A new visit
+  supersedes an unfinished one on both ends. The peer ignores late
+  probes from recent visits. Stop both processes with Ctrl+C when done.
+* Each end sends 25 numbered datagrams at 250 ms intervals. The first
+  uplink packet received starts the peer's independent schedule. The
+  peer also sends two copies of its uplink arrival report. All gaps use
+  local monotonic clocks. Downlink `first` includes the time taken to
+  start the peer. The uplink clock starts at first reception, so no
+  one-way latency is inferred. The board counts each sequence number
+  once and freezes its downlink results after seven seconds.
+* A long downlink gap can hide both reports. If downlink delivery was
+  poor but the first packet arrived within 600 ms, the board requests
+  the latest report once per second for up to 16 more seconds. Late
+  data cannot fill gaps in the original measurement. The standalone
+  supplicant still requires measurements to start within one second of
+  connection and accepts results for up to 25 seconds. Rebuild it for
+  this experiment. Earlier versions stop accepting results after nine
+  seconds.
+* Only downlink results with a healthy uplink qualify for the policy
+  above. The uplink must have at most one missing packet and no gap
+  over 600 ms, including any shortfall in the expected six-second span.
+  No valid report, a long local scheduling pause, fewer than four packets
+  in either direction, or a stalled uplink makes a visit inconclusive.
+  Peer mode never falls back to gateway pings.
+* A directional gap can include delays on the peer, the LAN, the mesh
+  backhaul or either endpoint. The test cannot identify the AP's actual
+  transmitted rate or locate losses inside the radio.
+
 Run `python3 -B check-adaptive.py` from this directory for the monitor
 checks. The native checks in `build.sh` cover the supplicant side.
 
