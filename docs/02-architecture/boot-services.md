@@ -219,6 +219,16 @@ Set `AICO_WIFI_HE=0` in `/etc/aico_boot.conf` to fall back to HT/VHT for an
 incompatible AP. The parameter applies on module load, so reboot to apply it;
 restarting the driver service alone does not reload an already loaded module.
 
+For a weak link that loses downlink traffic while uplink traffic continues,
+try `AICO_WIFI_20MHZ_ONLY=1` in `/etc/aico_boot.conf` and reboot. Use the
+matching driver and loader. This passes `use_2040=0` to cap the station at
+20 MHz on both bands, including its advertised HE capabilities and the
+firmware bandwidth request. It leaves Wi-Fi 6 and power settings unchanged.
+The narrower channel reduces peak throughput and cannot prevent association
+failures. Check the negotiated width with `iw dev wlan0 info` and compare
+traffic in both directions. Set the option back to `0` and reboot to allow
+the D80 to use up to 80 MHz again.
+
 The Aico Link image sets `AICO_WIFI_LOW_POWER=1`. The matching AIC8800D80 driver
 receives `lp_on=1` and requests firmware low-power level 1 when a station
 interface opens, after firmware startup. Normal packet delivery stays enabled;
@@ -304,28 +314,77 @@ there.
 
 ### Roaming
 
-`wpa_supplicant@wlan0` loads the image-owned policy
-`/etc/aico/wifi-roaming.conf` with `-I`, after the saved networks in
-`/userdata/debian/wifi/wpa_supplicant-wlan0.conf`. The policy enables
-`bgscan="simple:30:-70:3600"`:
+The supplicant handles scans, AP selection and reconnection. At startup
+`aico-wifi-roaming` reads `/etc/aico/wifi-roaming.conf` and the selected
+primary configuration (normally
+`/userdata/debian/wifi/wpa_supplicant-wlan0.conf`). It writes missing
+defaults to `/run/aico/wifi-roaming.conf` for the supplicant's `-I`
+option and exits. The helper leaves the primary file unchanged.
 
-- Below -70 dBm, the supplicant scans every 30 seconds while connected and
-  moves to another AP of the same SSID when that AP is sufficiently stronger.
-  After 121 consecutive short scans (about an hour of continuous weak
-  signal), `bgscan simple` backs off to the long interval. A later
-  below-threshold event still triggers an immediate scan, and each long-interval
-  scan earns back one short scan.
-- At or above -70 dBm, it scans once an hour.
-- The AIC8800 driver reports signal threshold crossings (`NL80211_CMD_NOTIFY_CQM`),
-  so the scan interval follows the live signal.
+- `bgscan="simple:30:-70:3600"` enables native background scans every
+  30 seconds below -70 dBm and hourly otherwise. The AIC8800 driver
+  reports threshold crossings via `NL80211_CMD_NOTIFY_CQM`. After 121
+  short scans the supplicant backs off until another low-signal event
+  or a long scan.
+- An explicit global `bgscan` takes precedence. A network block can set
+  its own policy or disable it with `bgscan=""`. The helper omits the
+  default when a global `freq_list`, enabled `passive_scan` or enabled
+  `scan_cur_freq` restricts scanning. In wpa_supplicant 2.10 the simple
+  module uses the profile's `scan_freq` directly and bypasses those
+  global restrictions.
+- `ignore_old_scan_res=1` excludes driver results older than the scan
+  request from that round of network selection. This keeps a strong
+  signal cached by cfg80211 for the associated AP from blocking a roam.
+  The filter applies even with restricted scans and leaves the requested
+  channels unchanged. If a scan misses the current AP or skips its channel,
+  wpa_supplicant 2.10 can roam to a weaker AP without comparing signals.
+  An explicit global `ignore_old_scan_res` in the primary file takes precedence.
+- Config Web sets `update_config=1`. In this mode `wpa_cli save_config`
+  saves the active global `bgscan` and an enabled `ignore_old_scan_res`
+  to the primary file. Version 2.10 omits `ignore_old_scan_res=0` on save,
+  so the filter can return at the next service start. To keep it off across
+  saves, set it to `0` in `/etc/aico/wifi-roaming.conf` as well.
 
-A failed or out-of-range network still triggers the normal reconnect to the
-best remaining saved network. The file overrides a global
-`bgscan` written in the user configuration; edit it and restart
-`wpa_supplicant@wlan0` to change the policy. `wpa_supplicant` does not start
-when the file is missing.
+The supplicant ranks candidates from its internal scan results, which
+can include APs beyond the length limit of a `wpa_cli scan_results`
+reply. It considers estimated throughput as well as signal strength,
+so the strongest AP does not always win. The default image does not
+use gateway probes to force a network change. After a disconnect, the
+supplicant can select another eligible saved network.
 
-On 2026-10-29, a board on a two-AP mesh (5 GHz, channel 64) ran this policy
+While disconnected, wpa_supplicant 2.10 normally waits five seconds
+after an empty scan and retries a busy driver after one second. The
+image leaves `autoscan` unset because it issues manual scan requests
+that can stop after a transient driver error. An explicit `autoscan`
+setting still applies.
+
+The image uses Debian's standard supplicant. The development build in
+[`scripts/debian-system/wifi-roaming/`](../../scripts/debian-system/wifi-roaming/README.md)
+tests faster scans of recent channels during signal drops and a second
+observation for small gains between weak APs. With `ignore_old_scan_res=1`,
+it also distinguishes losing an established link from a failed association
+when another AP is available. After link loss it can shorten the wait
+following an empty scan to one second, up to four times in 12 seconds.
+Its fourth `bgscan simple` parameter requires the patched binary. Together
+with old-result filtering, it samples station counters on weak links.
+Sustained outgoing traffic without incoming packets can bring forward
+a survey of known channels. The ordinary selection rules still apply.
+Keep the experiment separate from saved network profiles.
+
+Restart `wpa_supplicant@wlan0` during a maintenance window after
+changing the scan policy or `update_config`. Restarting interrupts
+Wi-Fi. A plain `reconfigure` reuses the previous supplemental file.
+A missing policy file prevents startup.
+
+Optional protected management frames (PMF) stay at the supplicant
+default (off). On a two-AP mesh a returning station was rejected with
+status 30 on 5 of 14 roams with `pmf=1` and none of 14 without it.
+Each rejection added about 1.5 seconds. Without PMF, wpa_supplicant
+2.10 can ignore 802.11v BSS transition requests on multi-band operation
+(MBO) networks. A `pmf` or `ieee80211w` setting in the primary file
+still applies.
+
+On 2026-10-29, a board on a two-AP mesh (5 GHz, channel 64) ran `bgscan simple`
 with a test threshold of -30 dBm. After being moved to the weaker AP (-38 to
 -46 dBm), it received the CQM low-signal event, scanned, and returned to the
 -21 dBm AP without user action.
@@ -335,6 +394,53 @@ completed in about 0.7 seconds and lost two of 100 gateway pings. Other
 transitions reported a local disconnect (`reason=0`), sometimes followed by
 `ASSOC-REJECT status_code=1`, and recovered on the stronger AP after 0.5 to 14
 seconds of carrier loss.
+
+Carrier loss also clears dynamic neighbour entries. If Linux tries to resolve
+the gateway during a handover, the first probe can miss the AP and leave
+traffic queued until the next retry. When the new AP's controlled port is
+first authorized, the AIC8800 station driver immediately requests an extra
+ARP or IPv6 neighbour solicitation for up to eight unresolved neighbours
+with traffic already queued at association. The kernel keeps its regular
+retry timers and probe limits. This works with WPA2-PSK without 802.11r.
+It cannot shorten radio association or guarantee immediate AP forwarding.
+
+For development tests, the `roam_arp_retry` module parameter (off by
+default) enables additional IPv4 ARP requests after the first probe.
+The driver checks pending entries every 30 ms plus scheduling delay.
+All entries share a budget of nine additional requests per association.
+Retries stop when no entries qualify, the connection changes or 500 ms
+have elapsed since association. The driver retains no neighbour addresses
+across the handover. IPv6 and radio calibration stay unchanged. Compare
+both settings on the same board, allowing the link to settle between
+trials. The setting resets on module reload.
+
+```bash
+cat /sys/module/aic8800_fdrv/parameters/roam_arp_retry
+echo Y | sudo tee /sys/module/aic8800_fdrv/parameters/roam_arp_retry
+# After the test, restore the default.
+echo N | sudo tee /sys/module/aic8800_fdrv/parameters/roam_arp_retry
+```
+
+On Linux 5.10 the driver keeps the requested channels and SSID when
+scanning for one BSSID. It matches the BSSID in the host driver because
+the D80 firmware can miss the target with its own unicast filter. The AP
+timestamp and local reception time are reported separately for each
+received scan result. Starting a scan leaves the associated AP's last
+reception time intact and requires no extra station query. A rejected
+scan submission releases the busy state so a later scan can run.
+The driver forwards firmware connection loss indications as CQM beacon
+loss events and counts them per association. A zero count does not
+guarantee that the data path works.
+
+To check recovery, run these commands in separate terminals during a roam.
+Compare the last gateway reply before carrier loss with the first one after
+recovery. The kernel log counts only the probes requested at authorization.
+
+```bash
+sudo ping -I wlan0 -D -O -i 0.05 -c 400 <wifi-gateway>
+sudo journalctl -kf -o short-precise -g 'neighbour probes after association|directed scan:|firmware reported connection loss|scan submission failed|scan aborted by firmware'
+ip -ts monitor neigh dev wlan0
+```
 
 `20-wlan0.network` sets `IgnoreCarrierLoss=5min` so systemd-networkd can
 keep a valid DHCP lease across roaming and short deep sleeps on the same
@@ -347,7 +453,11 @@ To observe roaming decisions, raise the supplicant log level temporarily:
 
 ```bash
 sudo wpa_cli -i wlan0 log_level DEBUG
-sudo grep -E 'RSSI (low|high)|bgscan simple|within-ESS|Trying to associate' \
+sudo wpa_cli -i wlan0 get ignore_old_scan_res
+sudo grep -E 'RSSI (low|high)|bgscan simple|Ignore driver BSS|within-ESS|Trying to associate' \
+  /var/log/wpa_supplicant/wlan0.log
+sudo wpa_cli -i wlan0 status | grep -E '^(freq|pmf|mgmt_group_cipher|wpa_state)='
+sudo grep -E 'WNM: BSS Transition|MBO: Disable|No suitable network|Setting scan request' \
     /var/log/wpa_supplicant/wlan0.log
 sudo wpa_cli -i wlan0 log_level INFO
 ```

@@ -1,0 +1,40 @@
+#!/bin/sh
+# Prepare the supplemental policy without copying network data into /run.
+# wpa_supplicant reads -I last, so omit defaults already set by the user.
+set -eu
+umask 077
+primary=$1
+policy=$2
+output=$3
+awk -F= '
+    function enabled(value) {
+        sub(/#.*/, "", value)
+        gsub(/[[:space:]]/, "", value)
+        return value !~ /^[+-]?(0+|0[xX]0+)$/
+    }
+    {
+        key = $1
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", key)
+    }
+    FILENAME == ARGV[1] {
+        if (/^[[:space:]]*(network|cred|blob-base64-[^=]+)[[:space:]]*=[[:space:]]*\{/) block = 1
+        if (/^[[:space:]]*\}/) block = 0
+        if (block) next
+        if (key == "update_config") writable = enabled($2)
+        # bgscan simple in 2.10 uses the network scan_freq directly and
+        # skips the global restrictions applied to normal scans.
+        if (key == "freq_list" || (key ~ /^(passive_scan|scan_cur_freq)$/ && enabled($2)))
+            restricted = 1
+        configured[key] = 1
+        next
+    }
+    /^[[:space:]]*(#|$)/ || key in configured { next }
+    key == "bgscan" && restricted { next }
+    # SAVE_CONFIG can persist both the scan schedule and the result filter.
+    writable && key !~ /^(bgscan|ignore_old_scan_res)$/ { next }
+    { print; injected = 1 }
+    # RECONFIGURE rereads both files without rerunning this helper. Keep
+    # writes disabled until restart if the primary changes under this policy.
+    END { if (injected && !writable) print "update_config=0" }
+' "${primary}" "${policy}" >"${output}.new"
+mv -f "${output}.new" "${output}"

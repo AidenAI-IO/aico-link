@@ -1,0 +1,1023 @@
+--- a/wpa_supplicant/bgscan_simple.c
++++ b/wpa_supplicant/bgscan_simple.c
+@@ -11,8 +11,9 @@
+ #include "common.h"
+ #include "eloop.h"
+ #include "drivers/driver.h"
+-#include "config_ssid.h"
++#include "config.h"
+ #include "wpa_supplicant_i.h"
++#include "bss.h"
+ #include "driver_i.h"
+ #include "scan.h"
+ #include "bgscan.h"
+@@ -26,8 +27,99 @@
+ 	int max_short_scans; /* maximum times we short-scan before back-off */
+ 	int short_interval; /* use if signal < threshold */
+ 	int long_interval; /* use if signal > threshold */
++	int hint_interval;
++	os_time_t last_full;
++	int narrow_pending;
++	struct os_reltime fade;
+ 	struct os_reltime last_bgscan;
++	struct {
++		struct os_reltime sample, burst, received;
++		unsigned long tx, rx;
++		unsigned int silent;
++		int followup;
++	} traffic;
+ };
++
++
++/* Hints only. Always include the current channel in the comparison.
++ * A full scan remains due even if every short survey finds a peer. */
++static int bgscan_simple_hints(struct bgscan_simple_data *data, int *freqs,
++			       size_t capacity, const struct os_reltime *now)
++{
++	struct wpa_supplicant *wpa_s = data->wpa_s;
++	const struct wpa_ssid *ssid = data->ssid;
++	struct wpa_bss *bss;
++	size_t n = 0;
++
++	if (!data->hint_interval || data->scan_interval != data->short_interval ||
++	    now->sec >= data->last_full + data->short_interval ||
++	    wpa_s->wpa_state != WPA_COMPLETED || wpa_s->current_ssid != ssid ||
++	    wpa_s->assoc_freq <= 0 || !ssid->ssid_len ||
++	    ssid->bssid_set || ssid->scan_freq || ssid->freq_list ||
++	    wpa_s->conf->freq_list || wpa_s->conf->scan_cur_freq ||
++	    wpa_s->conf->passive_scan)
++		return 0;
++
++	freqs[n++] = wpa_s->assoc_freq;
++	dl_list_for_each(bss, &wpa_s->bss, struct wpa_bss, list) {
++		size_t i;
++
++		if (bss->freq <= 0 || bss->last_update.sec + 60 < now->sec ||
++		    bss->ssid_len != ssid->ssid_len ||
++		    os_memcmp(bss->ssid, ssid->ssid, ssid->ssid_len) != 0)
++			continue;
++		for (i = 0; i < n && freqs[i] != bss->freq; i++)
++			;
++		if (i < n)
++			continue;
++		if (n + 1 >= capacity)
++			return 0;
++		freqs[n++] = bss->freq;
++	}
++	freqs[n] = 0;
++	return 1;
++}
++
++
++/* A CQM event can arrive while already in the short interval. Give a
++ * deep fade a short burst of surveys, without postponing a full scan. */
++static int bgscan_simple_fade(struct bgscan_simple_data *data, int above,
++			      int signal, struct os_reltime *now)
++{
++	if (!data->hint_interval || above || signal > -85 || signal < -110 ||
++	    data->scan_interval != data->short_interval ||
++	    (os_reltime_initialized(&data->fade) &&
++	     !os_reltime_expired(now, &data->fade, 15)))
++		return 0;
++	data->fade = *now;
++	return 1;
++}
++
++
++static int bgscan_simple_next(struct bgscan_simple_data *data,
++			      struct os_reltime *now)
++{
++	os_time_t left;
++
++	if (!data->hint_interval || data->scan_interval != data->short_interval)
++		return data->scan_interval;
++	if (os_reltime_initialized(&data->fade) &&
++	    !os_reltime_expired(now, &data->fade, 4))
++		return 1;
++	left = data->last_full + data->short_interval - now->sec;
++	if (left <= 0)
++		return 1;
++	return left < data->hint_interval ? left : data->hint_interval;
++}
++
++
++static int bgscan_simple_delay(struct bgscan_simple_data *data)
++{
++	struct os_reltime now;
++
++	os_get_reltime(&now);
++	return bgscan_simple_next(data, &now);
++}
+
+
+ static void bgscan_simple_timeout(void *eloop_ctx, void *timeout_ctx)
+@@ -35,6 +127,8 @@
+ 	struct bgscan_simple_data *data = eloop_ctx;
+ 	struct wpa_supplicant *wpa_s = data->wpa_s;
+ 	struct wpa_driver_scan_params params;
++	struct os_reltime now;
++	int hints[7], narrow;
+
+ 	os_memset(&params, 0, sizeof(params));
+ 	params.num_ssids = 1;
+@@ -42,18 +136,22 @@
+ 	params.ssids[0].ssid_len = data->ssid->ssid_len;
+ 	params.freqs = data->ssid->scan_freq;
+
+-	/*
+-	 * A more advanced bgscan module would learn about most like channels
+-	 * over time and request scans only for some channels (probing others
+-	 * every now and then) to reduce effect on the data connection.
+-	 */
++	os_get_reltime(&now);
++	narrow = bgscan_simple_hints(data, hints, ARRAY_SIZE(hints), &now);
++	if (narrow)
++		params.freqs = hints;
+
+ 	wpa_printf(MSG_DEBUG, "bgscan simple: Request a background scan");
+ 	if (wpa_supplicant_trigger_scan(wpa_s, &params)) {
+ 		wpa_printf(MSG_DEBUG, "bgscan simple: Failed to trigger scan");
+-		eloop_register_timeout(data->scan_interval, 0,
++		eloop_register_timeout(bgscan_simple_delay(data), 0,
+ 				       bgscan_simple_timeout, data, NULL);
+ 	} else {
++		data->last_bgscan = now;
++		data->narrow_pending = narrow;
++		if (narrow)
++			return;
++		data->last_full = now.sec;
+ 		if (data->scan_interval == data->short_interval) {
+ 			data->short_scan_count++;
+ 			if (data->short_scan_count >= data->max_short_scans) {
+@@ -70,8 +168,101 @@
+ 			 */
+ 			data->short_scan_count--;
+ 		}
+-		os_get_reltime(&data->last_bgscan);
+-	}
++	}
++}
++
++
++/* On a weak link, CQM can remain silent while data stops arriving.
++ * Count two active half-seconds without RX. A one-way flow can look
++ * identical, so only advance discovery, never force reassociation. */
++static int bgscan_simple_stalled(struct bgscan_simple_data *data,
++				 const struct hostap_sta_driver_data *sta,
++				 struct os_reltime *now)
++{
++	int active, recent;
++
++	recent = os_reltime_initialized(&data->traffic.sample) &&
++		!os_reltime_expired(now, &data->traffic.sample, 1);
++	active = recent && sta->signal >= -110 && sta->signal <= -83 &&
++		sta->rx_packets && sta->rx_packets == data->traffic.rx &&
++		sta->tx_packets > data->traffic.tx &&
++		sta->tx_packets - data->traffic.tx >= 2;
++	if (recent && sta->rx_packets > data->traffic.rx)
++		data->traffic.received = *now;
++	data->traffic.sample = *now;
++	data->traffic.tx = sta->tx_packets;
++	data->traffic.rx = sta->rx_packets;
++	if (!active) {
++		data->traffic.silent = 0;
++		data->traffic.followup = 0;
++	} else if (data->traffic.silent < 2)
++		data->traffic.silent++;
++
++	if (data->traffic.silent < 2 ||
++	    now->sec >= data->last_full + data->short_interval)
++		return 0;
++
++	/* A first survey can arrive just before a stronger AP is visible.
++	 * Recheck once if the same stall persists, then back off. */
++	if (os_reltime_initialized(&data->traffic.burst) &&
++	    !os_reltime_expired(now, &data->traffic.burst, 8))
++		return data->traffic.followup &&
++			os_reltime_expired(now, &data->traffic.burst, 1) &&
++			!os_reltime_expired(now, &data->traffic.burst, 2);
++	return 1;
++}
++
++
++static int bgscan_simple_watch_enabled(struct bgscan_simple_data *data)
++{
++	return data->hint_interval && data->scan_interval == data->short_interval &&
++		data->ssid->mode == WPAS_MODE_INFRA &&
++		data->wpa_s->conf->ignore_old_scan_res &&
++		data->wpa_s->driver->read_sta_data;
++}
++
++
++static void bgscan_simple_watch(void *eloop_ctx, void *timeout_ctx)
++{
++	struct bgscan_simple_data *data = eloop_ctx;
++	struct wpa_supplicant *wpa_s = data->wpa_s;
++	struct hostap_sta_driver_data sta;
++	struct os_reltime now;
++	int freqs[7];
++
++	if (!bgscan_simple_watch_enabled(data))
++		return;
++
++	os_memset(&sta, 0, sizeof(sta));
++	if (wpa_s->wpa_state != WPA_COMPLETED ||
++	    wpa_s->current_ssid != data->ssid || wpa_s->reassociate ||
++	    wpa_s->scanning || wpa_s->scan_work ||
++	    wpa_drv_pktcnt_poll(wpa_s, &sta) || os_get_reltime(&now)) {
++		data->traffic.sample.sec = data->traffic.sample.usec = 0;
++		data->traffic.silent = 0;
++		data->traffic.followup = 0;
++	} else if (bgscan_simple_stalled(data, &sta, &now) &&
++		   bgscan_simple_hints(data, freqs, ARRAY_SIZE(freqs), &now) &&
++		   eloop_deplete_timeout(0, 0, bgscan_simple_timeout, data,
++					 NULL) == 1) {
++		data->traffic.followup =
++			!os_reltime_initialized(&data->traffic.burst) ||
++			os_reltime_expired(&now, &data->traffic.burst, 8);
++		if (data->traffic.followup)
++			data->traffic.burst = now;
++		wpa_msg_ctrl(wpa_s, MSG_INFO,
++			     "CTRL-EVENT-BGSCAN-STALL signal=%d retry=%d",
++			     sta.signal, !data->traffic.followup);
++	}
++	eloop_register_timeout(0, 500000, bgscan_simple_watch, data, NULL);
++}
++
++
++static void bgscan_simple_start_watch(struct bgscan_simple_data *data)
++{
++	if (bgscan_simple_watch_enabled(data) &&
++	    !eloop_is_timeout_registered(bgscan_simple_watch, data, NULL))
++		eloop_register_timeout(0, 500000, bgscan_simple_watch, data, NULL);
+ }
+
+
+@@ -96,6 +287,15 @@
+ 	pos++;
+ 	data->long_interval = atoi(pos);
+
++	/* Optional fourth field, seconds between known-channel scans. */
++	pos = os_strchr(pos, ':');
++	if (pos) {
++		data->hint_interval = atoi(pos + 1);
++		if (data->hint_interval < 2 ||
++		    data->hint_interval >= data->short_interval)
++			return -1;
++	}
++
+ 	return 0;
+ }
+
+@@ -115,6 +315,10 @@
+ 		os_free(data);
+ 		return NULL;
+ 	}
++	if (ssid->scan_freq || ssid->freq_list || ssid->bssid_set ||
++	    wpa_s->conf->freq_list || wpa_s->conf->scan_cur_freq ||
++	    wpa_s->conf->passive_scan)
++		data->hint_interval = 0;
+ 	if (data->short_interval <= 0)
+ 		data->short_interval = 30;
+ 	if (data->long_interval <= 0)
+@@ -142,9 +346,6 @@
+ 	}
+ 	wpa_printf(MSG_DEBUG, "bgscan simple: Init scan interval: %d",
+ 		   data->scan_interval);
+-	eloop_register_timeout(data->scan_interval, 0, bgscan_simple_timeout,
+-			       data, NULL);
+-
+ 	/*
+ 	 * This function is called immediately after an association, so it is
+ 	 * reasonable to assume that a scan was completed recently. This makes
+@@ -152,7 +353,10 @@
+ 	 * level is below the bgscan threshold.
+ 	 */
+ 	os_get_reltime(&data->last_bgscan);
+-
++	data->last_full = data->last_bgscan.sec;
++	bgscan_simple_start_watch(data);
++	eloop_register_timeout(bgscan_simple_delay(data), 0,
++			       bgscan_simple_timeout, data, NULL);
+ 	return data;
+ }
+
+@@ -161,31 +365,50 @@
+ {
+ 	struct bgscan_simple_data *data = priv;
+ 	eloop_cancel_timeout(bgscan_simple_timeout, data, NULL);
++	eloop_cancel_timeout(bgscan_simple_watch, data, NULL);
+ 	if (data->signal_threshold)
+ 		wpa_drv_signal_monitor(data->wpa_s, 0, 0);
+ 	os_free(data);
+ }
+
+
++/* A narrow survey may see nothing even as packets arrive. Let the
++ * existing short timer retry such an empty survey, without also queuing
++ * an independent full scan. Never consume any fresh BSS or a request
++ * for reassociation. Keep the normal retry if RX has gone quiet. */
++static int bgscan_simple_empty_survey(struct bgscan_simple_data *data,
++				      struct os_reltime *now)
++{
++	struct wpa_supplicant *wpa_s = data->wpa_s;
++
++	return data->narrow_pending && !wpa_s->last_scan_res_used &&
++		wpa_s->wpa_state == WPA_COMPLETED && !wpa_s->reassociate &&
++		wpa_s->current_ssid == data->ssid && wpa_s->own_scan_running &&
++		wpa_s->last_scan_req != MANUAL_SCAN_REQ &&
++		data->scan_interval == data->short_interval &&
++		data->hint_interval && data->hint_interval < wpa_s->scan_interval &&
++		os_reltime_initialized(&data->traffic.received) &&
++		!os_reltime_expired(now, &data->traffic.received, 1);
++}
++
++
+ static int bgscan_simple_notify_scan(void *priv,
+ 				     struct wpa_scan_results *scan_res)
+ {
+ 	struct bgscan_simple_data *data = priv;
++	struct os_reltime now;
++	int handled;
+
+ 	wpa_printf(MSG_DEBUG, "bgscan simple: scan result notification");
++	handled = os_get_reltime(&now) == 0 &&
++		bgscan_simple_empty_survey(data, &now);
++	data->narrow_pending = 0;
+
+ 	eloop_cancel_timeout(bgscan_simple_timeout, data, NULL);
+-	eloop_register_timeout(data->scan_interval, 0, bgscan_simple_timeout,
+-			       data, NULL);
+-
+-	/*
+-	 * A more advanced bgscan could process scan results internally, select
+-	 * the BSS and request roam if needed. This sample uses the existing
+-	 * BSS/ESS selection routine. Change this to return 1 if selection is
+-	 * done inside the bgscan module.
+-	 */
+-
+-	return 0;
++	if (eloop_register_timeout(bgscan_simple_delay(data), 0,
++				   bgscan_simple_timeout, data, NULL) < 0)
++		return 0;
++	return handled;
+ }
+
+
+@@ -218,6 +441,11 @@
+ 			   "bgscan interval");
+ 		data->scan_interval = data->short_interval;
+ 		os_get_reltime(&now);
++		/* Check recent channels first on a falling edge. If a full
++		 * sweep was due, keep it due on the next timer tick. */
++		if (data->hint_interval &&
++		    now.sec >= data->last_full + data->short_interval)
++			data->last_full = now.sec - data->short_interval + 1;
+ 		if (now.sec > data->last_bgscan.sec + 1 &&
+ 		    data->short_scan_count <= data->max_short_scans)
+ 			/*
+@@ -228,14 +456,14 @@
+ 			 */
+ 			scan = 1;
+ 		else if (data->last_bgscan.sec + data->long_interval >
+-			 now.sec + data->scan_interval) {
++			 now.sec + bgscan_simple_delay(data)) {
+ 			/*
+ 			 * Restart scan interval timer if currently scheduled
+ 			 * scan is too far in the future.
+ 			 */
+ 			eloop_cancel_timeout(bgscan_simple_timeout, data,
+ 					     NULL);
+-			eloop_register_timeout(data->scan_interval, 0,
++			eloop_register_timeout(bgscan_simple_delay(data), 0,
+ 					       bgscan_simple_timeout, data,
+ 					       NULL);
+ 		}
+@@ -244,7 +472,7 @@
+ 			   "interval");
+ 		data->scan_interval = data->long_interval;
+ 		eloop_cancel_timeout(bgscan_simple_timeout, data, NULL);
+-		eloop_register_timeout(data->scan_interval, 0,
++		eloop_register_timeout(bgscan_simple_delay(data), 0,
+ 				       bgscan_simple_timeout, data, NULL);
+ 	} else if (!above) {
+ 		/*
+@@ -256,6 +484,15 @@
+ 			scan = 1;
+ 	}
+
++	if (data->hint_interval && !above) {
++		bgscan_simple_start_watch(data);
++		os_get_reltime(&now);
++		if (bgscan_simple_fade(data, above, current_signal, &now) &&
++		    !scan)
++			eloop_deplete_timeout(1, 0, bgscan_simple_timeout,
++					      data, NULL);
++	}
++
+ 	if (scan) {
+ 		wpa_printf(MSG_DEBUG, "bgscan simple: Trigger immediate scan");
+ 		eloop_cancel_timeout(bgscan_simple_timeout, data, NULL);
+--- a/wpa_supplicant/events.c
++++ b/wpa_supplicant/events.c
+@@ -1569,6 +1569,71 @@
+ }
+
+
++/* Experiment for a slow, break-before-make station. Apply only to
++ * automatic selection among BSSs of an already completed profile. */
++static int skip_roam_candidate(struct wpa_supplicant *wpa_s,
++                               struct wpa_ssid *ssid, struct wpa_bss *bss)
++{
++	struct wpa_bss *cur = wpa_s->current_bss;
++	struct os_reltime age;
++	int gain;
++
++	if (wpa_s->wpa_state != WPA_COMPLETED || wpa_s->reassociate ||
++	    ssid != wpa_s->current_ssid || ssid->mode != WPAS_MODE_INFRA ||
++	    ssid->bssid_set || !cur || cur == bss ||
++	    os_memcmp(cur->bssid, wpa_s->bssid, ETH_ALEN) != 0 ||
++	    !os_reltime_initialized(&wpa_s->scan_trigger_time))
++		return 0;
++
++	/* With ignore_old_scan_res the current BSS can be missing. Leave
++	 * selection intact and check the live signal before committing. */
++	if (cur->last_update_idx != wpa_s->bss_update_idx)
++		return 0;
++
++	/* Keep the current BSS as a fallback. Continue down the sorted
++	 * list so a cached winner cannot hide a fresh alternative. */
++	if (os_reltime_before(&bss->last_update, &wpa_s->scan_trigger_time))
++		return 1;
++
++	/* The driver may refresh the current BSS just before returning
++	 * from scan submission. Do not trust an older cached level. */
++	os_reltime_sub(&wpa_s->scan_trigger_time, &cur->last_update, &age);
++	if (age.sec > 0 || (age.sec == 0 && age.usec > 100000) ||
++	    !(cur->flags & WPA_BSS_LEVEL_DBM) ||
++	    !(bss->flags & WPA_BSS_LEVEL_DBM) ||
++	    cur->level >= 0 || bss->level >= 0 || bss->level >= -70)
++		return 0;
++
++	/* A small gain into a second very weak BSS can cost a whole
++	 * reassociation without restoring the data path. */
++	gain = bss->level - cur->level;
++	if (gain >= 6)
++		return 0;
++	if (gain < 3 || cur->level > -85 || bss->level < -83)
++		return 1;
++
++	/* A single weak 3-5 dB improvement can disappear before the first
++	 * data frame. Check the same pair again on the next fresh scan. */
++	if (os_reltime_initialized(&wpa_s->roam_check.seen) &&
++	    wpa_s->roam_check.current_id == cur->id &&
++	    wpa_s->roam_check.target_id == bss->id &&
++	    wpa_s->roam_check.scan_idx + 1 == wpa_s->bss_update_idx &&
++	    !os_reltime_expired(&wpa_s->scan_trigger_time,
++			        &wpa_s->roam_check.seen, 8))
++		return 0;
++	/* Keep the first eligible pair in scan order. A lower-ranked
++	 * third AP must not overwrite it during the same selection. */
++	if (os_reltime_initialized(&wpa_s->roam_check.seen) &&
++	    wpa_s->roam_check.scan_idx == wpa_s->bss_update_idx)
++		return 1;
++	wpa_s->roam_check.current_id = cur->id;
++	wpa_s->roam_check.target_id = bss->id;
++	wpa_s->roam_check.scan_idx = wpa_s->bss_update_idx;
++	wpa_s->roam_check.seen = wpa_s->scan_trigger_time;
++	return 1;
++}
++
++
+ static struct wpa_bss *
+ wpa_supplicant_select_bss(struct wpa_supplicant *wpa_s,
+ 			  struct wpa_ssid *group,
+@@ -1612,6 +1677,11 @@
+ 		wpa_s->owe_transition_select = 0;
+ 		if (!*selected_ssid)
+ 			continue;
++		if (!only_first_ssid &&
++		    skip_roam_candidate(wpa_s, *selected_ssid, bss)) {
++			*selected_ssid = NULL;
++			continue;
++		}
+ 		wpa_dbg(wpa_s, MSG_DEBUG, "   selected %sBSS " MACSTR
+ 			" ssid='%s'",
+ 			bss == wpa_s->current_bss ? "current ": "",
+@@ -1873,6 +1943,7 @@
+ 	struct wpa_signal_info si;
+ 	int cur_snr = 0;
+ 	int ret = 0;
++	int polled;
+
+ 	wpa_dbg(wpa_s, MSG_DEBUG, "Considering within-ESS reassociation");
+ 	wpa_dbg(wpa_s, MSG_DEBUG, "Current BSS: " MACSTR
+@@ -1912,7 +1983,18 @@
+ 	 * scan results may be a bit old, since we can very quickly get fresh
+ 	 * information about our currently associated AP.
+ 	 */
+-	if (wpa_drv_signal_poll(wpa_s, &si) == 0 &&
++	polled = wpa_drv_signal_poll(wpa_s, &si) == 0;
++	/* D80 exposes instantaneous RSSI without either average. A
++	 * recovered link can make a weak target obsolete during a scan. */
++	if (polled && !si.avg_signal && !si.avg_beacon_signal &&
++	    si.current_signal < 0 && si.current_signal > cur_level &&
++	    si.frequency == current_bss->freq &&
++	    wpa_s->wpa_state == WPA_COMPLETED &&
++	    (selected->flags & WPA_BSS_LEVEL_DBM) &&
++	    selected->level < -70 && selected->level <= si.current_signal)
++		return 0;
++
++	if (polled &&
+ 	    (si.avg_beacon_signal || si.avg_signal)) {
+ 		cur_level = si.avg_beacon_signal ? si.avg_beacon_signal :
+ 			si.avg_signal;
+@@ -2044,8 +2126,33 @@
+ 	if (current_bss == selected)
+ 		return 0;
+
+-	if (selected->last_update_idx > current_bss->last_update_idx)
+-		return 1; /* current BSS not seen in the last scan */
++	if (selected->last_update_idx > current_bss->last_update_idx) {
++		struct wpa_signal_info si;
++		struct os_reltime age;
++
++		unsigned int missed = selected->last_update_idx -
++			current_bss->last_update_idx;
++
++		/* A rapid second miss can still be the same fade. Defer a
++		 * distinctly worse, very weak AP for one more survey. A
++		 * third miss always permits escape from a stale link. */
++		os_reltime_sub(&wpa_s->scan_trigger_time,
++			       &current_bss->last_update, &age);
++		if (wpa_s->wpa_state == WPA_COMPLETED &&
++		    age.sec >= 0 && !ssid->bssid_set &&
++		    ((missed == 1 && age.sec < 8) ||
++		     (missed == 2 && age.sec < 4 && selected->level <= -88)) &&
++		    ssid->mode == WPAS_MODE_INFRA &&
++		    (selected->flags & WPA_BSS_LEVEL_DBM) &&
++		    selected->level < -70 && selected->level >= -110 &&
++		    wpa_drv_signal_poll(wpa_s, &si) == 0 &&
++		    si.frequency == current_bss->freq &&
++		    si.current_signal < 0 && si.current_signal >= -100 &&
++		    (missed == 1 ? selected->level < si.current_signal + 3 :
++		     selected->level <= si.current_signal - 3))
++			return 0;
++		return 1;
++	}
+
+ #ifndef CONFIG_NO_ROAMING
+ 	return wpa_supplicant_need_to_roam_within_ess(wpa_s, current_bss,
+@@ -2238,6 +2345,48 @@
+ 		radio_work_done(work);
+ 	}
+ 	return ret;
++}
++
++
++/* Shorten only the idle wait after a fresh scan found no match. */
++static int retry_after_link_loss(struct wpa_supplicant *wpa_s, int delay,
++				 os_time_t now)
++{
++	if (!wpas_link_loss_profile(wpa_s, now))
++		return delay;
++
++	/* A miss on the last channel says nothing about other channels.
++	 * Return to normal coverage without spending a retry interval. */
++	if (wpa_s->link_loss.single_channel) {
++		wpa_s->link_loss.single_channel = false;
++		return 0;
++	}
++	if (delay <= 1)
++		return delay;
++	wpa_s->link_loss.remaining--;
++	return 1;
++}
++
++
++/* With more than one enabled network, a temporarily disabled profile
++ * may become eligible between two no-match retries. Align the next
++ * normal scan with that deadline, without modifying disabled_until. */
++static int retry_at_profile_resume(struct wpa_supplicant *wpa_s, int delay,
++				   os_time_t now)
++{
++	struct wpa_ssid *ssid;
++
++	if (wpa_s->disconnected || wpa_s->wpa_state > WPA_SCANNING ||
++	    wpa_s->consecutive_conn_failures < 4 || delay <= 1)
++		return delay;
++
++	for (ssid = wpa_s->conf->ssid; ssid; ssid = ssid->next) {
++		os_time_t remaining = ssid->disabled_until.sec - now;
++
++		if (!ssid->disabled && remaining > 0 && remaining < delay)
++			delay = remaining;
++	}
++	return delay;
+ }
+
+
+@@ -2377,9 +2526,20 @@
+ 				return 0;
+ 			}
+ #endif /* CONFIG_OWE */
+-			if (wpa_supplicant_req_sched_scan(wpa_s))
++			if ((new_scan && wpa_s->link_loss.single_channel) ||
++			    wpa_supplicant_req_sched_scan(wpa_s)) {
++				struct os_reltime now;
++
++				if (os_get_reltime(&now) == 0) {
++					timeout_sec = retry_at_profile_resume(
++						wpa_s, timeout_sec, now.sec);
++					if (new_scan)
++						timeout_sec = retry_after_link_loss(
++							wpa_s, timeout_sec, now.sec);
++				}
+ 				wpa_supplicant_req_new_scan(wpa_s, timeout_sec,
+ 							    timeout_usec);
++			}
+
+ 			wpa_msg_ctrl(wpa_s, MSG_INFO,
+ 				     WPA_EVENT_NETWORK_NOT_FOUND);
+--- a/wpa_supplicant/bss.c
++++ b/wpa_supplicant/bss.c
+@@ -18,6 +18,102 @@
+ #include "notify.h"
+ #include "scan.h"
+ #include "bss.h"
++
++/* Use only the selected BSS's latest measurement. Leave retries and
++ * targets without a fresh dBm reading at the negotiated width. */
++int wpa_bss_use_20mhz(struct wpa_bss *bss, int threshold, int failures,
++		      struct os_reltime *now)
++{
++	return bss && threshold < 0 && !failures && IS_5GHZ(bss->freq) &&
++		(bss->flags & WPA_BSS_LEVEL_DBM) &&
++		!(bss->flags & WPA_BSS_LEVEL_INVALID) &&
++		bss->level >= -110 && bss->level <= threshold &&
++		!bss->scan_miss_count &&
++		os_reltime_initialized(&bss->last_update) &&
++		!os_reltime_before(now, &bss->last_update) &&
++		!os_reltime_expired(now, &bss->last_update, 5);
++}
++
++
++#ifdef CONFIG_HT_OVERRIDES
++/* Use the scan result that led to the request. Do not substitute the
++ * signal of the old link or a later scan during the measurement. */
++int wpas_width_select(struct wpa_supplicant *wpa_s, struct wpa_ssid *ssid,
++		      struct wpa_bss *bss, struct os_reltime *now)
++{
++	int threshold = wpa_s->conf->assoc_20mhz_rssi;
++	os_time_t until;
++
++	wpa_s->width.level = 0;
++	if (!bss)
++		return 0;
++	until = bss->width_hint.until;
++	bss->width_hint.until = 0;
++	if (!now || !ssid || ssid->mode != WPAS_MODE_INFRA ||
++	    ssid->disable_ht || ssid->disable_ht40 || ssid->p2p_group ||
++	    !wpa_bss_use_20mhz(bss, threshold ? threshold : -1,
++			      wpa_s->consecutive_conn_failures, now))
++		return 0;
++	if (threshold)
++		return 1;
++
++	wpa_s->width.bss_id = bss->id;
++	wpa_s->width.profile = ssid->id;
++	wpa_s->width.freq = bss->freq;
++	wpa_s->width.level = bss->level;
++	wpa_s->width.limited = now->sec < until &&
++		ssid->id == bss->width_hint.profile &&
++		bss->freq == bss->width_hint.freq &&
++		abs(bss->level - bss->width_hint.level) <= 5;
++	return wpa_s->width.limited;
++}
++#endif /* CONFIG_HT_OVERRIDES */
++
++
++/* A monitor may echo the current token once. Allow 7 s of probes,
++ * 16 s for a delayed peer report and 2 s for startup and checks. */
++int wpas_width_hint(struct wpa_supplicant *wpa_s, const char *cmd,
++		    char *reply, size_t len, struct os_reltime *now)
++{
++	struct wpa_bss *bss = wpa_s->current_bss;
++	struct wpa_ssid *ssid = wpa_s->current_ssid;
++	int n;
++
++	if (os_strcmp(cmd, " CLEAR") == 0) {
++		dl_list_for_each(bss, &wpa_s->bss, struct wpa_bss, list)
++			bss->width_hint.until = 0;
++		return os_snprintf(reply, len, "OK\n");
++	}
++	if (wpa_s->wpa_state != WPA_COMPLETED || !bss || !ssid ||
++	    !wpa_s->width.level || wpa_s->conf->assoc_20mhz_rssi ||
++	    wpa_s->width.profile != ssid->id || wpa_s->width.bss_id != bss->id ||
++	    wpa_s->width.freq != bss->freq || (unsigned int) bss->freq != wpa_s->assoc_freq ||
++	    os_memcmp(bss->bssid, wpa_s->bssid, ETH_ALEN) != 0 ||
++	    os_reltime_before(now, &wpa_s->width.started) ||
++	    os_reltime_expired(now, &wpa_s->width.started, 25))
++		return -1;
++
++	n = os_snprintf(reply, len, "%u %d %u %d %d %d",
++			wpa_s->width.serial, ssid->id, bss->id, bss->freq,
++			wpa_s->width.level, wpa_s->width.limited);
++	if (os_snprintf_error(len, n))
++		return -1;
++	/* Never start a measurement on a queued, old connection event. */
++	if (!*cmd)
++		return os_reltime_expired(now, &wpa_s->width.started, 1) ? -1 : n;
++	if (os_strcmp(cmd, " CHECK") == 0)
++		return n;
++	if (*cmd != ' ' || os_strcmp(cmd + 1, reply) != 0)
++		return -1;
++
++	bss->width_hint.profile = ssid->id;
++	bss->width_hint.freq = bss->freq;
++	bss->width_hint.level = wpa_s->width.level;
++	bss->width_hint.until = now->sec + 300;
++	wpa_s->width.level = 0;
++	return os_snprintf(reply, len, "OK\n");
++}
++
+
+ static void wpa_bss_set_hessid(struct wpa_bss *bss)
+ {
+--- a/wpa_supplicant/bss.h
++++ b/wpa_supplicant/bss.h
+@@ -110,6 +110,11 @@
+ 	u64 tsf;
+ 	/** Time of the last update (i.e., Beacon or Probe Response RX) */
+ 	struct os_reltime last_update;
++	/* One measured recommendation, consumed on the next visit. */
++	struct {
++		os_time_t until;
++		int profile, freq, level;
++	} width_hint;
+ 	/** Estimated throughput in kbps */
+ 	unsigned int est_throughput;
+ 	/** Signal-to-noise ratio in dB */
+@@ -144,6 +149,13 @@
+ void wpa_bss_deinit(struct wpa_supplicant *wpa_s);
+ void wpa_bss_flush(struct wpa_supplicant *wpa_s);
+ void wpa_bss_flush_by_age(struct wpa_supplicant *wpa_s, int age);
++struct wpa_ssid;
++int wpas_width_select(struct wpa_supplicant *wpa_s, struct wpa_ssid *ssid,
++		      struct wpa_bss *bss, struct os_reltime *now);
++int wpas_width_hint(struct wpa_supplicant *wpa_s, const char *cmd,
++		    char *reply, size_t len, struct os_reltime *now);
++int wpa_bss_use_20mhz(struct wpa_bss *bss, int threshold, int failures,
++		      struct os_reltime *now);
+ struct wpa_bss * wpa_bss_get(struct wpa_supplicant *wpa_s, const u8 *bssid,
+ 			     const u8 *ssid, size_t ssid_len);
+ struct wpa_bss * wpa_bss_get_bssid(struct wpa_supplicant *wpa_s,
+--- a/wpa_supplicant/config.c
++++ b/wpa_supplicant/config.c
+@@ -5210,6 +5210,7 @@
+ 	{ FUNC(ap_assocresp_elements), 0 },
+ 	{ FUNC(ap_vendor_elements), 0 },
+ 	{ INT_RANGE(ignore_old_scan_res, 0, 1), 0 },
++	{ INT_RANGE(assoc_20mhz_rssi, -110, 0), 0 },
+ 	{ FUNC(freq_list), 0 },
+ 	{ FUNC(initial_freq_list), 0},
+ 	{ INT(scan_cur_freq), 0 },
+--- a/wpa_supplicant/config.h
++++ b/wpa_supplicant/config.h
+@@ -1288,6 +1288,10 @@
+ 	 */
+ 	int ignore_old_scan_res;
+
++	/** Request 20 MHz for weak 5 GHz targets at or below this dBm
++	 * threshold. Zero (default) preserves normal negotiation. */
++	int assoc_20mhz_rssi;
++
+ 	/**
+ 	 * sched_scan_interval -  schedule scan interval
+ 	 */
+--- a/wpa_supplicant/config_file.c
++++ b/wpa_supplicant/config_file.c
+@@ -1392,6 +1392,10 @@
+ 		fprintf(f, "ignore_old_scan_res=%d\n",
+ 			config->ignore_old_scan_res);
+
++	if (config->assoc_20mhz_rssi < 0)
++		fprintf(f, "assoc_20mhz_rssi=%d\n",
++			config->assoc_20mhz_rssi);
++
+ 	if (config->freq_list && config->freq_list[0]) {
+ 		int i;
+ 		fprintf(f, "freq_list=");
+--- a/wpa_supplicant/wpa_supplicant.c
++++ b/wpa_supplicant/wpa_supplicant.c
+@@ -1049,7 +1049,12 @@
+ 			fils_hlp_sent ? " FILS_HLP_SENT" : "");
+ #endif /* CONFIG_CTRL_IFACE || !CONFIG_NO_STDOUT_DEBUG */
+ 		wpas_clear_temp_disabled(wpa_s, ssid, 1);
++		wpa_s->width.serial++;
++		if (wpa_s->width.level && os_get_reltime(&wpa_s->width.started))
++			wpa_s->width.level = 0;
+ 		wpa_s->consecutive_conn_failures = 0;
++		os_memset(&wpa_s->roam_check, 0, sizeof(wpa_s->roam_check));
++		os_memset(&wpa_s->link_loss, 0, sizeof(wpa_s->link_loss));
+ 		wpa_s->new_connection = 0;
+ 		wpa_drv_set_operstate(wpa_s, 1);
+ #ifndef IEEE8021X_EAPOL
+@@ -3999,6 +4004,17 @@
+ 	params.htcaps = (u8 *) &htcaps;
+ 	params.htcaps_mask = (u8 *) &htcaps_mask;
+ 	wpa_supplicant_apply_ht_overrides(wpa_s, ssid, &params);
++
++	{
++		struct os_reltime now;
++
++		if (wpas_width_select(wpa_s, ssid, params.bssid ? bss : NULL,
++				      os_get_reltime(&now) == 0 ? &now : NULL)) {
++			/* The override belongs to this request, never the profile. */
++			set_disable_ht40(&htcaps, 1);
++			set_disable_ht40(&htcaps_mask, 0);
++		}
++	}
+ #endif /* CONFIG_HT_OVERRIDES */
+ #ifdef CONFIG_VHT_OVERRIDES
+ 	os_memset(&vhtcaps, 0, sizeof(vhtcaps));
+@@ -7771,7 +7787,35 @@
+ 		}
+ 	}
+
+-	wpa_s->consecutive_conn_failures++;
++	wpa_s->link_loss.freq = 0;
++	wpa_s->link_loss.single_channel = false;
++
++	/* Peers can age out during a fade. A few empty scans just after a
++	 * link loss should not each add the normal idle scan interval. */
++	if (wpa_s->conf->ignore_old_scan_res &&
++	    wpa_s->wpa_state == WPA_COMPLETED && wpa_s->current_ssid &&
++	    wpa_s->current_ssid->mode == WPAS_MODE_INFRA &&
++	    !wpa_s->current_ssid->bssid_set &&
++	    !wpa_s->consecutive_conn_failures) {
++		struct os_reltime now;
++
++		if (os_get_reltime(&now) == 0) {
++			wpa_s->link_loss.profile_id = wpa_s->current_ssid->id;
++			wpa_s->link_loss.until = now.sec + 12;
++			wpa_s->link_loss.remaining = 4;
++			/* Preserve the existing peer list and BSSID penalty.
++			 * Without peers, try the lost channel only once. */
++			if (count == 1 && !freqs && wpa_s->current_bss &&
++			    wpa_s->assoc_freq == wpa_s->current_bss->freq)
++				wpa_s->link_loss.freq = wpa_s->assoc_freq;
++		}
++		/* With another AP to try, keep just the BSSID penalty.
++		 * A failed association or handshake still counts below. */
++		if (!freqs)
++			wpa_s->consecutive_conn_failures++;
++	} else {
++		wpa_s->consecutive_conn_failures++;
++	}
+
+ 	if (wpa_s->consecutive_conn_failures > 3 && wpa_s->current_ssid) {
+ 		wpa_printf(MSG_DEBUG, "Continuous association failures - "
+@@ -7784,6 +7828,7 @@
+ 	 * increasing the delay here to avoid constant scanning.
+ 	 */
+ 	switch (wpa_s->consecutive_conn_failures) {
++	case 0: /* Lost link, no failed association yet */
+ 	case 1:
+ 		timeout = 100;
+ 		break;
+--- a/wpa_supplicant/wpa_supplicant_i.h
++++ b/wpa_supplicant/wpa_supplicant_i.h
+@@ -842,6 +842,28 @@
+
+ 	/* Number of connection failures since last successful connection */
+ 	unsigned int consecutive_conn_failures;
++
++	/* Distinguish consecutive connections to the same AP. */
++	struct {
++		unsigned int serial, bss_id;
++		int profile, freq, level, limited;
++		struct os_reltime started;
++	} width;
++
++	/* Require two consecutive observations of a marginal roam gain. */
++	struct {
++		unsigned int current_id, target_id, scan_idx;
++		struct os_reltime seen;
++	} roam_check;
++
++	/* Bound no-match retries after loss of an established link. */
++	struct {
++		int profile_id;
++		os_time_t until;
++		unsigned int remaining;
++		int freq;
++		bool single_channel;
++	} link_loss;
+
+ 	/**
+ 	 * scan_req - Type of the scan request
+--- a/wpa_supplicant/scan.c
++++ b/wpa_supplicant/scan.c
+@@ -902,9 +902,65 @@
+ 	params->num_ssids = wpa_s->num_ssids_from_scan_req;
+ 	wpa_s->num_ssids_from_scan_req = 0;
+ 	return 1;
++}
++
++
++struct wpa_ssid * wpas_link_loss_profile(struct wpa_supplicant *wpa_s,
++					 os_time_t now)
++{
++	struct wpa_ssid *ssid;
++
++	if (!wpa_s->link_loss.remaining || now >= wpa_s->link_loss.until ||
++	    wpa_s->wpa_state != WPA_SCANNING || wpa_s->disconnected ||
++	    wpa_s->last_scan_req != NORMAL_SCAN_REQ ||
++	    wpa_s->consecutive_conn_failures >= 4 ||
++	    !wpa_s->conf->ignore_old_scan_res)
++		return NULL;
++
++	for (ssid = wpa_s->conf->ssid; ssid; ssid = ssid->next) {
++		if (ssid != wpa_s->last_ssid ||
++		    ssid->id != wpa_s->link_loss.profile_id)
++			continue;
++		if (ssid->disabled || ssid->disabled_until.sec > now ||
++		    ssid->bssid_set || ssid->mode != WPAS_MODE_INFRA)
++			return NULL;
++		return ssid;
++	}
++	return NULL;
+ }
+
+
++/* Consume the hint even if a manual scan or another frequency policy
++ * takes precedence. Never constrain a later scan on a stale hint. */
++static void wpas_scan_last_channel(struct wpa_supplicant *wpa_s,
++				   struct wpa_driver_scan_params *params)
++{
++	int freq = wpa_s->link_loss.freq;
++	struct os_reltime now;
++	struct wpa_ssid *ssid;
++
++	wpa_s->link_loss.freq = 0;
++	wpa_s->link_loss.single_channel = false;
++	if (freq <= 0 || params->freqs || params->bssid ||
++	    wpa_s->scan_prev_wpa_state != WPA_DISCONNECTED ||
++	    wpa_s->autoscan_params || wpa_s->scan_res_handler ||
++	    wpa_s->conf->passive_scan || wpa_s->conf->scan_cur_freq ||
++	    wpa_s->conf->freq_list || os_get_reltime(&now) < 0)
++		return;
++	ssid = wpas_link_loss_profile(wpa_s, now.sec);
++	/* A partial scan must not decide between different networks. */
++	if (!ssid || ssid->scan_freq || ssid->freq_list || ssid->p2p_group ||
++	    wpa_supplicant_enabled_networks(wpa_s) != 1)
++		return;
++
++	params->freqs = os_calloc(2, sizeof(int));
++	if (!params->freqs)
++		return;
++	params->freqs[0] = freq;
++	wpa_s->link_loss.single_channel = true;
++}
++
++
+ static void wpa_supplicant_scan(void *eloop_ctx, void *timeout_ctx)
+ {
+ 	struct wpa_supplicant *wpa_s = eloop_ctx;
+@@ -1390,7 +1446,10 @@
+ 	}
+ #endif /* CONFIG_P2P */
+
++	wpas_scan_last_channel(wpa_s, scan_params);
+ 	ret = wpa_supplicant_trigger_scan(wpa_s, scan_params);
++	if (ret)
++		wpa_s->link_loss.single_channel = false;
+
+ 	if (ret && wpa_s->last_scan_req == MANUAL_SCAN_REQ && params.freqs &&
+ 	    !wpa_s->manual_scan_freqs) {
+--- a/wpa_supplicant/scan.h
++++ b/wpa_supplicant/scan.h
+@@ -33,6 +33,8 @@
+ #define IS_2P4GHZ(n) (n >= 2412 && n <= 2484)
+ #define IS_5GHZ(n) (n > 4000 && n < 5895)
+
++struct wpa_ssid * wpas_link_loss_profile(struct wpa_supplicant *wpa_s,
++					 os_time_t now);
+ int wpa_supplicant_enabled_networks(struct wpa_supplicant *wpa_s);
+ void wpa_supplicant_req_scan(struct wpa_supplicant *wpa_s, int sec, int usec);
+ int wpa_supplicant_delayed_sched_scan(struct wpa_supplicant *wpa_s,
+--- a/wpa_supplicant/ctrl_iface.c
++++ b/wpa_supplicant/ctrl_iface.c
+@@ -12070,6 +12070,11 @@
+ 	} else if (os_strncmp(buf, "WMM_AC_DELTS ", 13) == 0) {
+ 		if (wmm_ac_ctrl_delts(wpa_s, buf + 13))
+ 			reply_len = -1;
++	} else if (os_strncmp(buf, "WIDTH_HINT", 10) == 0) {
++		struct os_reltime now;
++
++		reply_len = os_get_reltime(&now) < 0 ? -1 :
++			wpas_width_hint(wpa_s, buf + 10, reply, reply_size, &now);
+ 	} else if (os_strncmp(buf, "SIGNAL_POLL", 11) == 0) {
+ 		reply_len = wpa_supplicant_signal_poll(wpa_s, reply,
+ 						       reply_size);

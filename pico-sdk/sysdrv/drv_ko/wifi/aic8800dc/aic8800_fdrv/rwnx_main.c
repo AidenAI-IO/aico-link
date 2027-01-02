@@ -14,6 +14,8 @@
 #include <linux/pci.h>
 #include <linux/inetdevice.h>
 #include <net/cfg80211.h>
+#include <net/arp.h>
+#include <net/ndisc.h>
 #include <net/ip.h>
 #include <linux/etherdevice.h>
 #include <linux/netdevice.h>
@@ -65,6 +67,8 @@
 	printk(KERN_CRIT "%s: Status Error(%d)\n", #req, (&req##_cfm)->status)
 
 extern char country_code[];
+
+static void rwnx_neigh_work(struct work_struct *work);
 
 #define RWNX_HT_CAPABILITIES                                                   \
 	{                                                                      \
@@ -1024,7 +1028,7 @@ static int rwnx_open(struct net_device *dev)
 			if (started_here) {
 				err = rwnx_send_reset(rwnx_hw);
 				if (!err)
-					err = rwnx_send_me_config_req(rwnx_hw);
+					err = rwnx_send_me_config_req(rwnx_hw, false);
 				if (!err)
 					err = rwnx_send_me_chan_config_req(
 						rwnx_hw, country_code);
@@ -1196,6 +1200,7 @@ static int rwnx_close(struct net_device *dev)
 
 	RWNX_DBG(RWNX_FN_ENTRY_STR);
 
+	cancel_delayed_work_sync(&rwnx_vif->neigh_work);
 	test_counter = waiting_counter;
 	while (atomic_read(&rwnx_vif->drv_conn_state) ==
 		       (int)RWNX_DRV_STATUS_DISCONNECTING ||
@@ -1363,7 +1368,7 @@ static int rwnx_close(struct net_device *dev)
 			rwnx_send_reset(rwnx_hw);
 			// Set parameters to firmware
 			if (testmode == 0) {
-				rwnx_send_me_config_req(rwnx_hw);
+				rwnx_send_me_config_req(rwnx_hw, false);
 				// Set channel parameters to firmware
 				rwnx_send_me_chan_config_req(rwnx_hw,
 							     country_code);
@@ -1614,6 +1619,7 @@ static struct rwnx_vif *rwnx_interface_add(struct rwnx_hw *rwnx_hw,
 	vif->wdev.wiphy = rwnx_hw->wiphy;
 	vif->rwnx_hw = rwnx_hw;
 	vif->ndev = ndev;
+	INIT_DELAYED_WORK(&vif->neigh_work, rwnx_neigh_work);
 	vif->drv_vif_index = vif_idx;
 	SET_NETDEV_DEV(ndev, wiphy_dev(vif->wdev.wiphy));
 	vif->wdev.netdev = ndev;
@@ -2057,6 +2063,7 @@ static int rwnx_cfg80211_change_iface(struct wiphy *wiphy,
 	}
 #endif
 
+	cancel_delayed_work_sync(&vif->neigh_work);
 	// Reset to default case (i.e. not monitor)
 	dev->type = ARPHRD_ETHER;
 	dev->netdev_ops = &rwnx_netdev_ops;
@@ -2272,10 +2279,16 @@ static int rwnx_cfg80211_scan(struct wiphy *wiphy,
 
 	rwnx_hw->scan_request = request;
 	error = rwnx_send_scanu_req(rwnx_hw, rwnx_vif, request);
-	if (error)
-		return error;
-
-	return 0;
+	if (error) {
+		/* cfg80211 owns a rejected request. There will be no scan-done
+		 * notification to clear the driver's busy flag in this case.
+		 */
+		rwnx_hw->scan_request = NULL;
+		scanning = 0;
+		if (net_ratelimit())
+			netdev_warn(rwnx_vif->ndev, "scan submission failed: %d\n", error);
+	}
+	return error;
 }
 
 bool key_flag = false;
@@ -2479,6 +2492,8 @@ static int rwnx_cfg80211_connect(struct wiphy *wiphy, struct net_device *dev,
 	struct rwnx_hw *rwnx_hw = wiphy_priv(wiphy);
 	struct rwnx_vif *rwnx_vif = netdev_priv(dev);
 	struct sm_connect_cfm sm_connect_cfm;
+	bool previous_20mhz = rwnx_hw->assoc_20mhz;
+	bool limit_20mhz = false;
 	int error = 0;
 	int is_wep =
 		((sme->crypto.cipher_group == WLAN_CIPHER_SUITE_WEP40) ||
@@ -2581,6 +2596,20 @@ static int rwnx_cfg80211_connect(struct wiphy *wiphy, struct net_device *dev,
 	}
 #endif
 
+#if defined(AICWF_SDIO_SUPPORT) && LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
+	/* cfg80211 intersects the request mask with ht_capa_mod_mask.
+	 * Only the single-station D80 can change this radio-wide setting. */
+	limit_20mhz = wiphy->ht_capa_mod_mask && rwnx_hw->vif_started == 1 &&
+		rwnx_vif->wdev.iftype == NL80211_IFTYPE_STATION &&
+		(sme->ht_capa_mask.cap_info & ~sme->ht_capa.cap_info &
+		 cpu_to_le16(IEEE80211_HT_CAP_SUP_WIDTH_20_40));
+#endif
+	if (limit_20mhz != previous_20mhz) {
+		error = rwnx_send_me_config_req(rwnx_hw, limit_20mhz);
+		if (error)
+			goto restore_width;
+	}
+
 	if (rwnx_vif->wdev.iftype == NL80211_IFTYPE_P2P_CLIENT) {
 		rwnx_hw->is_p2p_connected = 1;
 	}
@@ -2595,7 +2624,7 @@ static int rwnx_cfg80211_connect(struct wiphy *wiphy, struct net_device *dev,
 	error = rwnx_send_sm_connect_req(rwnx_hw, rwnx_vif, sme,
 					 &sm_connect_cfm);
 	if (error)
-		return error;
+		goto restore_width;
 
 	// Check the status
 	switch (sm_connect_cfm.status) {
@@ -2613,6 +2642,20 @@ static int rwnx_cfg80211_connect(struct wiphy *wiphy, struct net_device *dev,
 		break;
 	}
 
+restore_width:
+	if (!error || limit_20mhz == previous_20mhz)
+		return error;
+	if (rwnx_hw->assoc_20mhz != previous_20mhz &&
+	    rwnx_send_me_config_req(rwnx_hw, previous_20mhz))
+		netdev_warn(dev, "failed to restore association bandwidth\n");
+
+	/* A rejected command will not deliver a connection indication.
+	 * Preserve any intervening disconnect reported by the firmware. */
+	atomic_cmpxchg(&rwnx_vif->drv_conn_state, RWNX_DRV_STATUS_CONNECTING,
+		       RWNX_DRV_STATUS_DISCONNECTED);
+	atomic_cmpxchg(&rwnx_vif->drv_conn_state, RWNX_DRV_STATUS_ROAMING,
+		       RWNX_DRV_STATUS_CONNECTED);
+	rwnx_vif->sta.is_roam = false;
 	return error;
 }
 
@@ -2776,16 +2819,18 @@ rwnx_cfg80211_sched_scan_start(struct wiphy *wiphy, struct net_device *dev,
 		}
 	}
 
-	rwnx_hw->is_sched_scan = true;
-
 	if (scanning) {
 		AICWFDBG(LOGERROR, "%s scanning, about it", __func__);
 		kfree(scan_request);
 		return -EBUSY;
-	} else {
-		ret = rwnx_cfg80211_scan(wiphy, scan_request);
 	}
 
+	rwnx_hw->is_sched_scan = true;
+	ret = rwnx_cfg80211_scan(wiphy, scan_request);
+	if (ret) {
+		rwnx_hw->is_sched_scan = false;
+		kfree(scan_request);
+	}
 	return ret;
 }
 #endif //CONFIG_SCHED_SCAN
@@ -3256,6 +3301,128 @@ void apm_probe_sta_work_process(struct work_struct *work)
 #endif
 	rwnx_vif->sta_probe.probe_id++;
 }
+
+/* Opt in while testing on D80 networks with slow post-roam ARP. */
+static bool roam_arp_retry;
+module_param(roam_arp_retry, bool, 0644);
+MODULE_PARM_DESC(roam_arp_retry, "Retry pending ARP after station authorization");
+
+#define RWNX_ARP_RETRY_MS 30
+#define RWNX_ARP_RETRY_BUDGET 9
+
+struct rwnx_neigh_retry {
+	struct net_device *dev;
+	unsigned long associated_at;
+	/* Bound extra work on the association path, even on a busy LAN. */
+	struct neighbour *pending[8];
+	unsigned int count;
+};
+
+/*
+ * A reassociation drops carrier. Linux evicts the old neighbours and a
+ * probe sent during that gap never reaches the AP. Only collect unresolved
+ * entries with queued traffic from before the new association. Transmitting
+ * under the table lock held by neigh_for_each could re-enter the table.
+ */
+static void rwnx_collect_pending_neigh(struct neighbour *n, void *data)
+{
+	struct rwnx_neigh_retry *retry = data;
+
+	if (n->dev != retry->dev || retry->count == ARRAY_SIZE(retry->pending))
+		return;
+
+	read_lock(&n->lock);
+	if (!n->dead && n->nud_state == NUD_INCOMPLETE && n->ops->solicit &&
+	    !skb_queue_empty(&n->arp_queue) &&
+	    time_before_eq(n->updated, retry->associated_at))
+		retry->pending[retry->count++] = neigh_clone(n);
+	read_unlock(&n->lock);
+}
+
+static unsigned int rwnx_probe_link_neighbours(struct rwnx_vif *vif,
+					       unsigned long cutoff,
+					       bool initial)
+{
+	struct rwnx_neigh_retry retry = {
+		.dev = vif->ndev,
+		.associated_at = cutoff,
+	};
+	unsigned int i, arp_count, probes = 0, arp_probes = 0;
+
+	if (!cutoff || cutoff != READ_ONCE(vif->sta.associated_at) ||
+	    !netif_carrier_ok(vif->ndev))
+		return 0;
+	neigh_for_each(&arp_tbl, rwnx_collect_pending_neigh, &retry);
+	arp_count = retry.count;
+#if IS_BUILTIN(CONFIG_IPV6)
+	if (initial)
+		neigh_for_each(&nd_tbl, rwnx_collect_pending_neigh, &retry);
+#endif
+
+	/* Use the protocol's normal source address selection. Keep the
+	 * original retry timer and probe budget intact if this probe is lost.
+	 */
+	for (i = 0; i < retry.count; i++) {
+		struct neighbour *n = retry.pending[i];
+
+		if ((initial || probes < vif->arp_retries_left) &&
+		    READ_ONCE(n->nud_state) == NUD_INCOMPLETE &&
+		    READ_ONCE(vif->sta.associated_at) == cutoff) {
+			n->ops->solicit(n, NULL);
+			probes++;
+			if (i < arp_count)
+				arp_probes++;
+		}
+		neigh_release(n);
+	}
+	if (initial && probes)
+		netdev_info(vif->ndev, "neighbour probes after association: %u\n",
+			    probes);
+	return arp_probes;
+}
+
+/* Limit the total number of extra requests across all IPv4 neighbours.
+ * Never carry a neighbour reference, a MAC address or an skb across a delay.
+ */
+static void rwnx_neigh_work(struct work_struct *work)
+{
+	struct rwnx_vif *vif = container_of(to_delayed_work(work),
+					    struct rwnx_vif, neigh_work);
+	unsigned long cutoff = vif->neigh_cutoff;
+	unsigned int probes;
+
+	if (!READ_ONCE(roam_arp_retry) ||
+	    time_after_eq(jiffies, cutoff + msecs_to_jiffies(500)) ||
+	    atomic_read(&vif->drv_conn_state) != RWNX_DRV_STATUS_CONNECTED)
+		return;
+	probes = rwnx_probe_link_neighbours(vif, cutoff, false);
+	vif->arp_retries_left -= probes;
+	if (probes && vif->arp_retries_left)
+		schedule_delayed_work(&vif->neigh_work,
+				      msecs_to_jiffies(RWNX_ARP_RETRY_MS));
+}
+
+static void rwnx_retry_link_neighbours(struct rwnx_vif *vif,
+				       unsigned long cutoff)
+{
+	unsigned int probes;
+
+	/* Only the first authorization for this association qualifies.
+	 * RX owns associated_at. Never overwrite an intervening disconnect
+	 * or let an old worker pick up the next association's timestamp.
+	 */
+	if (!cutoff || cutoff == vif->neigh_cutoff)
+		return;
+	cancel_delayed_work_sync(&vif->neigh_work);
+	vif->neigh_cutoff = cutoff;
+	probes = rwnx_probe_link_neighbours(vif, cutoff, true);
+	if (probes && READ_ONCE(roam_arp_retry)) {
+		vif->arp_retries_left = RWNX_ARP_RETRY_BUDGET;
+		schedule_delayed_work(&vif->neigh_work,
+				      msecs_to_jiffies(RWNX_ARP_RETRY_MS));
+	}
+}
+
 /**
  * @change_station: Modify a given station. Note that flags changes are not much
  *	validated in cfg80211, in particular the auth/assoc/authorized flags
@@ -3390,12 +3557,22 @@ static int rwnx_cfg80211_change_station(struct wiphy *wiphy,
 		}
 	}
 
-	if (params->sta_flags_mask & BIT(NL80211_STA_FLAG_AUTHORIZED))
-		rwnx_send_me_set_control_port_req(
-			rwnx_hw,
-			(params->sta_flags_set &
-			 BIT(NL80211_STA_FLAG_AUTHORIZED)) != 0,
-			sta->sta_idx);
+	if (params->sta_flags_mask & BIT(NL80211_STA_FLAG_AUTHORIZED)) {
+		bool opened = params->sta_flags_set & BIT(NL80211_STA_FLAG_AUTHORIZED);
+		unsigned long cutoff = 0;
+		int ret;
+
+		if (opened && vif->wdev.iftype == NL80211_IFTYPE_STATION)
+			cutoff = READ_ONCE(vif->sta.associated_at);
+		ret = rwnx_send_me_set_control_port_req(rwnx_hw, opened, sta->sta_idx);
+		if (!ret && vif->wdev.iftype == NL80211_IFTYPE_STATION &&
+		    sta == vif->sta.ap) {
+			if (opened)
+				rwnx_retry_link_neighbours(vif, cutoff);
+			else
+				cancel_delayed_work_sync(&vif->neigh_work);
+		}
+	}
 
 	if (RWNX_VIF_TYPE(vif) == NL80211_IFTYPE_MESH_POINT) {
 		if (params->sta_modify_mask & STATION_PARAM_APPLY_PLINK_STATE) {
@@ -4670,10 +4847,17 @@ static int rwnx_fill_station_info(struct rwnx_sta *sta, struct rwnx_vif *vif,
 	struct rwnx_sta_stats *stats = &sta->stats;
 	struct rx_vector_1 *rx_vect1 = &stats->last_rx.rx_vect1;
 	union rwnx_rate_ctrl_info *rate_info;
-	struct mm_get_sta_info_cfm cfm;
+	struct mm_get_sta_info_cfm cfm = {};
+	int ret;
 
-	rwnx_send_get_sta_info_req(vif->rwnx_hw, sta->sta_idx, &cfm);
+	ret = rwnx_send_get_sta_info_req(vif->rwnx_hw, sta->sta_idx, &cfm);
+	if (ret)
+		return ret;
 	sinfo->tx_failed = cfm.txfailed;
+	if (vif->wdev.iftype == NL80211_IFTYPE_STATION && vif->sta.ap == sta) {
+		sinfo->beacon_loss_count = READ_ONCE(vif->sta.beacon_losses);
+		sinfo->filled |= BIT_ULL(NL80211_STA_INFO_BEACON_LOSS);
+	}
 	rate_info = (union rwnx_rate_ctrl_info *)&cfm.rate_info;
 
 	AICWFDBG(
@@ -4966,9 +5150,8 @@ static int rwnx_cfg80211_dump_station(struct wiphy *wiphy,
 #endif
 #endif
 
-	if (sta) {
-		rwnx_fill_station_info(sta, rwnx_vif, sinfo);
-	}
+	if (sta)
+		return rwnx_fill_station_info(sta, rwnx_vif, sinfo);
 
 	return 0;
 }
@@ -6058,7 +6241,7 @@ int rwnx_cfg80211_init(struct rwnx_plat *rwnx_plat, void **platform_data)
 	      rwnx_hw->sdiodev->chipid == PRODUCT_ID_AIC8800D80 ||
 	      rwnx_hw->sdiodev->chipid == PRODUCT_ID_AIC8800D80X2) &&
 	     testmode == 0)) {
-		rwnx_send_me_config_req(rwnx_hw);
+		rwnx_send_me_config_req(rwnx_hw, false);
 	}
 
 	/* Only monitor mode supported when custom channels are enabled */

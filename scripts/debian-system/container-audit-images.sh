@@ -293,13 +293,14 @@ audit_rootfs() {
         || fail "wpa_supplicant does not consume the runtime candidate selector"
     grep -Fqx 'Environment=AICO_WPA_SUPPLICANT_CONFIG=/userdata/debian/wifi/wpa_supplicant-wlan0.conf' "${wifi_drop_in}" \
         || fail "wpa_supplicant does not define the persistent config fallback"
-    grep -Fqx 'ExecStart=/usr/sbin/wpa_supplicant -c ${AICO_WPA_SUPPLICANT_CONFIG} -I /etc/aico/wifi-roaming.conf -i %I' "${wifi_drop_in}" \
-        || fail "wpa_supplicant does not expand the selected config path with the roaming policy"
-    # wpa_supplicant refuses to start when the -I file is missing, and a
-    # second bgscan line would silently override the policy.
-    roaming_settings=$(grep -Ev '^[[:space:]]*(#|$)' "${ROOTFS_MOUNT}/etc/aico/wifi-roaming.conf" || true)
-    [ "${roaming_settings}" = 'bgscan="simple:30:-70:3600"' ] \
-        || fail "wpa_supplicant roaming policy is missing or overridden"
+    cmp "${wifi_drop_in}" "${REPO_ROOT}/overlay-debian/etc/systemd/system/wpa_supplicant@wlan0.service.d/20-aico.conf" \
+        || fail "wpa_supplicant drop-in differs from the overlay"
+    test -x "${ROOTFS_MOUNT}/usr/lib/aico/aico-wifi-roaming" \
+        || fail "aico-wifi-roaming is missing or not executable"
+    cmp "${ROOTFS_MOUNT}/usr/lib/aico/aico-wifi-roaming" "${REPO_ROOT}/overlay-debian/usr/lib/aico/aico-wifi-roaming" \
+        || fail "Wi-Fi roaming helper differs from the overlay"
+    cmp "${ROOTFS_MOUNT}/etc/aico/wifi-roaming.conf" "${REPO_ROOT}/overlay-debian/etc/aico/wifi-roaming.conf" \
+        || fail "Wi-Fi roaming policy differs from the overlay"
     grep -Fqx 'IgnoreCarrierLoss=5min' "${ROOTFS_MOUNT}/etc/systemd/network/20-wlan0.network" \
         || fail "wlan0 is missing the five-minute carrier-loss window for roaming and deep sleep"
     grep -Eq '^After=.*aico-wifi-proxy\.service' \

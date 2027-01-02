@@ -73,7 +73,7 @@ int rwnx_send_get_macaddr_req(struct rwnx_hw *rwnx_hw,
 			      struct mm_get_mac_addr_cfm *cfm);
 
 #ifdef CONFIG_RWNX_FULLMAC
-int rwnx_send_me_config_req(struct rwnx_hw *rwnx_hw);
+int rwnx_send_me_config_req(struct rwnx_hw *rwnx_hw, bool assoc_20mhz);
 int rwnx_send_me_chan_config_req(struct rwnx_hw *rwnx_hw, char *ccode);
 int rwnx_send_me_set_control_port_req(struct rwnx_hw *rwnx_hw, bool opened,
 				      u8 sta_idx);

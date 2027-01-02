@@ -367,6 +367,32 @@ static inline int rwnx_rx_rssi_status_ind(struct rwnx_hw *rwnx_hw,
 	return 0;
 }
 
+#ifdef CONFIG_RWNX_FULLMAC
+static int rwnx_rx_connection_loss_ind(struct rwnx_hw *hw,
+				       struct rwnx_cmd *cmd,
+				       struct ipc_e2a_msg *msg)
+{
+	struct mm_connection_loss_ind *ind = (void *)msg->param;
+	struct rwnx_vif *vif;
+
+	if (msg->param_len < sizeof(*ind) || ind->inst_nbr >= NX_VIRT_DEV_MAX)
+		return 0;
+	vif = hw->vif_table[ind->inst_nbr];
+	if (!vif || !vif->up || vif->wdev.iftype != NL80211_IFTYPE_STATION ||
+	    atomic_read(&vif->drv_conn_state) != RWNX_DRV_STATUS_CONNECTED)
+		return 0;
+
+	/* Only SM_DISCONNECT_IND owns station teardown. Notify userspace of
+	 * the early loss indication without breaking an ongoing roam.
+	 */
+	if (net_ratelimit())
+		netdev_info(vif->ndev, "firmware reported connection loss\n");
+	WRITE_ONCE(vif->sta.beacon_losses, READ_ONCE(vif->sta.beacon_losses) + 1);
+	cfg80211_cqm_beacon_loss_notify(vif->ndev, GFP_ATOMIC);
+	return 0;
+}
+#endif
+
 static inline int rwnx_rx_pktloss_notify_ind(struct rwnx_hw *rwnx_hw,
 					     struct rwnx_cmd *cmd,
 					     struct ipc_e2a_msg *msg)
@@ -655,7 +681,16 @@ static inline int rwnx_rx_scanu_start_cfm(struct rwnx_hw *rwnx_hw,
 					  struct rwnx_cmd *cmd,
 					  struct ipc_e2a_msg *msg)
 {
+	struct scanu_start_cfm *cfm = (void *)msg->param;
+	bool aborted = msg->param_len >= sizeof(*cfm) && cfm->status != CO_OK;
+
 	RWNX_DBG(RWNX_FN_ENTRY_STR);
+
+	if (aborted && net_ratelimit())
+		dev_warn(rwnx_hw->dev, "scan aborted by firmware: %u\n", cfm->status);
+	if (is_valid_ether_addr(rwnx_hw->scan_target) && net_ratelimit())
+		dev_info(rwnx_hw->dev, "directed scan: matched=%u aborted=%u\n",
+			 rwnx_hw->scan_target_seen, aborted);
 
 	if (rwnx_hw->scan_request
 #ifdef CONFIG_SCHED_SCAN
@@ -664,12 +699,12 @@ static inline int rwnx_rx_scanu_start_cfm(struct rwnx_hw *rwnx_hw,
 	) {
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 8, 0)
 		struct cfg80211_scan_info info = {
-			.aborted = false,
+			.aborted = aborted,
 		};
 
 		cfg80211_scan_done(rwnx_hw->scan_request, &info);
 #else
-		cfg80211_scan_done(rwnx_hw->scan_request, false);
+		cfg80211_scan_done(rwnx_hw->scan_request, aborted);
 #endif
 	}
 
@@ -707,6 +742,15 @@ static inline int rwnx_rx_scanu_result_ind(struct rwnx_hw *rwnx_hw,
 	size_t ielen;
 	u16 capability, beacon_interval;
 	u16 len = ind->length;
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
+	struct cfg80211_inform_bss data = {};
+#endif
+
+	if (len < offsetof(struct ieee80211_mgmt, u.probe_resp.variable))
+		return 0;
+	if (is_valid_ether_addr(rwnx_hw->scan_target) &&
+	    !ether_addr_equal(mgmt->bssid, rwnx_hw->scan_target))
+		return 0;
 
 	chan = ieee80211_get_channel(rwnx_hw->wiphy, ind->center_freq);
 
@@ -722,18 +766,32 @@ static inline int rwnx_rx_scanu_result_ind(struct rwnx_hw *rwnx_hw,
 		ts = ktime_to_timespec(ktime_get_boottime());
 		tsf = (u64)ts.tv_sec * 1000000 + div_u64(ts.tv_nsec, 1000);
 		mgmt->u.probe_resp.timestamp = tsf;
-#else
+#elif LINUX_VERSION_CODE < KERNEL_VERSION(5, 10, 0)
 		struct timespec64 ts;
 		ts = ktime_to_timespec64(ktime_get_boottime());
 		tsf = (u64)ts.tv_sec * 1000000 + div_u64(ts.tv_nsec, 1000);
 		mgmt->u.probe_resp.timestamp = tsf;
+#else
+		/* The AP TSF and the local time the result arrived are distinct.
+		 * Report both so nl80211 can age results across short scans.
+		 */
+		tsf = le64_to_cpu(mgmt->u.probe_resp.timestamp);
+		data.boottime_ns = ktime_get_boottime_ns();
+		data.chan = chan;
+		data.scan_width = NL80211_BSS_CHAN_WIDTH_20;
+		data.signal = ind->rssi * 100;
 #endif
 		ie = mgmt->u.probe_resp.variable;
 		ielen = len -
 			offsetof(struct ieee80211_mgmt, u.probe_resp.variable);
 		beacon_interval = le16_to_cpu(mgmt->u.probe_resp.beacon_int);
 		capability = le16_to_cpu(mgmt->u.probe_resp.capab_info);
-		/* framework use system bootup time */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
+		bss = cfg80211_inform_bss_data(rwnx_hw->wiphy, &data,
+					       CFG80211_BSS_FTYPE_UNKNOWN,
+					       mgmt->bssid, tsf, capability,
+					       beacon_interval, ie, ielen, GFP_ATOMIC);
+#else
 		bss = cfg80211_inform_bss(rwnx_hw->wiphy, chan,
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 18, 0))
 					  CFG80211_BSS_FTYPE_UNKNOWN,
@@ -741,10 +799,13 @@ static inline int rwnx_rx_scanu_result_ind(struct rwnx_hw *rwnx_hw,
 					  mgmt->bssid, tsf, capability,
 					  beacon_interval, ie, ielen,
 					  ind->rssi * 100, GFP_ATOMIC);
+#endif
 	}
 
-	if (bss != NULL)
+	if (bss != NULL) {
+		rwnx_hw->scan_target_seen = true;
 		cfg80211_put_bss(rwnx_hw->wiphy, bss);
+	}
 
 	return 0;
 }
@@ -823,6 +884,8 @@ static inline int rwnx_rx_sm_connect_ind(struct rwnx_hw *rwnx_hw,
 		u8 txq_status;
 		struct cfg80211_chan_def chandef;
 
+		WRITE_ONCE(rwnx_vif->sta.associated_at, jiffies);
+		WRITE_ONCE(rwnx_vif->sta.beacon_losses, 0);
 		sta->valid = true;
 		sta->sta_idx = ind->ap_idx;
 		sta->ch_idx = ind->ch_idx;
@@ -1099,6 +1162,7 @@ static inline int rwnx_rx_sm_disconnect_ind(struct rwnx_hw *rwnx_hw,
 		return 0;
 	dev = rwnx_vif->ndev;
 
+	WRITE_ONCE(rwnx_vif->sta.associated_at, 0UL);
 	if (rwnx_vif->sta.is_roam == false) {
 		rwnx_cfg80211_unlink_bss(rwnx_hw, rwnx_vif);
 	} else {
@@ -1558,6 +1622,7 @@ static msg_cb_fct mm_hdlrs[MSG_I(MM_MAX)] = {
 	[MSG_I(MM_CHANNEL_SURVEY_IND)] = rwnx_rx_channel_survey_ind,
 	[MSG_I(MM_P2P_NOA_UPD_IND)] = rwnx_rx_p2p_noa_upd_ind,
 	[MSG_I(MM_RSSI_STATUS_IND)] = rwnx_rx_rssi_status_ind,
+	[MSG_I(MM_CONNECTION_LOSS_IND)] = rwnx_rx_connection_loss_ind,
 	[MSG_I(MM_PKTLOSS_IND)] = rwnx_rx_pktloss_notify_ind,
 	[MSG_I(MM_APM_STALOSS_IND)] = rwnx_apm_staloss_ind,
 	[MSG_I(MM_RADAR_DETECT_IND)] = rwnx_radar_detect_ind,

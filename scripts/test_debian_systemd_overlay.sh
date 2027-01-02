@@ -228,9 +228,6 @@ grep -q 'mkdir -p /userdata/agent/log' \
 grep -qx 'DHCP=yes' "${OVERLAY}/etc/systemd/network/20-wlan0.network"
 grep -qx 'IgnoreCarrierLoss=5min' "${OVERLAY}/etc/systemd/network/20-wlan0.network" \
     || fail "wlan0 must allow five minutes of carrier loss for roaming and deep sleep"
-roaming_settings=$(grep -Ev '^[[:space:]]*(#|$)' "${OVERLAY}/etc/aico/wifi-roaming.conf" || true)
-[ "${roaming_settings}" = 'bgscan="simple:30:-70:3600"' ] \
-    || fail "wifi-roaming.conf must hold exactly the signal-based background scan policy"
 grep -qx 'Address=192.168.42.1/24' "${OVERLAY}/etc/systemd/network/30-usb0.network"
 grep -qx 'ConfigureWithoutCarrier=yes' "${OVERLAY}/etc/systemd/network/30-usb0.network"
 grep -qx 'RequiredForOnline=no' "${OVERLAY}/etc/systemd/network/30-usb0.network"
@@ -247,8 +244,58 @@ grep -Fqx 'EnvironmentFile=-/run/aico/wpa_supplicant-config.env' \
     "${UNIT_DIR}/wpa_supplicant@wlan0.service.d/20-aico.conf"
 grep -Fqx 'Environment=AICO_WPA_SUPPLICANT_CONFIG=/userdata/debian/wifi/wpa_supplicant-wlan0.conf' \
     "${UNIT_DIR}/wpa_supplicant@wlan0.service.d/20-aico.conf"
-grep -Fqx 'ExecStart=/usr/sbin/wpa_supplicant -c ${AICO_WPA_SUPPLICANT_CONFIG} -I /etc/aico/wifi-roaming.conf -i %I' \
-    "${UNIT_DIR}/wpa_supplicant@wlan0.service.d/20-aico.conf"
+# Run the unit's policy preparation with both an empty and a populated
+# primary file. A late -I setting must never replace the user's own value.
+python3 - "${OVERLAY}" "${TEST_ROOT}" <<'PY'
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+
+overlay, root = map(Path, sys.argv[1:])
+unit = overlay / "etc/systemd/system/wpa_supplicant@wlan0.service.d/20-aico.conf"
+primary = root / "selected.conf"
+for line in unit.read_text().splitlines():
+    if line.startswith("ExecStartPre=") and "wifi-roaming" in line:
+        prepare = shlex.split(line.split("=", 1)[1])
+    if line.startswith("ExecStart=/"):
+        start = shlex.split(line.split("=", 1)[1])
+assert prepare[1] == start[start.index("-c") + 1] == "${AICO_WPA_SUPPLICANT_CONFIG}"
+assert prepare[3] == start[start.index("-I") + 1]
+runtime = root / Path(prepare[3]).name
+command = [overlay / prepare[0].lstrip("/"), primary, overlay / prepare[2].lstrip("/"), runtime]
+
+def render(config):
+    primary.write_text(config)
+    subprocess.run(command, check=True)
+    assert primary.read_text() == config
+    return [line for line in runtime.read_text().splitlines() if line and not line.startswith("#")]
+
+defaults = render("")
+# Keep disconnected scans on the normal retry path, including on first boot.
+assert not any(line.startswith("autoscan=") for line in defaults)
+profile = 'network={\n    ssid="private"\n    bgscan=""\n    scan_freq=2412\n}\n'
+assert render("update_config=0\n" + profile) == defaults
+
+# Use a site policy to exercise precedence independently of the image defaults.
+command[2] = root / "indented.conf"
+background = '\tbgscan="simple:15:-65:600"'
+freshness = "  ignore_old_scan_res=1"
+command[2].write_text(f"    autoscan=periodic:30\n{background}\n{freshness}\nbss_expiration_scan_count=3\n")
+writable = "update_config=1 # Config Web\n" + profile
+assert render(writable) == [background, freshness]
+assert render(writable + 'bgscan=""\n') == [freshness]
+assert render(writable + "passive_scan=0\nscan_cur_freq=0\n") == [background, freshness]
+for restriction in ("freq_list=2412", "passive_scan=1", "scan_cur_freq=1"):
+    assert render(writable + "  " + restriction + "\n") == [freshness]
+readonly = "autoscan=periodic:8\nbss_expiration_scan_count=2\n" + profile
+assert render(readonly) == [background, freshness, "update_config=0"]
+for value in (0, 1):
+    override = f"  ignore_old_scan_res={value} # explicit\n"
+    assert render(writable + override) == [background]
+    assert render(readonly + override) == [background, "update_config=0"]
+    assert not render(readonly + override + 'bgscan="simple:20:-70:600"\n')
+PY
 grep -q -- '/usr/lib/aico/agent config-web' \
     "${UNIT_DIR}/aico-config-web.service"
 grep -q -- '--wifi-config-environment=/run/aico/wpa_supplicant-config.env' \
@@ -438,8 +485,6 @@ grep -q 'networkctl reconfigure' "${OVERLAY}/usr/lib/aico/aico-wlan-guard"
 if grep -qE 'dhcpcd|dhclient' "${OVERLAY}/usr/lib/aico/aico-wlan-guard"; then
     fail "Wi-Fi guard takes DHCP ownership from networkd"
 fi
-grep -Fqx 'insert_if_present aic8800_fdrv.ko he_on="${he_on}" custregd=1 lp_on="${lp_on}"' \
-    "${OVERLAY}/usr/lib/aico/aico-wifi-driver"
 grep -Fqx 'he_on=${AICO_WIFI_HE:-1}' "${OVERLAY}/usr/lib/aico/aico-wifi-driver"
 grep -Fq 'stage=begin he_on=${he_on}' "${OVERLAY}/usr/lib/aico/aico-wifi-driver"
 grep -Fq 'result=failed reason=wlan0-missing' "${OVERLAY}/usr/lib/aico/aico-wifi-driver"

@@ -28,6 +28,15 @@ case "${lp_on}" in
         exit 1
         ;;
 esac
+case "${AICO_WIFI_20MHZ_ONLY:-0}" in
+    0) use_2040=1 ;;
+    1) use_2040=0 ;;
+    *)
+        log "stage=init result=failed reason=invalid-20mhz-only value=${AICO_WIFI_20MHZ_ONLY}"
+        mark "failed reason=invalid-20mhz-only"
+        exit 1
+        ;;
+esac
 # AIC modules inserted by this invocation, most recent first.
 inserted=
 # aico-wifi-prepare refuses to reset the module under a loaded AIC driver.
@@ -103,7 +112,7 @@ sleep 1
 # the HT/VHT-only workaround from 2b08d9a9 (#177), which targeted the previous
 # hardware design. This parameter takes effect at module load.
 stage=firmware
-insert_if_present aic8800_fdrv.ko he_on="${he_on}" custregd=1 lp_on="${lp_on}"
+insert_if_present aic8800_fdrv.ko he_on="${he_on}" custregd=1 lp_on="${lp_on}" use_2040="${use_2040}"
 sleep 2
 stage=bluetooth
 insert_if_present aic8800_btlpm.ko

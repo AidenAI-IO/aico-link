@@ -304,6 +304,10 @@ struct rwnx_vif {
 	struct rwnx_key key[6];
 	unsigned long drv_flags;
 	atomic_t drv_conn_state;
+	/* Kept outside the mode-specific union for the netdev's lifetime. */
+	struct delayed_work neigh_work;
+	unsigned long neigh_cutoff;
+	u8 arp_retries_left;
 	u8 drv_vif_index; /* Identifier of the VIF in driver */
 	u8 vif_index; /* Identifier of the station in FW */
 	u8 ch_index; /* Channel context identifier */
@@ -337,6 +341,8 @@ struct rwnx_vif {
 			u8 bssid[ETH_ALEN];
 			u32 conn_owner_nlportid;
 			bool is_roam;
+			unsigned long associated_at; /* jiffies at association */
+			u32 beacon_losses;
 			//connected network info end
 		} sta;
 		struct {
@@ -634,6 +640,8 @@ struct rwnx_hw {
 #endif
 	struct rwnx_survey_info survey[SCAN_CHANNEL_MAX];
 	struct cfg80211_scan_request *scan_request;
+	u8 scan_target[ETH_ALEN]; /* directed station scan, or broadcast */
+	bool scan_target_seen;
 #ifdef CONFIG_SCHED_SCAN
 	struct cfg80211_sched_scan_request *sched_scan_req;
 #endif
@@ -700,6 +708,7 @@ struct rwnx_hw {
 
 	u64 avail_idx_map;
 	u8 vif_started;
+	bool assoc_20mhz; /* last confirmed per-connection firmware override */
 	bool adding_sta;
 	struct rwnx_phy_info phy;
 
