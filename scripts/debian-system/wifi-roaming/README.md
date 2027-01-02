@@ -167,6 +167,67 @@ sudo wpa_cli -i wlan0 -- set assoc_20mhz_rssi 0
   or rule out downstream loss. A strong signal on an existing narrow
   connection does not by itself trigger a return to wider channels.
 
+## Evaluate recovery on natural connections
+
+The optional `adaptive.py` monitor compares recovery on repeated visits
+to the same 5 GHz BSS. Use the updated D80 SDIO driver and the standalone
+supplicant above. Leave `assoc_20mhz_rssi=0`, keep a single station on
+`wlan0` and stop other width experiments. The monitor needs Python 3,
+iproute2, iputils-ping and access to the local supplicant control socket.
+It does not install a service or save a profile.
+
+Run a single measurement on the existing connection first. This also
+works with the distribution supplicant and cannot set a width hint.
+
+```sh
+sudo python3 adaptive.py
+```
+
+For a controlled experiment, run one monitor with the standalone
+supplicant. It waits for future completed connections. Stop with Ctrl+C.
+
+```sh
+sudo python3 adaptive.py --auto
+```
+
+* The monitor sends ICMP echoes to the IPv4 default gateway on
+  `wlan0` at 250 ms intervals. It evaluates the first 25 sequence numbers
+  even if iputils sends more. It records the first reply, longest gap
+  including the start and end of the six-second send window, and missing
+  sequence numbers at the seven-second deadline. Times start when the
+  probe begins, after the connection event, signal poll and route lookup.
+  These are round trips. Gateway load, ICMP policies, ARP and uplink
+  problems can affect them. They do not identify downstream packet loss,
+  the first radio frame, the AP transmit rate or maximum throughput.
+* The experiment needs an existing route, at least four replies, a
+  stable connection, and measured signal within 5 dB of the target scan.
+  If DHCP has not established a route yet, the visit is skipped. A new
+  connection during measurement cancels the old sample. Previous
+  measurements are compared only within five minutes for the same
+  profile, BSS cache entry, channel and gateway at similar signal levels.
+* Two poor visits at the same negotiated width (40 or 80 MHz) allow
+  one 20 MHz request on a future association. A gap of at least one
+  second or at least six missing replies qualifies as poor. Continue
+  only if the station actually negotiated 20 MHz, the longest gap is
+  at most 600 ms and at most one reply is missing. After up to three
+  narrow visits, return to ordinary negotiation for a fresh comparison.
+  These are experimental responsiveness targets. They favor recovery
+  and can sacrifice throughput. A healthy connection stays unrestricted.
+* A recommendation is bound to the completed connection that produced
+  it. It expires after five minutes or when the BSS leaves the cache,
+  and is consumed once on the next targeted attempt. A different profile
+  or channel, a signal change over 5 dB, an explicit limit, stale data
+  or an outstanding failure prevents automatic narrowing. Regular exit
+  clears pending hints. An abnormal exit can leave one pending hint per
+  BSS until expiry. Neither exit changes an existing connection.
+* This experiment sends no OMN, triggers no scan and never requests a
+  disconnect or reassociation. Measurements cost airtime and power.
+  Compare independent downlink traffic before drawing conclusions about
+  a particular deployment. The policy does not learn across reboots.
+
+Run `python3 -B check-adaptive.py` from this directory for the monitor
+checks. The native checks in `build.sh` cover the supplicant side.
+
 ## Independent D80 downlink width experiment
 
 The standalone `aico-omn` tool uses VHT Operating Mode Notification (OMN)

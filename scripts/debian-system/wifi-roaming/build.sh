@@ -32,7 +32,7 @@ tar -xf "$src/wpa_2.10-24+deb13u2.debian.tar.xz" -C "$tmp"
     done < debian/patches/series
     patch -p1 --fuzz=0 < "$here/roaming.patch"
 
-    cc -O1 -ffunction-sections -fdata-sections -Wl,--gc-sections \
+    cc -O1 -DCONFIG_HT_OVERRIDES -ffunction-sections -fdata-sections -Wl,--gc-sections \
         -DCONFIG_NO_STDOUT_DEBUG -DCONFIG_NO_WPA_MSG -Iwpa_supplicant -Isrc -Isrc/utils \
         "$here/check.c" wpa_supplicant/{bss,wpa_supplicant}.c \
         src/common/ieee802_11_common.c src/utils/{common,os_unix}.c -o check

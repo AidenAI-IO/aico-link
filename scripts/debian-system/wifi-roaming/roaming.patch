@@ -641,7 +641,7 @@
  				     WPA_EVENT_NETWORK_NOT_FOUND);
 --- a/wpa_supplicant/bss.c
 +++ b/wpa_supplicant/bss.c
-@@ -18,6 +18,22 @@
+@@ -18,6 +18,102 @@
  #include "notify.h"
  #include "scan.h"
  #include "bss.h"
@@ -661,15 +661,112 @@
 +		!os_reltime_expired(now, &bss->last_update, 5);
 +}
 +
++
++#ifdef CONFIG_HT_OVERRIDES
++/* Use the scan result that led to the request. Do not substitute the
++ * signal of the old link or a later scan during the measurement. */
++int wpas_width_select(struct wpa_supplicant *wpa_s, struct wpa_ssid *ssid,
++		      struct wpa_bss *bss, struct os_reltime *now)
++{
++	int threshold = wpa_s->conf->assoc_20mhz_rssi;
++	os_time_t until;
++
++	wpa_s->width.level = 0;
++	if (!bss)
++		return 0;
++	until = bss->width_hint.until;
++	bss->width_hint.until = 0;
++	if (!now || !ssid || ssid->mode != WPAS_MODE_INFRA ||
++	    ssid->disable_ht || ssid->disable_ht40 || ssid->p2p_group ||
++	    !wpa_bss_use_20mhz(bss, threshold ? threshold : -1,
++			      wpa_s->consecutive_conn_failures, now))
++		return 0;
++	if (threshold)
++		return 1;
++
++	wpa_s->width.bss_id = bss->id;
++	wpa_s->width.profile = ssid->id;
++	wpa_s->width.freq = bss->freq;
++	wpa_s->width.level = bss->level;
++	wpa_s->width.limited = now->sec < until &&
++		ssid->id == bss->width_hint.profile &&
++		bss->freq == bss->width_hint.freq &&
++		abs(bss->level - bss->width_hint.level) <= 5;
++	return wpa_s->width.limited;
++}
++#endif /* CONFIG_HT_OVERRIDES */
++
++
++/* A monitor may echo the current token once. No arbitrary network,
++ * frequency, threshold or lifetime can be supplied by the monitor. */
++int wpas_width_hint(struct wpa_supplicant *wpa_s, const char *cmd,
++		    char *reply, size_t len, struct os_reltime *now)
++{
++	struct wpa_bss *bss = wpa_s->current_bss;
++	struct wpa_ssid *ssid = wpa_s->current_ssid;
++	int n;
++
++	if (os_strcmp(cmd, " CLEAR") == 0) {
++		dl_list_for_each(bss, &wpa_s->bss, struct wpa_bss, list)
++			bss->width_hint.until = 0;
++		return os_snprintf(reply, len, "OK\n");
++	}
++	if (wpa_s->wpa_state != WPA_COMPLETED || !bss || !ssid ||
++	    !wpa_s->width.level || wpa_s->conf->assoc_20mhz_rssi ||
++	    wpa_s->width.profile != ssid->id || wpa_s->width.bss_id != bss->id ||
++	    wpa_s->width.freq != bss->freq || (unsigned int) bss->freq != wpa_s->assoc_freq ||
++	    os_memcmp(bss->bssid, wpa_s->bssid, ETH_ALEN) != 0 ||
++	    os_reltime_before(now, &wpa_s->width.started) ||
++	    os_reltime_expired(now, &wpa_s->width.started, 9))
++		return -1;
++
++	n = os_snprintf(reply, len, "%u %d %u %d %d %d",
++			wpa_s->width.serial, ssid->id, bss->id, bss->freq,
++			wpa_s->width.level, wpa_s->width.limited);
++	if (os_snprintf_error(len, n))
++		return -1;
++	/* Never start a measurement on a queued, old connection event. */
++	if (!*cmd)
++		return os_reltime_expired(now, &wpa_s->width.started, 1) ? -1 : n;
++	if (os_strcmp(cmd, " CHECK") == 0)
++		return n;
++	if (*cmd != ' ' || os_strcmp(cmd + 1, reply) != 0)
++		return -1;
++
++	bss->width_hint.profile = ssid->id;
++	bss->width_hint.freq = bss->freq;
++	bss->width_hint.level = wpa_s->width.level;
++	bss->width_hint.until = now->sec + 300;
++	wpa_s->width.level = 0;
++	return os_snprintf(reply, len, "OK\n");
++}
++
 
  static void wpa_bss_set_hessid(struct wpa_bss *bss)
  {
 --- a/wpa_supplicant/bss.h
 +++ b/wpa_supplicant/bss.h
-@@ -144,6 +144,8 @@
+@@ -110,6 +110,11 @@
+ 	u64 tsf;
+ 	/** Time of the last update (i.e., Beacon or Probe Response RX) */
+ 	struct os_reltime last_update;
++	/* One measured recommendation, consumed on the next visit. */
++	struct {
++		os_time_t until;
++		int profile, freq, level;
++	} width_hint;
+ 	/** Estimated throughput in kbps */
+ 	unsigned int est_throughput;
+ 	/** Signal-to-noise ratio in dB */
+@@ -144,6 +149,13 @@
  void wpa_bss_deinit(struct wpa_supplicant *wpa_s);
  void wpa_bss_flush(struct wpa_supplicant *wpa_s);
  void wpa_bss_flush_by_age(struct wpa_supplicant *wpa_s, int age);
++struct wpa_ssid;
++int wpas_width_select(struct wpa_supplicant *wpa_s, struct wpa_ssid *ssid,
++		      struct wpa_bss *bss, struct os_reltime *now);
++int wpas_width_hint(struct wpa_supplicant *wpa_s, const char *cmd,
++		    char *reply, size_t len, struct os_reltime *now);
 +int wpa_bss_use_20mhz(struct wpa_bss *bss, int threshold, int failures,
 +		      struct os_reltime *now);
  struct wpa_bss * wpa_bss_get(struct wpa_supplicant *wpa_s, const u8 *bssid,
@@ -713,28 +810,29 @@
  		fprintf(f, "freq_list=");
 --- a/wpa_supplicant/wpa_supplicant.c
 +++ b/wpa_supplicant/wpa_supplicant.c
-@@ -1050,6 +1050,8 @@
+@@ -1049,7 +1049,12 @@
+ 			fils_hlp_sent ? " FILS_HLP_SENT" : "");
  #endif /* CONFIG_CTRL_IFACE || !CONFIG_NO_STDOUT_DEBUG */
  		wpas_clear_temp_disabled(wpa_s, ssid, 1);
++		wpa_s->width.serial++;
++		if (wpa_s->width.level && os_get_reltime(&wpa_s->width.started))
++			wpa_s->width.level = 0;
  		wpa_s->consecutive_conn_failures = 0;
 +		os_memset(&wpa_s->roam_check, 0, sizeof(wpa_s->roam_check));
 +		os_memset(&wpa_s->link_loss, 0, sizeof(wpa_s->link_loss));
  		wpa_s->new_connection = 0;
  		wpa_drv_set_operstate(wpa_s, 1);
  #ifndef IEEE8021X_EAPOL
-@@ -3999,6 +4001,20 @@
+@@ -3999,6 +4004,17 @@
  	params.htcaps = (u8 *) &htcaps;
  	params.htcaps_mask = (u8 *) &htcaps_mask;
  	wpa_supplicant_apply_ht_overrides(wpa_s, ssid, &params);
 +
-+	if (wpa_s->conf->assoc_20mhz_rssi < 0 && params.bssid &&
-+	    ssid->mode == WPAS_MODE_INFRA && !ssid->disable_ht &&
-+	    !ssid->disable_ht40 && !ssid->p2p_group) {
++	{
 +		struct os_reltime now;
 +
-+		if (os_get_reltime(&now) == 0 &&
-+		    wpa_bss_use_20mhz(bss, wpa_s->conf->assoc_20mhz_rssi,
-+				      wpa_s->consecutive_conn_failures, &now)) {
++		if (wpas_width_select(wpa_s, ssid, params.bssid ? bss : NULL,
++				      os_get_reltime(&now) == 0 ? &now : NULL)) {
 +			/* The override belongs to this request, never the profile. */
 +			set_disable_ht40(&htcaps, 1);
 +			set_disable_ht40(&htcaps_mask, 0);
@@ -790,10 +888,17 @@
  		break;
 --- a/wpa_supplicant/wpa_supplicant_i.h
 +++ b/wpa_supplicant/wpa_supplicant_i.h
-@@ -842,6 +842,21 @@
+@@ -842,6 +842,28 @@
 
  	/* Number of connection failures since last successful connection */
  	unsigned int consecutive_conn_failures;
++
++	/* Distinguish consecutive connections to the same AP. */
++	struct {
++		unsigned int serial, bss_id;
++		int profile, freq, level, limited;
++		struct os_reltime started;
++	} width;
 +
 +	/* Require two consecutive observations of a marginal roam gain. */
 +	struct {
@@ -902,3 +1007,17 @@
  int wpa_supplicant_enabled_networks(struct wpa_supplicant *wpa_s);
  void wpa_supplicant_req_scan(struct wpa_supplicant *wpa_s, int sec, int usec);
  int wpa_supplicant_delayed_sched_scan(struct wpa_supplicant *wpa_s,
+--- a/wpa_supplicant/ctrl_iface.c
++++ b/wpa_supplicant/ctrl_iface.c
+@@ -12070,6 +12070,11 @@
+ 	} else if (os_strncmp(buf, "WMM_AC_DELTS ", 13) == 0) {
+ 		if (wmm_ac_ctrl_delts(wpa_s, buf + 13))
+ 			reply_len = -1;
++	} else if (os_strncmp(buf, "WIDTH_HINT", 10) == 0) {
++		struct os_reltime now;
++
++		reply_len = os_get_reltime(&now) < 0 ? -1 :
++			wpas_width_hint(wpa_s, buf + 10, reply, reply_size, &now);
+ 	} else if (os_strncmp(buf, "SIGNAL_POLL", 11) == 0) {
+ 		reply_len = wpa_supplicant_signal_poll(wpa_s, reply,
+ 						       reply_size);

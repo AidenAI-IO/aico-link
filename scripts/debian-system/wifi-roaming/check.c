@@ -399,8 +399,65 @@ static void check_assoc_width(void)
     }
 }
 
+static void check_width_hint(void)
+{
+    struct os_reltime now = { .sec = 100 };
+    struct wpa_ssid ssid = { .id = 3 };
+    struct wpa_bss bss = {
+        .id = 8, .freq = 5180, .flags = WPA_BSS_LEVEL_DBM, .level = -76,
+        .last_update = now
+    };
+    struct wpa_config conf = { 0 };
+    struct wpa_supplicant w = {
+        .conf = &conf, .current_ssid = &ssid, .current_bss = &bss,
+        .wpa_state = WPA_COMPLETED, .assoc_freq = bss.freq
+    };
+    char cmd[80] = " ", reply[80];
+
+    dl_list_init(&w.bss);
+    dl_list_add(&w.bss, &bss.list);
+    assert(!wpas_width_select(&w, &ssid, &bss, &now));
+    w.width.started = now;
+    assert(wpas_width_hint(&w, "", cmd + 1, sizeof(cmd) - 1, &now) > 0);
+    now.sec += 3;
+    assert(wpas_width_hint(&w, "", reply, sizeof(reply), &now) < 0);
+    assert(wpas_width_hint(&w, " CHECK", reply, sizeof(reply), &now) > 0);
+    assert(!strcmp(cmd + 1, reply));
+    w.width.serial++;
+    assert(wpas_width_hint(&w, cmd, reply, sizeof(reply), &now) < 0);
+
+    for (unsigned int i = 0; i < 8; i++) {
+        bss.last_update = now;
+        assert(!wpas_width_select(&w, &ssid, &bss, &now));
+        w.width.started = now;
+        assert(wpas_width_hint(&w, "", cmd + 1, sizeof(cmd) - 1, &now) > 0);
+        assert(wpas_width_hint(&w, cmd, reply, sizeof(reply), &now) > 0);
+        assert(wpas_width_hint(&w, cmd, reply, sizeof(reply), &now) < 0);
+        switch (i) {
+        case 0: bss.level += 5; break;
+        case 1: bss.level -= 6; break;
+        case 2: ssid.id++; break;
+        case 3: bss.freq = 5220; break;
+        case 4: now.sec += 300; break;
+        case 5: w.consecutive_conn_failures = 1; break;
+        case 6: ssid.disable_ht40 = 1; break;
+        case 7: assert(wpas_width_hint(&w, " CLEAR", reply, sizeof(reply), &now) > 0);
+        }
+        bss.last_update = now;
+        assert(wpas_width_select(&w, &ssid, &bss, &now) == (i == 0));
+        w.consecutive_conn_failures = 0;
+        ssid.disable_ht40 = 0;
+        w.assoc_freq = bss.freq;
+        assert(!wpas_width_select(&w, &ssid, &bss, &now));
+    }
+    conf.assoc_20mhz_rssi = -70;
+    assert(wpas_width_select(&w, &ssid, &bss, &now));
+    assert(wpas_width_hint(&w, "", reply, sizeof(reply), &now) < 0);
+}
+
 int main(void)
 {
+    check_width_hint();
     check_assoc_width();
     check_channels();
     check_traffic();
