@@ -1,6 +1,7 @@
 /* Build against the patched Debian source, with no actual radio. */
 #include "bgscan_simple.c"
 #include "events.c"
+#include "scan.c"
 #include <assert.h>
 
 static void check_channels(void)
@@ -262,6 +263,64 @@ static void check_retry(void)
     assert(retry_at_profile_resume(&w, 4, 109) == 4);
 }
 
+static void check_last_channel(void)
+{
+    struct wpa_ssid ssid = { .id = 7 };
+    struct wpa_config conf = { .ssid = &ssid, .ignore_old_scan_res = 1 };
+    struct wpa_supplicant w = {
+        .conf = &conf, .last_ssid = &ssid, .wpa_state = WPA_SCANNING,
+        .last_scan_req = NORMAL_SCAN_REQ, .scan_prev_wpa_state = WPA_DISCONNECTED
+    };
+    struct wpa_driver_scan_params params = { 0 };
+    struct os_reltime now;
+    int restricted[] = { 2412, 0 };
+    assert(os_get_reltime(&now) == 0);
+    w.link_loss.profile_id = ssid.id;
+    w.link_loss.until = now.sec + 12;
+    w.link_loss.remaining = 4;
+    w.link_loss.freq = 5200;
+    wpas_scan_last_channel(&w, &params);
+    assert(params.freqs && params.freqs[0] == 5200 && !params.freqs[1]);
+    os_free(params.freqs);
+    params.freqs = NULL;
+    /* A miss goes directly to normal coverage and preserves the retry budget. */
+    assert(retry_after_link_loss(&w, 5, now.sec) == 0);
+    assert(w.link_loss.remaining == 4);
+    wpas_scan_last_channel(&w, &params);
+    assert(!params.freqs && retry_after_link_loss(&w, 5, now.sec) == 1);
+
+    /* Other requests consume the hint without inheriting the restriction. */
+    w.link_loss.freq = 5200;
+    w.last_scan_req = MANUAL_SCAN_REQ;
+    wpas_scan_last_channel(&w, &params);
+    assert(!params.freqs);
+    w.last_scan_req = NORMAL_SCAN_REQ;
+    wpas_scan_last_channel(&w, &params);
+    assert(!params.freqs);
+    w.link_loss.freq = 5200;
+    params.freqs = restricted;
+    wpas_scan_last_channel(&w, &params);
+    assert(params.freqs == restricted && !w.link_loss.single_channel);
+    params.freqs = NULL;
+    w.link_loss.freq = 5200;
+    ssid.scan_freq = restricted;
+    wpas_scan_last_channel(&w, &params);
+    assert(!params.freqs);
+
+    /* Leave other enabled networks eligible on their own channels. */
+    struct wpa_ssid other = { .id = 8 };
+    ssid.scan_freq = NULL;
+    ssid.next = &other;
+    w.link_loss.freq = 5200;
+    wpas_scan_last_channel(&w, &params);
+    assert(!params.freqs);
+    other.disabled = 1;
+    w.link_loss.freq = 5200;
+    wpas_scan_last_channel(&w, &params);
+    assert(params.freqs && params.freqs[0] == 5200);
+    os_free(params.freqs);
+}
+
 static void check_link_loss(void)
 {
     struct wpa_ssid ssid = { .id = 7 };
@@ -299,12 +358,55 @@ static void check_link_loss(void)
     assert(retry_after_link_loss(&w, 5, 112) == 5);
 }
 
+static void check_assoc_width(void)
+{
+    struct os_reltime now = { .sec = 100 };
+    struct wpa_bss target = {
+        .freq = 5745, .flags = WPA_BSS_LEVEL_DBM, .level = -77,
+        .last_update = { .sec = 95 }
+    };
+
+    assert(!wpa_bss_use_20mhz(NULL, -77, 0, &now));
+    assert(!wpa_bss_use_20mhz(&target, 0, 0, &now));
+    assert(wpa_bss_use_20mhz(&target, -77, 0, &now));
+    assert(!wpa_bss_use_20mhz(&target, -77, 1, &now));
+    /* A new reading or threshold takes effect without a hold period. */
+    target.level = -76;
+    assert(!wpa_bss_use_20mhz(&target, -77, 0, &now));
+    assert(wpa_bss_use_20mhz(&target, -75, 0, &now));
+    now.usec = 1;
+    assert(!wpa_bss_use_20mhz(&target, -75, 0, &now));
+
+    static const struct {
+        int freq, level, flags, missed, age, narrow;
+    } cases[] = {
+        { 5200, -85, WPA_BSS_LEVEL_DBM, 0, 1, 1 },
+        { 2437, -85, WPA_BSS_LEVEL_DBM, 0, 1, 0 },
+        { 5955, -85, WPA_BSS_LEVEL_DBM, 0, 1, 0 },
+        { 5200, -85, 0, 0, 1, 0 },
+        { 5200, -85, WPA_BSS_LEVEL_DBM | WPA_BSS_LEVEL_INVALID, 0, 1, 0 },
+        { 5200, -85, WPA_BSS_LEVEL_DBM, 1, 1, 0 },
+        { 5200, -85, WPA_BSS_LEVEL_DBM, 0, -1, 0 },
+        { 5200, -127, WPA_BSS_LEVEL_DBM, 0, 1, 0 },
+    };
+    for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
+        struct wpa_bss bss = {
+            .freq = cases[i].freq, .level = cases[i].level,
+            .flags = cases[i].flags, .scan_miss_count = cases[i].missed,
+            .last_update = { .sec = now.sec - cases[i].age }
+        };
+        assert(wpa_bss_use_20mhz(&bss, -80, 0, &now) == cases[i].narrow);
+    }
+}
+
 int main(void)
 {
+    check_assoc_width();
     check_channels();
     check_traffic();
     check_candidates();
     check_retry();
+    check_last_channel();
     check_link_loss();
     return 0;
 }

@@ -23,8 +23,8 @@ scripts/debian-system/wifi-roaming/build.sh /path/to/archives /tmp/wpa-roaming
 
 The script checks both SHA-256 digests, applies the Debian patch series
 and the experiment, runs native checks of scanning, candidate selection,
-failure counting and retry timing, and cross-compiles with Debian's Linux
-configuration.
+failure counting, retry timing and association width, and cross-compiles
+with Debian's Linux configuration.
 Use `JOBS` to adjust build parallelism. When updating the source version,
 review the distribution patches, configuration and checksums together.
 
@@ -88,16 +88,27 @@ bgscan="simple:30:-70:3600:3"
   miss. A stale driver reading can delay recovery. Explicit reassociation
   and reconnection after a disconnect bypass this check.
 * With `ignore_old_scan_res=1`, an initial loss of an established, unpinned
-  infrastructure link does not count as a failed association when the
-  supplicant has another BSS to try on the same network. It retains the
-  per-BSSID penalty and requests a scan after 100 ms. Failed associations
-  and handshake failures still count.
+  infrastructure link keeps the existing list of peer channels when other
+  BSSs are available on the same network. The supplicant retains the
+  per-BSSID penalty and requests a scan after 100 ms. In this case the
+  link loss does not count as a failed association.
+* When no peer channel is available and the lost BSSID has no prior
+  penalty, the first unrestricted recovery scan can try just the last
+  associated channel. The previous profile must be the only enabled
+  network and the channel must match the previous BSS. With multiple
+  enabled networks, normal scans preserve network selection across
+  channels. A miss schedules a normal scan immediately. This costs one
+  extra channel scan if the network has moved.
+  The hint is consumed once and expires with the recovery window.
+  Manual scans, passive scans, autoscan and explicit channel restrictions
+  take precedence. The single-channel check preserves the normal failure
+  count, BSSID penalties and authentication backoff.
 * During the first 12 seconds after that link drops, up to four normal
   scans with no match can request the next scan after one second. This
   also works when all peers have aged out. It requires the same enabled,
   unpinned profile, old-result filtering and fewer than four consecutive
   failures. The short wait only replaces a longer idle interval. It does
-  not change scan coverage, manual scans or association failure delays.
+  not narrow these follow-up scans or change association failure delays.
   A successful connection ends the burst. Extra scans cost power while
   the station is out of range.
 * After four consecutive failures, the normal no-match retry can move
@@ -109,6 +120,52 @@ Measure the gaps between actual gateway replies, along with the time from
 same AP. Vary one component at a time, including any driver changes.
 Synthetic checks cannot establish the effect on radio association, mesh
 forwarding or packet loss.
+
+## Select bandwidth at association time
+
+The experimental supplicant can request 20 MHz when it already plans to
+connect, roam or reassociate to a weak 5 GHz BSS. This option is off by
+default. It requires the updated AIC8800D80 SDIO driver on Linux 5.10 or
+later and a single active station interface. Test it separately from the
+OMN tool below. It limits both directions and can reduce throughput.
+
+For example, set a threshold of −75 dBm on the running experimental
+supplicant. Use `--` so the command accepts a negative value.
+
+```sh
+sudo wpa_cli -i wlan0 -- set assoc_20mhz_rssi -75
+```
+
+Choose a threshold based on local measurements. For startup tests, use
+`assoc_20mhz_rssi=-75` in the temporary global supplement. The distribution
+supplicant does not recognize this option. Disable it without saving a
+profile with the following command.
+
+```sh
+sudo wpa_cli -i wlan0 -- set assoc_20mhz_rssi 0
+```
+
+* Both changes take effect at the next association. They never request a
+  scan, disconnect, interface restart or mid-connection width change.
+* The selected BSSID needs a valid dBm reading no more than five seconds
+  old and no recorded scan miss. At or below the threshold the request
+  disables HT40. Each decision uses the latest reading. The policy does
+  not compare throughput, latency or loss across channel widths.
+* Explicit profile limits take precedence. While the connection failure
+  counter is nonzero, the policy leaves width negotiation alone. This
+  includes recovery after a link loss with no cached peer to try.
+* The driver advertises the HT width override to cfg80211. It translates
+  a masked request to clear the HT width bit (also used by the existing
+  `disable_ht40=1` network setting) into consistent HT, VHT, HE and PHY
+  limits before firmware association. It restores the original capabilities
+  on the next unrestricted request. A boot-time 20 MHz limit still applies.
+  The firmware setting is radio-wide, so the driver restores the baseline
+  before adding another interface and skips overrides during concurrency.
+* Check the negotiated width with `iw dev wlan0 info`, then compare the
+  per-peer `rx_rate` counters under traffic. Measure packet gaps separately.
+  A successful 20 MHz association alone cannot demonstrate a faster handoff
+  or rule out downstream loss. A strong signal on an existing narrow
+  connection does not by itself trigger a return to wider channels.
 
 ## Independent D80 downlink width experiment
 

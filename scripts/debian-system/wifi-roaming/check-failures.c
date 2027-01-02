@@ -41,7 +41,7 @@ static void check_loss(enum wpa_states state, int filter, int pinned,
     };
     struct wpa_supplicant w = {
         .conf = &conf, .current_ssid = &ssid, .current_bss = &cur,
-        .wpa_state = state
+        .wpa_state = state, .assoc_freq = cur.freq
     };
     dl_list_init(&w.bss);
     dl_list_add(&w.bss, &cur.list);
@@ -54,6 +54,8 @@ static void check_loss(enum wpa_states state, int filter, int pinned,
     assert(!ssid.disabled_until.sec);
     assert(!!w.link_loss.remaining ==
            (state == WPA_COMPLETED && filter && !pinned));
+    assert(w.link_loss.freq ==
+           (w.link_loss.remaining && !has_peer ? cur.freq : 0));
     if (!expected) {
         assert(wpa_bssid_ignore_is_listed(&w, cur.bssid));
         assert(w.next_scan_freqs && *w.next_scan_freqs == peer.freq);
@@ -76,6 +78,9 @@ int main(void)
     check_loss(WPA_COMPLETED, 0, 0, 1, 1);
     check_loss(WPA_COMPLETED, 1, 1, 1, 1);
     check_loss(WPA_COMPLETED, 1, 0, 0, 1);
+    check_loss(WPA_COMPLETED, 0, 0, 0, 1);
+    check_loss(WPA_COMPLETED, 1, 1, 0, 1);
+    check_loss(WPA_4WAY_HANDSHAKE, 1, 0, 0, 1);
     check_loss(WPA_4WAY_HANDSHAKE, 1, 0, 1, 1);
     return 0;
 }

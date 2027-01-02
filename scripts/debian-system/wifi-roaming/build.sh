@@ -34,8 +34,8 @@ tar -xf "$src/wpa_2.10-24+deb13u2.debian.tar.xz" -C "$tmp"
 
     cc -O1 -ffunction-sections -fdata-sections -Wl,--gc-sections \
         -DCONFIG_NO_STDOUT_DEBUG -DCONFIG_NO_WPA_MSG -Iwpa_supplicant -Isrc -Isrc/utils \
-        "$here/check.c" wpa_supplicant/{scan,bss,wpa_supplicant}.c \
-        src/common/ieee802_11_common.c src/utils/common.c -o check
+        "$here/check.c" wpa_supplicant/{bss,wpa_supplicant}.c \
+        src/common/ieee802_11_common.c src/utils/{common,os_unix}.c -o check
     ./check
 
     # Drop unused event loop callbacks and their radio dependencies.

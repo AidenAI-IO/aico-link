@@ -568,38 +568,30 @@
 
  #ifndef CONFIG_NO_ROAMING
  	return wpa_supplicant_need_to_roam_within_ess(wpa_s, current_bss,
-@@ -2238,6 +2345,56 @@
+@@ -2238,6 +2345,48 @@
  		radio_work_done(work);
  	}
  	return ret;
 +}
 +
 +
-+/* Shorten only the idle wait after a fresh scan found no match.
-+ * Keep normal full scans, failure backoff and profile holds intact. */
++/* Shorten only the idle wait after a fresh scan found no match. */
 +static int retry_after_link_loss(struct wpa_supplicant *wpa_s, int delay,
 +				 os_time_t now)
 +{
-+	struct wpa_ssid *ssid;
-+
-+	if (!wpa_s->link_loss.remaining || now >= wpa_s->link_loss.until ||
-+	    wpa_s->wpa_state != WPA_SCANNING || wpa_s->disconnected ||
-+	    wpa_s->last_scan_req != NORMAL_SCAN_REQ ||
-+	    wpa_s->consecutive_conn_failures >= 4 || delay <= 1 ||
-+	    !wpa_s->conf->ignore_old_scan_res)
++	if (!wpas_link_loss_profile(wpa_s, now))
 +		return delay;
 +
-+	for (ssid = wpa_s->conf->ssid; ssid; ssid = ssid->next) {
-+		if (ssid != wpa_s->last_ssid ||
-+		    ssid->id != wpa_s->link_loss.profile_id)
-+			continue;
-+		if (ssid->disabled || ssid->disabled_until.sec > now ||
-+		    ssid->bssid_set || ssid->mode != WPAS_MODE_INFRA)
-+			return delay;
-+		wpa_s->link_loss.remaining--;
-+		return 1;
++	/* A miss on the last channel says nothing about other channels.
++	 * Return to normal coverage without spending a retry interval. */
++	if (wpa_s->link_loss.single_channel) {
++		wpa_s->link_loss.single_channel = false;
++		return 0;
 +	}
-+	return delay;
++	if (delay <= 1)
++		return delay;
++	wpa_s->link_loss.remaining--;
++	return 1;
 +}
 +
 +
@@ -625,12 +617,13 @@
  }
 
 
-@@ -2377,9 +2534,19 @@
+@@ -2377,9 +2526,20 @@
  				return 0;
  			}
  #endif /* CONFIG_OWE */
 -			if (wpa_supplicant_req_sched_scan(wpa_s))
-+			if (wpa_supplicant_req_sched_scan(wpa_s)) {
++			if ((new_scan && wpa_s->link_loss.single_channel) ||
++			    wpa_supplicant_req_sched_scan(wpa_s)) {
 +				struct os_reltime now;
 +
 +				if (os_get_reltime(&now) == 0) {
@@ -646,6 +639,78 @@
 
  			wpa_msg_ctrl(wpa_s, MSG_INFO,
  				     WPA_EVENT_NETWORK_NOT_FOUND);
+--- a/wpa_supplicant/bss.c
++++ b/wpa_supplicant/bss.c
+@@ -18,6 +18,22 @@
+ #include "notify.h"
+ #include "scan.h"
+ #include "bss.h"
++
++/* Use only the selected BSS's latest measurement. Leave retries and
++ * targets without a fresh dBm reading at the negotiated width. */
++int wpa_bss_use_20mhz(struct wpa_bss *bss, int threshold, int failures,
++		      struct os_reltime *now)
++{
++	return bss && threshold < 0 && !failures && IS_5GHZ(bss->freq) &&
++		(bss->flags & WPA_BSS_LEVEL_DBM) &&
++		!(bss->flags & WPA_BSS_LEVEL_INVALID) &&
++		bss->level >= -110 && bss->level <= threshold &&
++		!bss->scan_miss_count &&
++		os_reltime_initialized(&bss->last_update) &&
++		!os_reltime_before(now, &bss->last_update) &&
++		!os_reltime_expired(now, &bss->last_update, 5);
++}
++
+
+ static void wpa_bss_set_hessid(struct wpa_bss *bss)
+ {
+--- a/wpa_supplicant/bss.h
++++ b/wpa_supplicant/bss.h
+@@ -144,6 +144,8 @@
+ void wpa_bss_deinit(struct wpa_supplicant *wpa_s);
+ void wpa_bss_flush(struct wpa_supplicant *wpa_s);
+ void wpa_bss_flush_by_age(struct wpa_supplicant *wpa_s, int age);
++int wpa_bss_use_20mhz(struct wpa_bss *bss, int threshold, int failures,
++		      struct os_reltime *now);
+ struct wpa_bss * wpa_bss_get(struct wpa_supplicant *wpa_s, const u8 *bssid,
+ 			     const u8 *ssid, size_t ssid_len);
+ struct wpa_bss * wpa_bss_get_bssid(struct wpa_supplicant *wpa_s,
+--- a/wpa_supplicant/config.c
++++ b/wpa_supplicant/config.c
+@@ -5210,6 +5210,7 @@
+ 	{ FUNC(ap_assocresp_elements), 0 },
+ 	{ FUNC(ap_vendor_elements), 0 },
+ 	{ INT_RANGE(ignore_old_scan_res, 0, 1), 0 },
++	{ INT_RANGE(assoc_20mhz_rssi, -110, 0), 0 },
+ 	{ FUNC(freq_list), 0 },
+ 	{ FUNC(initial_freq_list), 0},
+ 	{ INT(scan_cur_freq), 0 },
+--- a/wpa_supplicant/config.h
++++ b/wpa_supplicant/config.h
+@@ -1288,6 +1288,10 @@
+ 	 */
+ 	int ignore_old_scan_res;
+
++	/** Request 20 MHz for weak 5 GHz targets at or below this dBm
++	 * threshold. Zero (default) preserves normal negotiation. */
++	int assoc_20mhz_rssi;
++
+ 	/**
+ 	 * sched_scan_interval -  schedule scan interval
+ 	 */
+--- a/wpa_supplicant/config_file.c
++++ b/wpa_supplicant/config_file.c
+@@ -1392,6 +1392,10 @@
+ 		fprintf(f, "ignore_old_scan_res=%d\n",
+ 			config->ignore_old_scan_res);
+
++	if (config->assoc_20mhz_rssi < 0)
++		fprintf(f, "assoc_20mhz_rssi=%d\n",
++			config->assoc_20mhz_rssi);
++
+ 	if (config->freq_list && config->freq_list[0]) {
+ 		int i;
+ 		fprintf(f, "freq_list=");
 --- a/wpa_supplicant/wpa_supplicant.c
 +++ b/wpa_supplicant/wpa_supplicant.c
 @@ -1050,6 +1050,8 @@
@@ -653,15 +718,39 @@
  		wpas_clear_temp_disabled(wpa_s, ssid, 1);
  		wpa_s->consecutive_conn_failures = 0;
 +		os_memset(&wpa_s->roam_check, 0, sizeof(wpa_s->roam_check));
-+		wpa_s->link_loss.remaining = 0;
++		os_memset(&wpa_s->link_loss, 0, sizeof(wpa_s->link_loss));
  		wpa_s->new_connection = 0;
  		wpa_drv_set_operstate(wpa_s, 1);
  #ifndef IEEE8021X_EAPOL
-@@ -7771,7 +7773,27 @@
+@@ -3999,6 +4001,20 @@
+ 	params.htcaps = (u8 *) &htcaps;
+ 	params.htcaps_mask = (u8 *) &htcaps_mask;
+ 	wpa_supplicant_apply_ht_overrides(wpa_s, ssid, &params);
++
++	if (wpa_s->conf->assoc_20mhz_rssi < 0 && params.bssid &&
++	    ssid->mode == WPAS_MODE_INFRA && !ssid->disable_ht &&
++	    !ssid->disable_ht40 && !ssid->p2p_group) {
++		struct os_reltime now;
++
++		if (os_get_reltime(&now) == 0 &&
++		    wpa_bss_use_20mhz(bss, wpa_s->conf->assoc_20mhz_rssi,
++				      wpa_s->consecutive_conn_failures, &now)) {
++			/* The override belongs to this request, never the profile. */
++			set_disable_ht40(&htcaps, 1);
++			set_disable_ht40(&htcaps_mask, 0);
++		}
++	}
+ #endif /* CONFIG_HT_OVERRIDES */
+ #ifdef CONFIG_VHT_OVERRIDES
+ 	os_memset(&vhtcaps, 0, sizeof(vhtcaps));
+@@ -7771,7 +7787,35 @@
  		}
  	}
 
 -	wpa_s->consecutive_conn_failures++;
++	wpa_s->link_loss.freq = 0;
++	wpa_s->link_loss.single_channel = false;
++
 +	/* Peers can age out during a fade. A few empty scans just after a
 +	 * link loss should not each add the normal idle scan interval. */
 +	if (wpa_s->conf->ignore_old_scan_res &&
@@ -675,6 +764,11 @@
 +			wpa_s->link_loss.profile_id = wpa_s->current_ssid->id;
 +			wpa_s->link_loss.until = now.sec + 12;
 +			wpa_s->link_loss.remaining = 4;
++			/* Preserve the existing peer list and BSSID penalty.
++			 * Without peers, try the lost channel only once. */
++			if (count == 1 && !freqs && wpa_s->current_bss &&
++			    wpa_s->assoc_freq == wpa_s->current_bss->freq)
++				wpa_s->link_loss.freq = wpa_s->assoc_freq;
 +		}
 +		/* With another AP to try, keep just the BSSID penalty.
 +		 * A failed association or handshake still counts below. */
@@ -686,7 +780,7 @@
 
  	if (wpa_s->consecutive_conn_failures > 3 && wpa_s->current_ssid) {
  		wpa_printf(MSG_DEBUG, "Continuous association failures - "
-@@ -7784,6 +7806,7 @@
+@@ -7784,6 +7828,7 @@
  	 * increasing the delay here to avoid constant scanning.
  	 */
  	switch (wpa_s->consecutive_conn_failures) {
@@ -696,7 +790,7 @@
  		break;
 --- a/wpa_supplicant/wpa_supplicant_i.h
 +++ b/wpa_supplicant/wpa_supplicant_i.h
-@@ -842,6 +842,19 @@
+@@ -842,6 +842,21 @@
 
  	/* Number of connection failures since last successful connection */
  	unsigned int consecutive_conn_failures;
@@ -712,7 +806,99 @@
 +		int profile_id;
 +		os_time_t until;
 +		unsigned int remaining;
++		int freq;
++		bool single_channel;
 +	} link_loss;
 
  	/**
  	 * scan_req - Type of the scan request
+--- a/wpa_supplicant/scan.c
++++ b/wpa_supplicant/scan.c
+@@ -902,9 +902,65 @@
+ 	params->num_ssids = wpa_s->num_ssids_from_scan_req;
+ 	wpa_s->num_ssids_from_scan_req = 0;
+ 	return 1;
++}
++
++
++struct wpa_ssid * wpas_link_loss_profile(struct wpa_supplicant *wpa_s,
++					 os_time_t now)
++{
++	struct wpa_ssid *ssid;
++
++	if (!wpa_s->link_loss.remaining || now >= wpa_s->link_loss.until ||
++	    wpa_s->wpa_state != WPA_SCANNING || wpa_s->disconnected ||
++	    wpa_s->last_scan_req != NORMAL_SCAN_REQ ||
++	    wpa_s->consecutive_conn_failures >= 4 ||
++	    !wpa_s->conf->ignore_old_scan_res)
++		return NULL;
++
++	for (ssid = wpa_s->conf->ssid; ssid; ssid = ssid->next) {
++		if (ssid != wpa_s->last_ssid ||
++		    ssid->id != wpa_s->link_loss.profile_id)
++			continue;
++		if (ssid->disabled || ssid->disabled_until.sec > now ||
++		    ssid->bssid_set || ssid->mode != WPAS_MODE_INFRA)
++			return NULL;
++		return ssid;
++	}
++	return NULL;
+ }
+
+
++/* Consume the hint even if a manual scan or another frequency policy
++ * takes precedence. Never constrain a later scan on a stale hint. */
++static void wpas_scan_last_channel(struct wpa_supplicant *wpa_s,
++				   struct wpa_driver_scan_params *params)
++{
++	int freq = wpa_s->link_loss.freq;
++	struct os_reltime now;
++	struct wpa_ssid *ssid;
++
++	wpa_s->link_loss.freq = 0;
++	wpa_s->link_loss.single_channel = false;
++	if (freq <= 0 || params->freqs || params->bssid ||
++	    wpa_s->scan_prev_wpa_state != WPA_DISCONNECTED ||
++	    wpa_s->autoscan_params || wpa_s->scan_res_handler ||
++	    wpa_s->conf->passive_scan || wpa_s->conf->scan_cur_freq ||
++	    wpa_s->conf->freq_list || os_get_reltime(&now) < 0)
++		return;
++	ssid = wpas_link_loss_profile(wpa_s, now.sec);
++	/* A partial scan must not decide between different networks. */
++	if (!ssid || ssid->scan_freq || ssid->freq_list || ssid->p2p_group ||
++	    wpa_supplicant_enabled_networks(wpa_s) != 1)
++		return;
++
++	params->freqs = os_calloc(2, sizeof(int));
++	if (!params->freqs)
++		return;
++	params->freqs[0] = freq;
++	wpa_s->link_loss.single_channel = true;
++}
++
++
+ static void wpa_supplicant_scan(void *eloop_ctx, void *timeout_ctx)
+ {
+ 	struct wpa_supplicant *wpa_s = eloop_ctx;
+@@ -1390,7 +1446,10 @@
+ 	}
+ #endif /* CONFIG_P2P */
+
++	wpas_scan_last_channel(wpa_s, scan_params);
+ 	ret = wpa_supplicant_trigger_scan(wpa_s, scan_params);
++	if (ret)
++		wpa_s->link_loss.single_channel = false;
+
+ 	if (ret && wpa_s->last_scan_req == MANUAL_SCAN_REQ && params.freqs &&
+ 	    !wpa_s->manual_scan_freqs) {
+--- a/wpa_supplicant/scan.h
++++ b/wpa_supplicant/scan.h
+@@ -33,6 +33,8 @@
+ #define IS_2P4GHZ(n) (n >= 2412 && n <= 2484)
+ #define IS_5GHZ(n) (n > 4000 && n < 5895)
+
++struct wpa_ssid * wpas_link_loss_profile(struct wpa_supplicant *wpa_s,
++					 os_time_t now);
+ int wpa_supplicant_enabled_networks(struct wpa_supplicant *wpa_s);
+ void wpa_supplicant_req_scan(struct wpa_supplicant *wpa_s, int sec, int usec);
+ int wpa_supplicant_delayed_sched_scan(struct wpa_supplicant *wpa_s,
