@@ -1028,7 +1028,7 @@ static int rwnx_open(struct net_device *dev)
 			if (started_here) {
 				err = rwnx_send_reset(rwnx_hw);
 				if (!err)
-					err = rwnx_send_me_config_req(rwnx_hw);
+					err = rwnx_send_me_config_req(rwnx_hw, false);
 				if (!err)
 					err = rwnx_send_me_chan_config_req(
 						rwnx_hw, country_code);
@@ -1368,7 +1368,7 @@ static int rwnx_close(struct net_device *dev)
 			rwnx_send_reset(rwnx_hw);
 			// Set parameters to firmware
 			if (testmode == 0) {
-				rwnx_send_me_config_req(rwnx_hw);
+				rwnx_send_me_config_req(rwnx_hw, false);
 				// Set channel parameters to firmware
 				rwnx_send_me_chan_config_req(rwnx_hw,
 							     country_code);
@@ -2492,6 +2492,8 @@ static int rwnx_cfg80211_connect(struct wiphy *wiphy, struct net_device *dev,
 	struct rwnx_hw *rwnx_hw = wiphy_priv(wiphy);
 	struct rwnx_vif *rwnx_vif = netdev_priv(dev);
 	struct sm_connect_cfm sm_connect_cfm;
+	bool previous_20mhz = rwnx_hw->assoc_20mhz;
+	bool limit_20mhz = false;
 	int error = 0;
 	int is_wep =
 		((sme->crypto.cipher_group == WLAN_CIPHER_SUITE_WEP40) ||
@@ -2594,6 +2596,20 @@ static int rwnx_cfg80211_connect(struct wiphy *wiphy, struct net_device *dev,
 	}
 #endif
 
+#if defined(AICWF_SDIO_SUPPORT) && LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
+	/* cfg80211 intersects the request mask with ht_capa_mod_mask.
+	 * Only the single-station D80 can change this radio-wide setting. */
+	limit_20mhz = wiphy->ht_capa_mod_mask && rwnx_hw->vif_started == 1 &&
+		rwnx_vif->wdev.iftype == NL80211_IFTYPE_STATION &&
+		(sme->ht_capa_mask.cap_info & ~sme->ht_capa.cap_info &
+		 cpu_to_le16(IEEE80211_HT_CAP_SUP_WIDTH_20_40));
+#endif
+	if (limit_20mhz != previous_20mhz) {
+		error = rwnx_send_me_config_req(rwnx_hw, limit_20mhz);
+		if (error)
+			goto restore_width;
+	}
+
 	if (rwnx_vif->wdev.iftype == NL80211_IFTYPE_P2P_CLIENT) {
 		rwnx_hw->is_p2p_connected = 1;
 	}
@@ -2608,7 +2624,7 @@ static int rwnx_cfg80211_connect(struct wiphy *wiphy, struct net_device *dev,
 	error = rwnx_send_sm_connect_req(rwnx_hw, rwnx_vif, sme,
 					 &sm_connect_cfm);
 	if (error)
-		return error;
+		goto restore_width;
 
 	// Check the status
 	switch (sm_connect_cfm.status) {
@@ -2626,6 +2642,20 @@ static int rwnx_cfg80211_connect(struct wiphy *wiphy, struct net_device *dev,
 		break;
 	}
 
+restore_width:
+	if (!error || limit_20mhz == previous_20mhz)
+		return error;
+	if (rwnx_hw->assoc_20mhz != previous_20mhz &&
+	    rwnx_send_me_config_req(rwnx_hw, previous_20mhz))
+		netdev_warn(dev, "failed to restore association bandwidth\n");
+
+	/* A rejected command will not deliver a connection indication.
+	 * Preserve any intervening disconnect reported by the firmware. */
+	atomic_cmpxchg(&rwnx_vif->drv_conn_state, RWNX_DRV_STATUS_CONNECTING,
+		       RWNX_DRV_STATUS_DISCONNECTED);
+	atomic_cmpxchg(&rwnx_vif->drv_conn_state, RWNX_DRV_STATUS_ROAMING,
+		       RWNX_DRV_STATUS_CONNECTED);
+	rwnx_vif->sta.is_roam = false;
 	return error;
 }
 
@@ -6211,7 +6241,7 @@ int rwnx_cfg80211_init(struct rwnx_plat *rwnx_plat, void **platform_data)
 	      rwnx_hw->sdiodev->chipid == PRODUCT_ID_AIC8800D80 ||
 	      rwnx_hw->sdiodev->chipid == PRODUCT_ID_AIC8800D80X2) &&
 	     testmode == 0)) {
-		rwnx_send_me_config_req(rwnx_hw);
+		rwnx_send_me_config_req(rwnx_hw, false);
 	}
 
 	/* Only monitor mode supported when custom channels are enabled */

@@ -63,6 +63,8 @@ extern struct rwnx_mod_params rwnx_mod_params;
 
 struct rwnx_hw;
 struct wiphy;
+struct me_config_req;
+void rwnx_d80_limit_20mhz(struct me_config_req *req);
 int rwnx_handle_dynparams(struct rwnx_hw *rwnx_hw, struct wiphy *wiphy);
 void rwnx_custregd(struct rwnx_hw *rwnx_hw, struct wiphy *wiphy);
 void rwnx_enable_wapi(struct rwnx_hw *rwnx_hw);

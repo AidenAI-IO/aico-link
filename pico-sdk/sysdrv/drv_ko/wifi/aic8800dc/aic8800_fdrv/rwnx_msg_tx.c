@@ -527,8 +527,21 @@ int rwnx_send_add_if(struct rwnx_hw *rwnx_hw, const unsigned char *mac,
 		     struct mm_add_if_cfm *cfm)
 {
 	struct mm_add_if_req *add_if_req_param;
+#ifdef CONFIG_RWNX_FULLMAC
+	int ret;
+#endif
 
 	RWNX_DBG(RWNX_FN_ENTRY_STR);
+
+#ifdef CONFIG_RWNX_FULLMAC
+	/* ME_CONFIG applies to the whole radio. Do not let a station's
+	 * temporary limit leak into a second interface or a new role. */
+	if (rwnx_hw->assoc_20mhz) {
+		ret = rwnx_send_me_config_req(rwnx_hw, false);
+		if (ret)
+			return ret;
+	}
+#endif
 
 	/* Build the ADD_IF_REQ message */
 	add_if_req_param = rwnx_msg_zalloc(MM_ADD_IF_REQ, TASK_MM, DRV_TASK_ID,
@@ -2681,10 +2694,11 @@ extern struct ieee80211_sband_iftype_data rwnx_he_capa;
 #ifdef CONFIG_VHT_FOR_OLD_KERNEL
 static struct ieee80211_sta_vht_cap *rwnx_vht_capa;
 #endif
-int rwnx_send_me_config_req(struct rwnx_hw *rwnx_hw)
+int rwnx_send_me_config_req(struct rwnx_hw *rwnx_hw, bool assoc_20mhz)
 {
 	struct me_config_req *req;
 	struct wiphy *wiphy = rwnx_hw->wiphy;
+	int ret;
 
 	struct ieee80211_sta_ht_cap *ht_cap;
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 6, 0) ||                           \
@@ -2817,10 +2831,17 @@ int rwnx_send_me_config_req(struct rwnx_hw *rwnx_hw)
 		else
 			req->phy_bw_max = PHY_CHNL_BW_20;
 
+#if defined(AICWF_SDIO_SUPPORT) && LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
+		if (assoc_20mhz)
+			rwnx_d80_limit_20mhz(req);
+#endif
 		wiphy_info(wiphy, "HT supp %d, VHT supp %d, HE supp %d\n",
 			   req->ht_supp, req->vht_supp, req->he_supp);
 		/* Send the ME_CONFIG_REQ message to LMAC FW */
-		return rwnx_send_msg(rwnx_hw, req, 1, ME_CONFIG_CFM, NULL);
+		ret = rwnx_send_msg(rwnx_hw, req, 1, ME_CONFIG_CFM, NULL);
+		if (!ret)
+			rwnx_hw->assoc_20mhz = assoc_20mhz;
+		return ret;
 	}
 
 	int rwnx_send_me_chan_config_req(struct rwnx_hw * rwnx_hw, char *ccode)

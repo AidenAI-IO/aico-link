@@ -708,6 +708,7 @@ struct rwnx_hw {
 
 	u64 avail_idx_map;
 	u8 vif_started;
+	bool assoc_20mhz; /* last confirmed per-connection firmware override */
 	bool adding_sta;
 	struct rwnx_phy_info phy;
 

@@ -309,6 +309,61 @@ static const int mcs_map_to_rate[4][3] = {
 
 #define MAX_VHT_RATE(map, nss, bw) (mcs_map_to_rate[bw][map] * (nss))
 
+#if defined(AICWF_SDIO_SUPPORT) && LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
+static const struct ieee80211_ht_cap d80_ht_mask = {
+	.cap_info = cpu_to_le16(IEEE80211_HT_CAP_SUP_WIDTH_20_40),
+};
+
+/* A single VHT stream at 20 MHz cannot use MCS 9. Preserve lower
+ * modulation limits and keep the RX and TX maps independent. */
+static void d80_vht_20mhz(u16_l *mcs_map, u16_l *highest)
+{
+	u16 map = le16_to_cpu(*mcs_map);
+	int mcs = map & 3;
+
+	if (mcs == IEEE80211_VHT_MCS_NOT_SUPPORTED)
+		return;
+	mcs = min_t(int, mcs, IEEE80211_VHT_MCS_SUPPORT_0_8);
+	*mcs_map = cpu_to_le16((map & ~3) | mcs);
+	*highest = cpu_to_le16(MAX_VHT_RATE(mcs, 1, PHY_CHNL_BW_20));
+}
+
+/* D80 uses one stream. Limit the firmware message, leaving wiphy and
+ * module parameters intact for the next association. */
+void rwnx_d80_limit_20mhz(struct me_config_req *req)
+{
+	struct mac_htcapability *ht = &req->ht_cap;
+	struct mac_vhtcapability *vht = &req->vht_cap;
+	struct mac_hecapability *he = &req->he_cap;
+	struct ieee80211_mcs_info mcs;
+
+	req->phy_bw_max = PHY_CHNL_BW_20;
+	ht->ht_capa_info &= ~cpu_to_le16(IEEE80211_HT_CAP_SUP_WIDTH_20_40 |
+					  IEEE80211_HT_CAP_SGI_40);
+	memcpy(&mcs, ht->mcs_rate, sizeof(mcs));
+	mcs.rx_mask[4] &= ~BIT(0); /* MCS 32 requires 40 MHz */
+	mcs.rx_highest = cpu_to_le16((le16_to_cpu(ht->ht_capa_info) &
+				      IEEE80211_HT_CAP_SGI_20) ? 72 : 65);
+	memcpy(ht->mcs_rate, &mcs, sizeof(mcs));
+
+	if (req->vht_supp) {
+		vht->vht_capa_info &= ~cpu_to_le32(IEEE80211_VHT_CAP_SHORT_GI_80);
+		d80_vht_20mhz(&vht->rx_mcs_map, &vht->rx_highest);
+		d80_vht_20mhz(&vht->tx_mcs_map, &vht->tx_highest);
+	}
+
+	if (req->he_supp) {
+		he->phy_cap_info[0] &=
+			~(IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_40MHZ_IN_2G |
+			  IEEE80211_HE_PHY_CAP0_CHANNEL_WIDTH_SET_40MHZ_80MHZ_IN_5G);
+		/* Undo the extra RU entries added by rwnx_set_he_capa(). */
+		he->ppe_thres[0] &= ~0x30;
+		he->ppe_thres[2] &= ~0xc0;
+		he->ppe_thres[3] &= ~0x01;
+	}
+}
+#endif
+
 extern struct ieee80211_regdomain *reg_regdb[];
 extern int reg_regdb_size;
 
@@ -1924,6 +1979,11 @@ int rwnx_handle_dynparams(struct rwnx_hw *rwnx_hw, struct wiphy *wiphy)
 	rwnx_set_he_capa(rwnx_hw, wiphy);
 	/* Set HT capabilities */
 	rwnx_set_ht_capa(rwnx_hw, wiphy);
+#if defined(AICWF_SDIO_SUPPORT) && LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
+	if (rwnx_hw->sdiodev->chipid == PRODUCT_ID_AIC8800D80 &&
+	    rwnx_hw->mod_params->ht_on && rwnx_hw->mod_params->use_2040)
+		wiphy->ht_capa_mod_mask = &d80_ht_mask;
+#endif
 	/* Set RF specific parameters (shall be done last as it might change some
 	   capabilities previously set) */
 #if 0
