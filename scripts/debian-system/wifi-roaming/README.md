@@ -109,3 +109,58 @@ Measure the gaps between actual gateway replies, along with the time from
 same AP. Vary one component at a time, including any driver changes.
 Synthetic checks cannot establish the effect on radio association, mesh
 forwarding or packet loss.
+
+## Independent D80 downlink width experiment
+
+The standalone `aico-omn` tool uses VHT Operating Mode Notification (OMN)
+to ask the associated AP to limit downlink bandwidth for this station.
+It works alongside the packaged supplicant and roaming guard. It does not
+install a service, change network profiles, trigger scans or initiate
+reassociation. It leaves the AP channel, uplink policy and driver settings
+alone. Keep a separate management connection such as USB throughout the test.
+
+Build from the repository root on Debian 13 with armhf multiarch,
+`build-essential`, `gcc-arm-linux-gnueabihf`, `libc6-dev-armhf-cross`,
+`libnl-3-dev:armhf` and `libnl-genl-3-dev:armhf`. The script runs native
+policy and encoding checks before cross-compiling to a new output path.
+
+```sh
+scripts/debian-system/wifi-roaming/build-omn.sh /tmp/aico-omn
+```
+
+Copy the binary to an executable directory on the board. It uses the
+armhf `libnl-3-200` and `libnl-genl-3-200` runtime libraries. Run one instance
+at a time. The read-only check requires an AIC8800D80 SDIO station on
+`wlan0`, an 80 MHz association on 5 GHz and an AP advertising Extended
+Capabilities bit 62 in the scan cache.
+
+```sh
+sudo ./aico-omn check
+sudo ./aico-omn auto
+```
+
+* The monitor samples RSSI about every 250 ms. Two consecutive readings
+  at or below −75 dBm request 40 MHz. Eight at or above −65 dBm request
+  a return to 80 MHz. The minimum hold after an acknowledged change is
+  five seconds. The D80 uses one receive stream at both widths.
+* Each request allows one retry. A failed change starts a 15-second
+  backoff. If the 40 MHz request remains unconfirmed, the tool attempts
+  to restore 80 MHz in case only the acknowledgement was lost. It checks
+  the association again before each transmission. A carrier change resets
+  the policy even if the station reconnects to the same BSSID.
+* Ctrl+C, SIGTERM and SIGHUP request a clean exit with a best-effort
+  restore on the same association. After an abnormal exit or a failed
+  restore, use `sudo ./aico-omn restore` on the affected connection.
+  This sends an 80 MHz notification to the **current** AP.
+* Log timestamps use monotonic milliseconds. `ack=1` means the radio
+  reported an ACK, `ack=-1` means no ACK and `ack=0` means no matching
+  status. Confirm actual reception under traffic with the driver's per-peer
+  `rx_rate` histogram and independent packet streams in both directions.
+  The interface width can still read 80 MHz during 40 MHz reception.
+
+Keep this experiment opt-in. Polling costs power, narrower reception can
+reduce throughput and weak links can still stall after a successful request.
+Runtime 20 MHz notifications were followed by disconnects in three of five
+trials on the test mesh, so this tool only requests 40 or 80 MHz. The
+separate `AICO_WIFI_20MHZ_ONLY` driver option limits capabilities at
+association time and is incompatible with this experiment's 80 MHz check.
